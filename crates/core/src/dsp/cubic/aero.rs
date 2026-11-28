@@ -296,7 +296,7 @@ impl FlueJet {
             self.seed_initialized = true;
         }
 
-        let beta_base = 2.0_f64.powf(kerr_st / 12.0) - 1.0;
+        let beta_base = crate::dsp::math::semitones_to_ratio_f64(kerr_st) - 1.0;
         let tilt_exp = -1.45 + 2.55 * brightness;
         let mut w_sq = 0.0;
         let mut r_sq = 0.0;
@@ -749,7 +749,7 @@ impl BrassReed {
         let z_ref0 = p_sc_b / al0;
         self.z_ref0 = z_ref0.max(1e-9);
         let patm_b = 10.0 * z_ref0;
-        let beta_base = 2.0_f64.powf(kerr_st / 12.0) - 1.0;
+        let beta_base = crate::dsp::math::semitones_to_ratio_f64(kerr_st) - 1.0;
         let rad_fac = 0.35 + 1.3 * radiation;
         let denom_n = n.saturating_sub(1).max(1) as f64;
 

@@ -29,7 +29,7 @@ pub use filter::{
     DiodeLadderFilter, ImLpfCascade, ImLpfPoles, ImLpfStage, BARK_THRESHOLD, DEFAULT_HPF_HZ,
 };
 pub use math::{
-    apply_omc_rotation_f32, atomic_jet, atomic_pair_scalar, bernoulli_supply_exact,
+    apply_omc_rotation_f32, atan2_pos_x, atomic_jet, atomic_pair_scalar, bernoulli_supply_exact,
     bernoulli_valve_exact, cayley_rotation, cubic_directed_transfer, cubic_periodic_phase_flow,
     cubic_phase_flow, exprel_neg, joint_free_kerr, joint_free_radial, log1p_div, omc_rotation_f32,
     radial_pair_step, rolling_shallot_aperture, xorshift64_bipolar, AtomicJetCoeffs,

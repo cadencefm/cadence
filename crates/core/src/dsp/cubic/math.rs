@@ -10,6 +10,10 @@
 //! All routines are zero-allocation, lock-free, panic-free, and strictly
 //! deterministic for real-time audio execution.
 
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_6};
+
+pub(crate) use crate::dsp::math::sanitize_sample_rate;
+
 /// Full turn in radians (`2 * pi`).
 pub const TAU: f64 = core::f64::consts::TAU;
 
@@ -31,13 +35,53 @@ pub(crate) const DEFAULT_SAMPLE_RATE: f64 = 48_000.0;
 /// Default non-zero seed for [`xorshift64_bipolar`].
 pub const DEFAULT_RNG_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// Sanitize a sample rate in Hz, falling back to `48_000.0` when non-positive or non-finite.
+/// Pure-algebraic right-half-plane `atan2(y, x)` for `x > 0.0`.
+///
+/// Reduces `|y| / x` in two exact steps into `|u| <= tan(pi / 12) = 2 - sqrt(3)`
+/// and evaluates a degree-15 minimax odd polynomial (`< 1e-15` max error across
+/// `(-pi / 2, pi / 2)`), preserving exact `0.0` at `y == 0.0` and bit-exact odd
+/// symmetry `atan2_pos_x(-y, x) == -atan2_pos_x(y, x)`.
 #[inline]
-pub(crate) fn sanitize_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite() && sample_rate > 0.0 {
-        sample_rate
+pub fn atan2_pos_x(y: f64, x: f64) -> f64 {
+    const TAN_PI_12: f64 = 2.0 - SQRT3;
+    const C3: f64 = -0.333_333_333_330_897_7;
+    const C5: f64 = 0.199_999_999_295_461_3;
+    const C7: f64 = -0.142_857_069_055_970_65;
+    const C9: f64 = 0.111_107_296_209_061_76;
+    const C11: f64 = -0.090_800_538_496_743_15;
+    const C13: f64 = 0.075_179_447_037_193_04;
+    const C15: f64 = -0.051_589_175_698_113_69;
+
+    if y == 0.0 {
+        return 0.0;
+    }
+    if !x.is_finite() || x <= 0.0 {
+        return y.atan2(x);
+    }
+    let ay = y.abs();
+    let (recip, t) = if ay > x {
+        (true, x / ay)
     } else {
-        DEFAULT_SAMPLE_RATE
+        (false, ay / x)
+    };
+    let (shifted, u) = if t > TAN_PI_12 {
+        (true, (SQRT3 * t - 1.0) / (SQRT3 + t))
+    } else {
+        (false, t)
+    };
+    let u2 = u * u;
+    let poly = C3 + u2 * (C5 + u2 * (C7 + u2 * (C9 + u2 * (C11 + u2 * (C13 + u2 * C15)))));
+    let mut ang = u * (1.0 + u2 * poly);
+    if shifted {
+        ang += FRAC_PI_6;
+    }
+    if recip {
+        ang = FRAC_PI_2 - ang;
+    }
+    if y < 0.0 {
+        -ang
+    } else {
+        ang
     }
 }
 
@@ -140,7 +184,7 @@ pub fn atomic_pair_scalar(x: f64, target: f64, bias: f64, eta: f64) -> f64 {
     if a <= bias {
         return target + d * (-2.0 * clock).exp();
     }
-    let cross = (a - bias).atan2(a + bias);
+    let cross = atan2_pos_x(a - bias, a + bias);
     let after = if clock < cross {
         let t = if clock < 1e-6 {
             eta * (1.0 + (clock * clock) / 3.0)
@@ -271,7 +315,7 @@ fn joint_free_radial_and_integral(
         let sq_ab = (a_coeff * b_coeff).sqrt();
         let sq_a_over_b = (a_coeff / b_coeff).sqrt();
         let sq_b_over_a = (b_coeff / a_coeff).sqrt();
-        let cross_clock = ((a0 - patm) * sq_ab).atan2(b_coeff + a_coeff * a0 * patm);
+        let cross_clock = atan2_pos_x((a0 - patm) * sq_ab, b_coeff + a_coeff * a0 * patm);
         let clock = sq_ab * dt;
 
         let a_end;

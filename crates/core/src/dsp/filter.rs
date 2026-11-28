@@ -12,8 +12,9 @@ use crate::dsp::env::RhythmicEnv;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
     lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F64,
+    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64,
+    BypassFader, BypassStep, LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::dsp::saturate::SoftClipCoeffs;
 use crate::filter_patterns::CompiledFilterPattern;
@@ -631,7 +632,7 @@ impl MultiModeFilter {
             self.cached_kerr_beta = if kerr == 0.0 {
                 0.0
             } else {
-                (kerr / 12.0).exp2() - 1.0
+                semitones_to_ratio_f64(kerr) - 1.0
             };
             #[cfg(test)]
             {

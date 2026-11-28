@@ -1876,7 +1876,7 @@ impl ModalBank {
         self.headroom = finite_or(config.headroom, 0.0).max(0.0);
 
         let kerr_st = finite_or(config.kerr_semitones, 0.0);
-        let beta_base = 2.0_f64.powf(kerr_st / 12.0) - 1.0;
+        let beta_base = crate::dsp::math::semitones_to_ratio_f64(kerr_st) - 1.0;
         self.beta_nonzero = beta_base != 0.0;
         let h = self.h_full;
         let h_half = self.h_half;

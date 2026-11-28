@@ -7,9 +7,10 @@
 //! pitch-aware harmonic reach guarding. All operations are zero-allocation,
 //! lock-free, and panic-free.
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+use core::f64::consts::PI;
 
-use super::math::{cayley_rotation, sanitize_sample_rate, SQRT3, TAU};
+pub use super::math::atan2_pos_x;
+use super::math::{cayley_rotation, sanitize_sample_rate, TAU};
 
 /// Wave exciter family selectable on unit-circle phasor evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,56 +203,6 @@ pub fn bare_cubic_exciter(c: f64, s: f64, r: f64, k: f64, gain: f64) -> f64 {
         (gain * s) / den
     } else {
         0.0
-    }
-}
-
-/// Pure-algebraic right-half-plane `atan2(y, x)` for `x > 0.0`.
-///
-/// Reduces `|y| / x` in two exact steps into `|u| <= tan(pi / 12) = 2 - sqrt(3)`
-/// and evaluates a degree-15 minimax odd polynomial (`< 1e-15` max error across
-/// `(-pi / 2, pi / 2)`), preserving exact `0.0` at `y == 0.0` and bit-exact odd
-/// symmetry `atan2_pos_x(-y, x) == -atan2_pos_x(y, x)`.
-#[inline]
-pub fn atan2_pos_x(y: f64, x: f64) -> f64 {
-    const TAN_PI_12: f64 = 2.0 - SQRT3;
-    const C3: f64 = -0.333_333_333_330_897_7;
-    const C5: f64 = 0.199_999_999_295_461_3;
-    const C7: f64 = -0.142_857_069_055_970_65;
-    const C9: f64 = 0.111_107_296_209_061_76;
-    const C11: f64 = -0.090_800_538_496_743_15;
-    const C13: f64 = 0.075_179_447_037_193_04;
-    const C15: f64 = -0.051_589_175_698_113_69;
-
-    if y == 0.0 {
-        return 0.0;
-    }
-    if !x.is_finite() || x <= 0.0 {
-        return y.atan2(x);
-    }
-    let ay = y.abs();
-    let (recip, t) = if ay > x {
-        (true, x / ay)
-    } else {
-        (false, ay / x)
-    };
-    let (shifted, u) = if t > TAN_PI_12 {
-        (true, (SQRT3 * t - 1.0) / (SQRT3 + t))
-    } else {
-        (false, t)
-    };
-    let u2 = u * u;
-    let poly = C3 + u2 * (C5 + u2 * (C7 + u2 * (C9 + u2 * (C11 + u2 * (C13 + u2 * C15)))));
-    let mut ang = u * (1.0 + u2 * poly);
-    if shifted {
-        ang += FRAC_PI_6;
-    }
-    if recip {
-        ang = FRAC_PI_2 - ang;
-    }
-    if y < 0.0 {
-        -ang
-    } else {
-        ang
     }
 }
 
@@ -762,7 +713,9 @@ impl StrikePulse {
 
 #[cfg(test)]
 mod tests {
+    use super::super::math::SQRT3;
     use super::*;
+    use core::f64::consts::FRAC_PI_2;
 
     #[test]
     fn mobius_bare_hardy_unit_peak_and_zero_dc() {

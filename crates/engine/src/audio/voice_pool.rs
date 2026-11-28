@@ -1083,6 +1083,7 @@ impl VoicePool {
             let rack = &inst.rack;
             let mut rack_bus = RackBusState::from_rack(rack);
             let mut has_rack_or_zone_mod = false;
+            let mut has_pan_or_tune_mod = false;
 
             if has_mod {
                 for lane in &project.mod_lanes {
@@ -1093,9 +1094,15 @@ impl VoicePool {
                         InstrumentParam::Rack { param } => {
                             rack_bus.apply_norm(param, lane.evaluate(auto_pos));
                             has_rack_or_zone_mod = true;
+                            if param == RackParam::Tune {
+                                has_pan_or_tune_mod = true;
+                            }
                         }
-                        InstrumentParam::Zone { .. } => {
+                        InstrumentParam::Zone { param, .. } => {
                             has_rack_or_zone_mod = true;
+                            if param == ZoneParam::Pan {
+                                has_pan_or_tune_mod = true;
+                            }
                         }
                         _ => {}
                     }
@@ -1185,7 +1192,7 @@ impl VoicePool {
                                 project.bpm,
                             );
                         }
-                    } else {
+                    } else if has_pan_or_tune_mod {
                         voice
                             .modular
                             .set_continuous_zone_pan_and_tune(z_pan, eff_rack_tune);

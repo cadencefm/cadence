@@ -17,7 +17,7 @@
 //!   diffuse decorrelation.
 
 use super::math::{atomic_pair_scalar, sanitize_sample_rate, DEFAULT_SAMPLE_RATE, TAU};
-use crate::dsp::math::sanitize_clamp_f64;
+use crate::dsp::math::{octaves_to_ratio_f64, sanitize_clamp_f64};
 
 /// Total number of complex acoustic eigenmodes in [`AmbientModalRoom`].
 pub const ROOM_MODES: usize = 96;
@@ -250,7 +250,7 @@ impl AmbientModalRoom {
         );
         let diffusion = sanitize_clamp_f64(diffusion, 0.0, 1.0, ROOM_DEFAULT_DIFFUSION);
 
-        let freq_scale = 2.0_f64.powf(0.65 * (0.5 - size));
+        let freq_scale = octaves_to_ratio_f64(0.65 * (0.5 - size));
         let stone_scale = (ROOM_DEFAULT_DECAY_SECONDS / decay_seconds).clamp(0.25, 2.5);
         let diff_scale = 2.0 * diffusion;
         let ln_1000 = 1000.0_f64.ln();

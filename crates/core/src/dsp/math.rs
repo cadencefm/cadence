@@ -48,10 +48,11 @@ pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 /// Bypass crossfade settle cutoff (`-80 dB`, `1e-4`), snapping `bypass_wet` cleanly to `0.0`.
 pub const BYPASS_SETTLE_EPS: f64 = 1e-4;
 
-/// Clamp a sample rate to a sane finite range (`1_000..=384_000 Hz`, defaulting to `48_000 Hz`).
+/// Clamp a positive finite sample rate to a sane range (`1_000..=384_000 Hz`),
+/// falling back to `48_000 Hz` for non-finite or non-positive inputs.
 #[inline]
 pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite() {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
         sample_rate.clamp(1_000.0, 384_000.0)
     } else {
         48_000.0
@@ -961,6 +962,14 @@ mod tests {
         assert_eq!(flush_denormal_f64(1e-25), 0.0);
         assert_eq!(flush_denormal_f64(f64::INFINITY), 0.0);
         assert_eq!(flush_denormal_f64(1e-18), 1e-18);
+
+        assert_eq!(sanitize_sample_rate(f64::NAN), 48_000.0);
+        assert_eq!(sanitize_sample_rate(f64::INFINITY), 48_000.0);
+        assert_eq!(sanitize_sample_rate(0.0), 48_000.0);
+        assert_eq!(sanitize_sample_rate(-44_100.0), 48_000.0);
+        assert_eq!(sanitize_sample_rate(500.0), 1_000.0);
+        assert_eq!(sanitize_sample_rate(48_000.0), 48_000.0);
+        assert_eq!(sanitize_sample_rate(500_000.0), 384_000.0);
     }
 
     #[test]
