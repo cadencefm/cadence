@@ -1,0 +1,11 @@
+[project]
+name = "cadence-scripts"
+version = "0.1.0"
+description = "Audio and MIDI authoring utilities for Cadence projects"
+requires-python = ">=3.11"
+dependencies = [
+    "mido>=1.3.3",
+    "numpy>=2.0.0",
+    "scipy>=1.14.0",
+    "soundfile>=0.13.0",
+]

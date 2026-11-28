@@ -2,6 +2,7 @@
 /book/
 /tmp/
 /samples/
+/.venv/
 /cadence-project.json
 /cadence-take.wav
 .DS_Store
