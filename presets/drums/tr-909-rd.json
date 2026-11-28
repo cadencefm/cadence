@@ -15,7 +15,7 @@
         "gain_db": 0.0,
         "pan": 0.0,
         "voice": {
-          "voice_mode": "poly",
+          "voice_mode": "mono",
           "legato": false,
           "glide_ms": 0.0,
           "pitch_tracking": "fixed",

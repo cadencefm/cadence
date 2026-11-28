@@ -2,15 +2,15 @@
 //! via the voice's heap-hosted filter bank pool.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TailBanks, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    smooth_f32_step, smooth_log_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx,
+    TailBanks, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::math::LIN_FLOOR_F64;
 use cadence_core::dsp::{
     clamp_freq_hz, control_stride_mask, filter_velocity_mod, mix_stereo_f64, octaves_to_ratio_f64,
-    sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample_rate, smooth_step_f32, LogSmoother,
-    MultiModeFilter, Smoother,
+    sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample_rate, LogSmoother, MultiModeFilter,
+    Smoother,
 };
 use cadence_core::rack::{FilterMode, FilterModule, ModuleKind, ModuleKindTag, ModuleParam};
 
@@ -211,24 +211,26 @@ impl VoiceModule for FilterNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        self.current.cutoff_hz = self.cutoff.step(s64) as f32;
-        smooth_step_f32(&mut self.current.resonance, self.target.resonance, s32);
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(
+        let mut unsettled = false;
+        unsettled |= smooth_log_f32_step(&mut self.cutoff, &mut self.current.cutoff_hz, s64);
+        unsettled |= smooth_f32_step(&mut self.current.resonance, self.target.resonance, s32);
+        unsettled |= smooth_f32_step(&mut self.current.drive, self.target.drive, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.kerr_semitones,
             self.target.kerr_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.spread, self.target.spread, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.spread, self.target.spread, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.key_tracking,
             self.target.key_tracking,
             s32,
         );
-        smooth_step_f32(&mut self.current.vel_amount, self.target.vel_amount, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        unsettled |= smooth_f32_step(&mut self.current.vel_amount, self.target.vel_amount, s32);
+        unsettled |= smooth_f32_step(&mut self.current.mix, self.target.mix, s32);
+        unsettled
     }
 
     #[inline]

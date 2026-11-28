@@ -1,15 +1,15 @@
 //! Native `1x`-rate cubic multi-mode waveshaper voice node with asymmetry, DC blocker, and tone LPF.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TailBanks, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    smooth_f32_step, smooth_log_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx,
+    TailBanks, TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::math::LIN_FLOOR_F64;
 use cadence_core::dsp::{
     db_to_lin_f64, mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample_rate,
-    smooth_step_f32, DcBlocker, DriveShaperCoeffs, LogSmoother, Smoother, TptOnePoleLpf,
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
+    DcBlocker, DriveShaperCoeffs, LogSmoother, Smoother, TptOnePoleLpf, DRIVE_MAX_OUTPUT_DB,
+    DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
 use cadence_core::mixer::DriveMode;
 use cadence_core::rack::{DriveModule, ModuleKind, ModuleKindTag, ModuleParam};
@@ -185,13 +185,15 @@ impl VoiceModule for DriveNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(&mut self.current.asymmetry, self.target.asymmetry, s32);
-        smooth_step_f32(&mut self.current.output_db, self.target.output_db, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
-        self.current.tone_hz = self.tone.step(s64) as f32;
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(&mut self.current.drive, self.target.drive, s32);
+        unsettled |= smooth_f32_step(&mut self.current.asymmetry, self.target.asymmetry, s32);
+        unsettled |= smooth_f32_step(&mut self.current.output_db, self.target.output_db, s32);
+        unsettled |= smooth_f32_step(&mut self.current.mix, self.target.mix, s32);
+        unsettled |= smooth_log_f32_step(&mut self.tone, &mut self.current.tone_hz, s64);
+        unsettled
     }
 
     #[inline]

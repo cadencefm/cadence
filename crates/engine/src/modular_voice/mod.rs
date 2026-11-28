@@ -8,8 +8,8 @@ mod nodes;
 
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
-    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f32,
-    smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, CHOKE_MS, FAST_RELEASE_MS,
+    glide_coeff_ms, one_pole_coeff_ms, sanitize_sample, sanitize_sample_rate, smooth_step_f64,
+    stereo_mid_f64, voice_guard_f64, AdsrStage, VcoBankCache, CHOKE_MS, FAST_RELEASE_MS,
     TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
@@ -28,8 +28,8 @@ use cadence_core::rack::{
 use cadence_core::runtime::{RackActivityTelemetry, SampleBank};
 use cadence_core::sampler::SampleData;
 use nodes::{
-    AeroBankSlot, FilterBankSlot, ModalBankSlot, ModuleNode, NodeInputs, ProcessCtx, TailBanks,
-    TriggerCtx, TriggerState, VoiceLocks,
+    smooth_f32_step, smooth_f64_step, AeroBankSlot, FilterBankSlot, ModalBankSlot, ModuleNode,
+    NodeInputs, ProcessCtx, TailBanks, TriggerCtx, TriggerState, VoiceLocks,
 };
 use std::sync::Arc;
 
@@ -218,6 +218,9 @@ pub struct ModularVoice {
     rack_tune: f64,
     target_rack_tune: f64,
     smoothing: f64,
+    params_settled: bool,
+    unsettled_voice_or_cables: bool,
+    unsettled_nodes: u32,
     control_counter: u32,
     control_mask: u32,
     tail_frames: u32,
@@ -239,6 +242,7 @@ pub struct ModularVoice {
     op_count: usize,
     cables: [CompiledCable; MAX_CABLES_PER_ZONE],
     cable_count: usize,
+    has_feedback: bool,
     module_slot_by_id: [(u16, u8); MAX_MODULES_PER_ZONE],
     cable_index_by_id: [(u16, u8); MAX_CABLES_PER_ZONE],
     out_slot: u8,
@@ -259,10 +263,11 @@ pub struct ModularVoice {
     cable_current: [f32; MAX_CABLES_PER_ZONE],
     cable_target: [f32; MAX_CABLES_PER_ZONE],
     nodes: [ModuleNode; MAX_MODULES_PER_ZONE],
-    // Heap-hosted 48-mode nonlinear modal banks, stereo multi-mode filters, and
-    // physical aeroacoustic wind banks (pre-allocated once per voice, zero RT allocs).
+    // Heap-hosted 48-mode nonlinear modal banks, stereo multi-mode filters, cached
+    // VCO unison banks, and physical aeroacoustic wind banks (pre-allocated once per voice).
     modal_banks: Box<[ModalBankSlot]>,
     filter_banks: Box<[FilterBankSlot]>,
+    vco_banks: Box<[VcoBankCache]>,
     aero_banks: Box<[AeroBankSlot]>,
 
     // Stereo audio/CV slot buffers (`prev_slots` serves `z⁻¹` feedback edges).
@@ -298,6 +303,9 @@ impl ModularVoice {
             rack_tune: 0.0,
             target_rack_tune: 0.0,
             smoothing: one_pole_coeff_ms(5.0, sr),
+            params_settled: true,
+            unsettled_voice_or_cables: false,
+            unsettled_nodes: 0,
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
             tail_frames: (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32,
@@ -315,6 +323,7 @@ impl ModularVoice {
             op_count: 0,
             cables: [EMPTY_CABLE; MAX_CABLES_PER_ZONE],
             cable_count: 0,
+            has_feedback: false,
             module_slot_by_id: [(0, 0); MAX_MODULES_PER_ZONE],
             cable_index_by_id: [(0, 0); MAX_CABLES_PER_ZONE],
             out_slot: 0,
@@ -338,6 +347,7 @@ impl ModularVoice {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             filter_banks: vec![FilterBankSlot::new(sr); MAX_MODULES_PER_ZONE].into_boxed_slice(),
+            vco_banks: vec![VcoBankCache::new(); MAX_MODULES_PER_ZONE].into_boxed_slice(),
             aero_banks: (0..MAX_AEROS_PER_ZONE)
                 .map(|_| AeroBankSlot::new(sr))
                 .collect::<Vec<_>>()
@@ -623,6 +633,13 @@ impl ModularVoice {
 
         let cable_count = graph.cables.len().min(MAX_CABLES_PER_ZONE);
         self.cable_count = cable_count;
+        let prev_has_feedback = self.has_feedback;
+        self.has_feedback = graph.has_feedback();
+        if !prev_has_feedback && self.has_feedback {
+            for s in 0..op_count {
+                self.prev_slots[s] = [0.0; 2];
+            }
+        }
         for ci in 0..cable_count {
             let c = graph.cables[ci];
             self.cables[ci] = c;
@@ -635,6 +652,7 @@ impl ModularVoice {
         }
 
         self.out_slot = graph.out_slot.min(op_count.saturating_sub(1) as u8);
+        self.mark_all_params_unsettled();
 
         self.lifetime_env_count = graph.lifetime_envs.len().min(MAX_MODULES_PER_ZONE);
         self.lifetime_envs[..self.lifetime_env_count]
@@ -892,6 +910,7 @@ impl ModularVoice {
             modal_banks: &mut self.modal_banks,
             next_modal_bank: 0,
             filter_banks: &mut self.filter_banks,
+            vco_banks: &mut self.vco_banks,
             aero_banks: &mut self.aero_banks,
             next_aero_bank: 0,
         };
@@ -927,6 +946,7 @@ impl ModularVoice {
         let has_modal_tail = self.has_modal_tail(use_post_gate_only);
         let has_aero_tail = self.has_aero_tail(use_post_gate_only);
         self.tail_frames = self.compute_tail_frames(has_modal_tail, has_aero_tail);
+        self.mark_all_params_unsettled();
     }
 
     /// Retarget an active voice cleanly in-place (preserving glide, phases, filter
@@ -978,14 +998,23 @@ impl ModularVoice {
                 self.cable_target[ci] = sanitize_sample(c.amount);
             }
         }
+        self.mark_all_params_unsettled();
     }
 
     /// Fast-path update for continuous `Zone.Pan` and `Rack.Tune` modulation lanes
     /// without rescanning unchanged module/cable topology.
     #[inline]
     pub fn set_continuous_zone_pan_and_tune(&mut self, zone_pan: f32, rack_tune: f32) {
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        let next_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
+        let next_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        if next_pan.to_bits() != self.target_zone_pan.to_bits()
+            || next_tune.to_bits() != self.target_rack_tune.to_bits()
+        {
+            self.target_zone_pan = next_pan;
+            self.target_rack_tune = next_tune;
+            self.unsettled_voice_or_cables = true;
+            self.params_settled = false;
+        }
     }
 
     /// Apply one unlocked continuous module modulation (`ModLane`) directly onto this voice.
@@ -997,8 +1026,15 @@ impl ModularVoice {
         let Some(slot) = self.slot_for_module(module_id) else {
             return;
         };
-        if slot < self.op_count && self.nodes[slot].write_target_normalized(param, norm, 0) {
-            self.nodes[slot].sync_target_logs();
+        if slot < self.op_count {
+            let prev = self.nodes[slot].target_params();
+            if self.nodes[slot].write_target_normalized(param, norm, 0)
+                && self.nodes[slot].target_params() != prev
+            {
+                self.nodes[slot].sync_target_logs();
+                self.unsettled_nodes |= 1u32 << slot;
+                self.params_settled = false;
+            }
         }
     }
 
@@ -1016,7 +1052,12 @@ impl ModularVoice {
             let to_slot = usize::from(c.to_slot);
             if to_slot < self.op_count {
                 let to_kind = self.ops[to_slot].kind;
-                self.cable_target[ci] = denormalize_cable_amount(to_kind, c.to_port, norm);
+                let next = denormalize_cable_amount(to_kind, c.to_port, norm);
+                if next.to_bits() != self.cable_target[ci].to_bits() {
+                    self.cable_target[ci] = next;
+                    self.unsettled_voice_or_cables = true;
+                    self.params_settled = false;
+                }
             }
         }
     }
@@ -1072,20 +1113,43 @@ impl ModularVoice {
     }
 
     #[inline]
+    fn mark_all_params_unsettled(&mut self) {
+        self.unsettled_voice_or_cables = true;
+        self.unsettled_nodes = if self.op_count == 0 {
+            0
+        } else {
+            (1u32 << self.op_count) - 1
+        };
+        self.params_settled = false;
+    }
+
+    #[inline]
     fn smooth_params(&mut self) {
         let s64 = self.smoothing;
         let s32 = s64 as f32;
-        smooth_step_f64(&mut self.velocity, self.target_velocity, s64);
-        smooth_step_f32(&mut self.zone_pan, self.target_zone_pan, s32);
-        smooth_step_f64(&mut self.rack_tune, self.target_rack_tune, s64);
-
-        for ci in 0..self.cable_count {
-            smooth_step_f32(&mut self.cable_current[ci], self.cable_target[ci], s32);
+        if self.unsettled_voice_or_cables {
+            let mut voice_unsettled = false;
+            voice_unsettled |= smooth_f64_step(&mut self.velocity, self.target_velocity, s64);
+            voice_unsettled |= smooth_f32_step(&mut self.zone_pan, self.target_zone_pan, s32);
+            voice_unsettled |= smooth_f64_step(&mut self.rack_tune, self.target_rack_tune, s64);
+            for ci in 0..self.cable_count {
+                voice_unsettled |=
+                    smooth_f32_step(&mut self.cable_current[ci], self.cable_target[ci], s32);
+            }
+            self.unsettled_voice_or_cables = voice_unsettled;
         }
 
-        for node in &mut self.nodes[..self.op_count] {
-            node.smooth_step(s64);
+        let mut mask = self.unsettled_nodes;
+        let mut next_mask = 0u32;
+        while mask != 0 {
+            let s = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if s < self.op_count && self.nodes[s].smooth_step(s64) {
+                next_mask |= 1u32 << s;
+            }
         }
+        self.unsettled_nodes = next_mask;
+        self.params_settled = !self.unsettled_voice_or_cables && next_mask == 0;
     }
 
     #[inline]
@@ -1127,7 +1191,9 @@ impl ModularVoice {
             self.note_off();
         }
 
-        self.smooth_params();
+        if !self.params_settled {
+            self.smooth_params();
+        }
 
         if self.voice_settings.glide_ms > 0.0 {
             smooth_step_f64(
@@ -1168,6 +1234,7 @@ impl ModularVoice {
             preview,
             modal_banks: &mut self.modal_banks,
             filter_banks: &mut self.filter_banks,
+            vco_banks: &mut self.vco_banks,
             aero_banks: &mut self.aero_banks,
         };
 
@@ -1194,7 +1261,9 @@ impl ModularVoice {
             }
         }
 
-        self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
+        if self.has_feedback {
+            self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
+        }
 
         let out_idx = usize::from(self.out_slot).min(op_count - 1);
         let raw_out = self.slots[out_idx];
@@ -1409,7 +1478,9 @@ impl ModularVoice {
 
         self.tail_elapsed_frames = self.tail_elapsed_frames.saturating_add(1);
         self.tail_frames = self.tail_frames.saturating_sub(1);
-        if self.tail_frames == 0 || self.tails_quiet(envs_done) {
+        if self.tail_frames == 0
+            || ((control_tick || self.tail_elapsed_frames == 1) && self.tails_quiet(envs_done))
+        {
             self.active = false;
         }
     }

@@ -14,9 +14,9 @@ use super::math::{
     MAX_ATOMS, NOMINAL_CHEST_PA, SQRT3, TAU,
 };
 use super::modal::{
-    body_ratio, couple_pairs, finite_or, joint_free_mode, plate_candidates, sanitize_fundamental,
-    triad_half_gh, BodyGeometry, CoupleParams, FreeStepCoeffs, ModalModeDescriptor, PairTopology,
-    TriadAxis, TriadCache, MODAL_MIN_HZ,
+    body_ratio, couple_pairs, finite_or, joint_free_mode, nyquist_mode_count, plate_candidates,
+    sanitize_fundamental, triad_half_gh, BodyGeometry, CoupleParams, FreeStepCoeffs,
+    ModalModeDescriptor, PairTopology, TriadAxis, TriadCache, MODAL_MIN_HZ,
 };
 
 /// Dimensionless energy floor below which an ungated aeroacoustic bore tail is considered quiet.
@@ -38,10 +38,7 @@ pub fn aero_mode_descriptors(
     let sr = sanitize_sample_rate(sample_rate);
     let f_base = sanitize_fundamental(base_hz, sr).clamp(f64::from(MODAL_MIN_HZ), 12_000.0);
     let req_n = atoms.clamp(1, MAX_ATOMS);
-    let mut n = req_n;
-    while n > 1 && f_base * body_ratio(geometry, n - 1, req_n) > 0.44 * sr {
-        n -= 1;
-    }
+    let n = nyquist_mode_count(geometry, req_n, f_base, sr);
 
     let bright = finite_or(brightness, 0.5).clamp(0.0, 1.0);
     let absorb = finite_or(absorption, 0.045).clamp(0.0, 0.5);
@@ -254,11 +251,7 @@ impl FlueJet {
         let w_body = TAU * f_base;
 
         let req_n = config.atoms.clamp(1, MAX_ATOMS);
-        let mut n = req_n;
-        while n > 1 && f_base * body_ratio(config.geometry, n - 1, req_n) > 0.44 * self.sample_rate
-        {
-            n -= 1;
-        }
+        let n = nyquist_mode_count(config.geometry, req_n, f_base, self.sample_rate);
         if n > self.n {
             self.x[self.n..n].fill(0.0);
             self.y[self.n..n].fill(0.0);
@@ -359,6 +352,27 @@ impl FlueJet {
             half_gh,
             config.triad_axis,
         );
+    }
+
+    /// Configured sample rate in Hz.
+    #[inline]
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    /// Update sample rate without clearing ringing jet or bore states; returns `true` if the
+    /// sanitized sample rate changed (signaling the caller to call [`Self::configure`]).
+    #[inline]
+    pub fn set_sample_rate(&mut self, sample_rate: f64) -> bool {
+        let sr = sanitize_sample_rate(sample_rate);
+        if sr.to_bits() == self.sample_rate.to_bits() {
+            return false;
+        }
+        self.sample_rate = sr;
+        self.h_full = 1.0 / sr;
+        self.h_half = 0.5 * self.h_full;
+        self.inv_sqrt_h = sr.sqrt();
+        true
     }
 
     /// Reset jet, bore state, gate, and PRNG to clean silence while preserving configuration.
@@ -702,11 +716,7 @@ impl BrassReed {
         let w_body = TAU * f_base;
 
         let req_n = config.atoms.clamp(1, MAX_ATOMS);
-        let mut n = req_n;
-        while n > 1 && f_base * body_ratio(config.geometry, n - 1, req_n) > 0.44 * self.sample_rate
-        {
-            n -= 1;
-        }
+        let n = nyquist_mode_count(config.geometry, req_n, f_base, self.sample_rate);
         if n > self.n {
             self.x[self.n..n].fill(0.0);
             self.y[self.n..n].fill(0.0);
@@ -818,6 +828,27 @@ impl BrassReed {
             half_gh,
             config.triad_axis,
         );
+    }
+
+    /// Configured sample rate in Hz.
+    #[inline]
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    /// Update sample rate without clearing ringing bore, reed tongue, or plenum states;
+    /// returns `true` if the sanitized sample rate changed (signaling the caller to call
+    /// [`Self::configure`]).
+    #[inline]
+    pub fn set_sample_rate(&mut self, sample_rate: f64) -> bool {
+        let sr = sanitize_sample_rate(sample_rate);
+        if sr.to_bits() == self.sample_rate.to_bits() {
+            return false;
+        }
+        self.sample_rate = sr;
+        self.h_full = 1.0 / sr;
+        self.h_half = 0.5 * self.h_full;
+        true
     }
 
     /// Reset bore, reed tongue, gate, and wind plenum to nominal idle state while preserving
@@ -1225,5 +1256,83 @@ mod tests {
         reed.reset();
         assert!(!reed.gate());
         assert!(reed.is_quiet());
+    }
+
+    #[test]
+    fn flue_jet_and_brass_reed_zero_alloc_sample_rate_update_preserves_state() {
+        let flue_cfg = FlueJetConfig {
+            fundamental_hz: 330.0,
+            atoms: 8,
+            drive: 0.75,
+            velocity: 0.9,
+            ..FlueJetConfig::default()
+        };
+        let mut flue = FlueJet::new_boxed(48_000.0, flue_cfg);
+        assert_eq!(flue.sample_rate(), 48_000.0);
+        assert!(!flue.set_sample_rate(48_000.0));
+        assert!(!flue.set_sample_rate(f64::NAN));
+        assert!(!flue.set_sample_rate(-1.0));
+
+        flue.set_gate(true);
+        for _ in 0..4_000 {
+            flue.step();
+        }
+        let flue_energy = flue.energy();
+        let flue_jet = flue.jet_state();
+        assert!(flue_energy > 1e-4);
+
+        assert!(flue.set_sample_rate(96_000.0));
+        assert_eq!(flue.sample_rate(), 96_000.0);
+        assert!((flue.h_full - 1.0 / 96_000.0).abs() < 1e-18);
+        assert!((flue.h_half - 0.5 / 96_000.0).abs() < 1e-18);
+        assert!((flue.inv_sqrt_h - 96_000.0_f64.sqrt()).abs() < 1e-12);
+        assert!((flue.energy() - flue_energy).abs() < 1e-15);
+        assert_eq!(flue.jet_state(), flue_jet);
+
+        flue.configure(flue_cfg);
+        for _ in 0..512 {
+            let [l, r] = flue.step();
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert!(flue.set_sample_rate(0.0));
+        assert_eq!(flue.sample_rate(), 48_000.0);
+
+        let reed_cfg = BrassReedConfig {
+            fundamental_hz: 196.0,
+            atoms: 10,
+            drive: 0.8,
+            velocity: 0.9,
+            ..BrassReedConfig::default()
+        };
+        let mut reed = BrassReed::new_boxed(48_000.0, reed_cfg);
+        assert_eq!(reed.sample_rate(), 48_000.0);
+        assert!(!reed.set_sample_rate(48_000.0));
+        assert!(!reed.set_sample_rate(f64::INFINITY));
+        assert!(!reed.set_sample_rate(0.0));
+
+        reed.set_gate(true);
+        for _ in 0..4_000 {
+            reed.step();
+        }
+        let reed_bore_e = reed.bore_energy_joules();
+        let reed_valve_e = reed.valve_energy_joules();
+        let reed_plenum = reed.plenum_pressure();
+        assert!(reed_bore_e > 0.0);
+
+        assert!(reed.set_sample_rate(96_000.0));
+        assert_eq!(reed.sample_rate(), 96_000.0);
+        assert!((reed.h_full - 1.0 / 96_000.0).abs() < 1e-18);
+        assert!((reed.h_half - 0.5 / 96_000.0).abs() < 1e-18);
+        assert!((reed.bore_energy_joules() - reed_bore_e).abs() < 1e-15);
+        assert!((reed.valve_energy_joules() - reed_valve_e).abs() < 1e-15);
+        assert_eq!(reed.plenum_pressure().to_bits(), reed_plenum.to_bits());
+
+        reed.configure(reed_cfg);
+        for _ in 0..512 {
+            let [l, r] = reed.step();
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert!(reed.set_sample_rate(-44_100.0));
+        assert_eq!(reed.sample_rate(), 48_000.0);
     }
 }

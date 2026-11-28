@@ -17,7 +17,8 @@ use crate::dsp::gain::stereo_ms_width_uncorrelated;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, mix_stereo_f32,
     one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample_rate, BypassFader,
-    BypassStep, LogSmoother, Smoother, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F32,
+    BypassStep, LogSmoother, Smoother, AUDIO_SUB_BLOCK_FRAMES, NYQUIST_SAFE_RATIO,
+    TAIL_SILENCE_FLOOR_F32,
 };
 use crate::mixer::ReverbPatch;
 
@@ -108,6 +109,7 @@ pub struct Reverb {
     cached_decay_bits: u64,
     cached_damping_bits: u64,
     cached_diffusion_bits: u64,
+    damping_exact: bool,
     bypass: BypassFader,
     target: ReverbPatch,
     ctrl_count: u32,
@@ -146,6 +148,7 @@ impl Reverb {
             cached_decay_bits: ROOM_DEFAULT_DECAY_SECONDS.to_bits(),
             cached_damping_bits: ROOM_DEFAULT_DAMPING_HZ.to_bits(),
             cached_diffusion_bits: ROOM_DEFAULT_DIFFUSION.to_bits(),
+            damping_exact: true,
             bypass: BypassFader::new(sr),
             target: default,
             ctrl_count: 0,
@@ -241,6 +244,7 @@ impl Reverb {
             self.size.snap(size);
             self.decay_seconds.snap(decay);
             self.damping_hz.snap(damp_hz);
+            self.damping_exact = true;
             self.diffusion.snap(diffusion);
             self.mix.snap(mix);
             self.width.snap(width);
@@ -254,6 +258,7 @@ impl Reverb {
             self.size.set_target(size);
             self.decay_seconds.set_target(decay);
             self.damping_hz.set_target(damp_hz);
+            self.damping_exact = false;
             self.diffusion.set_target(diffusion);
             self.mix.set_target(mix);
             self.width.set_target(width);
@@ -271,12 +276,27 @@ impl Reverb {
     }
 
     #[inline]
+    fn is_params_settled(&self) -> bool {
+        self.damping_exact
+            && self.size.current() == self.size.target()
+            && self.decay_seconds.current() == self.decay_seconds.target()
+            && self.diffusion.current() == self.diffusion.target()
+            && self.mix.current() == self.mix.target()
+            && self.width.current() == self.width.target()
+            && self.size.current().to_bits() == self.cached_size_bits
+            && self.decay_seconds.current().to_bits() == self.cached_decay_bits
+            && self.damping_hz.current().to_bits() == self.cached_damping_bits
+            && self.diffusion.current().to_bits() == self.cached_diffusion_bits
+    }
+
+    #[inline]
     pub fn advance_silent_frames(&mut self, frames: usize, bypassed: bool) {
         if frames == 0 {
             return;
         }
         self.has_processed = true;
         self.bypass.advance_silent(bypassed);
+        let damp_was_settled = self.damping_hz.is_settled();
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             let lead = last_tick + 1;
             self.size.advance_silent(lead);
@@ -302,6 +322,9 @@ impl Reverb {
             self.damping_hz.advance_silent(self.damping_coeff, frames);
             self.diffusion.advance_silent(frames);
         }
+        if damp_was_settled {
+            self.damping_exact = true;
+        }
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
         self.mix.advance_silent(frames);
         self.width.advance_silent(frames);
@@ -321,7 +344,11 @@ impl Reverb {
 
         let size = self.size.next();
         let decay = self.decay_seconds.next();
+        let damp_was_settled = self.damping_hz.is_settled();
         let damp = self.damping_hz.step(self.damping_coeff);
+        if damp_was_settled {
+            self.damping_exact = true;
+        }
         let diffusion = self.diffusion.next();
         if self.ctrl_count == 0 {
             self.sync_room_if_changed(size, decay, damp, diffusion);
@@ -374,6 +401,40 @@ impl Reverb {
             self.advance_silent_frames(buf.len(), true);
             for frame in buf.iter_mut() {
                 *frame = sanitize_frame(*frame);
+            }
+            return;
+        }
+        if !bypassed && self.bypass.is_settled_for(false) && self.is_params_settled() {
+            self.bypass.advance_silent(false);
+            let wet_gain = wet_makeup_gain(self.decay_seconds.current());
+            let mix = self.mix.current() as f32;
+            let width = self.width.current() as f32;
+            self.ctrl_count = self.ctrl_count.wrapping_add(buf.len() as u32) & self.ctrl_mask;
+
+            for chunk in buf.chunks_mut(AUDIO_SUB_BLOCK_FRAMES) {
+                let mut last_feed_silent = false;
+                for frame in chunk.iter_mut() {
+                    let dry = sanitize_frame(*frame);
+                    let feed_silent = dry[0].abs() < TAIL_SILENCE_FLOOR_F32
+                        && dry[1].abs() < TAIL_SILENCE_FLOOR_F32;
+                    last_feed_silent = feed_silent;
+                    let wet_wide = if self.room_active || !feed_silent {
+                        self.room_active = true;
+                        let wet_raw = self.room.step([f64::from(dry[0]), f64::from(dry[1])]);
+                        let wet = [
+                            (wet_raw[0] * wet_gain) as f32,
+                            (wet_raw[1] * wet_gain) as f32,
+                        ];
+                        stereo_ms_width_uncorrelated(wet, width)
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    *frame = mix_stereo_f32(dry, wet_wide, mix);
+                }
+                if last_feed_silent && self.room_active && self.room.energy() < ROOM_QUIET_ENERGY {
+                    self.room.reset();
+                    self.room_active = false;
+                }
             }
             return;
         }
@@ -943,5 +1004,139 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn process_block_matches_frame_by_frame_across_settled_sweeping_and_bypass() {
+        let patch_a = ReverbPatch {
+            size: 0.4,
+            decay_seconds: 1.8,
+            damping_hz: 4_200.0,
+            diffusion: 0.65,
+            mix: 0.55,
+            width: 0.75,
+        };
+        let patch_b = ReverbPatch {
+            size: 0.85,
+            decay_seconds: 4.0,
+            damping_hz: 9_500.0,
+            diffusion: 0.25,
+            mix: 0.9,
+            width: 0.2,
+        };
+
+        for sr in [44_100u32, 48_000, 96_000] {
+            let mut single = Reverb::new(sr);
+            let mut block = Reverb::new(sr);
+            single.set_parameters(patch_a);
+            block.set_parameters(patch_a);
+
+            // Schedule covering: settled active blocks (including multi-chunk > 64 frames),
+            // NaN input sanitization, live parameter automation settling (> 150 ms for 5 ms
+            // 1-pole smoothers to hit 1e-12) and re-entering the settled fast path, bypass
+            // fade-out, and un-bypass fade-in.
+            let settle_frames = (sr as usize) / 4;
+            let stages: &[(usize, Option<ReverbPatch>, bool, bool)] = &[
+                (17, None, false, true),
+                (64, None, false, true),
+                (137, None, false, true),
+                (64, None, false, false),
+                (31, Some(patch_b), false, true),
+                (64, None, false, true),
+                (settle_frames, None, false, true),
+                (128, None, false, true),
+                (96, None, true, true),
+                (96, None, false, true),
+                (64, None, false, true),
+            ];
+
+            let mut sample_idx = 0usize;
+            for &(len, maybe_patch, bypassed, drive) in stages {
+                if let Some(p) = maybe_patch {
+                    single.set_parameters(p);
+                    block.set_parameters(p);
+                }
+                let mut input = Vec::with_capacity(len);
+                for k in 0..len {
+                    let i = sample_idx + k;
+                    if !drive {
+                        input.push([0.0_f32, 0.0]);
+                    } else if k == 5 && len == 64 {
+                        input.push([f32::NAN, f32::INFINITY]);
+                    } else {
+                        let t = i as f64 / f64::from(sr);
+                        input.push([
+                            (TAU * 290.0 * t).sin() as f32 * 0.45,
+                            (TAU * 430.0 * t).cos() as f32 * 0.35,
+                        ]);
+                    }
+                }
+                sample_idx += len;
+
+                let expected: Vec<[f32; 2]> =
+                    input.iter().map(|&f| single.process(f, bypassed)).collect();
+                let mut actual = input;
+                block.process_block(&mut actual, bypassed);
+
+                for (i, (&exp, &act)) in expected.iter().zip(actual.iter()).enumerate() {
+                    assert_eq!(
+                        [act[0].to_bits(), act[1].to_bits()],
+                        [exp[0].to_bits(), exp[1].to_bits()],
+                        "sr={sr} len={len} bypassed={bypassed} frame {i}: block={act:?} single={exp:?}"
+                    );
+                }
+            }
+            assert!(
+                block.is_params_settled(),
+                "sr={sr}: reverb should re-enter settled fast path after parameter sweep"
+            );
+            assert_eq!(block.ctrl_count, single.ctrl_count);
+            assert!(!block.is_idle());
+        }
+
+        // Silent tail drainage through ROOM_QUIET_ENERGY resets cleanly and stays silent afterward.
+        let mut single = Reverb::new(48_000);
+        let mut block = Reverb::new(48_000);
+        let short_patch = ReverbPatch {
+            size: 0.25,
+            decay_seconds: 0.2,
+            damping_hz: 6_000.0,
+            diffusion: 0.5,
+            mix: 1.0,
+            width: 1.0,
+        };
+        single.set_parameters(short_patch);
+        block.set_parameters(short_patch);
+
+        let mut burst = [[0.5_f32, -0.4]; 32];
+        for &f in &burst {
+            let _ = single.process(f, false);
+        }
+        block.process_block(&mut burst, false);
+        assert!(block.room_active);
+
+        let mut max_tail_diff = 0.0_f32;
+        for _ in 0..800 {
+            let mut silent = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+            let expected: Vec<[f32; 2]> =
+                silent.iter().map(|&f| single.process(f, false)).collect();
+            block.process_block(&mut silent, false);
+            for (&exp, &act) in expected.iter().zip(silent.iter()) {
+                max_tail_diff = max_tail_diff
+                    .max((act[0] - exp[0]).abs())
+                    .max((act[1] - exp[1]).abs());
+            }
+            if block.is_quiet(false) && single.is_quiet(false) {
+                break;
+            }
+        }
+        assert!(block.is_quiet(false) && !block.room_active);
+        assert!(
+            max_tail_diff < 2e-5,
+            "silent tail cutoff diverged by {max_tail_diff:.3e}"
+        );
+        let mut after = [[0.0_f32; 2]; 64];
+        block.process_block(&mut after, false);
+        assert!(after.iter().all(|&f| f == [0.0, 0.0]));
     }
 }

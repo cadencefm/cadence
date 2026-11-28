@@ -2,13 +2,14 @@
 //! referencing the voice's pre-allocated heap-hosted modal bank pool.
 
 use super::{
-    resolve_tracked_pitch_hz, write_copy_module_normalized, ModalBankSlot, NodeInputs, ProcessCtx,
-    TailBanks, TrackedPitch, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+    resolve_tracked_pitch_hz, smooth_f32_step, smooth_log_f32_step, write_copy_module_normalized,
+    ModalBankSlot, NodeInputs, ProcessCtx, TailBanks, TrackedPitch, TriggerCtx, TriggerState,
+    VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::cubic::{ModalConfig, MAX_ATOMS, MODAL_MAX_HZ, MODAL_MIN_HZ};
 use cadence_core::dsp::{
-    decay_coeff_60db_ms, mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_rate, smooth_step_f32,
+    decay_coeff_60db_ms, mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_rate,
     stereo_ms_encode_f64, LogSmoother, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{
@@ -18,7 +19,7 @@ use cadence_core::rack::{
 
 const MODAL_FALLBACK_HZ: f64 = 220.0;
 const MODAL_NYQUIST_FUNDAMENTAL_RATIO: f64 = 0.36;
-const MODAL_WAVE_ACTIVE_EPS: f64 = 1e-12;
+const MODAL_WAVE_ACTIVE_EPS: f64 = TAIL_SILENCE_FLOOR_F64;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct ModalNode {
@@ -48,6 +49,7 @@ pub(in crate::modular_voice) struct ModalNode {
     applied_triad_amount: f64,
     applied_spread: f64,
     initialized: bool,
+    pending_retrigger_config: bool,
     #[cfg(test)]
     configure_count: u32,
     #[cfg(test)]
@@ -85,6 +87,7 @@ impl ModalNode {
             applied_triad_amount: -1.0,
             applied_spread: -1.0,
             initialized: false,
+            pending_retrigger_config: false,
             #[cfg(test)]
             configure_count: 0,
             #[cfg(test)]
@@ -275,7 +278,7 @@ impl VoiceModule for ModalNode {
                 if !ctx.eff_legato {
                     self.fixed_hz.snap_to_target();
                     self.prev_trig = 0.0;
-                    self.initialized = false;
+                    self.pending_retrigger_config = true;
                     if !ctx.has_trig_in {
                         Self::trigger_strike(modal, self.velocity, slot);
                     }
@@ -283,7 +286,7 @@ impl VoiceModule for ModalNode {
             } else if !ctx.eff_legato {
                 self.fixed_hz.snap_to_target();
                 self.prev_trig = 0.0;
-                self.initialized = false;
+                self.pending_retrigger_config = true;
             }
             return;
         }
@@ -315,6 +318,7 @@ impl VoiceModule for ModalNode {
         self.applied_triad_amount = -1.0;
         self.applied_spread = -1.0;
         self.initialized = false;
+        self.pending_retrigger_config = false;
         #[cfg(test)]
         {
             self.configure_count = 0;
@@ -323,42 +327,44 @@ impl VoiceModule for ModalNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
-        smooth_step_f32(&mut self.current.absorption, self.target.absorption, s32);
-        smooth_step_f32(&mut self.current.radiation, self.target.radiation, s32);
-        smooth_step_f32(&mut self.current.brightness, self.target.brightness, s32);
-        smooth_step_f32(&mut self.current.headroom, self.target.headroom, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        unsettled |= smooth_log_f32_step(&mut self.fixed_hz, &mut self.current.fixed_hz, s64);
+        unsettled |= smooth_f32_step(&mut self.current.absorption, self.target.absorption, s32);
+        unsettled |= smooth_f32_step(&mut self.current.radiation, self.target.radiation, s32);
+        unsettled |= smooth_f32_step(&mut self.current.brightness, self.target.brightness, s32);
+        unsettled |= smooth_f32_step(&mut self.current.headroom, self.target.headroom, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.kerr_semitones,
             self.target.kerr_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.coupling, self.target.coupling, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.coupling, self.target.coupling, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.triad_amount,
             self.target.triad_amount,
             s32,
         );
-        smooth_step_f32(&mut self.current.spread, self.target.spread, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.spread, self.target.spread, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.strike_drive,
             self.target.strike_drive,
             s32,
         );
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(
             &mut self.current.strike_hardness,
             self.target.strike_hardness,
             s32,
         );
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        unsettled |= smooth_f32_step(&mut self.current.mix, self.target.mix, s32);
+        unsettled
     }
 
     #[inline]
@@ -412,7 +418,10 @@ impl VoiceModule for ModalNode {
 
             let f0_changed =
                 (f0_hz - self.applied_f0_hz).abs() > (self.applied_f0_hz * 1e-4).max(0.01);
+            let retrigger_pitch_jump = self.pending_retrigger_config && f0_changed;
+            self.pending_retrigger_config = false;
             let other_changed = !self.initialized
+                || retrigger_pitch_jump
                 || self.applied_geometry != modal.geometry
                 || self.applied_atoms != atoms
                 || self.applied_pair_topology != modal.pair_topology

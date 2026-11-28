@@ -11,7 +11,8 @@ use cadence_core::mixer::{Channel, ChannelKind, LiveFlags};
 use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{
-    drum_midi, ModuleKind, ModuleParam, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS,
+    drum_midi, ModuleKind, ModuleParam, PanelPin, RackParam, RackPatch, RackZone, VoiceMode,
+    MAX_PANEL_PINS,
 };
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
@@ -703,6 +704,14 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 zone.high_midi = 127;
                 zone.set_root_midi(*midi);
                 zone.choke_group = None;
+                if zone
+                    .modules
+                    .iter()
+                    .any(|m| matches!(m.kind, ModuleKind::Modal(_)))
+                {
+                    zone.voice.voice_mode = VoiceMode::Mono;
+                    zone.voice.legato = false;
+                }
                 let ref_vel = voice_reference_velocity(&project, inst.id);
                 let post_db = fold_channel_into_zone(
                     zone,

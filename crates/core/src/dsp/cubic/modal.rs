@@ -8,9 +8,11 @@ use core::f64::consts::PI;
 use std::sync::OnceLock;
 
 use super::math::{
-    atomic_pair_scalar, cayley_rotation, exprel_neg, joint_free_kerr, sanitize_sample_rate,
-    MAX_ATOMS, TAU,
+    atomic_pair_scalar, cayley_rotation, exprel_neg, joint_free_kerr, log1p_div,
+    sanitize_sample_rate, MAX_ATOMS, TAU,
 };
+
+const _: () = assert!(MAX_ATOMS <= u8::MAX as usize);
 
 /// Maximum number of precomputed 3-wave resonant triads stored in a modal bank.
 pub const MAX_TRIADS: usize = MAX_ATOMS * 3;
@@ -20,8 +22,8 @@ pub const MODAL_MIN_HZ: f32 = 20.0;
 /// Maximum base fundamental frequency (Hz) for [`ModalBank`].
 pub const MODAL_MAX_HZ: f32 = 12_000.0;
 /// Squared amplitude energy floor below which an unexcited [`ModalBank`] tail is quiet
-/// (`sqrt(1e-14) = 1e-7`, aligned with `TAIL_SILENCE_FLOOR_F64`).
-pub const MODAL_SILENCE_ENERGY: f64 = 1e-14;
+/// (`sqrt(1e-12) = 1e-6`, keeping peak stereo readout `< 5e-7`).
+pub const MODAL_SILENCE_ENERGY: f64 = 1e-12;
 
 /// Analytical mode frequency and normalized radiation weight (shared by DSP & UI visualizers).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,6 +34,24 @@ pub struct ModalModeDescriptor {
     pub gain: f64,
     /// True when this mode sits below the active Nyquist safety ceiling (`0.44 * sr`).
     pub active: bool,
+}
+
+/// Clamp requested mode count `req_n` (`1..=MAX_ATOMS`) so every active mode sits below
+/// the `0.44 * sample_rate` Nyquist safety ceiling while retaining at least mode `0`.
+#[inline]
+pub(crate) fn nyquist_mode_count(
+    geometry: BodyGeometry,
+    req_n: usize,
+    f_base: f64,
+    sample_rate: f64,
+) -> usize {
+    let req_n = req_n.clamp(1, MAX_ATOMS);
+    let nyq_cap = 0.44 * sample_rate;
+    let mut n = req_n;
+    while n > 1 && f_base * body_ratio(geometry, n - 1, req_n) > nyq_cap {
+        n -= 1;
+    }
+    n
 }
 
 /// Pure SPOT computation of active physical modal frequencies and peak-normalized visual
@@ -50,10 +70,7 @@ pub fn modal_mode_descriptors(
     let f_base =
         sanitize_fundamental(base_hz, sr).clamp(f64::from(MODAL_MIN_HZ), f64::from(MODAL_MAX_HZ));
     let req_n = atoms.clamp(1, MAX_ATOMS);
-    let mut n = req_n;
-    while n > 1 && f_base * body_ratio(geometry, n - 1, req_n) > 0.44 * sr {
-        n -= 1;
-    }
+    let n = nyquist_mode_count(geometry, req_n, f_base, sr);
 
     let bright = finite_or(brightness, 0.5).clamp(0.0, 1.0);
     let absorb = finite_or(absorption, 0.035).clamp(0.0, 0.5);
@@ -223,7 +240,7 @@ pub fn body_ratio(geometry: BodyGeometry, k: usize, n: usize) -> f64 {
 /// `db = -omega_a / omega_mean`.
 #[derive(Clone, Debug)]
 pub struct ResonantTriads {
-    pub triplets: [[usize; 3]; MAX_TRIADS],
+    pub triplets: [[u8; 3]; MAX_TRIADS],
     pub da: [f64; MAX_TRIADS],
     pub db: [f64; MAX_TRIADS],
     pub len: usize,
@@ -292,7 +309,7 @@ pub(crate) fn build_resonant_triads_into(
     }
 
     let mut cands = [(0.0f64, 0usize, 0usize); 2 * MAX_ATOMS];
-    let mut seen = [(0usize, 0usize, 0usize); MAX_TRIADS];
+    let mut seen = [[0u8; 3]; MAX_TRIADS];
     let mut seen_len = 0usize;
 
     for j in 2..n {
@@ -348,14 +365,16 @@ pub(crate) fn build_resonant_triads_into(
             let a = order[ci];
             let b = order[cb];
             let c = order[j];
-            let mut key = [a, b, c];
+            if a >= n || b >= n || c >= n {
+                continue;
+            }
+            let mut key = [a as u8, b as u8, c as u8];
             key.sort_unstable();
-            let k = (key[0], key[1], key[2]);
-            if !seen[..seen_len].contains(&k) {
-                seen[seen_len] = k;
+            if !seen[..seen_len].contains(&key) {
+                seen[seen_len] = key;
                 seen_len += 1;
                 let idx = out.len;
-                out.triplets[idx] = [a, b, c];
+                out.triplets[idx] = [a as u8, b as u8, c as u8];
                 out.da[idx] = omegas[b] / f_mean;
                 out.db[idx] = -omegas[a] / f_mean;
                 out.len += 1;
@@ -378,9 +397,61 @@ pub fn build_resonant_triads(omegas: &[f64], n_per: usize, max_detuning: f64) ->
     out
 }
 
+const TRIAD_CHUNK: usize = 8;
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn apply_triad_xy_precomputed(
+    y: &mut [f64],
+    i: usize,
+    j: usize,
+    k: usize,
+    wx: f64,
+    wy: f64,
+    w2: f64,
+    k2: f64,
+) {
+    let yi = y[i];
+    let yj = y[j];
+    let yk = y[k];
+    let cx = wy * yk;
+    let cy = -wx * yk;
+    let cz = wx * yj - wy * yi;
+    y[i] = yi + k2 * (cx + wy * cz);
+    y[j] = yj + k2 * (cy - wx * cz);
+    y[k] = yk + k2 * (cz - w2 * yk);
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn apply_triad_diff_precomputed(
+    y: &mut [f64],
+    i: usize,
+    j: usize,
+    k: usize,
+    wx: f64,
+    wy: f64,
+    wz: f64,
+    k2: f64,
+) {
+    let yi = y[i];
+    let yj = y[j];
+    let yk = y[k];
+    let cx = wy * yk - wz * yj;
+    let cy = wz * yi - wx * yk;
+    let cz = wx * yj - wy * yi;
+    y[i] = yi + k2 * (cx + wy * cz - wz * cy);
+    y[j] = yj + k2 * (cy + wz * cx - wx * cz);
+    y[k] = yk + k2 * (cz + wx * cy - wy * cx);
+}
+
 /// Exact single-pass rational SO(3) Cayley-Rodrigues weighted-axis triad pass integrating
 /// `dx_t/dt = 0`, `dy_t/dt = gamma * ((D_t * x_t) x y_t)` via
 /// `R(w) = (I - [w]_x)^(-1) (I + [w]_x)`, `w = half_gamma_h * (D_t * x_t)`.
+///
+/// Evaluates read-only `x` axes and `k2 = 2 / (1 + ||w||^2)` denominators in register-sized
+/// 8-triad blocks before mutating `y`, avoiding stack `memset` while letting LLVM
+/// auto-vectorize the decoupled reciprocal divisions.
 ///
 /// Strictly orthogonal (`||y^+|| == ||y||`), energy-conserving, time-reversible, and
 /// free of trigonometric or square-root evaluations.
@@ -398,73 +469,354 @@ pub fn triad_rodrigues_pass(
     if count == 0 || half_gamma_h == 0.0 || m < 3 {
         return;
     }
+    let x = &x[..m];
+    let y = &mut y[..m];
+    let triplets = &triads.triplets[..count];
+
     match axis {
         TriadAxis::Sum => {
-            for idx in 0..count {
-                let p = if reverse { count - 1 - idx } else { idx };
-                let [i, j, k] = triads.triplets[p];
-                if i >= m || j >= m || k >= m {
-                    continue;
+            if !reverse {
+                let mut base = 0usize;
+                while base < count {
+                    let len = (count - base).min(TRIAD_CHUNK);
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * x[i];
+                            let wy = -half_gamma_h * x[j];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            w2s[lane] = wx * wx + wy * wy;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_xy_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], w2s[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    base += len;
                 }
-                let wx = half_gamma_h * x[i];
-                let wy = -half_gamma_h * x[j];
-                let yi = y[i];
-                let yj = y[j];
-                let yk = y[k];
-                let cx = wy * yk;
-                let cy = -wx * yk;
-                let cz = wx * yj - wy * yi;
-                let w2 = wx * wx + wy * wy;
-                let k2 = 2.0 / (1.0 + w2);
-                y[i] = yi + k2 * (cx + wy * cz);
-                y[j] = yj + k2 * (cy - wx * cz);
-                y[k] = yk + k2 * (cz - w2 * yk);
+            } else {
+                let mut end = count;
+                while end > 0 {
+                    let len = end.min(TRIAD_CHUNK);
+                    let base = end - len;
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * x[i];
+                            let wy = -half_gamma_h * x[j];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            w2s[lane] = wx * wx + wy * wy;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in (0..len).rev() {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_xy_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], w2s[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    end = base;
+                }
             }
         }
         TriadAxis::Manley => {
-            for idx in 0..count {
-                let p = if reverse { count - 1 - idx } else { idx };
-                let [i, j, k] = triads.triplets[p];
-                if i >= m || j >= m || k >= m {
-                    continue;
+            let da = &triads.da[..count];
+            let db = &triads.db[..count];
+            if !reverse {
+                let mut base = 0usize;
+                while base < count {
+                    let len = (count - base).min(TRIAD_CHUNK);
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let p = base + lane;
+                        let [i, j, k] = triplets[p];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * da[p] * x[i];
+                            let wy = half_gamma_h * db[p] * x[j];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            w2s[lane] = wx * wx + wy * wy;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_xy_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], w2s[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    base += len;
                 }
-                let wx = half_gamma_h * triads.da[p] * x[i];
-                let wy = half_gamma_h * triads.db[p] * x[j];
-                let yi = y[i];
-                let yj = y[j];
-                let yk = y[k];
-                let cx = wy * yk;
-                let cy = -wx * yk;
-                let cz = wx * yj - wy * yi;
-                let w2 = wx * wx + wy * wy;
-                let k2 = 2.0 / (1.0 + w2);
-                y[i] = yi + k2 * (cx + wy * cz);
-                y[j] = yj + k2 * (cy - wx * cz);
-                y[k] = yk + k2 * (cz - w2 * yk);
+            } else {
+                let mut end = count;
+                while end > 0 {
+                    let len = end.min(TRIAD_CHUNK);
+                    let base = end - len;
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let p = base + lane;
+                        let [i, j, k] = triplets[p];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * da[p] * x[i];
+                            let wy = half_gamma_h * db[p] * x[j];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            w2s[lane] = wx * wx + wy * wy;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in (0..len).rev() {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_xy_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], w2s[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    end = base;
+                }
             }
         }
         TriadAxis::Diff => {
-            for idx in 0..count {
-                let p = if reverse { count - 1 - idx } else { idx };
-                let [i, j, k] = triads.triplets[p];
-                if i >= m || j >= m || k >= m {
-                    continue;
+            if !reverse {
+                let mut base = 0usize;
+                while base < count {
+                    let len = (count - base).min(TRIAD_CHUNK);
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut wzs = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * x[i];
+                            let wy = half_gamma_h * x[j];
+                            let wz = half_gamma_h * x[k];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            wzs[lane] = wz;
+                            w2s[lane] = wx * wx + wy * wy + wz * wz;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_diff_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], wzs[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    base += len;
                 }
-                let wx = half_gamma_h * x[i];
-                let wy = half_gamma_h * x[j];
-                let wz = half_gamma_h * x[k];
-                let yi = y[i];
-                let yj = y[j];
-                let yk = y[k];
-                let cx = wy * yk - wz * yj;
-                let cy = wz * yi - wx * yk;
-                let cz = wx * yj - wy * yi;
-                let k2 = 2.0 / (1.0 + wx * wx + wy * wy + wz * wz);
-                y[i] = yi + k2 * (cx + wy * cz - wz * cy);
-                y[j] = yj + k2 * (cy + wz * cx - wx * cz);
-                y[k] = yk + k2 * (cz + wx * cy - wy * cx);
+            } else {
+                let mut end = count;
+                while end > 0 {
+                    let len = end.min(TRIAD_CHUNK);
+                    let base = end - len;
+                    let mut wxs = [0.0_f64; TRIAD_CHUNK];
+                    let mut wys = [0.0_f64; TRIAD_CHUNK];
+                    let mut wzs = [0.0_f64; TRIAD_CHUNK];
+                    let mut w2s = [0.0_f64; TRIAD_CHUNK];
+                    let mut k2s = [0.0_f64; TRIAD_CHUNK];
+                    for lane in 0..len {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            let wx = half_gamma_h * x[i];
+                            let wy = half_gamma_h * x[j];
+                            let wz = half_gamma_h * x[k];
+                            wxs[lane] = wx;
+                            wys[lane] = wy;
+                            wzs[lane] = wz;
+                            w2s[lane] = wx * wx + wy * wy + wz * wz;
+                        }
+                    }
+                    for lane in 0..TRIAD_CHUNK {
+                        k2s[lane] = 2.0 / (1.0 + w2s[lane]);
+                    }
+                    for lane in (0..len).rev() {
+                        let [i, j, k] = triplets[base + lane];
+                        let (i, j, k) = (i as usize, j as usize, k as usize);
+                        if i < m && j < m && k < m {
+                            apply_triad_diff_precomputed(
+                                y, i, j, k, wxs[lane], wys[lane], wzs[lane], k2s[lane],
+                            );
+                        }
+                    }
+                    end = base;
+                }
             }
         }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn pair_exchange_outer_f(a: f64, headroom: f64, eta_eff: f64) -> f64 {
+    let a_new = atomic_pair_scalar(a, 0.0, headroom, 2.0 * eta_eff);
+    0.5 * (1.0 - a_new / a)
+}
+
+#[inline(always)]
+fn pair_exchange_bare(x: &mut [f64], y: &mut [f64], i: usize, j: usize, two_eta: f64) {
+    let dx = x[i] - x[j];
+    let dy = y[i] - y[j];
+    let r2 = dx * dx + dy * dy;
+    let u = two_eta * r2.sqrt();
+    let f = (0.5 * u) / (1.0 + u);
+    x[i] -= f * dx;
+    y[i] -= f * dy;
+    x[j] += f * dx;
+    y[j] += f * dy;
+}
+
+/// Branchless bare-cubic pair exchange across two strictly disjoint (`noalias`) mode slices.
+#[inline]
+fn pair_exchange_bare_disjoint(
+    xa: &mut [f64],
+    ya: &mut [f64],
+    xb: &mut [f64],
+    yb: &mut [f64],
+    two_eta: f64,
+) {
+    let len = xa.len().min(ya.len()).min(xb.len()).min(yb.len());
+    for idx in 0..len {
+        let dx = xa[idx] - xb[idx];
+        let dy = ya[idx] - yb[idx];
+        let u = two_eta * (dx * dx + dy * dy).sqrt();
+        let f = (0.5 * u) / (1.0 + u);
+        xa[idx] -= f * dx;
+        ya[idx] -= f * dy;
+        xb[idx] += f * dx;
+        yb[idx] += f * dy;
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn pair_exchange_biased(
+    x: &mut [f64],
+    y: &mut [f64],
+    i: usize,
+    j: usize,
+    eta_eff: f64,
+    headroom: f64,
+    fast_headroom_sq: f64,
+    inner_f: f64,
+) {
+    let dx = x[i] - x[j];
+    let dy = y[i] - y[j];
+    let r2 = dx * dx + dy * dy;
+    if r2 == 0.0 {
+        return;
+    }
+    let f = if r2 <= fast_headroom_sq {
+        inner_f
+    } else {
+        pair_exchange_outer_f(r2.sqrt(), headroom, eta_eff)
+    };
+    x[i] -= f * dx;
+    y[i] -= f * dy;
+    x[j] += f * dx;
+    y[j] += f * dy;
+}
+
+/// Branchless interior biased pair exchange across two strictly disjoint (`noalias`) slices.
+#[inline]
+fn pair_exchange_biased_disjoint_interior(
+    xa: &mut [f64],
+    ya: &mut [f64],
+    xb: &mut [f64],
+    yb: &mut [f64],
+    inner_f: f64,
+) {
+    let len = xa.len().min(ya.len()).min(xb.len()).min(yb.len());
+    for idx in 0..len {
+        let dx = xa[idx] - xb[idx];
+        let dy = ya[idx] - yb[idx];
+        xa[idx] -= inner_f * dx;
+        ya[idx] -= inner_f * dy;
+        xb[idx] += inner_f * dx;
+        yb[idx] += inner_f * dy;
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn pair_exchange_biased_disjoint_general(
+    xa: &mut [f64],
+    ya: &mut [f64],
+    xb: &mut [f64],
+    yb: &mut [f64],
+    eta_eff: f64,
+    headroom: f64,
+    fast_headroom_sq: f64,
+    inner_f: f64,
+) {
+    let len = xa.len().min(ya.len()).min(xb.len()).min(yb.len());
+    for idx in 0..len {
+        let dx = xa[idx] - xb[idx];
+        let dy = ya[idx] - yb[idx];
+        let r2 = dx * dx + dy * dy;
+        if r2 == 0.0 {
+            continue;
+        }
+        let f = if r2 <= fast_headroom_sq {
+            inner_f
+        } else {
+            pair_exchange_outer_f(r2.sqrt(), headroom, eta_eff)
+        };
+        xa[idx] -= f * dx;
+        ya[idx] -= f * dy;
+        xb[idx] += f * dx;
+        yb[idx] += f * dy;
     }
 }
 
@@ -480,28 +832,21 @@ pub fn pair_exchange(x: &mut [f64], y: &mut [f64], i: usize, j: usize, eta: f64,
     if i >= m || j >= m || i == j || eta <= 0.0 {
         return;
     }
-    let dx = x[i] - x[j];
-    let dy = y[i] - y[j];
-    let a = (dx * dx + dy * dy).sqrt();
-    if a == 0.0 {
-        return;
-    }
-    let f = if headroom <= 0.0 {
-        let u = 2.0 * eta * a;
-        0.5 * (u / (1.0 + u))
+    let x = &mut x[..m];
+    let y = &mut y[..m];
+    if headroom <= 0.0 {
+        pair_exchange_bare(x, y, i, j, 2.0 * eta);
     } else {
         let eta_eff = eta / (1.0 + 2.0 * headroom);
-        if a <= headroom {
-            -0.5 * (-4.0 * eta_eff * headroom).exp_m1()
+        let inner_f = -0.5 * (-4.0 * eta_eff * headroom).exp_m1();
+        let headroom_sq = headroom * headroom;
+        let fast_headroom_sq = if headroom_sq.is_finite() {
+            headroom_sq
         } else {
-            let a_new = atomic_pair_scalar(a, 0.0, headroom, 2.0 * eta_eff);
-            0.5 * (1.0 - a_new / a)
-        }
-    };
-    x[i] -= f * dx;
-    y[i] -= f * dy;
-    x[j] += f * dx;
-    y[j] += f * dy;
+            -1.0
+        };
+        pair_exchange_biased(x, y, i, j, eta_eff, headroom, fast_headroom_sq, inner_f);
+    }
 }
 
 /// Precomputed per-mode coefficients for a single joint free flow evaluation.
@@ -519,26 +864,56 @@ pub(crate) struct FreeStepCoeffs {
     pub rot_s: f64,
 }
 
+#[cold]
+#[inline(never)]
+fn joint_free_mode_outer(xr: f64, xi: f64, c: FreeStepCoeffs) -> (f64, f64) {
+    joint_free_kerr(xr, xi, c.omega, c.beta, c.g, c.lam, c.patm, c.dt)
+}
+
 /// Advance one complex modal state through the exact joint free flow.
 ///
-/// Uses the precomputed rotation and exponential-integral factors on the interior linear-Kerr-off
-/// path (`beta == 0` and `|z| <= patm`), falling back to the full exact `joint_free_kerr` flow
-/// whenever Kerr dispersion is active or amplitude exceeds ambient headroom.
+/// On the interior acoustic branch (`patm <= 0` or `|z| <= patm`), reuses precomputed
+/// `exp_l`, `t_eff`, and `(rot_c, rot_s)` for both zero-Kerr and active-Kerr modes
+/// (composing the Kerr phase increment via rational Cayley rotation for `|dphi_kerr| < 0.25`
+/// and exact `sin_cos` for larger angles). Delegates strictly to `joint_free_kerr` on the
+/// outer Riccati shock branch (`patm > 0` and `|z| > patm`).
 #[inline]
 pub(crate) fn joint_free_mode(xr: f64, xi: f64, c: FreeStepCoeffs) -> (f64, f64) {
     let r2 = xr * xr + xi * xi;
     if r2 == 0.0 {
         return (0.0, 0.0);
     }
-    if c.beta == 0.0 && (c.patm <= 0.0 || r2 <= c.patm * c.patm) {
+    if c.patm <= 0.0 || r2 <= c.patm * c.patm {
+        if c.beta == 0.0 {
+            let rad_scale = if c.g == 0.0 {
+                c.exp_l
+            } else {
+                c.exp_l / (1.0 + c.g * r2.sqrt() * c.t_eff)
+            };
+            return (
+                (xr * c.rot_c - xi * c.rot_s) * rad_scale,
+                (xr * c.rot_s + xi * c.rot_c) * rad_scale,
+            );
+        }
         let a0 = r2.sqrt();
-        let rad_scale = c.exp_l / (1.0 + c.g * a0 * c.t_eff);
+        let u = c.g * a0 * c.t_eff;
+        let rad_scale = c.exp_l / (1.0 + u);
+        let int_r = a0 * c.t_eff * log1p_div(u);
+        let dphi_kerr = c.omega * c.beta * int_r;
+        let (kc, ks) = if dphi_kerr.abs() < 0.25 {
+            cayley_rotation(0.5 * dphi_kerr)
+        } else {
+            let (s, cs) = dphi_kerr.sin_cos();
+            (cs, s)
+        };
+        let rot_c = c.rot_c * kc - c.rot_s * ks;
+        let rot_s = c.rot_s * kc + c.rot_c * ks;
         (
-            (xr * c.rot_c - xi * c.rot_s) * rad_scale,
-            (xr * c.rot_s + xi * c.rot_c) * rad_scale,
+            (xr * rot_c - xi * rot_s) * rad_scale,
+            (xr * rot_s + xi * rot_c) * rad_scale,
         )
     } else {
-        joint_free_kerr(xr, xi, c.omega, c.beta, c.g, c.lam, c.patm, c.dt)
+        joint_free_mode_outer(xr, xi, c)
     }
 }
 
@@ -549,6 +924,524 @@ pub(crate) struct CoupleParams {
     pub topology: PairTopology,
     pub passive: f64,
     pub headroom: f64,
+}
+
+/// Direct bare-cubic pair coupling pass across all five graph topologies.
+///
+/// Decomposes [`PairTopology::Swarm`] stride-`s2` and stride-`s3` edge layers into strictly
+/// disjoint `split_at_mut` chunks with identical edge ordering so LLVM auto-vectorizes them
+/// without closure outlining.
+fn couple_bare_edges(
+    x: &mut [f64],
+    y: &mut [f64],
+    n: usize,
+    topology: PairTopology,
+    reverse: bool,
+    two_eta: f64,
+) {
+    match topology {
+        PairTopology::Star | PairTopology::Bloom => {
+            if !reverse {
+                for i in 1..n {
+                    pair_exchange_bare(x, y, 0, i, two_eta);
+                }
+            } else {
+                for i in (1..n).rev() {
+                    pair_exchange_bare(x, y, 0, i, two_eta);
+                }
+            }
+        }
+        PairTopology::Swarm => {
+            if n == 2 {
+                pair_exchange_bare(x, y, 0, 1, two_eta);
+                return;
+            }
+            let s2 = n / 3;
+            let s3 = n / 2;
+            let has_s2 = s2 >= 2 && s2 != s3;
+            let has_s3 = s3 >= 2;
+            if !reverse {
+                for i in 0..(n - 1) {
+                    pair_exchange_bare(x, y, i, i + 1, two_eta);
+                }
+                pair_exchange_bare(x, y, n - 1, 0, two_eta);
+                if has_s2 {
+                    let wrap = n - s2;
+                    let (xa, xb) = x.split_at_mut(s2);
+                    let (ya, yb) = y.split_at_mut(s2);
+                    pair_exchange_bare_disjoint(
+                        &mut xa[..s2],
+                        &mut ya[..s2],
+                        &mut xb[..s2],
+                        &mut yb[..s2],
+                        two_eta,
+                    );
+                    {
+                        let (xa, xb) = x[s2..].split_at_mut(s2);
+                        let (ya, yb) = y[s2..].split_at_mut(s2);
+                        pair_exchange_bare_disjoint(
+                            &mut xa[..s2],
+                            &mut ya[..s2],
+                            &mut xb[..s2],
+                            &mut yb[..s2],
+                            two_eta,
+                        );
+                    }
+                    let rem = wrap - 2 * s2;
+                    if rem > 0 {
+                        let (xa, xb) = x[2 * s2..].split_at_mut(s2);
+                        let (ya, yb) = y[2 * s2..].split_at_mut(s2);
+                        pair_exchange_bare_disjoint(
+                            &mut xa[..rem],
+                            &mut ya[..rem],
+                            &mut xb[..rem],
+                            &mut yb[..rem],
+                            two_eta,
+                        );
+                    }
+                    let (x_lo, x_hi) = x.split_at_mut(wrap);
+                    let (y_lo, y_hi) = y.split_at_mut(wrap);
+                    pair_exchange_bare_disjoint(
+                        &mut x_hi[..s2],
+                        &mut y_hi[..s2],
+                        &mut x_lo[..s2],
+                        &mut y_lo[..s2],
+                        two_eta,
+                    );
+                }
+                if has_s3 {
+                    if (n & 1) == 0 {
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        pair_exchange_bare_disjoint(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                            two_eta,
+                        );
+                    } else {
+                        let wrap = n - s3;
+                        {
+                            let (x_lo, x_hi) = x.split_at_mut(s3);
+                            let (y_lo, y_hi) = y.split_at_mut(s3);
+                            pair_exchange_bare_disjoint(
+                                &mut x_lo[..s3],
+                                &mut y_lo[..s3],
+                                &mut x_hi[..s3],
+                                &mut y_hi[..s3],
+                                two_eta,
+                            );
+                        }
+                        pair_exchange_bare(x, y, s3, 2 * s3, two_eta);
+                        let (x_lo, x_hi) = x.split_at_mut(wrap);
+                        let (y_lo, y_hi) = y.split_at_mut(wrap);
+                        pair_exchange_bare_disjoint(
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            two_eta,
+                        );
+                    }
+                }
+            } else {
+                if has_s3 {
+                    if (n & 1) == 0 {
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        pair_exchange_bare_disjoint(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                            two_eta,
+                        );
+                    } else {
+                        let wrap = n - s3;
+                        {
+                            let (x_lo, x_hi) = x.split_at_mut(wrap);
+                            let (y_lo, y_hi) = y.split_at_mut(wrap);
+                            pair_exchange_bare_disjoint(
+                                &mut x_hi[..s3],
+                                &mut y_hi[..s3],
+                                &mut x_lo[..s3],
+                                &mut y_lo[..s3],
+                                two_eta,
+                            );
+                        }
+                        pair_exchange_bare(x, y, s3, 2 * s3, two_eta);
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        pair_exchange_bare_disjoint(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                            two_eta,
+                        );
+                    }
+                }
+                if has_s2 {
+                    let wrap = n - s2;
+                    {
+                        let (x_lo, x_hi) = x.split_at_mut(wrap);
+                        let (y_lo, y_hi) = y.split_at_mut(wrap);
+                        pair_exchange_bare_disjoint(
+                            &mut x_hi[..s2],
+                            &mut y_hi[..s2],
+                            &mut x_lo[..s2],
+                            &mut y_lo[..s2],
+                            two_eta,
+                        );
+                    }
+                    let rem = wrap - 2 * s2;
+                    if rem > 0 {
+                        let (xa, xb) = x[2 * s2..].split_at_mut(s2);
+                        let (ya, yb) = y[2 * s2..].split_at_mut(s2);
+                        pair_exchange_bare_disjoint(
+                            &mut xa[..rem],
+                            &mut ya[..rem],
+                            &mut xb[..rem],
+                            &mut yb[..rem],
+                            two_eta,
+                        );
+                    }
+                    {
+                        let (xa, xb) = x[s2..].split_at_mut(s2);
+                        let (ya, yb) = y[s2..].split_at_mut(s2);
+                        pair_exchange_bare_disjoint(
+                            &mut xa[..s2],
+                            &mut ya[..s2],
+                            &mut xb[..s2],
+                            &mut yb[..s2],
+                            two_eta,
+                        );
+                    }
+                    let (xa, xb) = x.split_at_mut(s2);
+                    let (ya, yb) = y.split_at_mut(s2);
+                    pair_exchange_bare_disjoint(
+                        &mut xa[..s2],
+                        &mut ya[..s2],
+                        &mut xb[..s2],
+                        &mut yb[..s2],
+                        two_eta,
+                    );
+                }
+                pair_exchange_bare(x, y, n - 1, 0, two_eta);
+                for i in (0..(n - 1)).rev() {
+                    pair_exchange_bare(x, y, i, i + 1, two_eta);
+                }
+            }
+        }
+        PairTopology::Cascade | PairTopology::Ring => {
+            let is_ring = topology == PairTopology::Ring;
+            if !reverse {
+                for i in 1..n {
+                    pair_exchange_bare(x, y, i - 1, i, two_eta);
+                }
+                if is_ring {
+                    pair_exchange_bare(x, y, n - 1, 0, two_eta);
+                }
+            } else {
+                if is_ring {
+                    pair_exchange_bare(x, y, n - 1, 0, two_eta);
+                }
+                for i in (1..n).rev() {
+                    pair_exchange_bare(x, y, i - 1, i, two_eta);
+                }
+            }
+        }
+    }
+}
+
+/// Direct opposing-biased pair coupling pass across all five graph topologies.
+#[allow(clippy::too_many_arguments)]
+fn couple_biased_edges(
+    x: &mut [f64],
+    y: &mut [f64],
+    n: usize,
+    topology: PairTopology,
+    reverse: bool,
+    eta_eff: f64,
+    headroom: f64,
+    fast_headroom_sq: f64,
+    inner_f: f64,
+) {
+    let mut max_r2 = 0.0_f64;
+    for k in 0..n {
+        max_r2 = max_r2.max(x[k] * x[k] + y[k] * y[k]);
+    }
+    let interior_all = max_r2 <= 0.25 * fast_headroom_sq;
+    let disjoint_biased = |xa: &mut [f64], ya: &mut [f64], xb: &mut [f64], yb: &mut [f64]| {
+        if interior_all {
+            pair_exchange_biased_disjoint_interior(xa, ya, xb, yb, inner_f);
+        } else {
+            pair_exchange_biased_disjoint_general(
+                xa,
+                ya,
+                xb,
+                yb,
+                eta_eff,
+                headroom,
+                fast_headroom_sq,
+                inner_f,
+            );
+        }
+    };
+
+    match topology {
+        PairTopology::Star | PairTopology::Bloom => {
+            if !reverse {
+                for i in 1..n {
+                    pair_exchange_biased(x, y, 0, i, eta_eff, headroom, fast_headroom_sq, inner_f);
+                }
+            } else {
+                for i in (1..n).rev() {
+                    pair_exchange_biased(x, y, 0, i, eta_eff, headroom, fast_headroom_sq, inner_f);
+                }
+            }
+        }
+        PairTopology::Swarm => {
+            if n == 2 {
+                pair_exchange_biased(x, y, 0, 1, eta_eff, headroom, fast_headroom_sq, inner_f);
+                return;
+            }
+            let s2 = n / 3;
+            let s3 = n / 2;
+            let has_s2 = s2 >= 2 && s2 != s3;
+            let has_s3 = s3 >= 2;
+            if !reverse {
+                for i in 0..(n - 1) {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        i,
+                        i + 1,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+                pair_exchange_biased(x, y, n - 1, 0, eta_eff, headroom, fast_headroom_sq, inner_f);
+                if has_s2 {
+                    let wrap = n - s2;
+                    let (xa, xb) = x.split_at_mut(s2);
+                    let (ya, yb) = y.split_at_mut(s2);
+                    disjoint_biased(&mut xa[..s2], &mut ya[..s2], &mut xb[..s2], &mut yb[..s2]);
+                    {
+                        let (xa, xb) = x[s2..].split_at_mut(s2);
+                        let (ya, yb) = y[s2..].split_at_mut(s2);
+                        disjoint_biased(&mut xa[..s2], &mut ya[..s2], &mut xb[..s2], &mut yb[..s2]);
+                    }
+                    let rem = wrap - 2 * s2;
+                    if rem > 0 {
+                        let (xa, xb) = x[2 * s2..].split_at_mut(s2);
+                        let (ya, yb) = y[2 * s2..].split_at_mut(s2);
+                        disjoint_biased(
+                            &mut xa[..rem],
+                            &mut ya[..rem],
+                            &mut xb[..rem],
+                            &mut yb[..rem],
+                        );
+                    }
+                    let (x_lo, x_hi) = x.split_at_mut(wrap);
+                    let (y_lo, y_hi) = y.split_at_mut(wrap);
+                    disjoint_biased(
+                        &mut x_hi[..s2],
+                        &mut y_hi[..s2],
+                        &mut x_lo[..s2],
+                        &mut y_lo[..s2],
+                    );
+                }
+                if has_s3 {
+                    if (n & 1) == 0 {
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        disjoint_biased(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                        );
+                    } else {
+                        let wrap = n - s3;
+                        {
+                            let (x_lo, x_hi) = x.split_at_mut(s3);
+                            let (y_lo, y_hi) = y.split_at_mut(s3);
+                            disjoint_biased(
+                                &mut x_lo[..s3],
+                                &mut y_lo[..s3],
+                                &mut x_hi[..s3],
+                                &mut y_hi[..s3],
+                            );
+                        }
+                        pair_exchange_biased(
+                            x,
+                            y,
+                            s3,
+                            2 * s3,
+                            eta_eff,
+                            headroom,
+                            fast_headroom_sq,
+                            inner_f,
+                        );
+                        let (x_lo, x_hi) = x.split_at_mut(wrap);
+                        let (y_lo, y_hi) = y.split_at_mut(wrap);
+                        disjoint_biased(
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                        );
+                    }
+                }
+            } else {
+                if has_s3 {
+                    if (n & 1) == 0 {
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        disjoint_biased(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                        );
+                    } else {
+                        let wrap = n - s3;
+                        {
+                            let (x_lo, x_hi) = x.split_at_mut(wrap);
+                            let (y_lo, y_hi) = y.split_at_mut(wrap);
+                            disjoint_biased(
+                                &mut x_hi[..s3],
+                                &mut y_hi[..s3],
+                                &mut x_lo[..s3],
+                                &mut y_lo[..s3],
+                            );
+                        }
+                        pair_exchange_biased(
+                            x,
+                            y,
+                            s3,
+                            2 * s3,
+                            eta_eff,
+                            headroom,
+                            fast_headroom_sq,
+                            inner_f,
+                        );
+                        let (x_lo, x_hi) = x.split_at_mut(s3);
+                        let (y_lo, y_hi) = y.split_at_mut(s3);
+                        disjoint_biased(
+                            &mut x_lo[..s3],
+                            &mut y_lo[..s3],
+                            &mut x_hi[..s3],
+                            &mut y_hi[..s3],
+                        );
+                    }
+                }
+                if has_s2 {
+                    let wrap = n - s2;
+                    {
+                        let (x_lo, x_hi) = x.split_at_mut(wrap);
+                        let (y_lo, y_hi) = y.split_at_mut(wrap);
+                        disjoint_biased(
+                            &mut x_hi[..s2],
+                            &mut y_hi[..s2],
+                            &mut x_lo[..s2],
+                            &mut y_lo[..s2],
+                        );
+                    }
+                    let rem = wrap - 2 * s2;
+                    if rem > 0 {
+                        let (xa, xb) = x[2 * s2..].split_at_mut(s2);
+                        let (ya, yb) = y[2 * s2..].split_at_mut(s2);
+                        disjoint_biased(
+                            &mut xa[..rem],
+                            &mut ya[..rem],
+                            &mut xb[..rem],
+                            &mut yb[..rem],
+                        );
+                    }
+                    {
+                        let (xa, xb) = x[s2..].split_at_mut(s2);
+                        let (ya, yb) = y[s2..].split_at_mut(s2);
+                        disjoint_biased(&mut xa[..s2], &mut ya[..s2], &mut xb[..s2], &mut yb[..s2]);
+                    }
+                    let (xa, xb) = x.split_at_mut(s2);
+                    let (ya, yb) = y.split_at_mut(s2);
+                    disjoint_biased(&mut xa[..s2], &mut ya[..s2], &mut xb[..s2], &mut yb[..s2]);
+                }
+                pair_exchange_biased(x, y, n - 1, 0, eta_eff, headroom, fast_headroom_sq, inner_f);
+                for i in (0..(n - 1)).rev() {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        i,
+                        i + 1,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+            }
+        }
+        PairTopology::Cascade | PairTopology::Ring => {
+            let is_ring = topology == PairTopology::Ring;
+            if !reverse {
+                for i in 1..n {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        i - 1,
+                        i,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+                if is_ring {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        n - 1,
+                        0,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+            } else {
+                if is_ring {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        n - 1,
+                        0,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+                for i in (1..n).rev() {
+                    pair_exchange_biased(
+                        x,
+                        y,
+                        i - 1,
+                        i,
+                        eta_eff,
+                        headroom,
+                        fast_headroom_sq,
+                        inner_f,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// 2-body reciprocal pair coupling pass over all five graph topologies.
@@ -569,112 +1462,95 @@ pub(crate) fn couple_pairs(
     if n < 2 || e <= 0.0 {
         return;
     }
+    let x = &mut x[..n];
+    let y = &mut y[..n];
     let headroom = params.headroom;
 
-    match params.topology {
-        PairTopology::Star | PairTopology::Bloom => {
-            let w = if params.topology == PairTopology::Bloom {
-                let r0 = (x[0] * x[0] + y[0] * y[0]).sqrt();
-                let w0 = (e * (0.25 + 2.0 * r0)) / (n - 1) as f64;
-                let mut mx0 = x[0];
-                let mut my0 = y[0];
+    let w = match params.topology {
+        PairTopology::Star => e / (n - 1) as f64,
+        PairTopology::Bloom => {
+            let x0 = x[0];
+            let y0 = y[0];
+            let r0 = (x0 * x0 + y0 * y0).sqrt();
+            let w0 = (e * (0.25 + 2.0 * r0)) / (n - 1) as f64;
+            let mut mx0 = x0;
+            let mut my0 = y0;
+            if headroom <= 0.0 {
                 for i in 1..n {
-                    let dx = x[0] - x[i];
-                    let dy = y[0] - y[i];
-                    let a = (dx * dx + dy * dy).sqrt();
-                    if a > 0.0 {
-                        let f_half = if headroom <= 0.0 {
-                            let u = w0 * a;
-                            0.5 * (u / (1.0 + u))
+                    let dx = x0 - x[i];
+                    let dy = y0 - y[i];
+                    let r2 = dx * dx + dy * dy;
+                    if r2 > 0.0 {
+                        let u = w0 * r2.sqrt();
+                        let f_half = 0.5 * (u / (1.0 + u));
+                        mx0 -= f_half * dx;
+                        my0 -= f_half * dy;
+                    }
+                }
+            } else {
+                let eta_eff = (0.5 * w0) / (1.0 + 2.0 * headroom);
+                let inner_f = -0.5 * (-4.0 * eta_eff * headroom).exp_m1();
+                let headroom_sq = headroom * headroom;
+                let fast_headroom_sq = if headroom_sq.is_finite() {
+                    headroom_sq
+                } else {
+                    -1.0
+                };
+                for i in 1..n {
+                    let dx = x0 - x[i];
+                    let dy = y0 - y[i];
+                    let r2 = dx * dx + dy * dy;
+                    if r2 > 0.0 {
+                        let f_half = if r2 <= fast_headroom_sq {
+                            inner_f
                         } else {
-                            let eta_eff = (0.5 * w0) / (1.0 + 2.0 * headroom);
-                            if a <= headroom {
-                                -0.5 * (-4.0 * eta_eff * headroom).exp_m1()
-                            } else {
-                                0.5 * (1.0
-                                    - atomic_pair_scalar(a, 0.0, headroom, 2.0 * eta_eff) / a)
-                            }
+                            pair_exchange_outer_f(r2.sqrt(), headroom, eta_eff)
                         };
                         mx0 -= f_half * dx;
                         my0 -= f_half * dy;
                     }
                 }
-                let r_mid = (mx0 * mx0 + my0 * my0).sqrt();
-                (e * (0.25 + 2.0 * r_mid)) / (n - 1) as f64
-            } else {
-                e / (n - 1) as f64
-            };
-            if !reverse {
-                for i in 1..n {
-                    pair_exchange(x, y, 0, i, w, headroom);
-                }
-            } else {
-                for i in (1..n).rev() {
-                    pair_exchange(x, y, 0, i, w, headroom);
-                }
             }
+            let r_mid = (mx0 * mx0 + my0 * my0).sqrt();
+            (e * (0.25 + 2.0 * r_mid)) / (n - 1) as f64
         }
         PairTopology::Swarm => {
             if n == 2 {
-                pair_exchange(x, y, 0, 1, e, headroom);
-                return;
-            }
-            let s2 = n / 3;
-            let s3 = n / 2;
-            let has_s2 = s2 >= 2 && s2 != s3;
-            let has_s3 = s3 >= 2;
-            let deg = 1.0 + if has_s2 { 1.0 } else { 0.0 } + if has_s3 { 0.5 } else { 0.0 };
-            let w = e / deg;
-            if !reverse {
-                for i in 0..n {
-                    pair_exchange(x, y, i, (i + 1) % n, w, headroom);
-                }
-                if has_s2 {
-                    for i in 0..n {
-                        pair_exchange(x, y, i, (i + s2) % n, w, headroom);
-                    }
-                }
-                if has_s3 {
-                    let lim = if (n & 1) == 0 { s3 } else { n };
-                    for i in 0..lim {
-                        pair_exchange(x, y, i, (i + s3) % n, w, headroom);
-                    }
-                }
+                e
             } else {
-                if has_s3 {
-                    let lim = if (n & 1) == 0 { s3 } else { n };
-                    for i in (0..lim).rev() {
-                        pair_exchange(x, y, i, (i + s3) % n, w, headroom);
-                    }
-                }
-                if has_s2 {
-                    for i in (0..n).rev() {
-                        pair_exchange(x, y, i, (i + s2) % n, w, headroom);
-                    }
-                }
-                for i in (0..n).rev() {
-                    pair_exchange(x, y, i, (i + 1) % n, w, headroom);
-                }
+                let s2 = n / 3;
+                let s3 = n / 2;
+                let has_s2 = s2 >= 2 && s2 != s3;
+                let has_s3 = s3 >= 2;
+                let deg = 1.0 + if has_s2 { 1.0 } else { 0.0 } + if has_s3 { 0.5 } else { 0.0 };
+                e / deg
             }
         }
-        PairTopology::Cascade | PairTopology::Ring => {
-            let is_ring = params.topology == PairTopology::Ring;
-            if !reverse {
-                for i in 1..n {
-                    pair_exchange(x, y, i - 1, i, e, headroom);
-                }
-                if is_ring {
-                    pair_exchange(x, y, n - 1, 0, e, headroom);
-                }
-            } else {
-                if is_ring {
-                    pair_exchange(x, y, n - 1, 0, e, headroom);
-                }
-                for i in (1..n).rev() {
-                    pair_exchange(x, y, i - 1, i, e, headroom);
-                }
-            }
-        }
+        PairTopology::Cascade | PairTopology::Ring => e,
+    };
+
+    if headroom <= 0.0 {
+        couple_bare_edges(x, y, n, params.topology, reverse, 2.0 * w);
+    } else {
+        let eta_eff = w / (1.0 + 2.0 * headroom);
+        let inner_f = -0.5 * (-4.0 * eta_eff * headroom).exp_m1();
+        let headroom_sq = headroom * headroom;
+        let fast_headroom_sq = if headroom_sq.is_finite() {
+            headroom_sq
+        } else {
+            -1.0
+        };
+        couple_biased_edges(
+            x,
+            y,
+            n,
+            params.topology,
+            reverse,
+            eta_eff,
+            headroom,
+            fast_headroom_sq,
+            inner_f,
+        );
     }
 }
 
@@ -801,6 +1677,29 @@ impl TriadCache {
             );
         }
     }
+
+    /// Apply a symmetric half-step forward + reverse lossless SO(3) Cayley-Rodrigues triad pair.
+    #[inline]
+    pub(crate) fn apply_symmetric_pair(
+        &self,
+        x: &[f64; MAX_ATOMS],
+        y: &mut [f64; MAX_ATOMS],
+        n: usize,
+    ) {
+        let step_gh = 0.5 * self.half_gh;
+        if step_gh > 0.0 {
+            let m = n.min(MAX_ATOMS);
+            triad_rodrigues_pass(
+                &x[..m],
+                &mut y[..m],
+                &self.triads,
+                step_gh,
+                self.axis,
+                false,
+            );
+            triad_rodrigues_pass(&x[..m], &mut y[..m], &self.triads, step_gh, self.axis, true);
+        }
+    }
 }
 
 /// Configuration parameters for a [`ModalBank`].
@@ -861,6 +1760,7 @@ pub struct ModalBank {
     headroom: f64,
     passive: f64,
     output_gain: f64,
+    beta_nonzero: bool,
     step_idx: u64,
 
     x: [f64; MAX_ATOMS],
@@ -878,7 +1778,8 @@ pub struct ModalBank {
     g: [f64; MAX_ATOMS],
     lam: [f64; MAX_ATOMS],
     bore_patm: [f64; MAX_ATOMS],
-    port: [f64; MAX_ATOMS],
+    port_half: [f64; MAX_ATOMS],
+    port_half_k: [f64; MAX_ATOMS],
     hit_w: [f64; MAX_ATOMS],
     read: [f64; MAX_ATOMS],
     pan_c: [f64; MAX_ATOMS],
@@ -906,6 +1807,7 @@ impl ModalBank {
             headroom: 0.0,
             passive: 0.0,
             output_gain: 0.42,
+            beta_nonzero: false,
             step_idx: 0,
             x: [0.0; MAX_ATOMS],
             y: [0.0; MAX_ATOMS],
@@ -922,7 +1824,8 @@ impl ModalBank {
             g: [0.0; MAX_ATOMS],
             lam: [0.0; MAX_ATOMS],
             bore_patm: [6.0; MAX_ATOMS],
-            port: [0.0; MAX_ATOMS],
+            port_half: [0.0; MAX_ATOMS],
+            port_half_k: [1.0; MAX_ATOMS],
             hit_w: [0.0; MAX_ATOMS],
             read: [0.0; MAX_ATOMS],
             pan_c: [1.0; MAX_ATOMS],
@@ -956,11 +1859,7 @@ impl ModalBank {
         let w_body = TAU * f_base;
 
         let req_n = config.atoms.clamp(1, MAX_ATOMS);
-        let mut n = req_n;
-        while n > 1 && f_base * body_ratio(config.geometry, n - 1, req_n) > 0.44 * self.sample_rate
-        {
-            n -= 1;
-        }
+        let n = nyquist_mode_count(config.geometry, req_n, f_base, self.sample_rate);
         if n > self.n {
             self.x[self.n..n].fill(0.0);
             self.y[self.n..n].fill(0.0);
@@ -978,6 +1877,7 @@ impl ModalBank {
 
         let kerr_st = finite_or(config.kerr_semitones, 0.0);
         let beta_base = 2.0_f64.powf(kerr_st / 12.0) - 1.0;
+        self.beta_nonzero = beta_base != 0.0;
         let h = self.h_full;
         let h_half = self.h_half;
         let brightness = finite_or(config.brightness, 0.5);
@@ -1020,7 +1920,14 @@ impl ModalBank {
             self.t_eff_f[k] = h * exprel_neg(lam * h);
             self.exp_h[k] = (-lam * h_half).exp();
             self.t_eff_h[k] = h_half * exprel_neg(lam * h_half);
-            self.port[k] = g_k * h;
+            let port_half = 0.5 * g_k * h;
+            self.port_half[k] = port_half;
+            self.port_half_k[k] = if self.headroom > 0.0 && port_half > 0.0 {
+                let eta_eff = port_half / (1.0 + 2.0 * self.headroom);
+                (-2.0 * eta_eff * self.headroom).exp()
+            } else {
+                1.0
+            };
 
             let sign = if k & 1 == 0 { 1.0 } else { -1.0 };
             let ang = spread * sign * (0.20 + 0.85 * ((k + 1) as f64 / n as f64));
@@ -1159,6 +2066,58 @@ impl ModalBank {
         self.y[k] = ny;
     }
 
+    /// Advance all active modes through the exact joint free flow.
+    ///
+    /// Uses branchless, auto-vectorizable SoA loops when Kerr dispersion is inactive and
+    /// all modes lie inside the `patm = 6.0` acoustic interior (`|z|^2 <= 36.0`), falling
+    /// back to per-mode [`joint_free_mode`] otherwise.
+    #[inline]
+    fn joint_free_pass(&mut self, full_step: bool, g_scale: f64) {
+        let n = self.n.min(MAX_ATOMS);
+        if n == 0 {
+            return;
+        }
+        if !self.beta_nonzero {
+            let mut max_r2 = 0.0_f64;
+            for k in 0..n {
+                max_r2 = max_r2.max(self.x[k] * self.x[k] + self.y[k] * self.y[k]);
+            }
+            if max_r2 <= 36.0 {
+                let (exp_l, t_eff, rot_c, rot_s) = if full_step {
+                    (&self.exp_f, &self.t_eff_f, &self.rot_cf, &self.rot_sf)
+                } else {
+                    (&self.exp_h, &self.t_eff_h, &self.rot_c, &self.rot_s)
+                };
+                if g_scale == 0.0 {
+                    for k in 0..n {
+                        let xr = self.x[k];
+                        let xi = self.y[k];
+                        let s = exp_l[k];
+                        let c = rot_c[k];
+                        let sn = rot_s[k];
+                        self.x[k] = (xr * c - xi * sn) * s;
+                        self.y[k] = (xr * sn + xi * c) * s;
+                    }
+                } else {
+                    for k in 0..n {
+                        let xr = self.x[k];
+                        let xi = self.y[k];
+                        let r = (xr * xr + xi * xi).sqrt();
+                        let s = exp_l[k] / (1.0 + (self.g[k] * g_scale) * r * t_eff[k]);
+                        let c = rot_c[k];
+                        let sn = rot_s[k];
+                        self.x[k] = (xr * c - xi * sn) * s;
+                        self.y[k] = (xr * sn + xi * c) * s;
+                    }
+                }
+                return;
+            }
+        }
+        for k in 0..n {
+            self.joint_free_step(k, full_step, g_scale);
+        }
+    }
+
     #[inline]
     fn couple(&mut self, reverse: bool, scale: f64) {
         couple_pairs(
@@ -1175,38 +2134,80 @@ impl ModalBank {
         );
     }
 
-    #[inline]
-    fn step_port_atom(&mut self, k: usize, tx: f64, ty: f64, eta: f64, headroom: f64) {
+    #[cold]
+    #[inline(never)]
+    fn port_atom_outer_kfac(r2: f64, headroom: f64, eta: f64) -> f64 {
+        let r = r2.sqrt();
+        let eta_eff = eta / (1.0 + 2.0 * headroom);
+        atomic_pair_scalar(r, 0.0, headroom, eta_eff) / r
+    }
+
+    #[inline(always)]
+    fn step_port_atom_half_bare(&mut self, k: usize, tx: f64, ty: f64) {
         let wx = self.x[k] - tx;
         let wy = self.y[k] - ty;
-        let r = (wx * wx + wy * wy).sqrt();
-        if eta <= 0.0 || r == 0.0 {
+        let kfac = 1.0 / (1.0 + self.port_half[k] * (wx * wx + wy * wy).sqrt());
+        self.x[k] = tx + wx * kfac;
+        self.y[k] = ty + wy * kfac;
+    }
+
+    #[inline(always)]
+    fn step_port_atom_half_biased(
+        &mut self,
+        k: usize,
+        tx: f64,
+        ty: f64,
+        headroom: f64,
+        fast_headroom_sq: f64,
+    ) {
+        let eta = self.port_half[k];
+        let wx = self.x[k] - tx;
+        let wy = self.y[k] - ty;
+        let r2 = wx * wx + wy * wy;
+        if eta <= 0.0 || r2 == 0.0 {
             return;
         }
-        let kfac = if headroom <= 0.0 {
-            1.0 / (1.0 + eta * r)
+        let kfac = if r2 <= fast_headroom_sq {
+            self.port_half_k[k]
         } else {
-            let eta_eff = eta / (1.0 + 2.0 * headroom);
-            if r <= headroom {
-                (-2.0 * eta_eff * headroom).exp()
-            } else {
-                atomic_pair_scalar(r, 0.0, headroom, eta_eff) / r
-            }
+            Self::port_atom_outer_kfac(r2, headroom, eta)
         };
         self.x[k] = tx + wx * kfac;
         self.y[k] = ty + wy * kfac;
     }
 
+    #[inline(always)]
+    fn step_port_atom_half(
+        &mut self,
+        k: usize,
+        tx: f64,
+        ty: f64,
+        headroom: f64,
+        fast_headroom_sq: f64,
+    ) {
+        if headroom <= 0.0 {
+            self.step_port_atom_half_bare(k, tx, ty);
+        } else {
+            self.step_port_atom_half_biased(k, tx, ty, headroom, fast_headroom_sq);
+        }
+    }
+
     /// Forward or exact-adjoint reverse Gauss-Seidel half-step driven-port sweep across all
     /// five graph topologies.
-    fn drive_port_pass(&mut self, in_x: f64, in_y: f64, scale: f64, reverse: bool) {
+    fn drive_port_half_pass(&mut self, in_x: f64, in_y: f64, reverse: bool) {
         let n = self.n;
         if n == 0 {
             return;
         }
         let headroom = self.headroom;
+        let headroom_sq = headroom * headroom;
+        let fast_headroom_sq = if headroom_sq.is_finite() {
+            headroom_sq
+        } else {
+            -1.0
+        };
         if n == 1 {
-            self.step_port_atom(0, in_x, in_y, scale * self.port[0], headroom);
+            self.step_port_atom_half(0, in_x, in_y, headroom, fast_headroom_sq);
             return;
         }
 
@@ -1219,7 +2220,7 @@ impl ModalBank {
                     let mut tx = in_x;
                     let mut ty = in_y;
                     for k in 0..n {
-                        self.step_port_atom(k, tx, ty, scale * self.port[k], headroom);
+                        self.step_port_atom_half(k, tx, ty, headroom, fast_headroom_sq);
                         let wx = tx - self.x[k];
                         let wy = ty - self.y[k];
                         let sc = if is_cascade {
@@ -1251,56 +2252,127 @@ impl ModalBank {
                         ty = sc * wy;
                     }
                     for k in (0..n).rev() {
-                        self.step_port_atom(
+                        self.step_port_atom_half(
                             k,
                             self.old_x[k],
                             self.old_y[k],
-                            scale * self.port[k],
                             headroom,
+                            fast_headroom_sq,
                         );
                     }
                 }
             }
-            PairTopology::Star | PairTopology::Ring | PairTopology::Swarm => {
+            PairTopology::Swarm => {
                 let mut sx = 0.0;
                 let mut sy = 0.0;
-                if matches!(self.pair_topology, PairTopology::Star | PairTopology::Swarm) {
+                for k in 0..n {
+                    sx += self.x[k];
+                    sy += self.y[k];
+                }
+                let inj_x = (1.0 - c) * in_x;
+                let inj_y = (1.0 - c) * in_y;
+                let c_inv = c / (n - 1) as f64;
+                if headroom <= 0.0 {
+                    if !reverse {
+                        for k in 0..n {
+                            let ox = self.x[k];
+                            let oy = self.y[k];
+                            let tx = inj_x + c_inv * (sx - ox);
+                            let ty = inj_y + c_inv * (sy - oy);
+                            self.step_port_atom_half_bare(k, tx, ty);
+                            sx += self.x[k] - ox;
+                            sy += self.y[k] - oy;
+                        }
+                    } else {
+                        for k in (0..n).rev() {
+                            let ox = self.x[k];
+                            let oy = self.y[k];
+                            let tx = inj_x + c_inv * (sx - ox);
+                            let ty = inj_y + c_inv * (sy - oy);
+                            self.step_port_atom_half_bare(k, tx, ty);
+                            sx += self.x[k] - ox;
+                            sy += self.y[k] - oy;
+                        }
+                    }
+                } else if !reverse {
                     for k in 0..n {
-                        sx += self.x[k];
-                        sy += self.y[k];
+                        let ox = self.x[k];
+                        let oy = self.y[k];
+                        let tx = inj_x + c_inv * (sx - ox);
+                        let ty = inj_y + c_inv * (sy - oy);
+                        self.step_port_atom_half_biased(k, tx, ty, headroom, fast_headroom_sq);
+                        sx += self.x[k] - ox;
+                        sy += self.y[k] - oy;
+                    }
+                } else {
+                    for k in (0..n).rev() {
+                        let ox = self.x[k];
+                        let oy = self.y[k];
+                        let tx = inj_x + c_inv * (sx - ox);
+                        let ty = inj_y + c_inv * (sy - oy);
+                        self.step_port_atom_half_biased(k, tx, ty, headroom, fast_headroom_sq);
+                        sx += self.x[k] - ox;
+                        sy += self.y[k] - oy;
                     }
                 }
-                let inv_nm1 = 1.0 / (n - 1) as f64;
-                for idx in 0..n {
-                    let k = if reverse { n - 1 - idx } else { idx };
-                    let (tx, ty) = match self.pair_topology {
-                        PairTopology::Ring => {
-                            let prev = if k == 0 { n - 1 } else { k - 1 };
-                            let inj_x = if k == 0 { (1.0 - c) * in_x } else { 0.0 };
-                            let inj_y = if k == 0 { (1.0 - c) * in_y } else { 0.0 };
-                            (c * self.x[prev] + inj_x, c * self.y[prev] + inj_y)
-                        }
-                        PairTopology::Swarm => (
-                            (1.0 - c) * in_x + c * (sx - self.x[k]) * inv_nm1,
-                            (1.0 - c) * in_y + c * (sy - self.y[k]) * inv_nm1,
-                        ),
-                        PairTopology::Star => {
-                            if k == 0 {
-                                (
-                                    (1.0 - c * c) * in_x + c * (sx - self.x[0]) * inv_nm1,
-                                    (1.0 - c * c) * in_y + c * (sy - self.y[0]) * inv_nm1,
-                                )
-                            } else {
-                                (c * self.x[0], c * self.y[0])
-                            }
-                        }
-                        PairTopology::Cascade | PairTopology::Bloom => (in_x, in_y),
-                    };
-                    let ox = self.x[k];
-                    let oy = self.y[k];
-                    self.step_port_atom(k, tx, ty, scale * self.port[k], headroom);
-                    sx += self.x[k] - ox;
-                    sy += self.y[k] - oy;
+            }
+            PairTopology::Ring => {
+                let inj_x = (1.0 - c) * in_x;
+                let inj_y = (1.0 - c) * in_y;
+                if !reverse {
+                    let tx0 = c * self.x[n - 1] + inj_x;
+                    let ty0 = c * self.y[n - 1] + inj_y;
+                    self.step_port_atom_half(0, tx0, ty0, headroom, fast_headroom_sq);
+                    for k in 1..n {
+                        let tx = c * self.x[k - 1];
+                        let ty = c * self.y[k - 1];
+                        self.step_port_atom_half(k, tx, ty, headroom, fast_headroom_sq);
+                    }
+                } else {
+                    for k in (1..n).rev() {
+                        let tx = c * self.x[k - 1];
+                        let ty = c * self.y[k - 1];
+                        self.step_port_atom_half(k, tx, ty, headroom, fast_headroom_sq);
+                    }
+                    let tx0 = c * self.x[n - 1] + inj_x;
+                    let ty0 = c * self.y[n - 1] + inj_y;
+                    self.step_port_atom_half(0, tx0, ty0, headroom, fast_headroom_sq);
+                }
+            }
+            PairTopology::Star => {
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                for k in 0..n {
+                    sx += self.x[k];
+                    sy += self.y[k];
+                }
+                let inj_x = (1.0 - c * c) * in_x;
+                let inj_y = (1.0 - c * c) * in_y;
+                let c_inv = c / (n - 1) as f64;
+                if !reverse {
+                    let ox0 = self.x[0];
+                    let oy0 = self.y[0];
+                    let tx0 = inj_x + c_inv * (sx - ox0);
+                    let ty0 = inj_y + c_inv * (sy - oy0);
+                    self.step_port_atom_half(0, tx0, ty0, headroom, fast_headroom_sq);
+                    let tx_sat = c * self.x[0];
+                    let ty_sat = c * self.y[0];
+                    for k in 1..n {
+                        self.step_port_atom_half(k, tx_sat, ty_sat, headroom, fast_headroom_sq);
+                    }
+                } else {
+                    let tx_sat = c * self.x[0];
+                    let ty_sat = c * self.y[0];
+                    for k in (1..n).rev() {
+                        let ox = self.x[k];
+                        let oy = self.y[k];
+                        self.step_port_atom_half(k, tx_sat, ty_sat, headroom, fast_headroom_sq);
+                        sx += self.x[k] - ox;
+                        sy += self.y[k] - oy;
+                    }
+                    let tx0 = inj_x + c_inv * (sx - self.x[0]);
+                    let ty0 = inj_y + c_inv * (sy - self.y[0]);
+                    self.step_port_atom_half(0, tx0, ty0, headroom, fast_headroom_sq);
                 }
             }
         }
@@ -1312,18 +2384,14 @@ impl ModalBank {
     pub fn step_free_decay(&mut self) -> [f64; 2] {
         let n = self.n;
         if (self.step_idx & 1) == 0 {
-            for k in 0..n {
-                self.joint_free_step(k, true, 1.0);
-            }
+            self.joint_free_pass(true, 1.0);
             self.couple(false, 1.0);
             self.triads
                 .apply_pass(&self.x, &mut self.y, n, false, false);
         } else {
             self.triads.apply_pass(&self.x, &mut self.y, n, false, true);
             self.couple(true, 1.0);
-            for k in (0..n).rev() {
-                self.joint_free_step(k, true, 1.0);
-            }
+            self.joint_free_pass(true, 1.0);
         }
         self.step_idx = self.step_idx.wrapping_add(1);
         self.read_stereo()
@@ -1345,22 +2413,17 @@ impl ModalBank {
         let n = self.n;
         let half_imp = 0.5 * strike_pulse * drive * velocity * (2.0 / strike_time) * self.h_full;
 
-        for k in 0..n {
-            self.joint_free_step(k, false, 1.0);
-        }
+        self.joint_free_pass(false, 1.0);
         self.couple(false, 0.5);
         for k in 0..n {
             self.y[k] += half_imp * self.hit_w[k];
         }
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, false);
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, true);
+        self.triads.apply_symmetric_pair(&self.x, &mut self.y, n);
         for k in (0..n).rev() {
             self.y[k] += half_imp * self.hit_w[k];
         }
         self.couple(true, 0.5);
-        for k in (0..n).rev() {
-            self.joint_free_step(k, false, 1.0);
-        }
+        self.joint_free_pass(false, 1.0);
         self.step_idx = self.step_idx.wrapping_add(1);
         self.read_stereo()
     }
@@ -1373,18 +2436,13 @@ impl ModalBank {
         }
         let n = self.n;
 
-        for k in 0..n {
-            self.joint_free_step(k, false, 0.0);
-        }
+        self.joint_free_pass(false, 0.0);
         self.couple(false, 0.5);
-        self.drive_port_pass(in_re, in_im, 0.5, false);
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, false);
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, true);
-        self.drive_port_pass(in_re, in_im, 0.5, true);
+        self.drive_port_half_pass(in_re, in_im, false);
+        self.triads.apply_symmetric_pair(&self.x, &mut self.y, n);
+        self.drive_port_half_pass(in_re, in_im, true);
         self.couple(true, 0.5);
-        for k in (0..n).rev() {
-            self.joint_free_step(k, false, 0.0);
-        }
+        self.joint_free_pass(false, 0.0);
         self.step_idx = self.step_idx.wrapping_add(1);
         self.read_stereo()
     }
@@ -1424,24 +2482,19 @@ impl ModalBank {
         let n = self.n;
         let half_imp =
             0.5 * strike_pulse * strike_drive * velocity * (2.0 / strike_time) * self.h_full;
-        for k in 0..n {
-            self.joint_free_step(k, false, 0.0);
-        }
+        self.joint_free_pass(false, 0.0);
         self.couple(false, 0.5);
-        self.drive_port_pass(in_re, in_im, 0.5, false);
+        self.drive_port_half_pass(in_re, in_im, false);
         for k in 0..n {
             self.y[k] += half_imp * self.hit_w[k];
         }
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, false);
-        self.triads.apply_pass(&self.x, &mut self.y, n, true, true);
+        self.triads.apply_symmetric_pair(&self.x, &mut self.y, n);
         for k in (0..n).rev() {
             self.y[k] += half_imp * self.hit_w[k];
         }
-        self.drive_port_pass(in_re, in_im, 0.5, true);
+        self.drive_port_half_pass(in_re, in_im, true);
         self.couple(true, 0.5);
-        for k in (0..n).rev() {
-            self.joint_free_step(k, false, 0.0);
-        }
+        self.joint_free_pass(false, 0.0);
         self.step_idx = self.step_idx.wrapping_add(1);
         self.read_stereo()
     }

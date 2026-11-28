@@ -1,12 +1,13 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
 use super::{
-    NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+    smooth_f32_step, smooth_f64_step, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
+    VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, SamplerCursor,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, semitones_to_ratio_f64, SamplerCursor, FAST_RELEASE_MS,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, SampleLoopMode, SamplerParams};
 
@@ -117,16 +118,17 @@ impl VoiceModule for SamplerNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f64(
+        let mut unsettled = smooth_f64_step(
             &mut self.coarse_smooth,
             f64::from(self.target.coarse_semitones),
             s64,
         );
         self.current.coarse_semitones = self.target.coarse_semitones;
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        unsettled |= smooth_f32_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        unsettled |= smooth_f32_step(&mut self.current.level, self.target.level, s32);
+        unsettled
     }
 
     #[inline]

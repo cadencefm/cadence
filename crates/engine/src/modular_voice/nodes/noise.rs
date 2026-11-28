@@ -1,13 +1,11 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    smooth_f32_step, smooth_log_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx,
+    TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    mix_seed, smooth_step_f32, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
-};
+use cadence_core::dsp::{mix_seed, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf};
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
 
 #[derive(Clone, Copy, Debug)]
@@ -143,11 +141,13 @@ impl VoiceModule for NoiseNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
-        self.current.highpass_hz = self.hp.step(s64) as f32;
-        self.current.lowpass_hz = self.lp.step(s64) as f32;
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(&mut self.current.level, self.target.level, s32);
+        unsettled |= smooth_log_f32_step(&mut self.hp, &mut self.current.highpass_hz, s64);
+        unsettled |= smooth_log_f32_step(&mut self.lp, &mut self.current.lowpass_hz, s64);
+        unsettled
     }
 
     #[inline]

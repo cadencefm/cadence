@@ -5596,3 +5596,692 @@ fn modal_patched_ms_quadrature_drive_trig_in_cv_pitch_glide_sr_change_and_zero_a
         "unlocked continuous Modal params must follow updates: {target_after:?}"
     );
 }
+
+#[test]
+fn params_settled_fast_path_settles_wakes_and_matches_unthrottled_smoothing() {
+    let sr = 48_000.0;
+    let bank: SampleBank = Vec::new();
+    let mut zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::HardySaw,
+                    level: 0.75,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Filter",
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::ImLpf2,
+                    cutoff_hz: 900.0,
+                    resonance: 0.25,
+                    ..FilterModule::default()
+                }),
+            ),
+            RackModule::new(
+                3,
+                "Drive",
+                ModuleKind::Drive(DriveModule {
+                    mode: DriveMode::AtomicJet,
+                    drive: 0.35,
+                    tone_hz: 4_500.0,
+                    mix: 0.8,
+                    ..DriveModule::default()
+                }),
+            ),
+            RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                5,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 1.0,
+                    decay_ms: 40.0,
+                    sustain: 0.8,
+                    release_ms: 50.0,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(
+                6,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Sine,
+                    rate_hz: 3.0,
+                    retrigger: true,
+                    bipolar: true,
+                    ..LfoModule::default()
+                }),
+            ),
+            RackModule::new(7, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(
+                2,
+                6,
+                2,
+                InPort::Cv,
+                denormalize_cable_amount(ModuleKindTag::Filter, InPort::Cv, 0.5625),
+            ),
+            PatchCable::new(3, 2, 3, InPort::In, 1.0),
+            PatchCable::new(4, 3, 4, InPort::In, 1.0),
+            PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
+            PatchCable::new(6, 4, 7, InPort::In, 1.0),
+        ],
+    );
+    zone.voice.voice_mode = VoiceMode::Mono;
+    zone.voice.legato = true;
+    zone.voice.glide_ms = 15.0;
+
+    let graph = compile_zone_graph(&zone).unwrap();
+    let zspec = spec(&zone, &graph, sr, 120.0);
+    let mut opt = ModularVoice::new_boxed_inactive(sr);
+    let mut reference = ModularVoice::new_boxed_inactive(sr);
+
+    let step_and_compare = |opt: &mut ModularVoice, reference: &mut ModularVoice, frames: usize| {
+        for frame in 0..frames {
+            reference.mark_all_params_unsettled();
+            let a = opt.next_frame(&bank, None);
+            let b = reference.next_frame(&bank, None);
+            assert_eq!(
+                (a[0].to_bits(), a[1].to_bits()),
+                (b[0].to_bits(), b[1].to_bits()),
+                "frame {frame} diverged between params_settled fast path ({a:?}) and unthrottled smoothing ({b:?})"
+            );
+        }
+    };
+
+    assert_no_heap_operations(|| {
+        // 1. Fresh non-legato trigger settles after exactly 1 frame.
+        let onset = start(57, None);
+        opt.begin_trigger_from_zone(&zspec);
+        opt.finalize_trigger(onset, false, false);
+        reference.begin_trigger_from_zone(&zspec);
+        reference.finalize_trigger(onset, false, false);
+        assert!(!opt.params_settled);
+
+        step_and_compare(&mut opt, &mut reference, 1);
+        assert!(
+            opt.params_settled,
+            "fresh non-legato trigger must settle params_settled after 1 frame"
+        );
+        step_and_compare(&mut opt, &mut reference, 64);
+        assert!(opt.params_settled);
+
+        // 2. apply_continuous_module_param stays settled on unchanged writes, wakes only the
+        //    targeted node bit on change, and re-settles bit-exactly.
+        let flt_slot = graph.slot_for_module(2).unwrap();
+        let unchanged_res_norm = ModuleParam::Resonance.normalize(0.25);
+        opt.apply_continuous_module_param(2, ModuleParam::Resonance, unchanged_res_norm);
+        assert!(
+            opt.params_settled && opt.unsettled_nodes == 0,
+            "unchanged module parameter target must keep params_settled true"
+        );
+        let new_cut_norm = ModuleParam::Cutoff.normalize(4_200.0);
+        let new_res_norm = ModuleParam::Resonance.normalize(0.72);
+        opt.apply_continuous_module_param(2, ModuleParam::Cutoff, new_cut_norm);
+        opt.apply_continuous_module_param(2, ModuleParam::Resonance, new_res_norm);
+        reference.apply_continuous_module_param(2, ModuleParam::Cutoff, new_cut_norm);
+        reference.apply_continuous_module_param(2, ModuleParam::Resonance, new_res_norm);
+        assert!(!opt.params_settled);
+        assert_eq!(opt.unsettled_nodes, 1u32 << flt_slot);
+        assert!(!opt.unsettled_voice_or_cables);
+        step_and_compare(&mut opt, &mut reference, 1);
+        assert!(
+            !opt.params_settled,
+            "slewing module parameters must remain unsettled until snapped to target"
+        );
+        step_and_compare(&mut opt, &mut reference, 8_000);
+        assert!(
+            opt.params_settled && opt.unsettled_nodes == 0,
+            "module LogSmoother and f32 parameters must settle cleanly"
+        );
+        // Repeating the exact same normalized LogSmoother write stays settled (zero re-wake).
+        opt.apply_continuous_module_param(2, ModuleParam::Cutoff, new_cut_norm);
+        assert!(opt.params_settled && opt.unsettled_nodes == 0);
+        step_and_compare(&mut opt, &mut reference, 128);
+
+        // 3. apply_continuous_cable_norm wakes on change, stays settled on unchanged write, and re-settles bit-exactly.
+        opt.apply_continuous_cable_norm(2, 0.5625);
+        assert!(
+            opt.params_settled,
+            "unchanged cable target must keep params_settled true"
+        );
+        let new_cable_norm =
+            cadence_core::rack::normalize_cable_amount(ModuleKindTag::Filter, InPort::Cv, 1.75);
+        opt.apply_continuous_cable_norm(2, new_cable_norm);
+        reference.apply_continuous_cable_norm(2, new_cable_norm);
+        assert!(!opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 4_500);
+        assert!(opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 64);
+
+        // 4. set_continuous_zone_pan_and_tune stays settled on unchanged values and wakes on change.
+        opt.set_continuous_zone_pan_and_tune(0.0, 0.0);
+        assert!(
+            opt.params_settled,
+            "unchanged zone_pan and rack_tune must keep params_settled true"
+        );
+        opt.set_continuous_zone_pan_and_tune(-0.45, 2.5);
+        reference.set_continuous_zone_pan_and_tune(-0.45, 2.5);
+        assert!(!opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 8_000);
+        assert!(opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 64);
+    });
+
+    // 5. update_continuous_from_zone wakes and converges bit-exactly across multiple modules and cables.
+    if let ModuleKind::Vco(ref mut vco) = zone.modules[0].kind {
+        vco.level = 0.55;
+        vco.fine_cents = 14.0;
+    }
+    if let ModuleKind::Drive(ref mut drv) = zone.modules[2].kind {
+        drv.tone_hz = 2_100.0;
+        drv.drive = 0.65;
+    }
+    if let ModuleKind::Lfo(ref mut lfo) = zone.modules[5].kind {
+        lfo.rate_hz = 6.5;
+    }
+    zone.cables[1].amount = -0.8;
+
+    assert_no_heap_operations(|| {
+        opt.update_continuous_from_zone(&zone, 0.3, -1.0, 128.0);
+        reference.update_continuous_from_zone(&zone, 0.3, -1.0, 128.0);
+        assert!(!opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 8_000);
+        assert!(opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 64);
+
+        // 6. Legato retarget with changed velocity wakes and slews bit-exactly until settled.
+        let mut legato_start = start(64, None);
+        legato_start.velocity = 0.45;
+        let retarget_spec = ZoneTriggerSpec {
+            zone_pan: -0.25,
+            rack_tune: 1.5,
+            ..spec(&zone, &graph, sr, 128.0)
+        };
+        opt.retarget_from_zone(&retarget_spec, legato_start, true);
+        reference.retarget_from_zone(&retarget_spec, legato_start, true);
+        assert!(!opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 1);
+        assert!(!opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 8_000);
+        assert!(opt.params_settled);
+        step_and_compare(&mut opt, &mut reference, 64);
+    });
+}
+
+#[test]
+fn feedback_free_skips_prev_slots_copy_while_feedback_zone_preserves_z1_delay() {
+    let sr = 48_000.0;
+    let bank: SampleBank = Vec::new();
+
+    let no_fb_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 440.0,
+                    level: 0.85,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+    );
+    let mut fb_zone = no_fb_zone.clone();
+    fb_zone
+        .cables
+        .push(PatchCable::new(2, 1, 1, InPort::FmIn, 0.3));
+
+    let g_no_fb = compile_zone_graph(&no_fb_zone).unwrap();
+    let g_fb = compile_zone_graph(&fb_zone).unwrap();
+    assert!(!g_no_fb.has_feedback());
+    assert!(g_fb.has_feedback());
+
+    // 1. Feedback-free zone caches has_feedback == false and skips prev_slots copies.
+    let mut v_no_fb =
+        ModularVoice::new_boxed(&spec(&no_fb_zone, &g_no_fb, sr, 120.0), start(69, None));
+    assert!(!v_no_fb.has_feedback);
+    let mut active_energy = 0.0_f64;
+    for _ in 0..128 {
+        let f = v_no_fb.next_frame(&bank, None);
+        active_energy += f64::from(f[0] * f[0]);
+    }
+    assert!(active_energy > 1.0);
+    assert!(
+        v_no_fb.prev_slots[..v_no_fb.op_count]
+            .iter()
+            .all(|s| *s == [0.0; 2]),
+        "feedback-free zone must skip prev_slots copy: {:?}",
+        &v_no_fb.prev_slots[..v_no_fb.op_count]
+    );
+
+    // 2. Feedback zone caches has_feedback == true and preserves exact z^-1 slot history.
+    let vco_slot = g_fb.slot_for_module(1).unwrap();
+    let mut v_pure =
+        ModularVoice::new_boxed(&spec(&no_fb_zone, &g_no_fb, sr, 120.0), start(69, None));
+    let mut v_fb = ModularVoice::new_boxed(&spec(&fb_zone, &g_fb, sr, 120.0), start(69, None));
+    assert!(v_fb.has_feedback);
+    let mut diverged = false;
+    for frame in 0..64 {
+        let p = v_pure.next_frame(&bank, None);
+        let f = v_fb.next_frame(&bank, None);
+        assert_eq!(
+            v_fb.prev_slots[vco_slot], v_fb.slots[vco_slot],
+            "feedback voice must copy slots -> prev_slots every frame for exact z^-1 delay"
+        );
+        if frame == 0 {
+            assert_eq!(
+                f, p,
+                "frame 0 feedback edge must read zero initial prev_slots"
+            );
+        } else if (f[0] - p[0]).abs() > 1e-4 {
+            diverged = true;
+        }
+    }
+    assert!(
+        diverged,
+        "z^-1 self-FM feedback must alter waveform after frame 0"
+    );
+
+    // 3. Retargeting feedback -> feedback-free -> feedback clears stale prev_slots on re-enable.
+    let mut reusable = ModularVoice::new_boxed(&spec(&fb_zone, &g_fb, sr, 120.0), start(69, None));
+    for _ in 0..32 {
+        reusable.next_frame(&bank, None);
+    }
+    assert!(reusable.prev_slots[vco_slot][0].abs() > 1e-3);
+    reusable.retarget_from_zone(
+        &spec(&no_fb_zone, &g_no_fb, sr, 120.0),
+        start(69, None),
+        true,
+    );
+    assert!(!reusable.has_feedback);
+    let stale_snapshot = reusable.prev_slots[vco_slot];
+    for _ in 0..16 {
+        reusable.next_frame(&bank, None);
+    }
+    assert_eq!(
+        reusable.prev_slots[vco_slot], stale_snapshot,
+        "feedback-free retarget must not update prev_slots"
+    );
+    reusable.begin_trigger_from_zone(&spec(&fb_zone, &g_fb, sr, 120.0));
+    assert!(reusable.has_feedback);
+    assert_eq!(
+        reusable.prev_slots[vco_slot], [0.0; 2],
+        "re-enabling feedback during retarget must zero stale prev_slots"
+    );
+}
+
+#[test]
+fn control_rate_tail_retirement_handles_immediate_ringing_and_timeout_voices() {
+    let sr = 48_000.0;
+    let bank: SampleBank = Vec::new();
+
+    // 1. Immediate-quiet voice retires on tail_elapsed_frames == 1 even when !control_tick.
+    let quiet_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    level: 0.0,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                3,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 0.1,
+                    decay_ms: 1.5,
+                    sustain: 0.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+            PatchCable::new(3, 2, 4, InPort::In, 1.0),
+        ],
+    );
+    let g_quiet = compile_zone_graph(&quiet_zone).unwrap();
+    let mut v_quiet =
+        ModularVoice::new_boxed(&spec(&quiet_zone, &g_quiet, sr, 120.0), start(60, None));
+    let mut retired_on_non_control_tick = false;
+    for _ in 0..4_000 {
+        let was_control_tick = v_quiet.control_counter == 0;
+        v_quiet.next_frame(&bank, None);
+        if !v_quiet.is_active() {
+            assert_eq!(
+                v_quiet.tail_elapsed_frames, 1,
+                "already-quiet tail must retire immediately on first tail frame"
+            );
+            retired_on_non_control_tick = !was_control_tick;
+            break;
+        }
+    }
+    assert!(!v_quiet.is_active());
+    assert!(
+        retired_on_non_control_tick,
+        "test setup should verify tail_elapsed_frames == 1 retirement on a non-control-tick frame"
+    );
+
+    // 2. Wave-driven Modal voice transitions cleanly from wave drive to free decay and retires at control rate.
+    let pluck_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "Exciter",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Szego,
+                    chirality: 0.8,
+                    level: 0.85,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(2, "GateVCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                3,
+                "PluckEnv",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 0.2,
+                    decay_ms: 50.0,
+                    sustain: 0.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(
+                4,
+                "Body",
+                ModuleKind::Modal(ModalModule {
+                    geometry: BodyGeometry::Harmonic,
+                    atoms: 12,
+                    pitch_tracking: PitchTracking::Chromatic,
+                    absorption: 0.12,
+                    radiation: 0.45,
+                    brightness: 0.6,
+                    headroom: 1.5,
+                    strike_drive: 0.0,
+                    mix: 1.0,
+                    ..ModalModule::default()
+                }),
+            ),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+            PatchCable::new(3, 2, 4, InPort::In, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let g_pluck = compile_zone_graph(&pluck_zone).unwrap();
+    let mut v_pluck =
+        ModularVoice::new_boxed(&spec(&pluck_zone, &g_pluck, sr, 120.0), start(60, None));
+    let mut peak = 0.0_f32;
+    let mut tail_peak = 0.0_f32;
+    let mut retired_on_control_tick = false;
+    for _ in 0..(sr as usize * 4) {
+        let was_control_tick = v_pluck.control_counter == 0;
+        let f = v_pluck.next_frame(&bank, None);
+        assert!(f[0].is_finite() && f[1].is_finite());
+        let mag = f[0].abs().max(f[1].abs());
+        peak = peak.max(mag);
+        if v_pluck.tail_elapsed_frames > 0 {
+            tail_peak = tail_peak.max(mag);
+        }
+        if !v_pluck.is_active() {
+            retired_on_control_tick = was_control_tick;
+            break;
+        }
+    }
+    assert!(
+        peak > 0.005 && tail_peak > 1e-4,
+        "wave-driven modal pluck must excite body and ring out past exciter env (peak={peak}, tail_peak={tail_peak})"
+    );
+    assert!(
+        !v_pluck.is_active() && v_pluck.tail_frames > 0 && v_pluck.tail_elapsed_frames > 64,
+        "modal tail must ring past exciter envelope and retire early on control-rate tails_quiet() (elapsed={}, remaining={})",
+        v_pluck.tail_elapsed_frames,
+        v_pluck.tail_frames
+    );
+    assert!(
+        retired_on_control_tick,
+        "ringing tail retirement must occur on a control_tick"
+    );
+
+    // 3. Hard tail_frames == 0 timeout still retires immediately on a non-control-tick frame.
+    let mut v_timeout =
+        ModularVoice::new_boxed(&spec(&pluck_zone, &g_pluck, sr, 120.0), start(60, None));
+    for _ in 0..12_000 {
+        v_timeout.next_frame(&bank, None);
+        if v_timeout.tail_elapsed_frames > 8 && v_timeout.control_counter != 0 {
+            break;
+        }
+    }
+    assert!(v_timeout.is_active());
+    assert!(v_timeout.tail_elapsed_frames > 8 && v_timeout.control_counter != 0);
+    v_timeout.tail_elapsed_frames = (sr * MAX_MODAL_TAIL_SEC) as u32 - 1;
+    v_timeout.tail_frames = 1;
+    v_timeout.next_frame(&bank, None);
+    assert!(
+        !v_timeout.is_active() && v_timeout.tail_frames == 0,
+        "tail_frames == 0 timeout must retire immediately even off control_tick"
+    );
+}
+
+#[test]
+fn mono_non_legato_fixed_pitch_restrike_skips_redundant_modal_and_aero_configure() {
+    let sr = 48_000.0;
+    let bank: SampleBank = Vec::new();
+
+    // 1. Fixed-pitch mono Modal cymbal re-strike: unchanged params (even with varied velocity)
+    //    must NOT increment configure_count, while a P-lock/param or pitch change DOES reconfigure.
+    let mut cymbal_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "Plate",
+                ModuleKind::Modal(ModalModule {
+                    geometry: BodyGeometry::Plate,
+                    atoms: 32,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 310.0,
+                    absorption: 0.02,
+                    radiation: 0.35,
+                    brightness: 0.65,
+                    strike_drive: 1.1,
+                    strike_hardness: 0.75,
+                    mix: 1.0,
+                    ..ModalModule::default()
+                }),
+            ),
+            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+    );
+    cymbal_zone.voice.voice_mode = VoiceMode::Mono;
+    cymbal_zone.voice.legato = false;
+    cymbal_zone.voice.pitch_tracking = PitchTracking::Fixed;
+    let g_cymbal = compile_zone_graph(&cymbal_zone).unwrap();
+    let modal_slot = g_cymbal.slot_for_module(1).unwrap();
+    let cspec = spec(&cymbal_zone, &g_cymbal, sr, 120.0);
+
+    let mut voice = ModularVoice::new_boxed_inactive(sr);
+    assert_no_heap_operations(|| {
+        voice.begin_trigger_from_zone(&cspec);
+        voice.finalize_trigger(start(49, None), false, false);
+        for _ in 0..512 {
+            voice.next_frame(&bank, None);
+        }
+    });
+    let ModuleNode::Modal(ref modal) = voice.nodes[modal_slot] else {
+        panic!("expected ModalNode");
+    };
+    assert_eq!(modal.configure_count(), 1);
+    let bidx = modal.bank_idx();
+    let energy_before = voice.modal_banks[bidx].bank.energy();
+    assert!(energy_before > 1e-6);
+
+    // Non-legato mono re-strike with a different velocity (0.55 vs 0.9) and identical modal params.
+    let mut accent_hit = start(49, None);
+    accent_hit.velocity = 0.55;
+    assert_no_heap_operations(|| {
+        voice.retarget_from_zone(&cspec, accent_hit, false);
+        for _ in 0..256 {
+            let f = voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+        }
+    });
+    match voice.nodes[modal_slot] {
+        ModuleNode::Modal(ref modal) => {
+            assert_eq!(
+                modal.configure_count(),
+                1,
+                "unchanged fixed-pitch mono non-legato re-strike must skip ModalBank::configure()"
+            );
+            assert_eq!(modal.glide_update_count(), 0);
+        }
+        _ => panic!("expected ModalNode"),
+    }
+
+    // Non-legato mono re-strike WITH a Brightness P-lock must reconfigure immediately on sample 0.
+    assert_no_heap_operations(|| {
+        let same = voice.begin_trigger_from_zone(&cspec);
+        assert!(same);
+        voice.apply_trigger_module_param(
+            1,
+            ModuleParam::Brightness,
+            ModuleParam::Brightness.normalize(0.25),
+            0,
+            true,
+        );
+        voice.finalize_trigger(start(49, None), same, false);
+        let f = voice.next_frame(&bank, None);
+        assert!(f[0].is_finite() && f[1].is_finite());
+    });
+    match voice.nodes[modal_slot] {
+        ModuleNode::Modal(ref modal) => {
+            assert_eq!(
+                modal.configure_count(),
+                2,
+                "P-locked parameter change on mono non-legato re-strike must run ModalBank::configure()"
+            );
+        }
+        _ => panic!("expected ModalNode"),
+    }
+
+    // Non-legato mono re-strike WITH a FixedHz P-lock must also run full configure() (not glide).
+    assert_no_heap_operations(|| {
+        let same = voice.begin_trigger_from_zone(&cspec);
+        assert!(same);
+        voice.apply_trigger_module_param(
+            1,
+            ModuleParam::FixedHz,
+            ModuleParam::FixedHz.normalize(520.0),
+            0,
+            true,
+        );
+        voice.finalize_trigger(start(49, None), same, false);
+        let f = voice.next_frame(&bank, None);
+        assert!(f[0].is_finite() && f[1].is_finite());
+    });
+    match voice.nodes[modal_slot] {
+        ModuleNode::Modal(ref modal) => {
+            assert_eq!(
+                modal.configure_count(),
+                3,
+                "pitch jump on mono non-legato re-strike must run full ModalBank::configure()"
+            );
+            assert!((modal.applied_f0_hz() - 520.0).abs() < 1.0);
+        }
+        _ => panic!("expected ModalNode"),
+    }
+
+    // 2. Fixed-pitch mono Aero re-strike skips redundant configure when params & velocity are unchanged,
+    //    and reconfigures when a parameter changes.
+    let mut aero_zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "Flue",
+                ModuleKind::Aero(AeroModule {
+                    mode: AeroMode::FlueJet,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 440.0,
+                    atoms: 12,
+                    drive: 0.65,
+                    ..AeroModule::default()
+                }),
+            ),
+            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+    );
+    aero_zone.voice.voice_mode = VoiceMode::Mono;
+    aero_zone.voice.legato = false;
+    aero_zone.voice.pitch_tracking = PitchTracking::Fixed;
+    let g_aero = compile_zone_graph(&aero_zone).unwrap();
+    let aero_slot = g_aero.slot_for_module(1).unwrap();
+    let aspec = spec(&aero_zone, &g_aero, sr, 120.0);
+
+    let mut aero_voice = ModularVoice::new_boxed_inactive(sr);
+    assert_no_heap_operations(|| {
+        aero_voice.begin_trigger_from_zone(&aspec);
+        aero_voice.finalize_trigger(start(69, None), false, false);
+        for _ in 0..256 {
+            aero_voice.next_frame(&bank, None);
+        }
+        aero_voice.retarget_from_zone(&aspec, start(69, None), false);
+        for _ in 0..256 {
+            aero_voice.next_frame(&bank, None);
+        }
+    });
+    match aero_voice.nodes[aero_slot] {
+        ModuleNode::Aero(ref aero) => {
+            assert_eq!(
+                aero.configure_count(),
+                1,
+                "unchanged fixed-pitch mono Aero re-strike must skip redundant configure()"
+            );
+        }
+        _ => panic!("expected AeroNode"),
+    }
+    assert_no_heap_operations(|| {
+        let same = aero_voice.begin_trigger_from_zone(&aspec);
+        assert!(same);
+        aero_voice.apply_trigger_module_param(
+            1,
+            ModuleParam::Brightness,
+            ModuleParam::Brightness.normalize(0.85),
+            0,
+            true,
+        );
+        aero_voice.finalize_trigger(start(69, None), same, false);
+        aero_voice.next_frame(&bank, None);
+    });
+    match aero_voice.nodes[aero_slot] {
+        ModuleNode::Aero(ref aero) => {
+            assert_eq!(
+                aero.configure_count(),
+                2,
+                "P-locked Aero parameter change on mono re-strike must reconfigure immediately"
+            );
+        }
+        _ => panic!("expected AeroNode"),
+    }
+}

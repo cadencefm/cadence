@@ -2,14 +2,15 @@
 //! referencing the voice's pre-allocated heap-hosted aero bank pool.
 
 use super::{
-    resolve_tracked_pitch_hz, write_copy_module_normalized, AeroBankSlot, NodeInputs, ProcessCtx,
-    TailBanks, TrackedPitch, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+    resolve_tracked_pitch_hz, smooth_f32_step, smooth_log_f32_step, write_copy_module_normalized,
+    AeroBankSlot, NodeInputs, ProcessCtx, TailBanks, TrackedPitch, TriggerCtx, TriggerState,
+    VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::cubic::{BrassReedConfig, FlueJetConfig};
+use cadence_core::dsp::cubic::{BrassReedConfig, FlueJetConfig, MAX_ATOMS};
 use cadence_core::dsp::{
-    decay_coeff_60db_ms, mix_seed, sanitize_clamp_f64, sanitize_sample_rate, smooth_step_f32,
-    LogSmoother, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    decay_coeff_60db_ms, mix_seed, sanitize_clamp_f64, sanitize_sample_rate, LogSmoother,
+    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{
     AeroMode, AeroModule, BodyGeometry, ModuleKind, ModuleKindTag, ModuleParam, MAX_AEROS_PER_ZONE,
@@ -50,6 +51,8 @@ pub(in crate::modular_voice) struct AeroNode {
     applied_triad_amount: f32,
     applied_spread: f32,
     initialized: bool,
+    #[cfg(test)]
+    configure_count: u32,
 }
 
 impl AeroNode {
@@ -88,7 +91,14 @@ impl AeroNode {
             applied_triad_amount: -1.0,
             applied_spread: -1.0,
             initialized: false,
+            #[cfg(test)]
+            configure_count: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::modular_voice) fn configure_count(&self) -> u32 {
+        self.configure_count
     }
 
     /// True when the blowing gate is closed and the active physical bore tail has decayed
@@ -283,7 +293,6 @@ impl VoiceModule for AeroNode {
             if !ctx.eff_legato {
                 self.fixed_hz.snap_to_target();
                 self.p_beat_pa.snap_to_target();
-                self.initialized = false;
             }
             return;
         }
@@ -318,36 +327,42 @@ impl VoiceModule for AeroNode {
         self.applied_triad_amount = -1.0;
         self.applied_spread = -1.0;
         self.initialized = false;
+        #[cfg(test)]
+        {
+            self.configure_count = 0;
+        }
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(&mut self.current.embouchure, self.target.embouchure, s32);
-        self.current.p_beat_pa = self.p_beat_pa.step(s64) as f32;
-        smooth_step_f32(&mut self.current.brightness, self.target.brightness, s32);
-        smooth_step_f32(&mut self.current.absorption, self.target.absorption, s32);
-        smooth_step_f32(&mut self.current.radiation, self.target.radiation, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        unsettled |= smooth_log_f32_step(&mut self.fixed_hz, &mut self.current.fixed_hz, s64);
+        unsettled |= smooth_f32_step(&mut self.current.drive, self.target.drive, s32);
+        unsettled |= smooth_f32_step(&mut self.current.embouchure, self.target.embouchure, s32);
+        unsettled |= smooth_log_f32_step(&mut self.p_beat_pa, &mut self.current.p_beat_pa, s64);
+        unsettled |= smooth_f32_step(&mut self.current.brightness, self.target.brightness, s32);
+        unsettled |= smooth_f32_step(&mut self.current.absorption, self.target.absorption, s32);
+        unsettled |= smooth_f32_step(&mut self.current.radiation, self.target.radiation, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.kerr_semitones,
             self.target.kerr_semitones,
             s32,
         );
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(
             &mut self.current.triad_amount,
             self.target.triad_amount,
             s32,
         );
-        smooth_step_f32(&mut self.current.spread, self.target.spread, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        unsettled |= smooth_f32_step(&mut self.current.spread, self.target.spread, s32);
+        unsettled |= smooth_f32_step(&mut self.current.level, self.target.level, s32);
+        unsettled
     }
 
     #[inline]
@@ -407,7 +422,7 @@ impl VoiceModule for AeroNode {
                 || (aero.triad_amount - self.applied_triad_amount).abs() > 1e-4
                 || (aero.spread - self.applied_spread).abs() > 1e-4;
             if needs_update {
-                let atoms = usize::from(aero.atoms.clamp(1, 48));
+                let atoms = usize::from(aero.atoms.clamp(1, MAX_ATOMS as u8));
                 let geometry = aero.geometry.to_cubic();
                 let embouchure = sanitize_clamp_f64(f64::from(aero.embouchure), 0.0, 1.0, 0.55);
                 let brightness = sanitize_clamp_f64(f64::from(aero.brightness), 0.0, 1.0, 0.5);
@@ -465,6 +480,10 @@ impl VoiceModule for AeroNode {
                 self.applied_triad_amount = aero.triad_amount;
                 self.applied_spread = aero.spread;
                 self.initialized = true;
+                #[cfg(test)]
+                {
+                    self.configure_count = self.configure_count.saturating_add(1);
+                }
             }
         }
 

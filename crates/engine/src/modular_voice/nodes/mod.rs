@@ -33,21 +33,21 @@ use cadence_core::dsp::cubic::{
     StrikePulse,
 };
 use cadence_core::dsp::{
-    midi_to_hz, sanitize_clamp_f64, sanitize_sample_rate, semitones_to_ratio_f64, stereo_mid_f64,
-    MultiModeFilter,
+    midi_to_hz, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
+    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, stereo_mid_f64, LogSmoother,
+    MultiModeFilter, VcoBankCache,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking};
 use cadence_core::runtime::SampleBank;
 use cadence_core::sampler::SampleData;
 use std::sync::Arc;
 
-/// Heap-hosted physical wind-source bank pairing [`FlueJet`] and [`BrassReed`] with their
-/// configured sample rate for zero-allocation real-time triggering and mode switching.
+/// Heap-hosted physical wind-source bank pairing [`FlueJet`] and [`BrassReed`] for
+/// zero-allocation real-time triggering, sample-rate updates, and mode switching.
 #[derive(Debug)]
 pub(super) struct AeroBankSlot {
     pub flue: Box<FlueJet>,
     pub reed: Box<BrassReed>,
-    sr_bits: u64,
 }
 
 impl AeroBankSlot {
@@ -56,33 +56,27 @@ impl AeroBankSlot {
         Self {
             flue: FlueJet::new_boxed(sr, FlueJetConfig::default()),
             reed: BrassReed::new_boxed(sr, BrassReedConfig::default()),
-            sr_bits: sr.to_bits(),
         }
     }
 
-    /// Ensure both wind engines match `sample_rate`, reconstructing only on rate change.
-    /// Returns `true` when reconstructed (leaving all state zeroed).
+    /// Update both wind engines in place with zero heap allocation while preserving active
+    /// bore state. Returns `true` when the sanitized sample rate changed.
     #[inline]
     pub(super) fn sync_sample_rate(&mut self, sample_rate: f64) -> bool {
         let sr = sanitize_sample_rate(sample_rate);
-        let bits = sr.to_bits();
-        if bits != self.sr_bits {
-            self.flue = FlueJet::new_boxed(sr, FlueJetConfig::default());
-            self.reed = BrassReed::new_boxed(sr, BrassReedConfig::default());
-            self.sr_bits = bits;
-            true
-        } else {
-            false
-        }
+        let flue_changed = self.flue.set_sample_rate(sr);
+        let reed_changed = self.reed.set_sample_rate(sr);
+        flue_changed || reed_changed
     }
 
-    /// Reset both wind engines for a fresh trigger at `sample_rate`.
+    /// Reset both wind engines cleanly for a fresh trigger at `sample_rate`.
     #[inline]
     pub(super) fn reset_for_rate(&mut self, sample_rate: f64) {
-        if !self.sync_sample_rate(sample_rate) {
-            self.flue.reset();
-            self.reed.reset();
-        }
+        let sr = sanitize_sample_rate(sample_rate);
+        self.flue.set_sample_rate(sr);
+        self.reed.set_sample_rate(sr);
+        self.flue.reset();
+        self.reed.reset();
     }
 }
 
@@ -285,6 +279,7 @@ pub(super) struct TriggerState<'a> {
     pub modal_banks: &'a mut [ModalBankSlot],
     pub next_modal_bank: usize,
     pub filter_banks: &'a mut [FilterBankSlot],
+    pub vco_banks: &'a mut [VcoBankCache],
     pub aero_banks: &'a mut [AeroBankSlot],
     pub next_aero_bank: usize,
 }
@@ -324,6 +319,7 @@ pub(super) struct ProcessCtx<'a> {
     pub preview: Option<&'a Arc<SampleData>>,
     pub modal_banks: &'a mut [ModalBankSlot],
     pub filter_banks: &'a mut [FilterBankSlot],
+    pub vco_banks: &'a mut [VcoBankCache],
     pub aero_banks: &'a mut [AeroBankSlot],
 }
 
@@ -350,6 +346,30 @@ pub(super) fn write_copy_module_normalized<T: Copy>(
     }
 }
 
+/// Advance an `f32` parameter one smoothing step and return `true` while it remains unsettled.
+#[inline]
+pub(super) fn smooth_f32_step(current: &mut f32, target: f32, coeff: f32) -> bool {
+    let target = sanitize_sample(target);
+    smooth_step_f32(current, target, coeff);
+    *current != target
+}
+
+/// Advance an `f64` parameter one smoothing step and return `true` while it remains unsettled.
+#[inline]
+pub(super) fn smooth_f64_step(current: &mut f64, target: f64, coeff: f64) -> bool {
+    let target = sanitize_sample_f64(target);
+    smooth_step_f64(current, target, coeff);
+    *current != target
+}
+
+/// Advance a [`LogSmoother`] one step, project its linear value into `out`, and return `true`
+/// while the smoother has not yet snapped bit-identically to its target.
+#[inline]
+pub(super) fn smooth_log_f32_step(smoother: &mut LogSmoother, out: &mut f32, coeff: f64) -> bool {
+    *out = smoother.step(coeff) as f32;
+    !smoother.is_at_target()
+}
+
 /// Uniform zero-cost lifecycle contract implemented by all 12 modular voice nodes.
 pub(super) trait VoiceModule {
     fn tag(&self) -> ModuleKindTag;
@@ -366,7 +386,7 @@ pub(super) trait VoiceModule {
 
     fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>);
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>);
-    fn smooth_step(&mut self, s64: f64);
+    fn smooth_step(&mut self, s64: f64) -> bool;
 
     #[inline]
     fn control_tick(&mut self, _sample_rate: f64) {}
@@ -517,7 +537,7 @@ impl ModuleNode {
     }
 
     #[inline]
-    pub(super) fn smooth_step(&mut self, s64: f64) {
+    pub(super) fn smooth_step(&mut self, s64: f64) -> bool {
         dispatch_module_node!(self, |n| n.smooth_step(s64))
     }
 

@@ -16,7 +16,7 @@ use crate::dsp::math::{
     sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO,
 };
 use crate::rack::{LfoShape, Waveform};
-use std::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
 
 /// Maximum unison voices supported per oscillator in `VcoModule`.
 pub const MAX_UNISON: usize = 7;
@@ -106,25 +106,124 @@ pub fn ms_quadrature_encode(re: f64, im: f64, chirality: f64) -> [f64; 2] {
     [re_s + im_s, re_s - im_s]
 }
 
-/// Unified Mid/Side quadrature encoder for unit-`L²` complex analytic Hardy drivers
-/// (`E[re²] == E[im²] == 0.5`), scaling by `√2` so every channel has exact unit RMS
-/// across all `chirality ∈ [-1.0, 1.0]`:
-/// - `chi == 0.0`: `L == R == √2 · re` (`E[L²] = 1.0`).
-/// - `chi == +1.0`: `L == re + im`, `R == re - im` (`Mid == re`, `Side == +im`).
-/// - `chi == -1.0`: `L == re - im`, `R == re + im` (`Mid == re`, `Side == -im`).
+/// Advance phase in `[0.0, 1.0)` by `dt` without `rem_euclid` on normal steps (`|dt| < 1.0`).
 #[inline]
-fn ms_quadrature_encode_analytic(re: f64, im: f64, chirality: f64) -> [f64; 2] {
-    let re = sanitize_sample_f64(re);
-    let chi = sanitize_sample_f64(chirality).clamp(-1.0, 1.0);
-    if chi == 0.0 {
-        let mono = re * SQRT_2;
-        return [mono, mono];
+fn phase_advance_fast(phase: f64, dt: f64) -> f64 {
+    let next = phase + dt;
+    if (0.0..1.0).contains(&next) {
+        next
+    } else if (1.0..2.0).contains(&next) {
+        let w = next - 1.0;
+        if w >= 1.0 {
+            0.0
+        } else {
+            w
+        }
+    } else if (-1.0..0.0).contains(&next) {
+        let w = next + 1.0;
+        if w >= 1.0 {
+            0.0
+        } else {
+            w
+        }
+    } else {
+        phase_wrap(next)
     }
-    let im = sanitize_sample_f64(im);
-    let inv = SQRT_2 / (1.0 + chi * chi).sqrt();
-    let re_s = re * inv;
-    let im_s = (chi * im) * inv;
-    [re_s + im_s, re_s - im_s]
+}
+
+/// Exact algebraic unit-circle power `(c + i * s)^m` for integer `m in 1..=6`
+/// using zero trigonometric calls.
+#[inline]
+fn unit_phasor_pow(c: f64, s: f64, m: u8) -> (f64, f64) {
+    match m {
+        1 => (c, s),
+        2 => (c * c - s * s, 2.0 * s * c),
+        3 => {
+            let c2 = c * c - s * s;
+            let s2 = 2.0 * s * c;
+            (c2 * c - s2 * s, s2 * c + c2 * s)
+        }
+        4 => {
+            let c2 = c * c - s * s;
+            let s2 = 2.0 * s * c;
+            (c2 * c2 - s2 * s2, 2.0 * s2 * c2)
+        }
+        5 => {
+            let c2 = c * c - s * s;
+            let s2 = 2.0 * s * c;
+            let c4 = c2 * c2 - s2 * s2;
+            let s4 = 2.0 * s2 * c2;
+            (c4 * c - s4 * s, s4 * c + c4 * s)
+        }
+        _ => {
+            let c2 = c * c - s * s;
+            let s2 = 2.0 * s * c;
+            let c3 = c2 * c - s2 * s;
+            let s3 = s2 * c + c2 * s;
+            (c3 * c3 - s3 * s3, 2.0 * s3 * c3)
+        }
+    }
+}
+
+/// Precomputed Mid/Side quadrature chirality scale factors shared by real and analytic exciters.
+#[derive(Clone, Copy, Debug)]
+struct QuadScales {
+    chi_zero: bool,
+    re_scale: f64,
+    im_scale: f64,
+    re_scale_analytic: f64,
+    im_scale_analytic: f64,
+}
+
+impl QuadScales {
+    #[inline]
+    fn new(chirality: f64) -> Self {
+        let chi = sanitize_sample_f64(chirality).clamp(-1.0, 1.0);
+        if chi == 0.0 {
+            Self {
+                chi_zero: true,
+                re_scale: 1.0,
+                im_scale: 0.0,
+                re_scale_analytic: SQRT_2,
+                im_scale_analytic: 0.0,
+            }
+        } else {
+            let inv = 1.0 / (1.0 + chi * chi).sqrt();
+            let inv_a = SQRT_2 * inv;
+            Self {
+                chi_zero: false,
+                re_scale: inv,
+                im_scale: chi * inv,
+                re_scale_analytic: inv_a,
+                im_scale_analytic: chi * inv_a,
+            }
+        }
+    }
+
+    #[inline]
+    fn encode_real(self, re: f64, im: f64) -> [f64; 2] {
+        let re = sanitize_sample_f64(re);
+        if self.chi_zero {
+            return [re, re];
+        }
+        let im = sanitize_sample_f64(im);
+        let re_s = re * self.re_scale;
+        let im_s = im * self.im_scale;
+        [re_s + im_s, re_s - im_s]
+    }
+
+    #[inline]
+    fn encode_analytic(self, re: f64, im: f64) -> [f64; 2] {
+        let re = sanitize_sample_f64(re);
+        if self.chi_zero {
+            let mono = re * SQRT_2;
+            return [mono, mono];
+        }
+        let im = sanitize_sample_f64(im);
+        let re_s = re * self.re_scale_analytic;
+        let im_s = im * self.im_scale_analytic;
+        [re_s + im_s, re_s - im_s]
+    }
 }
 
 /// Precomputed stack-only coefficients for a single waveform evaluation or unison voice.
@@ -143,13 +242,13 @@ enum PreparedOsc {
     Dipole(HardyCoeffs),
     Poisson {
         coeffs: HardyCoeffs,
-        m0: f64,
+        m0: u8,
         w0: f64,
         w1: f64,
     },
 }
 
-/// Pulse-width specification for [`PreparedOsc::new`], allowing [`step_vco_bank`]
+/// Pulse-width specification for [`PreparedOsc::new`], allowing VCO banks
 /// to hoist `(cos(2π·pw), sin(2π·pw))` once outside the unison voice loop.
 #[derive(Clone, Copy)]
 enum WidthSpec {
@@ -180,7 +279,9 @@ impl PreparedOsc {
         };
 
         match waveform {
-            Waveform::MobiusJet => Self::MobiusJet(MobiusCoeffs::new(rho, cubic_curvature(shape))),
+            Waveform::MobiusJet => {
+                Self::MobiusJet(MobiusCoeffs::new_mobius(rho, cubic_curvature(shape)))
+            }
             Waveform::MobiusPwm => {
                 let (width_c, width_s) = match width {
                     WidthSpec::CosSin(wc, ws) => (wc, ws),
@@ -191,13 +292,15 @@ impl PreparedOsc {
                     }
                 };
                 Self::MobiusPwm {
-                    coeffs: MobiusCoeffs::new(rho, cubic_curvature(shape)),
+                    coeffs: MobiusCoeffs::new_mobius(rho, cubic_curvature(shape)),
                     width_c,
                     width_s,
                 }
             }
-            Waveform::BareCubic => Self::BareCubic(MobiusCoeffs::new(rho, cubic_curvature(shape))),
-            Waveform::HardySaw => Self::HardySaw(MobiusCoeffs::new(rho, 0.0)),
+            Waveform::BareCubic => {
+                Self::BareCubic(MobiusCoeffs::new_bare(rho, cubic_curvature(shape)))
+            }
+            Waveform::HardySaw => Self::HardySaw(MobiusCoeffs::new_hardy_saw(rho)),
             Waveform::Sine => Self::Sine,
             Waveform::Szego => Self::Szego(HardyCoeffs::new(
                 CubicWaveform::Szego,
@@ -228,8 +331,9 @@ impl PreparedOsc {
                 let geom_eff = ((m_eff - 1.0) / 5.0).clamp(0.0, 1.0);
                 let coeffs =
                     HardyCoeffs::new(CubicWaveform::Poisson, rho, geom_eff, freq, sr, guard);
-                let m0 = m_eff.floor();
-                let frac = (m_eff - m0).clamp(0.0, 1.0);
+                let m0_f = m_eff.floor();
+                let frac = (m_eff - m0_f).clamp(0.0, 1.0);
+                let m0 = (m0_f as u8).clamp(1, 6);
                 let (w0, w1) = if frac == 0.0 {
                     (1.0, 0.0)
                 } else {
@@ -248,18 +352,19 @@ impl PreparedOsc {
     }
 
     #[inline]
-    fn eval_poisson_analytic(
+    fn eval_poisson_analytic_cs(
         coeffs: &HardyCoeffs,
-        m0: f64,
+        m0: u8,
         w0: f64,
         w1: f64,
-        theta: f64,
         c: f64,
         s: f64,
     ) -> (f64, f64) {
         // Rotating the formant carrier by +π/4 aligns `cos²(mθ + π/4)` and `sin²(mθ + π/4)`
         // symmetrically across the even Poisson spike so `E[re²] == E[im²] == 0.5` identically.
-        let (s0, c0) = (m0 * theta + FRAC_PI_4).sin_cos();
+        let (cm, sm) = unit_phasor_pow(c, s, m0);
+        let c0 = (cm - sm) * FRAC_1_SQRT_2;
+        let s0 = (cm + sm) * FRAC_1_SQRT_2;
         let (fc, fs) = if w1 == 0.0 {
             (c0, s0)
         } else {
@@ -294,24 +399,23 @@ impl PreparedOsc {
                 m0,
                 w0,
                 w1,
-            } => Self::eval_poisson_analytic(coeffs, m0, w0, w1, theta, c, s).0,
+            } => Self::eval_poisson_analytic_cs(coeffs, m0, w0, w1, c, s).0,
         }
     }
 
-    /// Evaluate M/S quadrature stereo `[L, R]` on wrapped `phase ∈ [0, 1)`.
+    /// Evaluate M/S quadrature stereo `[L, R]` directly from unit-circle phasor `(c, s)`
+    /// and precomputed [`QuadScales`] with zero trigonometric calls across all 8 waveforms.
     #[inline]
-    fn eval_stereo(&self, phase: f64, chirality: f64) -> [f64; 2] {
-        let theta = TAU * phase_wrap(phase);
-        let (s, c) = theta.sin_cos();
-        let chi = sanitize_sample_f64(chirality).clamp(-1.0, 1.0);
+    fn eval_stereo_cs(&self, c: f64, s: f64, scales: QuadScales) -> [f64; 2] {
         match *self {
             Self::MobiusJet(ref coeffs) => {
                 let re = mobius_exciter_coeffs(c, s, coeffs);
-                if chi == 0.0 {
+                if scales.chi_zero {
+                    let re = sanitize_sample_f64(re);
                     [re, re]
                 } else {
                     let im = mobius_exciter_coeffs(-s, c, coeffs);
-                    ms_quadrature_encode(re, im, chi)
+                    scales.encode_real(re, im)
                 }
             }
             Self::MobiusPwm {
@@ -320,39 +424,42 @@ impl PreparedOsc {
                 width_s,
             } => {
                 let re = mobius_pwm(c, s, width_c, width_s, coeffs);
-                if chi == 0.0 {
+                if scales.chi_zero {
+                    let re = sanitize_sample_f64(re);
                     [re, re]
                 } else {
                     let im = mobius_pwm(-s, c, width_c, width_s, coeffs);
-                    ms_quadrature_encode(re, im, chi)
+                    scales.encode_real(re, im)
                 }
             }
             Self::BareCubic(ref coeffs) => {
                 let re = bare_cubic_exciter(c, s, coeffs.r, coeffs.k, coeffs.bare_gain);
-                if chi == 0.0 {
+                if scales.chi_zero {
+                    let re = sanitize_sample_f64(re);
                     [re, re]
                 } else {
                     let im = bare_cubic_exciter(-s, c, coeffs.r, coeffs.k, coeffs.bare_gain);
-                    ms_quadrature_encode(re, im, chi)
+                    scales.encode_real(re, im)
                 }
             }
             Self::HardySaw(ref coeffs) => {
                 let re = hardy_saw_exciter(c, s, coeffs.rho, coeffs.hardy_gain);
-                if chi == 0.0 {
+                if scales.chi_zero {
+                    let re = sanitize_sample_f64(re);
                     [re, re]
                 } else {
                     let im = hardy_saw_exciter(-s, c, coeffs.rho, coeffs.hardy_gain);
-                    ms_quadrature_encode(re, im, chi)
+                    scales.encode_real(re, im)
                 }
             }
-            Self::Sine => ms_quadrature_encode(s, c, chi),
+            Self::Sine => scales.encode_real(s, c),
             Self::Szego(ref coeffs) => {
                 let (re, im) = szego_analytic(c, s, coeffs.r, coeffs.szego_norm);
-                ms_quadrature_encode_analytic(re, im, chi)
+                scales.encode_analytic(re, im)
             }
             Self::Dipole(ref coeffs) => {
                 let (re, im) = dipole_analytic(c, s, coeffs);
-                ms_quadrature_encode_analytic(re, im, chi)
+                scales.encode_analytic(re, im)
             }
             Self::Poisson {
                 ref coeffs,
@@ -360,10 +467,18 @@ impl PreparedOsc {
                 w0,
                 w1,
             } => {
-                let (re, im) = Self::eval_poisson_analytic(coeffs, m0, w0, w1, theta, c, s);
-                ms_quadrature_encode_analytic(re, im, chi)
+                let (re, im) = Self::eval_poisson_analytic_cs(coeffs, m0, w0, w1, c, s);
+                scales.encode_analytic(re, im)
             }
         }
+    }
+
+    /// Evaluate M/S quadrature stereo `[L, R]` on wrapped `phase ∈ [0, 1)`.
+    #[inline]
+    fn eval_stereo(&self, phase: f64, chirality: f64) -> [f64; 2] {
+        let theta = TAU * phase_wrap(phase);
+        let (s, c) = theta.sin_cos();
+        self.eval_stereo_cs(c, s, QuadScales::new(chirality))
     }
 }
 
@@ -591,6 +706,8 @@ pub fn step_vco_bank(
         WidthSpec::Pw(params.pw)
     };
 
+    let scales = QuadScales::new(params.chirality);
+
     if voices == 1 {
         let ratio = sanitize_sample_f64(ratios[0]).max(0.0);
         let inst_hz = base_hz * ratio + fm_hz;
@@ -604,8 +721,10 @@ pub fn step_vco_bank(
             sr,
             true,
         );
-        let stereo = prep.eval_stereo(phases[0], params.chirality);
-        phases[0] = phase_wrap(phases[0] + dt);
+        let p = phase_wrap(phases[0]);
+        let (s, c) = (TAU * p).sin_cos();
+        let stereo = prep.eval_stereo_cs(c, s, scales);
+        phases[0] = phase_advance_fast(p, dt);
         return [stereo[0] * level * pan[0][0], stereo[1] * level * pan[0][1]];
     }
 
@@ -631,12 +750,424 @@ pub fn step_vco_bank(
                 true,
             );
         }
-        let stereo = cached_prep.eval_stereo(phases[i], params.chirality);
-        phases[i] = phase_wrap(phases[i] + dt);
+        let p = phase_wrap(phases[i]);
+        let (s, c) = (TAU * p).sin_cos();
+        let stereo = cached_prep.eval_stereo_cs(c, s, scales);
+        phases[i] = phase_advance_fast(p, dt);
         acc[0] += stereo[0] * level * pan[i][0];
         acc[1] += stereo[1] * level * pan[i][1];
     }
     acc
+}
+
+/// Stack-only, zero-allocation cached VCO bank with algebraic unit-circle
+/// phasor stepping and cached waveform, pulse-width, and chirality coefficients.
+///
+/// On zero-FM frames (`fm_cycles == 0.0`), evaluates all 8 waveforms with zero
+/// per-sample `sin_cos()`, `sqrt()`, `powf()`, `exp()`, or `rem_euclid()` calls
+/// while keeping `phases` synchronized in `[0.0, 1.0)`. On non-zero FM frames,
+/// evaluates the exact pitch-guarded per-voice path and marks phasors for clean
+/// resynchronization on the next zero-FM frame.
+#[derive(Clone, Copy, Debug)]
+pub struct VcoBankCache {
+    preps: [PreparedOsc; MAX_UNISON],
+    prep_valid: bool,
+    cached_waveform: Waveform,
+    cached_prep_base_bits: u64,
+    cached_prep_sr_bits: u64,
+    cached_prep_reach_bits: u64,
+    cached_prep_shape_bits: u64,
+    cached_prep_pw_bits: u64,
+    cached_prep_voices: usize,
+    cached_prep_ratios_bits: [u64; MAX_UNISON],
+
+    pw_valid: bool,
+    cached_pw_bits: u64,
+    width_c: f64,
+    width_s: f64,
+
+    chi_valid: bool,
+    cached_chi_bits: u64,
+    quad_scales: QuadScales,
+
+    step_valid: bool,
+    cached_step_base_bits: u64,
+    cached_step_sr_bits: u64,
+    step_voice_valid: [bool; MAX_UNISON],
+    cached_step_ratio_bits: [u64; MAX_UNISON],
+    step_dt: [f64; MAX_UNISON],
+    step_c: [f64; MAX_UNISON],
+    step_s: [f64; MAX_UNISON],
+
+    phasor_c: [f64; MAX_UNISON],
+    phasor_s: [f64; MAX_UNISON],
+    phasor_synced_voices: u8,
+    renorm_counter: u8,
+
+    #[cfg(test)]
+    prep_recomputes: u64,
+    #[cfg(test)]
+    step_recomputes: u64,
+    #[cfg(test)]
+    chi_recomputes: u64,
+}
+
+impl Default for VcoBankCache {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VcoBankCache {
+    /// Construct a fresh, zero-allocation VCO bank cache whose phasors will
+    /// synchronize from caller `phases` on the first zero-FM frame.
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            preps: [PreparedOsc::Sine; MAX_UNISON],
+            prep_valid: false,
+            cached_waveform: Waveform::Sine,
+            cached_prep_base_bits: 0,
+            cached_prep_sr_bits: 0,
+            cached_prep_reach_bits: 0,
+            cached_prep_shape_bits: 0,
+            cached_prep_pw_bits: 0,
+            cached_prep_voices: 0,
+            cached_prep_ratios_bits: [0; MAX_UNISON],
+            pw_valid: false,
+            cached_pw_bits: 0,
+            width_c: 1.0,
+            width_s: 0.0,
+            chi_valid: false,
+            cached_chi_bits: 0,
+            quad_scales: QuadScales::new(0.0),
+            step_valid: false,
+            cached_step_base_bits: 0,
+            cached_step_sr_bits: 0,
+            step_voice_valid: [false; MAX_UNISON],
+            cached_step_ratio_bits: [0; MAX_UNISON],
+            step_dt: [0.0; MAX_UNISON],
+            step_c: [1.0; MAX_UNISON],
+            step_s: [0.0; MAX_UNISON],
+            phasor_c: [1.0; MAX_UNISON],
+            phasor_s: [0.0; MAX_UNISON],
+            phasor_synced_voices: 0,
+            renorm_counter: 0,
+            #[cfg(test)]
+            prep_recomputes: 0,
+            #[cfg(test)]
+            step_recomputes: 0,
+            #[cfg(test)]
+            chi_recomputes: 0,
+        }
+    }
+
+    /// Invalidate cached unit-circle phasors so they resynchronize cleanly from
+    /// caller `phases` on the next zero-FM step (call on trigger or phase reset).
+    #[inline]
+    pub fn invalidate_phasors(&mut self) {
+        self.phasor_synced_voices = 0;
+        self.renorm_counter = 0;
+    }
+
+    #[inline]
+    fn ensure_quad_scales(&mut self, chirality: f64) -> QuadScales {
+        let chi_bits = chirality.to_bits();
+        if !self.chi_valid || chi_bits != self.cached_chi_bits {
+            self.chi_valid = true;
+            self.cached_chi_bits = chi_bits;
+            self.quad_scales = QuadScales::new(chirality);
+            #[cfg(test)]
+            {
+                self.chi_recomputes += 1;
+            }
+        }
+        self.quad_scales
+    }
+
+    #[inline]
+    fn resolve_width(&mut self, waveform: Waveform, pw: f64) -> WidthSpec {
+        if matches!(waveform, Waveform::MobiusPwm) {
+            let pw_bits = pw.to_bits();
+            if !self.pw_valid || pw_bits != self.cached_pw_bits {
+                self.pw_valid = true;
+                self.cached_pw_bits = pw_bits;
+                let pw_clamped = sanitize_sample_f64(pw).clamp(0.02, 0.98);
+                let (ws, wc) = (TAU * pw_clamped).sin_cos();
+                self.width_c = wc;
+                self.width_s = ws;
+            }
+            WidthSpec::CosSin(self.width_c, self.width_s)
+        } else {
+            WidthSpec::Pw(pw)
+        }
+    }
+
+    /// Evaluate one pure `1×`-rate stereo frame of a `1..=MAX_UNISON` cubic/Hardy VCO bank,
+    /// reusing cached waveform coefficients, chirality scales, and algebraic unit-circle
+    /// phasors on zero-FM frames.
+    #[inline]
+    pub fn step(
+        &mut self,
+        params: VcoStepParams,
+        phases: &mut [f64; MAX_UNISON],
+        ratios: &[f64; MAX_UNISON],
+        pan: &[[f64; 2]; MAX_UNISON],
+    ) -> [f64; 2] {
+        let voices = params.voices.clamp(1, MAX_UNISON);
+        let level = sanitize_sample_f64(params.level);
+        let scales = self.ensure_quad_scales(params.chirality);
+        let fm_cycles = sanitize_sample_f64(params.fm_cycles);
+
+        if fm_cycles != 0.0 {
+            self.phasor_synced_voices = 0;
+            self.renorm_counter = 0;
+            let sr = sanitize_sample_rate(params.sample_rate);
+            let base_hz = sanitize_sample_f64(params.base_freq_hz).max(0.0);
+            let fm_hz = fm_cycles * sr;
+            let width = self.resolve_width(params.waveform, params.pw);
+
+            if voices == 1 {
+                let ratio = sanitize_sample_f64(ratios[0]).max(0.0);
+                let inst_hz = base_hz * ratio + fm_hz;
+                let dt = (inst_hz / sr).clamp(-NYQUIST_SAFE_RATIO, NYQUIST_SAFE_RATIO);
+                let prep = PreparedOsc::new(
+                    params.waveform,
+                    params.reach,
+                    params.shape,
+                    width,
+                    inst_hz.abs(),
+                    sr,
+                    true,
+                );
+                let p = phase_wrap(phases[0]);
+                let (s, c) = (TAU * p).sin_cos();
+                let stereo = prep.eval_stereo_cs(c, s, scales);
+                phases[0] = phase_advance_fast(p, dt);
+                return [stereo[0] * level * pan[0][0], stereo[1] * level * pan[0][1]];
+            }
+
+            let mut acc = [0.0_f64; 2];
+            let mut cached_guard_bits = u64::MAX;
+            let mut cached_prep = PreparedOsc::Sine;
+            for i in 0..voices {
+                let ratio = sanitize_sample_f64(ratios[i]).max(0.0);
+                let inst_hz = base_hz * ratio + fm_hz;
+                let dt = (inst_hz / sr).clamp(-NYQUIST_SAFE_RATIO, NYQUIST_SAFE_RATIO);
+                let guard_hz = inst_hz.abs();
+                let guard_bits = guard_hz.to_bits();
+                if guard_bits != cached_guard_bits {
+                    cached_guard_bits = guard_bits;
+                    cached_prep = PreparedOsc::new(
+                        params.waveform,
+                        params.reach,
+                        params.shape,
+                        width,
+                        guard_hz,
+                        sr,
+                        true,
+                    );
+                }
+                let p = phase_wrap(phases[i]);
+                let (s, c) = (TAU * p).sin_cos();
+                let stereo = cached_prep.eval_stereo_cs(c, s, scales);
+                phases[i] = phase_advance_fast(p, dt);
+                acc[0] += stereo[0] * level * pan[i][0];
+                acc[1] += stereo[1] * level * pan[i][1];
+            }
+            return acc;
+        }
+
+        // Zero-FM fast path: cache PreparedOsc bank, step rotations, and algebraic phasors.
+        let base_bits = params.base_freq_hz.to_bits();
+        let sr_bits = params.sample_rate.to_bits();
+        let reach_bits = params.reach.to_bits();
+        let shape_bits = params.shape.to_bits();
+        let pw_bits = if matches!(params.waveform, Waveform::MobiusPwm) {
+            params.pw.to_bits()
+        } else {
+            0
+        };
+
+        let mut ratios_changed = !self.prep_valid || voices != self.cached_prep_voices;
+        if !ratios_changed {
+            for (&r, &cached) in ratios
+                .iter()
+                .zip(self.cached_prep_ratios_bits.iter())
+                .take(voices)
+            {
+                if r.to_bits() != cached {
+                    ratios_changed = true;
+                    break;
+                }
+            }
+        }
+        let prep_dirty = ratios_changed
+            || params.waveform != self.cached_waveform
+            || base_bits != self.cached_prep_base_bits
+            || sr_bits != self.cached_prep_sr_bits
+            || reach_bits != self.cached_prep_reach_bits
+            || shape_bits != self.cached_prep_shape_bits
+            || pw_bits != self.cached_prep_pw_bits;
+
+        if prep_dirty {
+            self.prep_valid = true;
+            self.cached_waveform = params.waveform;
+            self.cached_prep_base_bits = base_bits;
+            self.cached_prep_sr_bits = sr_bits;
+            self.cached_prep_reach_bits = reach_bits;
+            self.cached_prep_shape_bits = shape_bits;
+            self.cached_prep_pw_bits = pw_bits;
+            self.cached_prep_voices = voices;
+            for (dst, &r) in self
+                .cached_prep_ratios_bits
+                .iter_mut()
+                .zip(ratios.iter())
+                .take(voices)
+            {
+                *dst = r.to_bits();
+            }
+
+            let sr = sanitize_sample_rate(params.sample_rate);
+            let base_hz = sanitize_sample_f64(params.base_freq_hz).max(0.0);
+            let width = self.resolve_width(params.waveform, params.pw);
+            let mut cached_guard_bits = u64::MAX;
+            let mut last_prep = PreparedOsc::Sine;
+            for (slot, &raw_ratio) in self.preps.iter_mut().zip(ratios.iter()).take(voices) {
+                let ratio = sanitize_sample_f64(raw_ratio).max(0.0);
+                let guard_hz = base_hz * ratio;
+                let guard_bits = guard_hz.to_bits();
+                if guard_bits != cached_guard_bits {
+                    cached_guard_bits = guard_bits;
+                    last_prep = PreparedOsc::new(
+                        params.waveform,
+                        params.reach,
+                        params.shape,
+                        width,
+                        guard_hz,
+                        sr,
+                        true,
+                    );
+                }
+                *slot = last_prep;
+            }
+            #[cfg(test)]
+            {
+                self.prep_recomputes += 1;
+            }
+        }
+
+        let global_step_dirty = !self.step_valid
+            || base_bits != self.cached_step_base_bits
+            || sr_bits != self.cached_step_sr_bits;
+        if global_step_dirty {
+            self.step_valid = true;
+            self.cached_step_base_bits = base_bits;
+            self.cached_step_sr_bits = sr_bits;
+            self.step_voice_valid = [false; MAX_UNISON];
+        }
+
+        let mut step_sr = 0.0;
+        let mut step_base_hz = 0.0;
+        let mut step_sanitized = false;
+        let mut last_ratio_bits = u64::MAX;
+        let mut last_dt = 0.0;
+        let mut last_sc = 1.0;
+        let mut last_ss = 0.0;
+        for (i, &raw_ratio) in ratios.iter().enumerate().take(voices) {
+            let raw_r_bits = raw_ratio.to_bits();
+            if !self.step_voice_valid[i] || raw_r_bits != self.cached_step_ratio_bits[i] {
+                if !step_sanitized {
+                    step_sr = sanitize_sample_rate(params.sample_rate);
+                    step_base_hz = sanitize_sample_f64(params.base_freq_hz).max(0.0);
+                    step_sanitized = true;
+                }
+                self.step_voice_valid[i] = true;
+                self.cached_step_ratio_bits[i] = raw_r_bits;
+                let ratio = sanitize_sample_f64(raw_ratio).max(0.0);
+                let r_bits = ratio.to_bits();
+                if r_bits == last_ratio_bits {
+                    self.step_dt[i] = last_dt;
+                    self.step_c[i] = last_sc;
+                    self.step_s[i] = last_ss;
+                } else {
+                    let dt = ((step_base_hz * ratio) / step_sr)
+                        .clamp(-NYQUIST_SAFE_RATIO, NYQUIST_SAFE_RATIO);
+                    let (ss, sc) = (TAU * dt).sin_cos();
+                    self.step_dt[i] = dt;
+                    self.step_c[i] = sc;
+                    self.step_s[i] = ss;
+                    last_ratio_bits = r_bits;
+                    last_dt = dt;
+                    last_sc = sc;
+                    last_ss = ss;
+                    #[cfg(test)]
+                    {
+                        self.step_recomputes += 1;
+                    }
+                }
+            }
+        }
+
+        let synced = usize::from(self.phasor_synced_voices);
+        if voices > synced {
+            for (i, phase) in phases.iter_mut().enumerate().take(voices).skip(synced) {
+                let p = phase_wrap(*phase);
+                *phase = p;
+                let (s, c) = (TAU * p).sin_cos();
+                self.phasor_c[i] = c;
+                self.phasor_s[i] = s;
+            }
+            self.phasor_synced_voices = voices as u8;
+        } else if voices < synced {
+            self.phasor_synced_voices = voices as u8;
+        }
+
+        self.renorm_counter = self.renorm_counter.wrapping_add(1);
+        let do_renorm = self.renorm_counter == 0;
+
+        if voices == 1 {
+            let c = self.phasor_c[0];
+            let s = self.phasor_s[0];
+            let stereo = self.preps[0].eval_stereo_cs(c, s, scales);
+            let rc = self.step_c[0];
+            let rs = self.step_s[0];
+            let mut nc = c * rc - s * rs;
+            let mut ns = s * rc + c * rs;
+            if do_renorm {
+                let inv = 0.5 * (3.0 - (nc * nc + ns * ns));
+                nc *= inv;
+                ns *= inv;
+            }
+            self.phasor_c[0] = nc;
+            self.phasor_s[0] = ns;
+            phases[0] = phase_advance_fast(phases[0], self.step_dt[0]);
+            return [stereo[0] * level * pan[0][0], stereo[1] * level * pan[0][1]];
+        }
+
+        let mut acc = [0.0_f64; 2];
+        for i in 0..voices {
+            let c = self.phasor_c[i];
+            let s = self.phasor_s[i];
+            let stereo = self.preps[i].eval_stereo_cs(c, s, scales);
+            let rc = self.step_c[i];
+            let rs = self.step_s[i];
+            let mut nc = c * rc - s * rs;
+            let mut ns = s * rc + c * rs;
+            if do_renorm {
+                let inv = 0.5 * (3.0 - (nc * nc + ns * ns));
+                nc *= inv;
+                ns *= inv;
+            }
+            self.phasor_c[i] = nc;
+            self.phasor_s[i] = ns;
+            phases[i] = phase_advance_fast(phases[i], self.step_dt[i]);
+            acc[0] += stereo[0] * level * pan[i][0];
+            acc[1] += stereo[1] * level * pan[i][1];
+        }
+        acc
+    }
 }
 
 #[cfg(test)]
@@ -915,10 +1446,10 @@ mod tests {
             ms_quadrature_encode(f64::NAN, f64::INFINITY, f64::NAN),
             [0.0, 0.0]
         );
-        let [lp, rp] = ms_quadrature_encode_analytic(0.6, 0.3, 1.0);
+        let [lp, rp] = QuadScales::new(1.0).encode_analytic(0.6, 0.3);
         assert!((0.5 * (lp + rp) - 0.6).abs() < 1e-15);
         assert!((0.5 * (lp - rp) - 0.3).abs() < 1e-15);
-        let [ln, rn] = ms_quadrature_encode_analytic(0.6, 0.3, -1.0);
+        let [ln, rn] = QuadScales::new(-1.0).encode_analytic(0.6, 0.3);
         assert!((0.5 * (ln + rn) - 0.6).abs() < 1e-15);
         assert!((0.5 * (ln - rn) + 0.3).abs() < 1e-15);
     }
@@ -1221,6 +1752,215 @@ mod tests {
                         "count={count} frame={frame} chi={chirality}: width=0 unison drifted from single voice: ym={ym:?} vs y1={y1:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn vco_bank_cache_matches_step_vco_bank_across_waves_unison_chirality_glide_and_fm() {
+        let sr = 48_000.0;
+        let init_phases = [0.03, 0.17, 0.31, 0.47, 0.61, 0.79, 0.93];
+
+        // 1. Steady zero-FM across all 8 waveforms, unison 1..=7, and chirality -1..1,
+        //    running 600 frames to exercise multiple 256-step algebraic renormalizations.
+        for &wf in Waveform::ALL {
+            for voices in 1..=MAX_UNISON {
+                let offsets = unison_offsets(voices, 17.5, 0.75);
+                let mut ratios = [1.0; MAX_UNISON];
+                let mut pan = [[1.0, 1.0]; MAX_UNISON];
+                for i in 0..voices {
+                    ratios[i] = offsets[i].detune_ratio;
+                    pan[i] = offsets[i].pan;
+                }
+                for &chi in &[-1.0_f64, -0.45, 0.0, 0.5, 1.0] {
+                    let mut p_ref = init_phases;
+                    let mut p_opt = init_phases;
+                    let mut cache = VcoBankCache::default();
+                    let params = VcoStepParams {
+                        waveform: wf,
+                        base_freq_hz: 261.625_565,
+                        sample_rate: sr,
+                        reach: 0.91,
+                        shape: 0.57,
+                        chirality: chi,
+                        pw: 0.37,
+                        fm_cycles: 0.0,
+                        level: unison_gain_comp(voices),
+                        voices,
+                    };
+                    let mut max_err = 0.0_f64;
+                    for frame in 0..600 {
+                        let y_ref = step_vco_bank(params, &mut p_ref, &ratios, &pan);
+                        let y_opt = cache.step(params, &mut p_opt, &ratios, &pan);
+                        assert!(
+                            y_opt[0].is_finite() && y_opt[1].is_finite(),
+                            "{wf:?} v={voices} chi={chi} frame={frame}: non-finite output"
+                        );
+                        max_err = max_err
+                            .max((y_opt[0] - y_ref[0]).abs())
+                            .max((y_opt[1] - y_ref[1]).abs());
+                    }
+                    assert!(
+                        max_err < 1e-11,
+                        "{wf:?} v={voices} chi={chi}: VcoBankCache drifted from step_vco_bank (max_err={max_err:.3e})"
+                    );
+                    assert_eq!(cache.prep_recomputes, 1);
+                    assert_eq!(cache.chi_recomputes, 1);
+                    assert!(cache.step_recomputes <= voices as u64);
+                }
+            }
+        }
+
+        // 2. Continuous exponential pitch glide across all 8 waveforms with 5 detuned voices.
+        let offsets5 = unison_offsets(5, 14.0, 0.8);
+        let mut ratios5 = [1.0; MAX_UNISON];
+        let mut pan5 = [[1.0, 1.0]; MAX_UNISON];
+        for i in 0..5 {
+            ratios5[i] = offsets5[i].detune_ratio;
+            pan5[i] = offsets5[i].pan;
+        }
+        for &wf in Waveform::ALL {
+            let mut p_ref = init_phases;
+            let mut p_opt = init_phases;
+            let mut cache = VcoBankCache::new();
+            let mut max_err = 0.0_f64;
+            for frame in 0..512 {
+                let frac = frame as f64 / 511.0;
+                let freq = 110.0 * (5.0 * frac).exp2();
+                let params = VcoStepParams {
+                    waveform: wf,
+                    base_freq_hz: freq,
+                    sample_rate: sr,
+                    reach: 0.94,
+                    shape: 0.63,
+                    chirality: 0.65,
+                    pw: 0.28,
+                    fm_cycles: 0.0,
+                    level: unison_gain_comp(5),
+                    voices: 5,
+                };
+                let y_ref = step_vco_bank(params, &mut p_ref, &ratios5, &pan5);
+                let y_opt = cache.step(params, &mut p_opt, &ratios5, &pan5);
+                max_err = max_err
+                    .max((y_opt[0] - y_ref[0]).abs())
+                    .max((y_opt[1] - y_ref[1]).abs());
+            }
+            assert!(
+                max_err < 1e-11,
+                "{wf:?} glide: VcoBankCache drifted from step_vco_bank (max_err={max_err:.3e})"
+            );
+        }
+
+        // 3. Zero-FM -> deep through-zero linear FM -> zero-FM resync transitions.
+        for &wf in Waveform::ALL {
+            let mut p_ref = init_phases;
+            let mut p_opt = init_phases;
+            let mut cache = VcoBankCache::new();
+            let mut max_err = 0.0_f64;
+            for frame in 0..700 {
+                let fm_cycles = if (200..400).contains(&frame) {
+                    (2_400.0 * (TAU * 730.0 * frame as f64 / sr).cos()) / sr
+                } else {
+                    0.0
+                };
+                let params = VcoStepParams {
+                    waveform: wf,
+                    base_freq_hz: 440.0,
+                    sample_rate: sr,
+                    reach: 0.95,
+                    shape: 0.48,
+                    chirality: -0.7,
+                    pw: 0.42,
+                    fm_cycles,
+                    level: unison_gain_comp(5),
+                    voices: 5,
+                };
+                let y_ref = step_vco_bank(params, &mut p_ref, &ratios5, &pan5);
+                let y_opt = cache.step(params, &mut p_opt, &ratios5, &pan5);
+                max_err = max_err
+                    .max((y_opt[0] - y_ref[0]).abs())
+                    .max((y_opt[1] - y_ref[1]).abs());
+            }
+            assert!(
+                max_err < 1e-11,
+                "{wf:?} FM transition: VcoBankCache drifted (max_err={max_err:.3e})"
+            );
+        }
+
+        // 4. Dynamic voice count changes and invalidate_phasors() on external phase reset.
+        let mut p_ref = init_phases;
+        let mut p_opt = init_phases;
+        let mut cache = VcoBankCache::new();
+        for &(voices, reset) in &[(1, false), (5, false), (2, false), (7, true), (4, false)] {
+            if reset {
+                p_ref = [0.5, 0.1, 0.2, 0.3, 0.4, 0.6, 0.8];
+                p_opt = p_ref;
+                cache.invalidate_phasors();
+            }
+            let offsets = unison_offsets(voices, 12.0, 0.6);
+            let mut ratios = [1.0; MAX_UNISON];
+            let mut pan = [[1.0, 1.0]; MAX_UNISON];
+            for i in 0..voices {
+                ratios[i] = offsets[i].detune_ratio;
+                pan[i] = offsets[i].pan;
+            }
+            let params = VcoStepParams {
+                waveform: Waveform::Poisson,
+                base_freq_hz: 330.0,
+                sample_rate: sr,
+                reach: 0.88,
+                shape: 0.72,
+                chirality: 0.4,
+                pw: 0.5,
+                fm_cycles: 0.0,
+                level: unison_gain_comp(voices),
+                voices,
+            };
+            for frame in 0..64 {
+                let y_ref = step_vco_bank(params, &mut p_ref, &ratios, &pan);
+                let y_opt = cache.step(params, &mut p_opt, &ratios, &pan);
+                let err_l = (y_opt[0] - y_ref[0]).abs();
+                let err_r = (y_opt[1] - y_ref[1]).abs();
+                assert!(
+                    err_l < 1e-11 && err_r < 1e-11,
+                    "voices={voices} reset={reset} frame={frame}: err_l={err_l:.3e} err_r={err_r:.3e} opt={y_opt:?} ref={y_ref:?}"
+                );
+            }
+        }
+
+        // 5. Algebraic unit_phasor_pow + FRAC_1_SQRT_2 rotation matches direct trig across m0 = 1..=6.
+        for &shape in &[0.0, 0.13, 0.2, 0.4, 0.55, 0.6, 0.8, 0.93, 1.0] {
+            let prep = PreparedOsc::new(
+                Waveform::Poisson,
+                0.85,
+                shape,
+                WidthSpec::Pw(0.5),
+                220.0,
+                sr,
+                true,
+            );
+            let PreparedOsc::Poisson { coeffs, m0, w0, w1 } = prep else {
+                unreachable!()
+            };
+            for i in 0..256 {
+                let theta = TAU * i as f64 / 256.0;
+                let (s, c) = theta.sin_cos();
+                let (got_r, got_i) =
+                    PreparedOsc::eval_poisson_analytic_cs(&coeffs, m0, w0, w1, c, s);
+                let (s0, c0) = (f64::from(m0) * theta + std::f64::consts::FRAC_PI_4).sin_cos();
+                let (fc, fs) = if w1 == 0.0 {
+                    (c0, s0)
+                } else {
+                    (
+                        w0 * c0 + w1 * (c0 * c - s0 * s),
+                        w0 * s0 + w1 * (s0 * c + c0 * s),
+                    )
+                };
+                let (exp_r, exp_i) = poisson_analytic(c, fc, fs, coeffs.r, coeffs.poisson_norm);
+                assert!(
+                    (got_r - exp_r).abs() < 1e-13 && (got_i - exp_i).abs() < 1e-13,
+                    "Poisson shape={shape} m0={m0} i={i}: algebraic carrier mismatch"
+                );
             }
         }
     }

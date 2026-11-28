@@ -2,11 +2,11 @@
 //! additive charge stacking, pre-delay, multi-burst, and external TrigIn.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule, TRIG_THRESHOLD,
+    smooth_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx,
+    TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{acid_filter_decay_ms, smooth_step_f32, ModularEnv};
+use cadence_core::dsp::{acid_filter_decay_ms, ModularEnv};
 use cadence_core::rack::{
     EnvModule, FilterMode, ModuleKind, ModuleKindTag, ModuleParam, TriggerMode,
 };
@@ -131,10 +131,12 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.sustain, self.target.sustain, s32);
-        smooth_step_f32(&mut self.current.cubic_limit, self.target.cubic_limit, s32);
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(&mut self.current.sustain, self.target.sustain, s32);
+        unsettled |= smooth_f32_step(&mut self.current.cubic_limit, self.target.cubic_limit, s32);
+        unsettled
     }
 
     #[inline]

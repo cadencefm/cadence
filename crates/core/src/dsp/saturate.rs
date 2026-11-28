@@ -6,7 +6,7 @@
 //! smooth continuity across `drive ∈ [0.0, 1.0]` for click-free automation from zero.
 
 use crate::dsp::biquad::{DcBlocker, TptOnePoleLpf};
-use crate::dsp::cubic::math::{atomic_jet, atomic_pair_scalar};
+use crate::dsp::cubic::math::{atomic_pair_scalar, AtomicJetCoeffs};
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
     mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
@@ -101,8 +101,7 @@ enum ShaperParams {
         gain: f64,
     },
     AtomicJet {
-        scale: f64,
-        asym_eff: f64,
+        jet: AtomicJetCoeffs,
         out_gain: f64,
     },
     ShockPort {
@@ -151,8 +150,7 @@ impl DriveShaperCoeffs {
                         (0.90 * a * (1.0 - (-6.0 * d).exp())).clamp(-0.95, 0.95)
                     };
                     ShaperParams::AtomicJet {
-                        scale,
-                        asym_eff,
+                        jet: AtomicJetCoeffs::new(scale, asym_eff),
                         out_gain,
                     }
                 }
@@ -201,11 +199,7 @@ impl DriveShaperCoeffs {
         match self.params {
             ShaperParams::Bypass => x,
             ShaperParams::Linear { gain } => x * gain,
-            ShaperParams::AtomicJet {
-                scale,
-                asym_eff,
-                out_gain,
-            } => atomic_jet(x, scale, asym_eff) * out_gain,
+            ShaperParams::AtomicJet { jet, out_gain } => jet.eval(x) * out_gain,
             ShaperParams::ShockPort {
                 eta,
                 p_pos,
@@ -641,6 +635,7 @@ impl crate::dsp::StereoEffect for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::cubic::math::atomic_jet;
     use crate::dsp::StereoEffect;
     use std::f64::consts::TAU;
 

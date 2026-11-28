@@ -7,13 +7,13 @@
 //! stereo power (`L² + R² == 1.0`) across `[-1.0, 1.0]` for both mono and stereo voices.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TailBanks, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    smooth_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx, TailBanks, TriggerCtx,
+    TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     db_to_lin_f64, pan_mono_equal_power_f64, sanitize_clamp_f32, sanitize_clamp_f64,
-    smooth_step_f32, stereo_ms_decode_f64, stereo_ms_encode_f64, voice_guard_f64, DcBlocker,
+    stereo_ms_decode_f64, stereo_ms_encode_f64, voice_guard_f64, DcBlocker,
 };
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
@@ -117,11 +117,13 @@ impl VoiceModule for OutNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.gain_db, self.target.gain_db, s32);
-        smooth_step_f32(&mut self.current.pan, self.target.pan, s32);
-        smooth_step_f32(&mut self.current.spread, self.target.spread, s32);
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(&mut self.current.gain_db, self.target.gain_db, s32);
+        unsettled |= smooth_f32_step(&mut self.current.pan, self.target.pan, s32);
+        unsettled |= smooth_f32_step(&mut self.current.spread, self.target.spread, s32);
+        unsettled
     }
 
     #[inline]

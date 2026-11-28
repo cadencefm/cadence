@@ -277,7 +277,7 @@ pub fn octaves_to_ratio_f64(octaves: f64) -> f64 {
     if !octaves.is_finite() {
         return 1.0;
     }
-    2.0_f64.powf(octaves)
+    octaves.exp2()
 }
 
 /// Convert an interval in octaves to a frequency multiplier (`2^(octaves)`), `f32`.
@@ -288,7 +288,7 @@ pub fn octaves_to_ratio_f32(octaves: f32) -> f32 {
     if !octaves.is_finite() {
         return 1.0;
     }
-    2.0_f32.powf(octaves)
+    octaves.exp2()
 }
 
 /// Convert a pitch interval in semitones to a frequency multiplier (`2^(semitones / 12)`), `f64`.
@@ -803,6 +803,13 @@ impl LogSmoother {
     pub fn is_settled(&self) -> bool {
         (self.target_log - self.current_log).abs()
             <= Self::SETTLE_EPS * self.target_log.abs().max(1.0)
+    }
+
+    /// True once `current_log` has snapped bit-identically to `target_log`
+    /// (guaranteeing `current()` already equals the exact target value).
+    #[inline]
+    pub const fn is_at_target(&self) -> bool {
+        self.current_log == self.target_log
     }
 
     /// Advance smoother state across `frames` silent or idle-bypassed samples.

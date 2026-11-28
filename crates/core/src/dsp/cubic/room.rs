@@ -37,6 +37,18 @@ pub const ROOM_F_MAX: f64 = 9600.0;
 /// Linear ambient-air headroom threshold for the opposing-biased input port.
 pub const ROOM_PATM: f64 = 6.0;
 
+/// Squared ambient-air headroom threshold (`ROOM_PATM^2`) for sqrt-free interior port checks.
+const ROOM_PATM_SQ: f64 = ROOM_PATM * ROOM_PATM;
+
+/// Maximum per-mode squared radius (`|z|^2 <= 9.0`, so `|z| <= 3.0`) combined with
+/// [`ROOM_INTERIOR_DRIVE_R2_MAX`] (`|z_drive| < 3.0`) guaranteeing `|z - z_drive| < ROOM_PATM`
+/// across all 96 modes via convexity of `D(h/2)` and passivity of `F(h/2)`.
+const ROOM_INTERIOR_STATE_R2_MAX: f64 = 9.0;
+
+/// Maximum input stereo squared radius (`dl^2 + dr^2 <= 8.99`, so `|z_drive| < 3.0`) for
+/// the mathematically exact branchless vectorized interior path.
+const ROOM_INTERIOR_DRIVE_R2_MAX: f64 = 8.99;
+
 /// Canonical neutral room size parameter (`freq_scale == 1.0`).
 pub const ROOM_DEFAULT_SIZE: f64 = 0.5;
 
@@ -77,6 +89,13 @@ const BASS_MODES: usize = 18;
 /// Threshold below which stored quadratic modal energy is treated as silent.
 const QUIET_ENERGY_FLOOR: f64 = 1e-18;
 
+#[cold]
+#[inline(never)]
+fn room_shock_scale(r2: f64, sh: f64) -> f64 {
+    let r = r2.sqrt();
+    atomic_pair_scalar(r, 0.0, ROOM_PATM, sh) / r
+}
+
 /// Shared zero-delay 96-mode `U(1)`-symmetric ambient-air modal room.
 #[derive(Clone, Debug)]
 pub struct AmbientModalRoom {
@@ -110,6 +129,7 @@ pub struct AmbientModalRoom {
     od_orr: [f64; ROOM_HALF],
     od_oir: [f64; ROOM_HALF],
     kd: [f64; ROOM_HALF],
+    max_mode_r2: f64,
 }
 
 impl AmbientModalRoom {
@@ -146,6 +166,7 @@ impl AmbientModalRoom {
             od_orr: [0.0; ROOM_HALF],
             od_oir: [0.0; ROOM_HALF],
             kd: [0.0; ROOM_HALF],
+            max_mode_r2: 0.0,
         }
     }
 
@@ -293,6 +314,7 @@ impl AmbientModalRoom {
         self.ev_y.fill(0.0);
         self.od_x.fill(0.0);
         self.od_y.fill(0.0);
+        self.max_mode_r2 = 0.0;
     }
 
     /// Total stored quadratic modal energy `0.5 * sum(|z_k|^2)` across all 96 modes.
@@ -314,14 +336,113 @@ impl AmbientModalRoom {
         self.energy() < QUIET_ENERGY_FLOOR
     }
 
-    /// Advance all 96 ambient-air room modes by one stereo sample `[dl, dr]`
-    /// and return the quadrature wet stereo output `[wl, wr]`.
+    /// Branchless, auto-vectorizable exact interior pass executed whenever the triangle
+    /// inequality guarantees `|z - z_drive| < ROOM_PATM` for every mode (`max_mode_r2 <= 9`
+    /// and `dl^2 + dr^2 <= 8.99`).
     #[inline]
-    pub fn step(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let dl = if input[0].is_finite() { input[0] } else { 0.0 };
-        let dr = if input[1].is_finite() { input[1] } else { 0.0 };
+    fn step_interior(&mut self, dl: f64, dr: f64) -> [f64; 2] {
         let mut wl = 0.0;
         let mut wr = 0.0;
+        let mut max_r2 = 0.0_f64;
+
+        for j in 0..ROOM_HALF {
+            let kd = self.kd[j];
+            let ev_c = self.ev_c[j];
+            let ev_s = self.ev_s[j];
+            let od_c = self.od_c[j];
+            let od_s = self.od_s[j];
+            let ev_g = self.ev_g[j];
+            let od_g = self.od_g[j];
+
+            let mut ex = self.ev_x[j];
+            let mut ey = self.ev_y[j];
+            let mut ox = self.od_x[j];
+            let mut oy = self.od_y[j];
+
+            // 1. Half-step passive mean-preserving Even/Odd diffusion D(h/2).
+            let mut mx = 0.5 * (ex + ox);
+            let mut my = 0.5 * (ey + oy);
+            let mut hdx = 0.5 * (ex - ox) * kd;
+            let mut hdy = 0.5 * (ey - oy) * kd;
+            ex = mx + hdx;
+            ox = mx - hdx;
+            ey = my + hdy;
+            oy = my - hdy;
+
+            // 2. Half-step exact commuting stone drag + rotation F(h/2) = R(h/2) o G(h/2).
+            let mut f = 1.0 / (1.0 + ev_g * (ex * ex + ey * ey).sqrt());
+            let mut nx = (ev_c * ex - ev_s * ey) * f;
+            ey = (ev_s * ex + ev_c * ey) * f;
+            ex = nx;
+
+            f = 1.0 / (1.0 + od_g * (ox * ox + oy * oy).sqrt());
+            nx = (od_c * ox - od_s * oy) * f;
+            oy = (od_s * ox + od_c * oy) * f;
+            ox = nx;
+
+            // 3. Full-step exact linear interior opposing-biased input port I(h).
+            let ev_re = self.ev_il[j] * dl + self.ev_ir[j] * dr;
+            let ev_im = -self.ev_ir[j] * dl + self.ev_il[j] * dr;
+            let esc = self.ev_k[j];
+            ex = ev_re + (ex - ev_re) * esc;
+            ey = ev_im + (ey - ev_im) * esc;
+
+            let od_re = self.od_il[j] * dl + self.od_ir[j] * dr;
+            let od_im = -self.od_ir[j] * dl + self.od_il[j] * dr;
+            let osc = self.od_k[j];
+            ox = od_re + (ox - od_re) * osc;
+            oy = od_im + (oy - od_im) * osc;
+
+            // 4. Closing half-step commuting stone drag + rotation F(h/2).
+            f = 1.0 / (1.0 + ev_g * (ex * ex + ey * ey).sqrt());
+            nx = (ev_c * ex - ev_s * ey) * f;
+            ey = (ev_s * ex + ev_c * ey) * f;
+            ex = nx;
+
+            f = 1.0 / (1.0 + od_g * (ox * ox + oy * oy).sqrt());
+            nx = (od_c * ox - od_s * oy) * f;
+            oy = (od_s * ox + od_c * oy) * f;
+            ox = nx;
+
+            // 5. Closing half-step passive mean-preserving Even/Odd diffusion D(h/2).
+            mx = 0.5 * (ex + ox);
+            my = 0.5 * (ey + oy);
+            hdx = 0.5 * (ex - ox) * kd;
+            hdy = 0.5 * (ey - oy) * kd;
+            ex = mx + hdx;
+            ox = mx - hdx;
+            ey = my + hdy;
+            oy = my - hdy;
+            self.ev_x[j] = ex;
+            self.ev_y[j] = ey;
+            self.od_x[j] = ox;
+            self.od_y[j] = oy;
+
+            let er2_out = ex * ex + ey * ey;
+            let or2_out = ox * ox + oy * oy;
+            max_r2 = max_r2.max(er2_out.max(or2_out));
+
+            wl += self.ev_orl[j] * ex
+                + self.ev_oil[j] * ey
+                + self.od_orl[j] * ox
+                + self.od_oil[j] * oy;
+            wr += self.ev_orr[j] * ex
+                + self.ev_oir[j] * ey
+                + self.od_orr[j] * ox
+                + self.od_oir[j] * oy;
+        }
+
+        self.max_mode_r2 = max_r2;
+        [wl, wr]
+    }
+
+    /// Exact general pass handling extreme drive excursions where any mode can cross `ROOM_PATM`.
+    #[cold]
+    #[inline(never)]
+    fn step_general(&mut self, dl: f64, dr: f64) -> [f64; 2] {
+        let mut wl = 0.0;
+        let mut wr = 0.0;
+        let mut max_r2 = 0.0_f64;
 
         for j in 0..ROOM_HALF {
             let kd = self.kd[j];
@@ -363,31 +484,27 @@ impl AmbientModalRoom {
             let ev_im = -self.ev_ir[j] * dl + self.ev_il[j] * dr;
             let e1 = ex - ev_re;
             let e2 = ey - ev_im;
-            let ed = (e1 * e1 + e2 * e2).sqrt();
-            if ed <= ROOM_PATM {
-                let rk = self.ev_k[j];
-                ex = ev_re + e1 * rk;
-                ey = ev_im + e2 * rk;
+            let er2 = e1 * e1 + e2 * e2;
+            let esc = if er2 <= ROOM_PATM_SQ {
+                self.ev_k[j]
             } else {
-                let sc = atomic_pair_scalar(ed, 0.0, ROOM_PATM, self.ev_sh[j]) / ed;
-                ex = ev_re + e1 * sc;
-                ey = ev_im + e2 * sc;
-            }
+                room_shock_scale(er2, self.ev_sh[j])
+            };
+            ex = ev_re + e1 * esc;
+            ey = ev_im + e2 * esc;
 
             let od_re = self.od_il[j] * dl + self.od_ir[j] * dr;
             let od_im = -self.od_ir[j] * dl + self.od_il[j] * dr;
             let o1 = ox - od_re;
             let o2 = oy - od_im;
-            let od = (o1 * o1 + o2 * o2).sqrt();
-            if od <= ROOM_PATM {
-                let rk = self.od_k[j];
-                ox = od_re + o1 * rk;
-                oy = od_im + o2 * rk;
+            let or2 = o1 * o1 + o2 * o2;
+            let osc = if or2 <= ROOM_PATM_SQ {
+                self.od_k[j]
             } else {
-                let sc = atomic_pair_scalar(od, 0.0, ROOM_PATM, self.od_sh[j]) / od;
-                ox = od_re + o1 * sc;
-                oy = od_im + o2 * sc;
-            }
+                room_shock_scale(or2, self.od_sh[j])
+            };
+            ox = od_re + o1 * osc;
+            oy = od_im + o2 * osc;
 
             // 4. Closing half-step commuting stone drag + rotation F(h/2).
             f = 1.0 / (1.0 + ev_g * (ex * ex + ey * ey).sqrt());
@@ -414,6 +531,10 @@ impl AmbientModalRoom {
             self.od_x[j] = ox;
             self.od_y[j] = oy;
 
+            let er2_out = ex * ex + ey * ey;
+            let or2_out = ox * ox + oy * oy;
+            max_r2 = max_r2.max(er2_out.max(or2_out));
+
             wl += self.ev_orl[j] * ex
                 + self.ev_oil[j] * ey
                 + self.od_orl[j] * ox
@@ -424,6 +545,22 @@ impl AmbientModalRoom {
                 + self.od_oir[j] * oy;
         }
 
+        self.max_mode_r2 = max_r2;
         [wl, wr]
+    }
+
+    /// Advance all 96 ambient-air room modes by one stereo sample `[dl, dr]`
+    /// and return the quadrature wet stereo output `[wl, wr]`.
+    #[inline]
+    pub fn step(&mut self, input: [f64; 2]) -> [f64; 2] {
+        let dl = if input[0].is_finite() { input[0] } else { 0.0 };
+        let dr = if input[1].is_finite() { input[1] } else { 0.0 };
+        if self.max_mode_r2 <= ROOM_INTERIOR_STATE_R2_MAX
+            && (dl * dl + dr * dr) <= ROOM_INTERIOR_DRIVE_R2_MAX
+        {
+            self.step_interior(dl, dr)
+        } else {
+            self.step_general(dl, dr)
+        }
     }
 }

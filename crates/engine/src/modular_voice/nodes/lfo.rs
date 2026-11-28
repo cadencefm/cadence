@@ -1,8 +1,8 @@
 //! Tempo-syncable multi-shape LFO voice node with Sample/Hold PRNG.
 
 use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+    smooth_log_f32_step, write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx,
+    TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{lfo_shape_sample_f64, phase_wrap, LogSmoother, XorShift32};
@@ -117,8 +117,8 @@ impl VoiceModule for LfoNode {
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
-        self.current.rate_hz = self.rate.step(s64) as f32;
+    fn smooth_step(&mut self, s64: f64) -> bool {
+        smooth_log_f32_step(&mut self.rate, &mut self.current.rate_hz, s64)
     }
 
     #[inline]

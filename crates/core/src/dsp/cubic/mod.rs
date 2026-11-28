@@ -32,8 +32,9 @@ pub use math::{
     apply_omc_rotation_f32, atomic_jet, atomic_pair_scalar, bernoulli_supply_exact,
     bernoulli_valve_exact, cayley_rotation, cubic_directed_transfer, cubic_periodic_phase_flow,
     cubic_phase_flow, exprel_neg, joint_free_kerr, joint_free_radial, log1p_div, omc_rotation_f32,
-    radial_pair_step, rolling_shallot_aperture, xorshift64_bipolar, DirectedTransfer,
-    ZeroHzCapacitor, AIR_RHO, DEFAULT_RNG_SEED, MAX_ATOMS, NOMINAL_CHEST_PA, SQRT3, TAU,
+    radial_pair_step, rolling_shallot_aperture, xorshift64_bipolar, AtomicJetCoeffs,
+    DirectedTransfer, ZeroHzCapacitor, AIR_RHO, DEFAULT_RNG_SEED, MAX_ATOMS, NOMINAL_CHEST_PA,
+    SQRT3, TAU,
 };
 pub use modal::{
     body_ratio, build_resonant_triads, modal_mode_descriptors, pair_exchange, plate_candidates,

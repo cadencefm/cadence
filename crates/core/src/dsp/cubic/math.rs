@@ -56,12 +56,20 @@ pub fn exprel_neg(x: f64) -> f64 {
 
 /// Singularity-free evaluation of `ln(1 + u) / u` for `u > -1` (typically `u >= 0`).
 ///
-/// Uses a 4-term Taylor polynomial for `|u| < 1e-6` and `u.ln_1p() / u`
-/// otherwise, maintaining `< 1e-15` continuity across `u = 0` and `|u| = 1e-6`.
+/// Uses the exact hyperbolic `atanh` expansion `2 / (2 + u) * sum_{k=0..5} t^(2k) / (2k + 1)`
+/// with `t = u / (2 + u)` on `u in [-0.05, 0.10]` (maximum error `< 2e-17`, `< 0.5 ULP` in `f64`,
+/// avoiding `libm` `log1p` calls on all acoustic filter/modal Kerr steps) and `u.ln_1p() / u`
+/// outside that interval.
 #[inline]
 pub fn log1p_div(u: f64) -> f64 {
-    if u.abs() < 1e-6 {
-        1.0 - 0.5 * u + (u * u) / 3.0 - (u * u * u) / 4.0
+    if (-0.05..=0.10).contains(&u) {
+        let inv_two_plus_u = 1.0 / (2.0 + u);
+        let t = u * inv_two_plus_u;
+        let t2 = t * t;
+        let poly = 1.0
+            + t2 * (1.0 / 3.0
+                + t2 * (1.0 / 5.0 + t2 * (1.0 / 7.0 + t2 * (1.0 / 9.0 + t2 * (1.0 / 11.0)))));
+        2.0 * inv_two_plus_u * poly
     } else {
         u.ln_1p() / u
     }
@@ -173,6 +181,63 @@ pub fn radial_pair_step(xr: f64, xi: f64, vr: f64, vi: f64, bias: f64, eta: f64)
     (vr + wx * scale, vi + wy * scale)
 }
 
+/// Precomputed parameter-only coefficients for [`atomic_jet`], avoiding redundant
+/// parameter-side `sqrt` and division work across stereo channels and steady-state frames.
+#[derive(Clone, Copy, Debug)]
+pub struct AtomicJetCoeffs {
+    inv_scale: f64,
+    a: f64,
+    a_over_na: f64,
+    gain: f64,
+    active: bool,
+}
+
+impl AtomicJetCoeffs {
+    /// Prepare coefficients for slope-invariant asymmetric jet deflection with `scale` and `asym`.
+    #[inline]
+    pub fn new(scale: f64, asym: f64) -> Self {
+        if scale <= 0.0 || !scale.is_finite() {
+            return Self {
+                inv_scale: 0.0,
+                a: 0.0,
+                a_over_na: 0.0,
+                gain: 0.0,
+                active: false,
+            };
+        }
+        let a = 0.85 * asym;
+        let one_plus_a2 = 1.0 + a * a;
+        let sqrt_one_plus_a2 = if a.abs() < 1e150 {
+            one_plus_a2.sqrt()
+        } else {
+            a.hypot(1.0)
+        };
+        let inv_na = 1.0 / sqrt_one_plus_a2;
+        Self {
+            inv_scale: 1.0 / scale,
+            a,
+            a_over_na: a * inv_na,
+            gain: scale * one_plus_a2 * sqrt_one_plus_a2,
+            active: true,
+        }
+    }
+
+    /// Evaluate the prepared jet deflection curve at `x` with one hardware `sqrt` and zero `libm` calls.
+    #[inline]
+    pub fn eval(self, x: f64) -> f64 {
+        if !self.active || x == 0.0 {
+            return 0.0;
+        }
+        let u = x * self.inv_scale + self.a;
+        let inv_nu = if u.abs() < 1e150 {
+            1.0 / (1.0 + u * u).sqrt()
+        } else {
+            1.0 / u.hypot(1.0)
+        };
+        (u * inv_nu - self.a_over_na) * self.gain
+    }
+}
+
 /// Exact algebraic `C^inf` slope-invariant asymmetric jet deflection curve:
 ///
 /// `a = 0.85 * asym`, `u = x / scale + a`,
@@ -182,17 +247,7 @@ pub fn radial_pair_step(xr: f64, xi: f64, vr: f64, vi: f64, bias: f64, eta: f64)
 /// exact unit slope `f'(0) == 1.0` for all `asym` in `(-1, 1)`.
 #[inline]
 pub fn atomic_jet(x: f64, scale: f64, asym: f64) -> f64 {
-    if scale <= 0.0 || x == 0.0 {
-        return 0.0;
-    }
-    let a = 0.85 * asym;
-    let a2 = a * a;
-    let one_plus_a2 = 1.0 + a2;
-    let sqrt_one_plus_a2 = a.hypot(1.0);
-    let inv_na = 1.0 / sqrt_one_plus_a2;
-    let u = x / scale + a;
-    let inv_nu = 1.0 / u.hypot(1.0);
-    scale * (u * inv_nu - a * inv_na) * one_plus_a2 * sqrt_one_plus_a2
+    AtomicJetCoeffs::new(scale, asym).eval(x)
 }
 
 /// Shared exact closed-form radial contraction and optional Kerr amplitude integral

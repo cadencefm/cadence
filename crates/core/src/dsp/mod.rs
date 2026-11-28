@@ -81,7 +81,7 @@ pub use osc::{
     cubic_oscillator_stereo, fm_depth_from_amount, ideal_waveform, ideal_waveform_f64,
     lfo_shape_sample, lfo_shape_sample_f64, ms_quadrature_encode, oscillator_sample, phase_wrap,
     step_vco_bank, unison_detune_ratio, unison_gain_comp, unison_offsets, UnisonVoiceOffset,
-    VcoStepParams, CUBIC_MAX_CURVATURE, MAX_UNISON, VCO_MAX_REACH,
+    VcoBankCache, VcoStepParams, CUBIC_MAX_CURVATURE, MAX_UNISON, VCO_MAX_REACH,
 };
 pub use resample::resample_stereo;
 pub use reverb::{reverb_hf_rt60_envelope, reverb_rt60_envelope, Reverb};

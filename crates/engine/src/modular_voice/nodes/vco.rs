@@ -2,15 +2,14 @@
 //! Nyquist reach guarding, M/S quadrature chirality, unison, and `1x` through-zero linear FM.
 
 use super::{
-    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz,
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    resolve_tracked_pitch_hz, smooth_f32_step, smooth_log_f32_step, tracked_pitch_arg,
+    tracked_pitch_arg_to_hz, write_copy_module_normalized, NodeInputs, ProcessCtx, TrackedPitch,
+    TriggerCtx, TriggerState, VoiceLocks, VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    mix_seed, phase_wrap, sanitize_clamp_f64, smooth_step_f32, step_vco_bank, unison_gain_comp,
-    unison_offsets, LogSmoother, VcoStepParams, XorShift32, MAX_UNISON, NYQUIST_SAFE_RATIO,
-    VCO_MAX_REACH,
+    mix_seed, phase_wrap, sanitize_clamp_f64, step_vco_bank, unison_gain_comp, unison_offsets,
+    LogSmoother, VcoStepParams, XorShift32, MAX_UNISON, NYQUIST_SAFE_RATIO, VCO_MAX_REACH,
 };
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, VcoModule, Waveform,
@@ -27,6 +26,7 @@ const UNISON_PHASE_OFFSETS: [f64; MAX_UNISON - 1] = [0.071, 0.223, 0.467, 0.823,
 pub(in crate::modular_voice) struct VcoNode {
     current: VcoModule,
     pub target: VcoModule,
+    bank_idx: u8,
     phases: [f64; MAX_UNISON],
     prev_fm_cycles: f64,
     fm_primed: bool,
@@ -44,6 +44,7 @@ impl VcoNode {
         let mut node = Self {
             current: params,
             target: params,
+            bank_idx: 0,
             phases: [0.0; MAX_UNISON],
             prev_fm_cycles: 0.0,
             fm_primed: false,
@@ -196,7 +197,7 @@ impl VoiceModule for VcoNode {
     }
 
     #[inline]
-    fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
+    fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>) {
         let target = self.target;
         if ctx.eff_legato {
             self.current.waveform = target.waveform;
@@ -206,6 +207,7 @@ impl VoiceModule for VcoNode {
         } else {
             self.current = target;
         }
+        self.bank_idx = ctx.slot;
 
         let keep_phase = ctx.eff_retarget && (ctx.eff_legato || !ctx.phase_reset);
         if !ctx.eff_retarget {
@@ -213,6 +215,9 @@ impl VoiceModule for VcoNode {
             self.prev_fm_cycles = 0.0;
             self.fm_primed = false;
             self.fixed_hz = LogSmoother::new(f64::from(target.fixed_hz), 20.0);
+            if let Some(cache) = state.vco_banks.get_mut(usize::from(self.bank_idx)) {
+                cache.invalidate_phasors();
+            }
         } else {
             self.fixed_hz.set_target(f64::from(target.fixed_hz));
             if !ctx.eff_legato {
@@ -222,36 +227,41 @@ impl VoiceModule for VcoNode {
                 self.phases = Self::compute_fresh_phases(target, ctx);
                 self.prev_fm_cycles = 0.0;
                 self.fm_primed = false;
+                if let Some(cache) = state.vco_banks.get_mut(usize::from(self.bank_idx)) {
+                    cache.invalidate_phasors();
+                }
             }
         }
         self.update_unison();
     }
 
     #[inline]
-    fn smooth_step(&mut self, s64: f64) {
+    fn smooth_step(&mut self, s64: f64) -> bool {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.reach, self.target.reach, s32);
-        smooth_step_f32(&mut self.current.shape, self.target.shape, s32);
-        smooth_step_f32(&mut self.current.chirality, self.target.chirality, s32);
-        smooth_step_f32(
+        let mut unsettled = false;
+        unsettled |= smooth_f32_step(&mut self.current.reach, self.target.reach, s32);
+        unsettled |= smooth_f32_step(&mut self.current.shape, self.target.shape, s32);
+        unsettled |= smooth_f32_step(&mut self.current.chirality, self.target.chirality, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.pulse_width, self.target.pulse_width, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        unsettled |= smooth_f32_step(&mut self.current.pulse_width, self.target.pulse_width, s32);
+        unsettled |= smooth_f32_step(&mut self.current.level, self.target.level, s32);
+        unsettled |= smooth_f32_step(
             &mut self.current.unison_detune_cents,
             self.target.unison_detune_cents,
             s32,
         );
-        smooth_step_f32(
+        unsettled |= smooth_f32_step(
             &mut self.current.unison_width,
             self.target.unison_width,
             s32,
         );
-        self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
+        unsettled |= smooth_log_f32_step(&mut self.fixed_hz, &mut self.current.fixed_hz, s64);
+        unsettled
     }
 
     #[inline]
@@ -318,22 +328,32 @@ impl VoiceModule for VcoNode {
         };
         self.prev_fm_cycles = inputs.fm_cycles;
 
-        step_vco_bank(
-            VcoStepParams {
-                waveform: vco.waveform,
-                base_freq_hz,
-                sample_rate: sr,
-                reach,
-                shape,
-                chirality,
-                pw,
-                fm_cycles,
-                level,
-                voices,
-            },
-            &mut self.phases,
-            &self.unison_ratios,
-            &self.unison_pan,
-        )
+        let step_params = VcoStepParams {
+            waveform: vco.waveform,
+            base_freq_hz,
+            sample_rate: sr,
+            reach,
+            shape,
+            chirality,
+            pw,
+            fm_cycles,
+            level,
+            voices,
+        };
+        if let Some(cache) = ctx.vco_banks.get_mut(usize::from(self.bank_idx)) {
+            cache.step(
+                step_params,
+                &mut self.phases,
+                &self.unison_ratios,
+                &self.unison_pan,
+            )
+        } else {
+            step_vco_bank(
+                step_params,
+                &mut self.phases,
+                &self.unison_ratios,
+                &self.unison_pan,
+            )
+        }
     }
 }

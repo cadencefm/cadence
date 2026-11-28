@@ -469,6 +469,15 @@ pub struct MultiModeFilter {
     cached_one_pole_bits: u64,
     cached_drive_bits: u64,
     cached_drive_coeffs: SoftClipCoeffs,
+    cached_kerr_bits: u64,
+    cached_kerr_beta: f64,
+    cached_spread_bits: u64,
+    cached_spread_c: f64,
+    cached_spread_s: f64,
+    #[cfg(test)]
+    kerr_recomputes: u64,
+    #[cfg(test)]
+    spread_recomputes: u64,
 }
 
 impl MultiModeFilter {
@@ -493,6 +502,15 @@ impl MultiModeFilter {
             cached_one_pole_bits: init_fc.to_bits(),
             cached_drive_bits: 0.0_f64.to_bits(),
             cached_drive_coeffs: SoftClipCoeffs::new(0.0),
+            cached_kerr_bits: 0.0_f64.to_bits(),
+            cached_kerr_beta: 0.0,
+            cached_spread_bits: 0.0_f64.to_bits(),
+            cached_spread_c: 1.0,
+            cached_spread_s: 0.0,
+            #[cfg(test)]
+            kerr_recomputes: 0,
+            #[cfg(test)]
+            spread_recomputes: 0,
         }
     }
 
@@ -607,7 +625,20 @@ impl MultiModeFilter {
             self.im_lpf[1].set_poles(poles);
         }
         let kerr = sanitize_clamp_f64(kerr_semitones, -12.0, 12.0, 0.0);
-        let beta = 2.0_f64.powf(kerr / 12.0) - 1.0;
+        let kerr_bits = kerr.to_bits();
+        if kerr_bits != self.cached_kerr_bits {
+            self.cached_kerr_bits = kerr_bits;
+            self.cached_kerr_beta = if kerr == 0.0 {
+                0.0
+            } else {
+                (kerr / 12.0).exp2() - 1.0
+            };
+            #[cfg(test)]
+            {
+                self.kerr_recomputes += 1;
+            }
+        }
+        let beta = self.cached_kerr_beta;
         let drag = 0.65 * drv;
         let y_l = self.im_lpf[0].step(x[0], fc, res, beta, drag);
         let y_r = self.im_lpf[1].step(x[1], fc, res, beta, drag);
@@ -615,8 +646,20 @@ impl MultiModeFilter {
         if sp <= 0.0 {
             [y_l, y_r]
         } else {
-            let angle = 0.5 * PI * sp;
-            let (s, c) = (0.5 * angle).sin_cos();
+            let sp_bits = sp.to_bits();
+            if sp_bits != self.cached_spread_bits {
+                self.cached_spread_bits = sp_bits;
+                let angle = 0.5 * PI * sp;
+                let (s, c) = (0.5 * angle).sin_cos();
+                self.cached_spread_c = c;
+                self.cached_spread_s = s;
+                #[cfg(test)]
+                {
+                    self.spread_recomputes += 1;
+                }
+            }
+            let c = self.cached_spread_c;
+            let s = self.cached_spread_s;
             let q_mid = 0.5 * (self.im_lpf[0].quad_x + self.im_lpf[1].quad_x);
             [c * y_l + s * q_mid, c * y_r - s * q_mid]
         }
@@ -1708,6 +1751,60 @@ mod tests {
                 let _ = rf.process([0.1, -0.1], false);
             }
             assert_eq!(rf.coeff_recomputes(), settled_count);
+        }
+    }
+
+    #[test]
+    fn multi_mode_filter_caches_kerr_and_spread_and_tracks_live_sweeps() {
+        let sr = 48_000.0;
+        for mode in [FilterMode::ImLpf2, FilterMode::ImLpf3, FilterMode::ImLpf4] {
+            let mut flt = MultiModeFilter::new(sr);
+
+            // 1. Steady non-zero kerr and spread: exactly 1 recompute each over 256 frames.
+            for n in 0..256 {
+                let x = (TAU * 520.0 * n as f64 / sr).sin() * 0.45;
+                let y = flt.process_stereo([x, x], mode, 950.0, 0.6, 0.25, 3.5, 0.65);
+                assert!(y[0].is_finite() && y[1].is_finite());
+            }
+            assert_eq!(flt.kerr_recomputes, 1);
+            assert_eq!(flt.spread_recomputes, 1);
+
+            // 2. Sweeping (fc, res, kerr, spread) invalidates caches on every step and preserves
+            //    exact zero-comb mono compatibility against a spread=0 mirror filter.
+            let mut mono_flt = MultiModeFilter::new(sr);
+            let mut sweep_flt = MultiModeFilter::new(sr);
+            for n in 0..128 {
+                let frac = n as f64 / 127.0;
+                let fc = 250.0 + 3_500.0 * frac;
+                let res = (0.1 + 0.8 * frac) as f32;
+                let kerr = -6.0 + 12.0 * frac;
+                let spread = 0.05 + 0.9 * frac;
+                let x = (TAU * 480.0 * n as f64 / sr).sin() * 0.5;
+                let m = mono_flt.process_stereo([x, x], mode, fc, res, 0.2, kerr, 0.0);
+                let w = sweep_flt.process_stereo([x, x], mode, fc, res, 0.2, kerr, spread);
+                let expected_c = (0.25 * PI * spread).cos();
+                let mono_sum = 0.5 * (w[0] + w[1]);
+                assert!(
+                    (mono_sum - expected_c * m[0]).abs() < 1e-12,
+                    "{mode:?} frame={n}: swept spread/kerr mono comb error {mono_sum} vs {}",
+                    expected_c * m[0]
+                );
+            }
+            assert_eq!(mono_flt.spread_recomputes, 0);
+            assert_eq!(sweep_flt.kerr_recomputes, 128);
+            assert_eq!(sweep_flt.spread_recomputes, 128);
+        }
+
+        // DiodeLadder sweeps cleanly across cutoff and resonance with zero NaN and bounded output.
+        let mut diode_flt = MultiModeFilter::new(sr);
+        for n in 0..256 {
+            let frac = n as f64 / 255.0;
+            let fc = 180.0 + 4_800.0 * frac;
+            let res = (0.05 + 0.85 * frac) as f32;
+            let x = (TAU * 220.0 * n as f64 / sr).sin() * 0.6;
+            let y =
+                diode_flt.process_stereo([x, -x], FilterMode::DiodeLadder, fc, res, 0.4, 0.0, 0.0);
+            assert!(y[0].is_finite() && y[1].is_finite() && y[0].abs() < 5.0);
         }
     }
 }

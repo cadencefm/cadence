@@ -7,9 +7,9 @@
 //! pitch-aware harmonic reach guarding. All operations are zero-allocation,
 //! lock-free, and panic-free.
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 
-use super::math::{cayley_rotation, sanitize_sample_rate, TAU};
+use super::math::{cayley_rotation, sanitize_sample_rate, SQRT3, TAU};
 
 /// Wave exciter family selectable on unit-circle phasor evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +71,10 @@ pub struct MobiusCoeffs {
 }
 
 impl MobiusCoeffs {
-    /// Compute all algebraic exciter coefficients for spectral reach `rho` and
-    /// curvature `k >= 0`.
+    /// Compute Mobius-jet and Mobius-PWM coefficients (`rho`, `k`, `d`, `n`, `two_rho`)
+    /// without computing unused bare-cubic `sqrt` or Hardy-saw `asin` terms.
     #[inline]
-    pub fn new(rho: f64, k: f64) -> Self {
+    pub fn new_mobius(rho: f64, k: f64) -> Self {
         let rho = if rho.is_finite() {
             rho.clamp(0.0, 1.0)
         } else {
@@ -85,19 +85,66 @@ impl MobiusCoeffs {
         let d = (1.0 + k) + (1.0 - k) * q;
         let n = (1.0 + k) - (1.0 - k) * q;
         let two_rho = 2.0 * rho;
-        let r = if d > 0.0 { two_rho / d } else { 0.0 };
-        let bare_gain = (1.0 - r * r).max(0.0).sqrt() + k * r;
-        let hardy_gain = if rho > 1e-12 { 1.0 / rho.asin() } else { 1.0 };
         Self {
             rho,
             k,
             d,
             n,
             two_rho,
-            r,
-            bare_gain,
+            r: 0.0,
+            bare_gain: 1.0,
+            hardy_gain: 1.0,
+        }
+    }
+
+    /// Compute bare-cubic and Mobius coefficients (`rho`, `k`, `d`, `n`, `two_rho`,
+    /// `r`, `bare_gain`) without computing the unused Hardy-saw `asin` term.
+    #[inline]
+    pub fn new_bare(rho: f64, k: f64) -> Self {
+        let mut coeffs = Self::new_mobius(rho, k);
+        let r = if coeffs.d > 0.0 {
+            coeffs.two_rho / coeffs.d
+        } else {
+            0.0
+        };
+        coeffs.r = r;
+        coeffs.bare_gain = (1.0 - r * r).max(0.0).sqrt() + coeffs.k * r;
+        coeffs
+    }
+
+    /// Compute only the Hardy-saw coefficients (`rho` and `hardy_gain = 1 / asin(rho)`)
+    /// without computing unused Mobius or bare-cubic `sqrt` terms.
+    #[inline]
+    pub fn new_hardy_saw(rho: f64) -> Self {
+        let rho = if rho.is_finite() {
+            rho.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let hardy_gain = if rho > 1e-12 { 1.0 / rho.asin() } else { 1.0 };
+        Self {
+            rho,
+            k: 0.0,
+            d: 1.0,
+            n: 1.0,
+            two_rho: 2.0 * rho,
+            r: 0.0,
+            bare_gain: 1.0,
             hardy_gain,
         }
+    }
+
+    /// Compute all algebraic exciter coefficients for spectral reach `rho` and
+    /// curvature `k >= 0`.
+    #[inline]
+    pub fn new(rho: f64, k: f64) -> Self {
+        let mut coeffs = Self::new_bare(rho, k);
+        coeffs.hardy_gain = if coeffs.rho > 1e-12 {
+            1.0 / coeffs.rho.asin()
+        } else {
+            1.0
+        };
+        coeffs
     }
 }
 
@@ -158,14 +205,67 @@ pub fn bare_cubic_exciter(c: f64, s: f64, r: f64, k: f64, gain: f64) -> f64 {
     }
 }
 
+/// Pure-algebraic right-half-plane `atan2(y, x)` for `x > 0.0`.
+///
+/// Reduces `|y| / x` in two exact steps into `|u| <= tan(pi / 12) = 2 - sqrt(3)`
+/// and evaluates a degree-15 minimax odd polynomial (`< 1e-15` max error across
+/// `(-pi / 2, pi / 2)`), preserving exact `0.0` at `y == 0.0` and bit-exact odd
+/// symmetry `atan2_pos_x(-y, x) == -atan2_pos_x(y, x)`.
+#[inline]
+pub fn atan2_pos_x(y: f64, x: f64) -> f64 {
+    const TAN_PI_12: f64 = 2.0 - SQRT3;
+    const C3: f64 = -0.333_333_333_330_897_7;
+    const C5: f64 = 0.199_999_999_295_461_3;
+    const C7: f64 = -0.142_857_069_055_970_65;
+    const C9: f64 = 0.111_107_296_209_061_76;
+    const C11: f64 = -0.090_800_538_496_743_15;
+    const C13: f64 = 0.075_179_447_037_193_04;
+    const C15: f64 = -0.051_589_175_698_113_69;
+
+    if y == 0.0 {
+        return 0.0;
+    }
+    if !x.is_finite() || x <= 0.0 {
+        return y.atan2(x);
+    }
+    let ay = y.abs();
+    let (recip, t) = if ay > x {
+        (true, x / ay)
+    } else {
+        (false, ay / x)
+    };
+    let (shifted, u) = if t > TAN_PI_12 {
+        (true, (SQRT3 * t - 1.0) / (SQRT3 + t))
+    } else {
+        (false, t)
+    };
+    let u2 = u * u;
+    let poly = C3 + u2 * (C5 + u2 * (C7 + u2 * (C9 + u2 * (C11 + u2 * (C13 + u2 * C15)))));
+    let mut ang = u * (1.0 + u2 * poly);
+    if shifted {
+        ang += FRAC_PI_6;
+    }
+    if recip {
+        ang = FRAC_PI_2 - ang;
+    }
+    if y < 0.0 {
+        -ang
+    } else {
+        ang
+    }
+}
+
 /// Exact unit-peak, zero-DC logarithmic Hardy saw readout on unit-circle phasor
 /// `(c, s)` using precomputed normalization `gain = 1 / asin(r)`.
 #[inline]
 pub fn hardy_saw_exciter(c: f64, s: f64, r: f64, gain: f64) -> f64 {
+    if s == 0.0 {
+        return 0.0;
+    }
     if r <= 1e-12 {
         return s;
     }
-    (r * s).atan2(1.0 - r * c) * gain
+    atan2_pos_x(r * s, 1.0 - r * c) * gain
 }
 
 /// Precomputed `L^2`-normalized Hardy-space complex analytic exciter coefficients.
@@ -215,14 +315,15 @@ impl HardyCoeffs {
         };
         let geom = if geometry.is_finite() { geometry } else { 0.5 };
 
-        let harms = (sr / (2.0 * freq.max(1.0))).floor().max(2.0);
         let mut r = rho_clamped;
         if pitch_guard {
             match waveform {
                 CubicWaveform::Dipole => {
+                    let harms = (sr / (2.0 * freq.max(1.0))).floor().max(2.0);
                     r = r.min((1e-4_f64 / harms).powf(1.0 / (harms - 1.0)));
                 }
                 CubicWaveform::Szego => {
+                    let harms = (sr / (2.0 * freq.max(1.0))).floor().max(2.0);
                     r = r.min(1e-4_f64.powf(1.0 / harms));
                 }
                 CubicWaveform::Poisson => {
@@ -241,16 +342,33 @@ impl HardyCoeffs {
         r = r.clamp(0.0, 1.0);
 
         let r2 = r * r;
-        let szego_norm = (1.0 - r2).max(0.0).sqrt();
-        let psi = PI * (1.0 - geom);
-        let (psi_s, psi_c) = psi.sin_cos();
-        let dipole_norm = (((1.0 - r2) * (1.0 - 2.0 * r2 * psi_c + r2 * r2)) / (1.0 + r2))
-            .max(0.0)
-            .sqrt();
-        let (half_s, half_c) = (0.5 * psi).sin_cos();
-        let dipole_c = half_s;
-        let dipole_s = -half_c;
-        let poisson_norm = ((1.0 - r2) / (1.0 + r2)).max(0.0).sqrt() * (1.0 - r2);
+        let mut szego_norm = 1.0;
+        let mut psi_c = 1.0;
+        let mut psi_s = 0.0;
+        let mut dipole_norm = 1.0;
+        let mut dipole_c = 0.0;
+        let mut dipole_s = -1.0;
+        let mut poisson_norm = 1.0;
+
+        match waveform {
+            CubicWaveform::Szego => {
+                szego_norm = (1.0 - r2).max(0.0).sqrt();
+            }
+            CubicWaveform::Dipole => {
+                let psi = PI * (1.0 - geom);
+                (psi_s, psi_c) = psi.sin_cos();
+                dipole_norm = (((1.0 - r2) * (1.0 - 2.0 * r2 * psi_c + r2 * r2)) / (1.0 + r2))
+                    .max(0.0)
+                    .sqrt();
+                let (half_s, half_c) = (0.5 * psi).sin_cos();
+                dipole_c = half_s;
+                dipole_s = -half_c;
+            }
+            CubicWaveform::Poisson => {
+                poisson_norm = ((1.0 - r2) / (1.0 + r2)).max(0.0).sqrt() * (1.0 - r2);
+            }
+            _ => {}
+        }
 
         Self {
             r,
@@ -755,5 +873,162 @@ mod tests {
         assert!(!still_active);
         assert_eq!(pulse_after.to_bits(), 0);
         assert!((sp.scalar_drive(1.0) - 0.4).abs() < 1e-15);
+    }
+
+    #[test]
+    fn focused_mobius_and_hardy_constructors_match_full_coeffs() {
+        for &rho in &[0.0, 1e-14, 0.25, 0.72, 0.995, f64::NAN, -0.3, 1.5] {
+            for &k in &[0.0, 0.375, 4.2, 12.0, f64::NAN, -1.0] {
+                let full = MobiusCoeffs::new(rho, k);
+                let mob = MobiusCoeffs::new_mobius(rho, k);
+                let bare = MobiusCoeffs::new_bare(rho, k);
+                let hardy = MobiusCoeffs::new_hardy_saw(rho);
+
+                assert_eq!(mob.rho.to_bits(), full.rho.to_bits());
+                assert_eq!(mob.k.to_bits(), full.k.to_bits());
+                assert_eq!(mob.d.to_bits(), full.d.to_bits());
+                assert_eq!(mob.n.to_bits(), full.n.to_bits());
+                assert_eq!(mob.two_rho.to_bits(), full.two_rho.to_bits());
+
+                assert_eq!(bare.r.to_bits(), full.r.to_bits());
+                assert_eq!(bare.k.to_bits(), full.k.to_bits());
+                assert_eq!(bare.bare_gain.to_bits(), full.bare_gain.to_bits());
+
+                assert_eq!(hardy.rho.to_bits(), full.rho.to_bits());
+                assert_eq!(hardy.hardy_gain.to_bits(), full.hardy_gain.to_bits());
+
+                let (ws, wc) = (TAU * 0.31).sin_cos();
+                for i in 0..32 {
+                    let (s, c) = (TAU * i as f64 / 32.0).sin_cos();
+                    assert_eq!(
+                        mobius_exciter_coeffs(c, s, &mob).to_bits(),
+                        mobius_exciter_coeffs(c, s, &full).to_bits()
+                    );
+                    assert_eq!(
+                        mobius_pwm(c, s, wc, ws, &mob).to_bits(),
+                        mobius_pwm(c, s, wc, ws, &full).to_bits()
+                    );
+                    assert_eq!(
+                        bare_cubic_exciter(c, s, bare.r, bare.k, bare.bare_gain).to_bits(),
+                        bare_cubic_exciter(c, s, full.r, full.k, full.bare_gain).to_bits()
+                    );
+                    assert_eq!(
+                        hardy_saw_exciter(c, s, hardy.rho, hardy.hardy_gain).to_bits(),
+                        hardy_saw_exciter(c, s, full.rho, full.hardy_gain).to_bits()
+                    );
+                }
+            }
+        }
+
+        // Verify HardyCoeffs::new produces exact L^2-normalized norms for Szego, Dipole, and Poisson.
+        let steps = 2048;
+        for &guard in &[false, true] {
+            let sz = HardyCoeffs::new(CubicWaveform::Szego, 0.82, 0.35, 440.0, 48_000.0, guard);
+            let dp = HardyCoeffs::new(CubicWaveform::Dipole, 0.82, 0.35, 440.0, 48_000.0, guard);
+            let po = HardyCoeffs::new(CubicWaveform::Poisson, 0.82, 0.4, 440.0, 48_000.0, guard);
+            let (mut e_sz, mut e_dp, mut e_po) = (0.0, 0.0, 0.0);
+            for i in 0..steps {
+                let theta = TAU * i as f64 / steps as f64;
+                let (s, c) = theta.sin_cos();
+                let (a, b) = szego_analytic(c, s, sz.r, sz.szego_norm);
+                e_sz += a * a + b * b;
+                let (a, b) = dipole_analytic(c, s, &dp);
+                e_dp += a * a + b * b;
+                let (fs, fc) = (3.0 * theta).sin_cos();
+                let (a, b) = poisson_analytic(c, fc, fs, po.r, po.poisson_norm);
+                e_po += a * a + b * b;
+            }
+            assert!((e_sz / steps as f64 - 1.0).abs() < 1e-3);
+            assert!((e_dp / steps as f64 - 1.0).abs() < 1e-3);
+            assert!((e_po / steps as f64 - 1.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn atan2_pos_x_and_hardy_saw_accuracy_zero_and_odd_symmetry() {
+        // 1. Full right half-plane (-pi/2, pi/2), including both reduction boundaries.
+        let mut max_err_rhp = 0.0_f64;
+        for i in -4096..=4096 {
+            let ang = (i as f64 / 4097.0) * FRAC_PI_2;
+            let (y, x) = ang.sin_cos();
+            let got = atan2_pos_x(y, x);
+            let expected = y.atan2(x);
+            max_err_rhp = max_err_rhp.max((got - expected).abs());
+            if y != 0.0 {
+                assert_eq!(
+                    atan2_pos_x(-y, x).to_bits(),
+                    (-got).to_bits(),
+                    "atan2_pos_x must preserve bit-exact odd symmetry at y={y}, x={x}"
+                );
+            }
+        }
+        // Probe directly across the two reduction thresholds t = 2 - sqrt(3) and t = 1.
+        for &t in &[
+            2.0 - SQRT3 - 1e-9,
+            2.0 - SQRT3,
+            2.0 - SQRT3 + 1e-9,
+            1.0 - 1e-9,
+            1.0,
+            1.0 + 1e-9,
+            1e-12,
+            1e6,
+        ] {
+            let got = atan2_pos_x(t, 1.0);
+            let expected = t.atan2(1.0);
+            max_err_rhp = max_err_rhp.max((got - expected).abs());
+            assert_eq!(atan2_pos_x(-t, 1.0).to_bits(), (-got).to_bits());
+        }
+        assert!(
+            max_err_rhp < 1e-11,
+            "atan2_pos_x max abs err over (-pi/2, pi/2) = {max_err_rhp:.3e}"
+        );
+
+        // Exact 0.0 at y == +0.0 and y == -0.0.
+        assert_eq!(atan2_pos_x(0.0, 1.0).to_bits(), 0);
+        assert_eq!(atan2_pos_x(-0.0, 1.0).to_bits(), 0);
+
+        // 2. Full unit circle across r in [0.0, 0.995] for both atan2_pos_x and hardy_saw_exciter.
+        let radii = [
+            0.0, 1e-13, 1e-12, 1e-9, 1e-4, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 0.995,
+        ];
+        let mut max_err_saw = 0.0_f64;
+        for &r in &radii {
+            let coeffs = MobiusCoeffs::new_hardy_saw(r);
+            // Exact 0.0 at s == ±0.0.
+            for &c in &[-1.0_f64, 1.0] {
+                assert_eq!(
+                    hardy_saw_exciter(c, 0.0, r, coeffs.hardy_gain).to_bits(),
+                    0,
+                    "r={r} c={c}: s=+0.0 must yield exact 0.0"
+                );
+                assert_eq!(
+                    hardy_saw_exciter(c, -0.0, r, coeffs.hardy_gain).to_bits(),
+                    0,
+                    "r={r} c={c}: s=-0.0 must yield exact 0.0"
+                );
+            }
+            for i in 0..2048 {
+                let theta = TAU * i as f64 / 2048.0;
+                let (s, c) = theta.sin_cos();
+                let got = hardy_saw_exciter(c, s, r, coeffs.hardy_gain);
+                let expected = if r <= 1e-12 {
+                    s
+                } else {
+                    (r * s).atan2(1.0 - r * c) * coeffs.hardy_gain
+                };
+                max_err_saw = max_err_saw.max((got - expected).abs());
+                if s != 0.0 {
+                    assert_eq!(
+                        hardy_saw_exciter(c, -s, r, coeffs.hardy_gain).to_bits(),
+                        (-got).to_bits(),
+                        "r={r} i={i}: hardy_saw_exciter must preserve bit-exact odd symmetry"
+                    );
+                }
+            }
+        }
+        assert!(
+            max_err_saw < 1e-11,
+            "hardy_saw_exciter max abs err vs IEEE atan2 = {max_err_saw:.3e}"
+        );
     }
 }

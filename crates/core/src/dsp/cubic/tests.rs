@@ -1021,9 +1021,513 @@ fn modal_bank_sample_rate_quiet_wave_and_strike_and_descriptors() {
         let [l, r] = bank.step_wave_and_strike(false, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0);
         assert!(l.is_finite() && r.is_finite());
         if bank.is_quiet() {
+            assert!(
+                l.abs().max(r.abs()) < 5e-7,
+                "quiet modal bank readout exceeded 5e-7: [{l:.3e}, {r:.3e}]"
+            );
             settled = true;
             break;
         }
     }
     assert!(settled, "ModalBank should decay to is_quiet() cleanly");
+}
+
+#[test]
+fn couple_pairs_matches_reference_edge_walks_across_topologies_headrooms_and_sizes() {
+    use super::modal::{couple_pairs, CoupleParams};
+
+    let topologies = [
+        PairTopology::Star,
+        PairTopology::Cascade,
+        PairTopology::Bloom,
+        PairTopology::Ring,
+        PairTopology::Swarm,
+    ];
+
+    for topo in topologies {
+        for &n in &[2usize, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 30, 32, 48] {
+            for &headroom in &[0.0, 0.4, 3.0] {
+                for &reverse in &[false, true] {
+                    let mut x_opt = [0.0_f64; MAX_ATOMS];
+                    let mut y_opt = [0.0_f64; MAX_ATOMS];
+                    for k in 0..n {
+                        // Mix amplitudes both inside and outside headroom to exercise both branches.
+                        let amp = if k % 3 == 0 { 1.8 } else { 0.25 };
+                        x_opt[k] = amp * ((k as f64 + 1.0) * 1.13).sin();
+                        y_opt[k] = amp * ((k as f64 + 1.0) * 0.79).cos();
+                    }
+                    let mut x_ref = x_opt;
+                    let mut y_ref = y_opt;
+
+                    let passive = 0.22;
+                    let scale = 0.5;
+                    let e = passive * scale;
+
+                    couple_pairs(
+                        &mut x_opt[..n],
+                        &mut y_opt[..n],
+                        CoupleParams {
+                            n,
+                            topology: topo,
+                            passive,
+                            headroom,
+                        },
+                        reverse,
+                        scale,
+                    );
+
+                    // Reference edge-by-edge walk using public pair_exchange and modulo indexing.
+                    match topo {
+                        PairTopology::Star | PairTopology::Bloom => {
+                            let w = if topo == PairTopology::Bloom {
+                                let r0 = (x_ref[0] * x_ref[0] + y_ref[0] * y_ref[0]).sqrt();
+                                let w0 = (e * (0.25 + 2.0 * r0)) / (n - 1) as f64;
+                                let mut mx0 = x_ref[0];
+                                let mut my0 = y_ref[0];
+                                for i in 1..n {
+                                    let mut tx = [x_ref[0], x_ref[i]];
+                                    let mut ty = [y_ref[0], y_ref[i]];
+                                    pair_exchange(&mut tx, &mut ty, 0, 1, 0.5 * w0, headroom);
+                                    mx0 += tx[0] - x_ref[0];
+                                    my0 += ty[0] - y_ref[0];
+                                }
+                                let r_mid = (mx0 * mx0 + my0 * my0).sqrt();
+                                (e * (0.25 + 2.0 * r_mid)) / (n - 1) as f64
+                            } else {
+                                e / (n - 1) as f64
+                            };
+                            if !reverse {
+                                for i in 1..n {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        0,
+                                        i,
+                                        w,
+                                        headroom,
+                                    );
+                                }
+                            } else {
+                                for i in (1..n).rev() {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        0,
+                                        i,
+                                        w,
+                                        headroom,
+                                    );
+                                }
+                            }
+                        }
+                        PairTopology::Swarm => {
+                            if n == 2 {
+                                pair_exchange(&mut x_ref[..n], &mut y_ref[..n], 0, 1, e, headroom);
+                            } else {
+                                let s2 = n / 3;
+                                let s3 = n / 2;
+                                let has_s2 = s2 >= 2 && s2 != s3;
+                                let has_s3 = s3 >= 2;
+                                let deg = 1.0
+                                    + if has_s2 { 1.0 } else { 0.0 }
+                                    + if has_s3 { 0.5 } else { 0.0 };
+                                let w = e / deg;
+                                let lim = if (n & 1) == 0 { s3 } else { n };
+                                if !reverse {
+                                    for i in 0..n {
+                                        pair_exchange(
+                                            &mut x_ref[..n],
+                                            &mut y_ref[..n],
+                                            i,
+                                            (i + 1) % n,
+                                            w,
+                                            headroom,
+                                        );
+                                    }
+                                    if has_s2 {
+                                        for i in 0..n {
+                                            pair_exchange(
+                                                &mut x_ref[..n],
+                                                &mut y_ref[..n],
+                                                i,
+                                                (i + s2) % n,
+                                                w,
+                                                headroom,
+                                            );
+                                        }
+                                    }
+                                    if has_s3 {
+                                        for i in 0..lim {
+                                            pair_exchange(
+                                                &mut x_ref[..n],
+                                                &mut y_ref[..n],
+                                                i,
+                                                (i + s3) % n,
+                                                w,
+                                                headroom,
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    if has_s3 {
+                                        for i in (0..lim).rev() {
+                                            pair_exchange(
+                                                &mut x_ref[..n],
+                                                &mut y_ref[..n],
+                                                i,
+                                                (i + s3) % n,
+                                                w,
+                                                headroom,
+                                            );
+                                        }
+                                    }
+                                    if has_s2 {
+                                        for i in (0..n).rev() {
+                                            pair_exchange(
+                                                &mut x_ref[..n],
+                                                &mut y_ref[..n],
+                                                i,
+                                                (i + s2) % n,
+                                                w,
+                                                headroom,
+                                            );
+                                        }
+                                    }
+                                    for i in (0..n).rev() {
+                                        pair_exchange(
+                                            &mut x_ref[..n],
+                                            &mut y_ref[..n],
+                                            i,
+                                            (i + 1) % n,
+                                            w,
+                                            headroom,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        PairTopology::Cascade | PairTopology::Ring => {
+                            let is_ring = topo == PairTopology::Ring;
+                            if !reverse {
+                                for i in 1..n {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        i - 1,
+                                        i,
+                                        e,
+                                        headroom,
+                                    );
+                                }
+                                if is_ring {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        n - 1,
+                                        0,
+                                        e,
+                                        headroom,
+                                    );
+                                }
+                            } else {
+                                if is_ring {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        n - 1,
+                                        0,
+                                        e,
+                                        headroom,
+                                    );
+                                }
+                                for i in (1..n).rev() {
+                                    pair_exchange(
+                                        &mut x_ref[..n],
+                                        &mut y_ref[..n],
+                                        i - 1,
+                                        i,
+                                        e,
+                                        headroom,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    for k in 0..n {
+                        assert!(
+                            (x_opt[k] - x_ref[k]).abs() < 1e-14
+                                && (y_opt[k] - y_ref[k]).abs() < 1e-14,
+                            "topo={topo:?} n={n} headroom={headroom} reverse={reverse} k={k}: opt=({}, {}) ref=({}, {})",
+                            x_opt[k],
+                            y_opt[k],
+                            x_ref[k],
+                            y_ref[k]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn joint_free_mode_matches_joint_free_kerr_across_interior_cayley_fallback_and_shock() {
+    use super::modal::{joint_free_mode, FreeStepCoeffs};
+
+    let make_coeffs = |omega: f64, beta: f64, g: f64, lam: f64, patm: f64, dt: f64| {
+        let (rot_s, rot_c) = (omega * dt).sin_cos();
+        FreeStepCoeffs {
+            omega,
+            beta,
+            g,
+            lam,
+            patm,
+            dt,
+            exp_l: (-lam * dt).exp(),
+            t_eff: dt * exprel_neg(lam * dt),
+            rot_c,
+            rot_s,
+        }
+    };
+
+    // 1. Interior zero-Kerr (both g = 0 and g > 0): machine precision match.
+    for &g in &[0.0, 12.0] {
+        let c = make_coeffs(TAU * 440.0, 0.0, g, 18.0, 6.0, 1.0 / 48_000.0);
+        let (mx, my) = joint_free_mode(0.7, -0.4, c);
+        let (rx, ry) = joint_free_kerr(0.7, -0.4, c.omega, c.beta, c.g, c.lam, c.patm, c.dt);
+        assert!((mx - rx).abs() < 1e-14 && (my - ry).abs() < 1e-14);
+    }
+
+    // 2. Interior active Kerr with small |dphi_kerr| < 0.25 (rational Cayley composition):
+    //    Pade (1, 2) phase error scales as (2/45) * (dphi_kerr / 2)^5 with exact unit radius.
+    let c_small = make_coeffs(TAU * 660.0, 0.45, 9.5, 24.0, 6.0, 1.0 / 48_000.0);
+    let (mx, my) = joint_free_mode(0.9, -0.6, c_small);
+    let (rx, ry) = joint_free_kerr(
+        0.9,
+        -0.6,
+        c_small.omega,
+        c_small.beta,
+        c_small.g,
+        c_small.lam,
+        c_small.patm,
+        c_small.dt,
+    );
+    assert!(
+        (mx - rx).abs() < 1e-9 && (my - ry).abs() < 1e-9,
+        "interior Cayley Kerr mismatch: ({mx}, {my}) vs ({rx}, {ry})"
+    );
+    let r_mode = mx.hypot(my);
+    let r_ref = rx.hypot(ry);
+    assert!((r_mode - r_ref).abs() < 1e-14);
+
+    // Near-threshold Cayley Kerr (|dphi_kerr| ~ 0.22 < 0.25): phase error stays < 5e-6 rad.
+    let c_near = make_coeffs(TAU * 1_600.0, 1.2, 6.0, 18.0, 6.0, 1.0 / 48_000.0);
+    let (nx, ny) = joint_free_mode(0.85, -0.55, c_near);
+    let (nrx, nry) = joint_free_kerr(
+        0.85,
+        -0.55,
+        c_near.omega,
+        c_near.beta,
+        c_near.g,
+        c_near.lam,
+        c_near.patm,
+        c_near.dt,
+    );
+    assert!(
+        (nx - nrx).abs() < 5e-6 && (ny - nry).abs() < 5e-6,
+        "near-threshold Cayley Kerr mismatch: ({nx}, {ny}) vs ({nrx}, {nry})"
+    );
+    assert!((nx.hypot(ny) - nrx.hypot(nry)).abs() < 1e-14);
+
+    // 3. Interior active Kerr with extreme |dphi_kerr| >= 0.25 (sin_cos fallback).
+    let c_large = make_coeffs(TAU * 2_000.0, 4.0, 6.0, 15.0, 6.0, 0.002);
+    let (mx, my) = joint_free_mode(1.5, -0.8, c_large);
+    let (rx, ry) = joint_free_kerr(
+        1.5,
+        -0.8,
+        c_large.omega,
+        c_large.beta,
+        c_large.g,
+        c_large.lam,
+        c_large.patm,
+        c_large.dt,
+    );
+    assert!(
+        (mx - rx).abs() < 1e-13 && (my - ry).abs() < 1e-13,
+        "extreme Kerr fallback mismatch: ({mx}, {my}) vs ({rx}, {ry})"
+    );
+
+    // 4. Outer shock branch (|z| > patm): bit-exact delegation to joint_free_kerr.
+    let c_shock = make_coeffs(TAU * 320.0, 0.35, 8.0, 30.0, 1.5, 0.004);
+    let (mx, my) = joint_free_mode(2.4, -1.1, c_shock);
+    let (rx, ry) = joint_free_kerr(
+        2.4,
+        -1.1,
+        c_shock.omega,
+        c_shock.beta,
+        c_shock.g,
+        c_shock.lam,
+        c_shock.patm,
+        c_shock.dt,
+    );
+    assert_eq!(mx.to_bits(), rx.to_bits());
+    assert_eq!(my.to_bits(), ry.to_bits());
+}
+
+#[test]
+fn resonant_triads_u8_packing_validates_bounds_and_skips_short_slices_safely() {
+    let omegas: Vec<f64> = (0..MAX_ATOMS)
+        .map(|k| TAU * 110.0 * (k + 1) as f64)
+        .collect();
+    let triads = build_resonant_triads(&omegas, 3, 1e-6);
+    assert!(!triads.is_empty());
+    for &[a, b, c] in &triads.triplets[..triads.len()] {
+        assert!((a as usize) < MAX_ATOMS && (b as usize) < MAX_ATOMS && (c as usize) < MAX_ATOMS);
+        assert!(a < b && b < c);
+    }
+
+    // Passing slices shorter than the maximum stored mode index must never panic and stays orthogonal.
+    let x = [0.5, -0.3, 0.8, 0.2, -0.6];
+    let y0 = [0.4, 0.7, -0.5, 0.1, 0.9];
+    let e0: f64 = y0.iter().map(|v| v * v).sum();
+    for axis in [TriadAxis::Sum, TriadAxis::Manley, TriadAxis::Diff] {
+        let mut y = y0;
+        triad_rodrigues_pass(&x, &mut y, &triads, 0.05, axis, false);
+        let e1: f64 = y.iter().map(|v| v * v).sum();
+        assert!((e1 - e0).abs() < 1e-14);
+        triad_rodrigues_pass(&x, &mut y, &triads, -0.05, axis, true);
+        for k in 0..y.len() {
+            assert!((y[k] - y0[k]).abs() < 1e-14);
+        }
+    }
+}
+
+#[test]
+fn nyquist_mode_count_and_driven_port_headroom_inner_and_outer_shock_invariants() {
+    use super::modal::nyquist_mode_count;
+
+    // 1. nyquist_mode_count matches ModalBank, FlueJet, BrassReed, and descriptor queries identically.
+    for geom in [
+        BodyGeometry::Harmonic,
+        BodyGeometry::Stopped,
+        BodyGeometry::Membrane,
+        BodyGeometry::Bar,
+        BodyGeometry::Plate,
+        BodyGeometry::Cluster,
+    ] {
+        let sr = 48_000.0;
+        let f0 = 1_200.0;
+        let req_n = 32;
+        let expected = nyquist_mode_count(geom, req_n, f0, sr);
+        assert!(expected >= 1 && expected <= req_n);
+        assert!(f0 * body_ratio(geom, expected - 1, req_n) <= 0.44 * sr || expected == 1);
+        if expected < req_n {
+            assert!(f0 * body_ratio(geom, expected, req_n) > 0.44 * sr);
+        }
+        let bank = ModalBank::new_boxed(
+            sr,
+            ModalConfig {
+                fundamental_hz: f0,
+                atoms: req_n,
+                geometry: geom,
+                ..ModalConfig::default()
+            },
+        );
+        let (_, m_n) = modal_mode_descriptors(geom, req_n, f0, 0.5, 0.04, 0.15, sr);
+        let (_, a_n) = aero_mode_descriptors(false, geom, req_n, f0, 0.5, 0.04, 0.15, sr);
+        assert_eq!(bank.active_modes(), expected);
+        assert_eq!(m_n, expected);
+        assert_eq!(a_n, expected);
+    }
+
+    // 2. Driven-port half-step with headroom > 0 exercises both precomputed inner contraction
+    //    and outer shock clamping cleanly with O(h^2) convergence across topologies.
+    let make_cfg = |headroom: f64| ModalConfig {
+        fundamental_hz: 220.0,
+        atoms: 8,
+        geometry: BodyGeometry::Harmonic,
+        pair_topology: PairTopology::Swarm,
+        coupling: 0.35,
+        absorption: 0.06,
+        radiation: 0.15,
+        headroom,
+        ..ModalConfig::default()
+    };
+    for &(headroom, drive_amp) in &[(0.8, 0.35), (0.35, 2.8)] {
+        let run = |rate: f64, stride: usize| -> Vec<f64> {
+            let mut bank = ModalBank::new_boxed(rate, make_cfg(headroom));
+            let total = 192 * stride;
+            let mut out = Vec::with_capacity(192);
+            for n in 0..total {
+                let t_mid = (n as f64 + 0.5) / rate;
+                let (s, c) = (TAU * 220.0 * t_mid).sin_cos();
+                let [l, r] = bank.step_wave(true, drive_amp * c, drive_amp * s);
+                assert!(l.is_finite() && r.is_finite());
+                if (n + 1) % stride == 0 {
+                    out.push(0.5 * (l + r));
+                }
+            }
+            out
+        };
+        let y1 = run(48_000.0, 1);
+        let y2 = run(96_000.0, 2);
+        let y4 = run(192_000.0, 4);
+        let ratio = l2_err(&y1, &y2) / l2_err(&y2, &y4);
+        assert!(
+            ratio > 3.5 && ratio < 4.5,
+            "headroom={headroom} drive={drive_amp}: expected O(h^2) ratio ~4.0, got {ratio:.3}"
+        );
+    }
+}
+
+#[test]
+fn log1p_div_atomic_jet_coeffs_and_room_interior_shock_parity() {
+    // 1. log1p_div hyperbolic series matches exact ln_1p(u)/u to < 1e-15 across [-0.05, 0.10] and edges.
+    for k in -60..=120 {
+        let u = k as f64 * 0.001;
+        let got = log1p_div(u);
+        let expected = if u == 0.0 { 1.0 } else { u.ln_1p() / u };
+        assert!(
+            (got - expected).abs() < 1e-15,
+            "log1p_div({u}) = {got:.17e}, expected {expected:.17e}"
+        );
+    }
+
+    // 2. AtomicJetCoeffs matches atomic_jet across scales, asymmetries, and extreme inputs.
+    for &scale in &[0.0, 0.08, 0.5, 2.0] {
+        for &asym in &[-0.9, -0.35, 0.0, 0.4, 0.9] {
+            let coeffs = AtomicJetCoeffs::new(scale, asym);
+            for &x in &[-10.0, -0.75, -0.02, 0.0, 0.02, 0.75, 10.0, 1e200] {
+                let a = coeffs.eval(x);
+                let b = atomic_jet(x, scale, asym);
+                assert!(
+                    (a - b).abs() <= 1e-15 * a.abs().max(1.0),
+                    "AtomicJetCoeffs mismatch at scale={scale} asym={asym} x={x}: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    // 3. AmbientModalRoom transitions cleanly across interior -> shock -> interior decay.
+    let mut room = AmbientModalRoom::new_boxed(48_000.0);
+    for n in 0..64 {
+        let [l, r] = room.step([
+            0.25 * (n as f64 * 0.1).sin(),
+            -0.2 * (n as f64 * 0.13).cos(),
+        ]);
+        assert!(l.is_finite() && r.is_finite());
+    }
+    let e_pre = room.energy();
+    // Drive above ROOM_PATM = 6.0 to engage outer shock clamping, then let it drain back inside.
+    for _ in 0..32 {
+        let [l, r] = room.step([12.0, -9.0]);
+        assert!(l.is_finite() && r.is_finite());
+    }
+    assert!(room.energy() > e_pre);
+    for _ in 0..256 {
+        let [l, r] = room.step([0.0, 0.0]);
+        assert!(l.is_finite() && r.is_finite());
+    }
+    assert!(room.energy() < 1_000.0);
 }
