@@ -8,7 +8,8 @@ and optionally merges multi-voice tracks into one clean note track per file.
 
 Examples:
     uv run scripts/flatten_midi.py --bpm 136.0 input.mid output.mid
-    uv run scripts/flatten_midi.py --bpm 136.0 --merge-tracks --in-dir stems/ --out-dir midi/
+    uv run scripts/flatten_midi.py --bpm 136.0 --in-dir stems/ --out-dir midi/
+    uv run scripts/flatten_midi.py --bpm 136.0 --split-tracks --in-dir stems/ --out-dir midi/ --exclude drum-kit
 """
 
 from __future__ import annotations
@@ -177,6 +178,129 @@ def flatten_midi_file(
     }
 
 
+def split_midi_tracks(
+    src: Path,
+    out_dir: Path,
+    bpm: float,
+    *,
+    stem_slug: str | None = None,
+    target_tpb: int | None = None,
+) -> list[dict]:
+    """Extract each non-empty voice track in `src` to its own constant-BPM SMF under `out_dir`."""
+    mid = mido.MidiFile(str(src))
+    tpb = target_tpb or mid.ticks_per_beat
+    tick_scale = tpb / float(mid.ticks_per_beat)
+    slug = stem_slug or slugify_stem_name(src.stem)
+    tempo_us = mido.bpm2tempo(bpm)
+
+    time_sig: mido.MetaMessage | None = None
+    key_sig: mido.MetaMessage | None = None
+    voice_tracks: list[tuple[int, str, list[tuple[int, mido.Message]]]] = []
+
+    for ti, track in enumerate(mid.tracks):
+        abs_tick = 0
+        tname = ""
+        events: list[tuple[int, mido.Message]] = []
+        note_count = 0
+        for msg in track:
+            abs_tick += msg.time
+            scaled_tick = int(round(abs_tick * tick_scale))
+            if msg.is_meta:
+                if msg.type == "track_name":
+                    tname = msg.name
+                elif msg.type == "time_signature" and time_sig is None:
+                    time_sig = msg.copy(time=0)
+                elif msg.type == "key_signature" and key_sig is None:
+                    key_sig = msg.copy(time=0)
+                continue
+            if msg.type in ("note_on", "note_off", "control_change", "program_change", "pitchwheel"):
+                if msg.type == "note_on" and msg.velocity > 0:
+                    note_count += 1
+                events.append((scaled_tick, msg.copy(time=0)))
+        if note_count > 0:
+            voice_tracks.append((ti, tname or f"Track {ti}", events))
+
+    def sort_key(item: tuple[int, mido.Message]) -> tuple[int, int, int]:
+        tick, msg = item
+        if msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+            prio = 0
+        elif msg.type == "program_change":
+            prio = 1
+        elif msg.type == "control_change":
+            prio = 2
+        elif msg.type == "note_on":
+            prio = 3
+        else:
+            prio = 4
+        return (tick, prio, getattr(msg, "note", 0))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict] = []
+
+    for idx, (orig_ti, orig_name, events) in enumerate(voice_tracks, start=1):
+        out = mido.MidiFile(type=1, ticks_per_beat=tpb)
+        label = f"{slug}-{idx:02d}"
+
+        conductor = mido.MidiTrack()
+        conductor.append(mido.MetaMessage("track_name", name=label, time=0))
+        conductor.append(
+            time_sig.copy(time=0)
+            if time_sig is not None
+            else mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0)
+        )
+        if key_sig is not None:
+            conductor.append(key_sig.copy(time=0))
+        conductor.append(mido.MetaMessage("set_tempo", tempo=tempo_us, time=0))
+        conductor.append(mido.MetaMessage("end_of_track", time=0))
+        out.tracks.append(conductor)
+
+        tr = mido.MidiTrack()
+        tr.append(mido.MetaMessage("track_name", name=f"{label} ({orig_name})", time=0))
+        active_notes: set[tuple[int, int]] = set()
+        last_tick = 0
+        pitches: list[int] = []
+        note_ticks: list[int] = []
+
+        for tick, msg in sorted(events, key=sort_key):
+            if hasattr(msg, "channel") and msg.channel != 9:
+                msg = msg.copy(channel=0)
+            if msg.type == "note_on" and msg.velocity > 0:
+                key = (msg.channel, msg.note)
+                if key in active_notes:
+                    tr.append(mido.Message("note_off", channel=msg.channel, note=msg.note, velocity=0, time=max(0, tick - last_tick)))
+                    last_tick = tick
+                active_notes.add(key)
+                pitches.append(msg.note)
+                note_ticks.append(tick)
+            elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+                key = (msg.channel, msg.note)
+                if key not in active_notes:
+                    continue
+                active_notes.discard(key)
+            dt = max(0, tick - last_tick)
+            tr.append(msg.copy(time=dt))
+            last_tick = tick
+        for ch, note in sorted(active_notes):
+            tr.append(mido.Message("note_off", channel=ch, note=note, velocity=0, time=0))
+        tr.append(mido.MetaMessage("end_of_track", time=0))
+        out.tracks.append(tr)
+
+        dst = out_dir / f"{label}.mid"
+        out.save(str(dst))
+        results.append({
+            "output": str(dst),
+            "orig_track": orig_ti,
+            "orig_name": orig_name,
+            "notes": len(pitches),
+            "min_pitch": min(pitches),
+            "max_pitch": max(pitches),
+            "start_bar": note_ticks[0] / (tpb * 4.0) + 1.0,
+            "end_bar": note_ticks[-1] / (tpb * 4.0) + 1.0,
+        })
+
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Flatten variable-tempo MIDI files onto a constant BPM.")
     parser.add_argument("--bpm", type=float, required=True, help="Target constant tempo in BPM (e.g. 136.0)")
@@ -184,7 +308,18 @@ def main() -> None:
     parser.add_argument(
         "--keep-tracks",
         action="store_true",
-        help="Keep separate non-empty source tracks instead of merging into one track",
+        help="Keep separate non-empty source tracks inside one output file instead of merging",
+    )
+    parser.add_argument(
+        "--split-tracks",
+        action="store_true",
+        help="Write each non-empty voice track to its own constant-BPM .mid file under <out-dir>/<slug>/",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Stem slug(s) to skip during batch processing (repeatable, e.g. --exclude drum-kit)",
     )
     parser.add_argument("--in-dir", type=Path, help="Directory of input .mid files")
     parser.add_argument("--out-dir", type=Path, help="Output directory for flattened .mid files")
@@ -195,10 +330,12 @@ def main() -> None:
         help="Optional filename prefix to strip when slugifying batch outputs (e.g. 'First Light')",
     )
     parser.add_argument("src", nargs="?", type=Path, help="Single input .mid file")
-    parser.add_argument("dst", nargs="?", type=Path, help="Single output .mid file")
+    parser.add_argument("dst", nargs="?", type=Path, help="Single output .mid file (or directory with --split-tracks)")
     args = parser.parse_args()
 
     merge = not args.keep_tracks
+    excluded = {s.lower() for s in args.exclude}
+
     if args.in_dir is not None:
         if args.out_dir is None:
             parser.error("--out-dir is required when using --in-dir")
@@ -207,32 +344,56 @@ def main() -> None:
             raise SystemExit(f"No .mid files found in {args.in_dir}")
         for src in files:
             slug = slugify_stem_name(src.stem, strip_prefix=args.strip_prefix)
-            dst = args.out_dir / f"{slug}.mid"
+            if slug in excluded:
+                continue
+            if args.split_tracks:
+                parts = split_midi_tracks(
+                    src,
+                    args.out_dir / slug,
+                    args.bpm,
+                    stem_slug=slug,
+                    target_tpb=args.tpb,
+                )
+                print(f"{src.name} -> {args.out_dir / slug}/ ({len(parts)} voice files @ {args.bpm:.3f} BPM):")
+                for info in parts:
+                    fname = Path(info["output"]).name
+                    print(
+                        f"  {fname:24s} | {info['notes']:4d} notes | "
+                        f"bars {info['start_bar']:5.1f}..{info['end_bar']:5.1f} | "
+                        f"MIDI {info['min_pitch']:2d}..{info['max_pitch']:2d} | ({info['orig_name']})"
+                    )
+            else:
+                dst = args.out_dir / f"{slug}.mid"
+                info = flatten_midi_file(
+                    src,
+                    dst,
+                    args.bpm,
+                    merge_tracks=merge,
+                    target_tpb=args.tpb,
+                    track_name=slug,
+                )
+                print(
+                    f"  {src.name:38s} -> {dst.name:22s} | "
+                    f"{info['notes']:4d} notes | stripped {info['stripped_tempos']} tempos | "
+                    f"{info['orig_tracks']}->{info['out_tracks']} tracks @ {args.bpm:.3f} BPM"
+                )
+    elif args.src is not None and args.dst is not None:
+        if args.split_tracks:
+            slug = slugify_stem_name(args.src.stem, strip_prefix=args.strip_prefix)
+            parts = split_midi_tracks(args.src, args.dst, args.bpm, stem_slug=slug, target_tpb=args.tpb)
+            print(f"{args.src} -> {args.dst}/ ({len(parts)} voice files @ {args.bpm:.3f} BPM)")
+        else:
             info = flatten_midi_file(
-                src,
-                dst,
+                args.src,
+                args.dst,
                 args.bpm,
                 merge_tracks=merge,
                 target_tpb=args.tpb,
-                track_name=slug,
             )
             print(
-                f"  {src.name:38s} -> {dst.name:22s} | "
-                f"{info['notes']:4d} notes | stripped {info['stripped_tempos']} tempos | "
-                f"{info['orig_tracks']}->{info['out_tracks']} tracks @ {args.bpm:.3f} BPM"
+                f"{args.src} -> {args.dst} ({info['notes']} notes, "
+                f"stripped {info['stripped_tempos']} tempos @ {args.bpm:.3f} BPM)"
             )
-    elif args.src is not None and args.dst is not None:
-        info = flatten_midi_file(
-            args.src,
-            args.dst,
-            args.bpm,
-            merge_tracks=merge,
-            target_tpb=args.tpb,
-        )
-        print(
-            f"{args.src} -> {args.dst} ({info['notes']} notes, "
-            f"stripped {info['stripped_tempos']} tempos @ {args.bpm:.3f} BPM)"
-        )
     else:
         parser.error("Provide either <src> <dst> or --in-dir <dir> --out-dir <dir>")
 
