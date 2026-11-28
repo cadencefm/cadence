@@ -40,7 +40,7 @@
               "brightness": 0.52,
               "absorption": 0.032,
               "radiation": 0.16,
-              "kerr_semitones": 0.25,
+              "kerr_semitones": 0.0,
               "triad_amount": 0.1,
               "spread": 0.38,
               "level": 0.88
