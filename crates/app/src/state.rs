@@ -713,9 +713,14 @@ pub struct ViewState {
     pub bank_mode: BankMode,
     pub bank_lane_idx: usize,
     pub bank_part_idx: usize,
-    /// Selected column (`0..5`) and row in the Relationship Graph deck (`gG`).
+    /// Which graph the Graph deck (`gG`) shows; `v` switches.
+    pub graph_mode: crate::GraphMode,
+    /// Selected column (`0..5`) and row in the Signal Graph.
     pub graph_col: usize,
     pub graph_row: usize,
+    /// Selected column and row in the Composition Graph.
+    pub composition_col: usize,
+    pub composition_row: usize,
     /// Selected macro slot (`0..8`) in the Project Macros Deck (`gk`).
     pub macro_cursor: usize,
     /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
@@ -741,8 +746,11 @@ impl Default for ViewState {
             bank_mode: BankMode::Material,
             bank_lane_idx: 0,
             bank_part_idx: 0,
+            graph_mode: crate::GraphMode::Signal,
             graph_col: 0,
             graph_row: 0,
+            composition_col: 0,
+            composition_row: 0,
             macro_cursor: 0,
             macro_binding_cursor: None,
             zoomed: false,

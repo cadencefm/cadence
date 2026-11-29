@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "Glass Cathedral",
   "bpm": 108.0,
   "root_midi": 50,
@@ -2810,26 +2810,44 @@
     {
       "id": 70,
       "name": "Nave",
-      "start_step": 0,
       "length_steps": 128
     },
     {
       "id": 71,
       "name": "Refraction",
-      "start_step": 128,
       "length_steps": 128
     },
     {
       "id": 72,
       "name": "Resonance",
-      "start_step": 256,
       "length_steps": 128
     },
     {
       "id": 73,
       "name": "Stillness",
-      "start_step": 384,
       "length_steps": 128
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 70,
+      "start_step": 0
+    },
+    {
+      "id": 2,
+      "section": 71,
+      "start_step": 128
+    },
+    {
+      "id": 3,
+      "section": 72,
+      "start_step": 256
+    },
+    {
+      "id": 4,
+      "section": 73,
+      "start_step": 384
     }
   ],
   "mixer": {

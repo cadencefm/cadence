@@ -230,6 +230,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
         }
     }
     project.sections.clear();
+    project.instances.clear();
 
     let mut app = hermetic_app(project, dir.path().join("stop.json"));
     app.set_session_takes_dir(session_takes);

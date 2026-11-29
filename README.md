@@ -39,6 +39,7 @@ cargo run --release -- --empty
 | [**Glass Cathedral**](examples/glass-cathedral/README.md) | 32 bars · 108 BPM · Ambient / IDM | Pure synthesis, polymetric `7 × 11` phasing, reverse canons, triplet random arps, `:mini` celesta chimes, and automated spatial sends. |
 | [**Fivefold Live**](examples/fivefold-live/README.md) | 60 bars / 62-bar take · Acid Performance | Full keyboard performance in Jam Mode (`1–9` sections, `q–i` lane builds, bar-quantized harmony edit & `:undo`) saved as a replayable take. |
 | [**Signal Garden**](examples/material-lab/README.md) | 10 bars · Authoring Lab | Compact composition plus 6 headless key-script sessions exercising derivations, forks vs. frozen snapshots, and placement-local overrides. |
+| [**Shared Ground**](examples/shared-ground/README.md) | 16 bars · 122 BPM · Verse / Chorus | One progression and one swing set on the song and inherited by every lane, a kit played by three lanes, a chorus with its own key and harmony, built by 26 commands. |
 | [**Agent Session**](examples/agent-session/README.md) | JSONL Scripts · Remote Control | Typed automation with revision guards (`--script` / `--stdio`) and an introduction to controlling a running session over `--ctl`. |
 
 ---

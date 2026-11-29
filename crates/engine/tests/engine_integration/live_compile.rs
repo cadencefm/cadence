@@ -74,6 +74,7 @@ fn song_phase_slots_play_the_same_notes_as_song_phase_placements() {
                 active: &active,
                 timeline: None,
                 audition: None,
+                live_values: &[],
             }],
         )
         .unwrap();
@@ -115,6 +116,7 @@ fn a_pending_launch_starts_on_its_boundary_and_restart_phase_counts_from_there()
                     active: &heard,
                     timeline: None,
                     audition: None,
+                    live_values: &[],
                 },
                 LiveSegment {
                     from: 32,
@@ -123,6 +125,7 @@ fn a_pending_launch_starts_on_its_boundary_and_restart_phase_counts_from_there()
                     active: &launched,
                     timeline: None,
                     audition: None,
+                    live_values: &[],
                 },
             ],
         )
@@ -156,6 +159,7 @@ fn the_ring_holds_steps_beyond_the_arrangement_and_is_silent_outside_its_window(
                 active: &active,
                 timeline: None,
                 audition: None,
+                live_values: &[],
             }],
         )
         .unwrap();
@@ -334,6 +338,7 @@ fn the_engine_plays_a_live_window_far_past_the_arrangement_and_is_silent_after_i
                 active: &active,
                 timeline: None,
                 audition: None,
+                live_values: &[],
             }],
         )
         .unwrap();
@@ -378,6 +383,7 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
                 active: &active,
                 timeline: Some(loop_seg),
                 audition: None,
+                live_values: &[],
             }],
         )
         .unwrap();
@@ -408,6 +414,7 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
                 active: &[],
                 timeline: Some(cont_seg),
                 audition: None,
+                live_values: &[],
             }],
         )
         .unwrap();

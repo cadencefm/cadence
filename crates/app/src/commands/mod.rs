@@ -59,6 +59,16 @@ pub(crate) fn parse_phase(value: &str) -> Result<PhaseMode> {
     }
 }
 
+/// The clock a placement reads its pattern on. `section` is for a section's block.
+pub(crate) fn parse_block_phase(value: &str) -> Result<ItemPhase> {
+    match value {
+        "song" => Ok(ItemPhase::Song),
+        "restart" => Ok(ItemPhase::Restart),
+        "section" => Ok(ItemPhase::Section),
+        _ => bail!("Phase is song, restart or section"),
+    }
+}
+
 pub(crate) fn parse_ms(value: &str) -> Result<f32> {
     let value = value.trim();
     let n = if let Some(ms) = value.strip_suffix("ms") {
@@ -150,18 +160,33 @@ impl App {
         Ok(id)
     }
 
-    pub(crate) fn step_from_text(&self, text: &str) -> Result<Step> {
+    /// One step written as text: `.` for a rest, or one to six comma-separated notes.
+    ///
+    /// A number is a scale degree, counted from 0. A note name such as `C2` is spelled as a
+    /// scale degree of the current key, or kept as a fixed note when `fixed_names` is set
+    /// (notes written for a kit). `=C2` is always a fixed note.
+    pub(crate) fn step_from_text(&self, text: &str, fixed_names: bool) -> Result<Step> {
         if matches!(text, "." | "~" | "-") {
             return Ok(Step::default());
         }
+        use cadence_core::music;
+        let project = self.doc.project();
         let mut pitches = Vec::new();
         for note in text.split(',') {
             let pitch = if let Ok(degree) = note.parse::<i16>() {
-                (degree.checked_add(1).context("Degree overflow")?, 0)
+                music::Pitch::degree(degree.checked_add(1).context("Degree overflow")?)
             } else {
-                let midi = cadence_core::music::parse_root_midi(note)
+                let (name, fixed) = match note.strip_prefix('=') {
+                    Some(name) => (name, true),
+                    None => (note, fixed_names),
+                };
+                let midi = music::parse_root_midi(name)
                     .context("Use a scale degree, MIDI note name, or . rest")?;
-                self.doc.project().midi_to_degree(midi)
+                if fixed {
+                    music::Pitch::Midi(midi)
+                } else {
+                    music::Pitch::from_midi_in_key(midi, project.root_midi, &project.scale)
+                }
             };
             pitches.push(pitch);
         }
@@ -169,12 +194,11 @@ impl App {
             !pitches.is_empty() && pitches.len() <= 6,
             "A step supports up to six chord notes"
         );
-        pitches.sort_unstable();
+        pitches.sort_by_key(|&pitch| (project.midi_of(pitch), pitch));
         pitches.dedup();
         let mut step = Step {
             active: true,
-            degree: pitches[0].0,
-            accidental: pitches[0].1,
+            pitch: pitches[0],
             velocity: 0.8,
             gate: 0.75,
             ..Step::default()
@@ -182,9 +206,8 @@ impl App {
         step.chord = pitches
             .into_iter()
             .skip(1)
-            .map(|(degree, accidental)| ChordTone {
-                degree,
-                accidental,
+            .map(|pitch| ChordTone {
+                pitch,
                 velocity: 0.8,
                 gate: 0.75,
             })

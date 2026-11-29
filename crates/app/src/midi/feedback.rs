@@ -280,23 +280,27 @@ impl App {
         } else {
             self.arrange_ui.step
         };
+        let heard = self.section_heard_at(u64::from(step))?;
         self.doc
             .project()
             .sections
             .iter()
-            .position(|s| (s.start_step..s.start_step + s.length_steps).contains(&step))
+            .position(|section| section.id == heard)
     }
 
     /// Compute the 8 RGB pad colors (`0..=127` per channel) for both hardware LEDs and the GPU MIDI Deck.
     pub fn compute_pad_states(&self) -> [(String, (u8, u8, u8), bool); 8] {
         let profile = self.active_midi_profile();
         let active_sec = self.current_section_index();
-        let pending_sec_start = self.live.pending_timeline().map(|(_, seg)| seg.song as u32);
+        let pending_section = self
+            .live
+            .pending_timeline()
+            .and_then(|(_, seg)| self.section_starting_at(seg.song));
         std::array::from_fn(|i| match self.config.midi_pad_mode {
             MidiPadMode::Sections => {
                 if let Some(sec) = self.doc.project().sections.get(i) {
                     let is_active = active_sec == Some(i);
-                    let is_pending = pending_sec_start == Some(sec.start_step);
+                    let is_pending = pending_section == Some(sec.id);
                     let rgb = if is_pending {
                         (127, 92, 0)
                     } else if is_active {

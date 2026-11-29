@@ -346,7 +346,9 @@ fn end_rule_stop_auto_pauses_and_space_restarts_from_song_start() {
 #[test]
 fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     let sections = |a: &mut App| {
-        // The demo has Seed (bars 1–4) and Motion (5–16); add a Coda (bars 13–16).
+        // The demo has Seed (bars 1–4) and Motion (5–16); end Motion at bar 12 and add a
+        // Coda (bars 13–16).
+        a.execute_command("section Motion length 8").unwrap();
         a.execute_command("section Coda 13 4").unwrap();
     };
     let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
@@ -412,9 +414,9 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
     a.execute_command("lane Lead add Intro").unwrap();
     let end = a
         .project()
-        .sections
+        .form()
         .iter()
-        .map(|s| s.start_step + s.length_steps)
+        .map(|(instance, section)| instance.start_step + section.length_steps)
         .max()
         .unwrap_or(0);
     a.execute_command("bars 32").unwrap();
@@ -422,9 +424,9 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .unwrap();
     let sections: Vec<(u32, u32)> = a
         .project()
-        .sections
+        .form()
         .iter()
-        .map(|s| (s.start_step, s.length_steps))
+        .map(|(instance, section)| (instance.start_step, section.length_steps))
         .collect();
     assert!(sections.len() >= 3);
     a.press_keys("tl").unwrap();

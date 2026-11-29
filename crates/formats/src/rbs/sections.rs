@@ -2,7 +2,8 @@
 
 use super::model::RbsSong;
 use cadence_core::material::{
-    eval_value_points, Modulation, ModulationTarget, Pattern, PatternKind, Section, STEPS_PER_BAR,
+    eval_value_points, Modulation, ModulationTarget, Pattern, PatternKind, Section,
+    SectionInstance, STEPS_PER_BAR,
 };
 use cadence_core::mixer::{Channel, ChannelRef};
 use std::collections::HashMap;
@@ -65,7 +66,7 @@ impl RbsSong {
         modulations: &[Modulation],
         patterns: &[Pattern],
         fresh: &mut dyn FnMut() -> u64,
-    ) -> Vec<Section> {
+    ) -> (Vec<Section>, Vec<SectionInstance>) {
         const MAX_RBS_SECTIONS: usize = 32;
         const MIN_SECTION_BARS: usize = 4;
         const MAX_SECTION_BARS: usize = 32;
@@ -318,6 +319,7 @@ impl RbsSong {
         let mut seen_counts: HashMap<&'static str, usize> = HashMap::new();
 
         let mut sections = Vec::with_capacity(stats.len());
+        let mut instances = Vec::with_capacity(stats.len());
         for (st, lbl) in stats.iter().zip(base_labels) {
             let count = total_counts[lbl];
             let name = if count <= 1 {
@@ -327,13 +329,15 @@ impl RbsSong {
                 *n += 1;
                 format!("{lbl} {n}")
             };
-            sections.push(Section {
+            let section = Section::new(fresh(), name, ((st.end - st.start) * STEPS_PER_BAR) as u32);
+            instances.push(SectionInstance {
                 id: fresh(),
-                name,
+                section: section.id,
                 start_step: (st.start * STEPS_PER_BAR) as u32,
-                length_steps: ((st.end - st.start) * STEPS_PER_BAR) as u32,
+                overrides: Vec::new(),
             });
+            sections.push(section);
         }
-        sections
+        (sections, instances)
     }
 }

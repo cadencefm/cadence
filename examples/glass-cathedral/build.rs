@@ -17,14 +17,15 @@ use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::material::{
     write_document_json, ArpMode, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
     MacroBinding, MacroControl, MixerGraph, Modulation, ModulationTarget, Part, Pattern,
-    PatternKind, PhaseMode, Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    PatternKind, PhaseMode, Placement, Project, Section, SectionInstance, ValuePoint, ValueUnit,
+    VERSION,
 };
 use cadence_core::mixer::{
     channel_gain_to_norm, Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend,
     ChannelStrip, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch, EffectDevice,
     EffectKind, EffectParam, EqPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{ChordTone, EndRule, Step};
+use cadence_core::music::{ChordTone, EndRule, Pitch, Step};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{
     EnvMode, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, ModuleKind,
@@ -67,8 +68,7 @@ impl IdGen {
 fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
     Step {
         active: true,
-        degree,
-        accidental: 0,
+        pitch: Pitch::degree(degree),
         velocity,
         gate,
         ..Step::default()
@@ -80,8 +80,10 @@ fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
     s.chord = degrees[1..]
         .iter()
         .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
+            pitch: Pitch::Degree {
+                degree: d,
+                accidental: 0,
+            },
             velocity,
             gate,
         })
@@ -1586,32 +1588,24 @@ fn build_glass_cathedral() -> Result<Project> {
         },
     ];
 
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Nave".into(),
-            start_step: 0,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Refraction".into(),
-            start_step: 128,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Resonance".into(),
-            start_step: 256,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Stillness".into(),
-            start_step: 384,
-            length_steps: 128,
-        },
+    // Each section with the step it is placed at.
+    let placed: Vec<(Section, u32)> = vec![
+        (Section::new(ids.next(), "Nave", 128), 0),
+        (Section::new(ids.next(), "Refraction", 128), 128),
+        (Section::new(ids.next(), "Resonance", 128), 256),
+        (Section::new(ids.next(), "Stillness", 128), 384),
     ];
+    let instances: Vec<SectionInstance> = placed
+        .iter()
+        .enumerate()
+        .map(|(index, (section, start_step))| SectionInstance {
+            id: index as u64 + 1,
+            section: section.id,
+            start_step: *start_step,
+            overrides: Vec::new(),
+        })
+        .collect();
+    let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
     // 4 Playable Ambient Project Macros (M1..M4).
     // Static macros (M2..M4) rest at 0.50 with symmetric bounds around the calibrated studio mix.
@@ -1803,11 +1797,14 @@ fn build_glass_cathedral() -> Result<Project> {
         root_midi: 50, // D3 (D Dorian)
         scale: vec![0, 2, 3, 5, 7, 9, 10],
         bars: 32,
+        harmony: None,
+        feel: None,
         patterns,
         instruments,
         parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks: Vec::new(),
         modulations,
@@ -1861,9 +1858,10 @@ fn main() -> Result<()> {
             rep.output.full_scale_samples
         );
         let total_steps = (project.bars * 16).max(1) as usize;
-        for sec in &project.sections {
-            let start = (sec.start_step as usize * pcm.len()) / total_steps;
-            let end = (((sec.start_step + sec.length_steps) as usize * pcm.len()) / total_steps)
+        for (instance, sec) in project.form() {
+            let start = (instance.start_step as usize * pcm.len()) / total_steps;
+            let end = (((instance.start_step + sec.length_steps) as usize * pcm.len())
+                / total_steps)
                 .min(pcm.len());
             let mut s_peak = 0.0_f64;
             let mut s_sq = 0.0_f64;

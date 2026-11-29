@@ -6,9 +6,9 @@ use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::follow::FollowState;
 use cadence_core::material::{
-    self, Audition, Consumer, Edit, Id, InstrumentInstance, Lane, LanePart, Modulation,
-    ModulationTarget, Part, Pattern, PatternKind, PatternType, PatternValue, PhaseMode, Placement,
-    Project, Section, ValuePoint, ValueUnit, AUDITION_INSTRUMENT_ID,
+    self, Audition, Block, Consumer, Edit, Home, Id, InstrumentInstance, ItemPhase, Lane, LanePart,
+    Modulation, ModulationTarget, Part, Pattern, PatternKind, PatternType, PatternValue, PhaseMode,
+    Placement, Project, Section, SectionInstance, ValuePoint, ValueUnit, AUDITION_INSTRUMENT_ID,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, Duck, EffectDevice, EffectParam,
@@ -78,7 +78,7 @@ mod verbs;
 pub mod view;
 mod zones;
 
-pub use action::{Action, Request, SampleEditOp};
+pub use action::{Action, ChainSite, PlacedSound, Request, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserEntryView, BrowserView};
@@ -131,6 +131,16 @@ pub enum BankMode {
     #[default]
     Parts,
     Material,
+}
+
+/// Which graph the Graph deck shows: sound from parts to the master, or music from where
+/// it is written to where it is played.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphMode {
+    #[default]
+    Signal,
+    Composition,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1142,12 +1152,54 @@ impl App {
     pub fn lane(&self, id: Id) -> Option<&Lane> {
         self.doc.project().lanes.iter().find(|p| p.id == id)
     }
-    pub fn placement(&self, id: Id) -> Option<(&Lane, &Placement)> {
+    /// The placement with `id` on any sheet, as it lies on the song, with its lane.
+    pub fn placement(&self, id: Id) -> Option<(&Lane, Placement)> {
+        let block = self.block(id)?;
+        Some((self.lane(block.lane)?, block.placement))
+    }
+    /// The placement with `id` on any sheet and where it is written. A section's block lies
+    /// in every instance of its section: it is given in the one under the Arrange cursor,
+    /// otherwise in the section's first.
+    pub(crate) fn block(&self, id: Id) -> Option<Block> {
+        let project = self.doc.project();
+        let view = project
+            .instance_at(u64::from(self.arrange_ui.step))
+            .map(|(instance, _)| instance.id);
+        project.block(id, view)
+    }
+    /// The edit that writes `placement`, given as it lies on the song, back where the
+    /// placement with its ID is written. A new placement goes on the song.
+    pub(crate) fn put_placement(&self, lane: Id, placement: Placement) -> Result<Edit> {
+        let home = self
+            .block(placement.id)
+            .map_or(Home::Song, |block| block.home);
+        self.put_placement_in(home, lane, placement)
+    }
+    /// The edit that sets the clock the placement with `id` reads its pattern on, and its
+    /// offset on that clock.
+    pub(crate) fn put_placement_clock(
+        &self,
+        id: Id,
+        phase: ItemPhase,
+        offset_steps: i32,
+    ) -> Result<Edit> {
+        let block = self.block(id).context("Placement missing")?;
         self.doc
             .project()
-            .lanes
-            .iter()
-            .find_map(|l| l.placements.iter().find(|p| p.id == id).map(|p| (l, p)))
+            .put_block_clock(&block, phase, offset_steps)
+            .context("A placement on the song reads the song's clock or restarts · phase is song or restart")
+    }
+    /// The edit that writes `placement`, given as it lies on the song, to `home`.
+    pub(crate) fn put_placement_in(
+        &self,
+        home: Home,
+        lane: Id,
+        placement: Placement,
+    ) -> Result<Edit> {
+        self.doc
+            .project()
+            .put_block(home, lane, placement)
+            .context("The section this block belongs to is gone")
     }
     pub fn selected_pattern_object(&self) -> Option<&Pattern> {
         self.selected_pattern.and_then(|id| self.pattern(id))
@@ -1849,6 +1901,30 @@ fn matches_query(query: &str, text: &str) -> bool {
 }
 pub fn kind_label(kind: &PatternKind) -> &'static str {
     kind.label()
+}
+
+/// A name for a new derived pattern, made from the source of its chain and what it does, such
+/// as `Hats chance`. Stacked transforms share the source's name, so names stay short.
+pub(crate) fn derivation_name(project: &Project, kind: &PatternKind) -> String {
+    let source = kind
+        .main_source()
+        .and_then(|id| project.chain(id).first().copied())
+        .and_then(|id| project.pattern(id))
+        .map_or("Pattern", |pattern| pattern.name.as_str());
+    unique_name(
+        &format!("{source} {}", kind.label().to_lowercase()),
+        project.patterns.iter().map(|p| p.name.as_str()),
+        Some(120),
+    )
+}
+
+pub(crate) fn pattern_type_label(kind: PatternType) -> &'static str {
+    match kind {
+        PatternType::Notes => "Notes",
+        PatternType::Rhythm => "Rhythm",
+        PatternType::Values(ValueUnit::Degrees) => "Degree values",
+        PatternType::Values(ValueUnit::Normalized) => "Normalized values",
+    }
 }
 
 /// Choose a unique name derived from `base` (case-insensitive against `taken`),

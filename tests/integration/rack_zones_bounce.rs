@@ -260,8 +260,10 @@ fn rack_zone_ex_commands_sample_loading_and_audio_effect() {
     for idx in [0usize, 8] {
         steps[idx] = Step {
             active: true,
-            degree: deg,
-            accidental: acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: deg,
+                accidental: acc,
+            },
             velocity: 0.85,
             gate: 1.0,
             ..Step::default()
@@ -547,11 +549,7 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
         PatternKind::Notes { steps } => {
             assert_eq!(steps.len(), 32);
             assert!(steps[0].active);
-            assert_eq!(
-                app.project()
-                    .pitch_midi(steps[0].degree, steps[0].accidental, 0),
-                60
-            );
+            assert_eq!(app.project().midi_of(steps[0].pitch), 60);
             assert!(steps[1..].iter().all(|s| !s.active));
         }
         other => panic!("expected Notes trigger pattern, got {other:?}"),
@@ -561,6 +559,7 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
     let mut playback_proj = app.project().clone();
     playback_proj.bars = 2;
     playback_proj.sections.clear();
+    playback_proj.instances.clear();
     let lane_id = playback_proj.lanes.iter().map(|l| l.id).max().unwrap_or(0) + 100;
     playback_proj.lanes = vec![Lane {
         id: lane_id,

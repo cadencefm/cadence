@@ -72,6 +72,31 @@ pub(super) fn draw_placements(
             theme.border.subtle.with_alpha(0.6),
         );
 
+        // A bracket down the gutter's left edge joins adjacent lanes that play one instrument.
+        if !is_arr && (lane.shares_instrument_above || lane.shares_instrument_below) {
+            let top = if lane.shares_instrument_above {
+                y
+            } else {
+                y + 5.0
+            };
+            let bottom = if lane.shares_instrument_below {
+                y + row_h
+            } else {
+                y + row_h - 5.0
+            };
+            let bracket = theme.text.secondary;
+            dl.fill(
+                Rect::new(body.x + 1.0, top, 2.0, (bottom - top).max(1.0)),
+                bracket,
+            );
+            if !lane.shares_instrument_above {
+                dl.fill(Rect::new(body.x + 1.0, top, 5.0, 2.0), bracket);
+            }
+            if !lane.shares_instrument_below {
+                dl.fill(Rect::new(body.x + 1.0, bottom - 2.0, 5.0, 2.0), bracket);
+            }
+        }
+
         // Gutter: key + lane name + M/S pills (or dimmed `arr.`).
         if is_arr {
             dl.text(
@@ -198,8 +223,18 @@ pub(super) fn draw_placements(
         dl.push_clip(lane_tl);
         draw_vertical_time_grid(dl, lane_tl, view, geom, theme);
 
-        // Cursor bar cell reticle on the selected lane.
-        if lane.selected && !is_arr && cx1 > geom.timeline_x && cx0 < lane_tl.right() {
+        // Cursor bar cell reticle on the selected lane, where the cursor is on no block. On a
+        // block the whole block is what is selected, and it is drawn selected instead.
+        let cursor_on_block = lane.placements.iter().any(|pl| {
+            pl.selected
+                && (pl.start_step..pl.start_step + pl.length_steps).contains(&view.cursor_step)
+        });
+        if lane.selected
+            && !is_arr
+            && !cursor_on_block
+            && cx1 > geom.timeline_x
+            && cx0 < lane_tl.right()
+        {
             dl.panel(
                 Rect::new(cx0 + 1.0, y + 2.0, (cx1 - cx0 - 2.0).max(4.0), row_h - 5.0),
                 theme.accent.focus.with_alpha(0.08),
@@ -234,9 +269,18 @@ pub(super) fn draw_placements(
                 )
             } else {
                 (
-                    pcol.with_alpha(if pl.selected { 0.34 } else { 0.22 }),
+                    pcol.with_alpha(if pl.selected {
+                        0.34
+                    } else if pl.linked {
+                        0.28
+                    } else {
+                        0.22
+                    }),
                     if pl.selected {
                         theme.accent.focus
+                    } else if pl.linked {
+                        // The same block in the section's other instances.
+                        theme.accent.focus.with_alpha(0.80)
                     } else {
                         pcol.with_alpha(0.80)
                     },
@@ -267,7 +311,15 @@ pub(super) fn draw_placements(
                     .is_some_and(|ov| ov.from_step < pl_end && ov.end_step > pl_start);
             if !occluded_by_override {
                 if let Some(lbl_rect) = geom.visible_label_rect(r, 5.0) {
-                    let mut lbl = pl.part_name.clone();
+                    // A section's item carries the section sign: it is edited in the section.
+                    // and an instance's own block the double dagger.
+                    let mut lbl = if pl.own {
+                        format!("‡ {}", pl.part_name)
+                    } else if pl.section.is_some() {
+                        format!("§ {}", pl.part_name)
+                    } else {
+                        pl.part_name.clone()
+                    };
                     if pl.has_exceptions {
                         lbl.push_str(" *");
                     }
@@ -473,6 +525,8 @@ mod tests {
                 index: 0,
                 name: "Arp".into(),
                 key_char: Some('e'),
+                shares_instrument_above: false,
+                shares_instrument_below: false,
                 selected: true,
                 muted: false,
                 solo: false,
@@ -488,9 +542,12 @@ mod tests {
                         part_name: "Intro Hook".into(),
                         start_step: 0,
                         length_steps: 16,
+                        section: None,
+                        own: false,
                         phase_restart: false,
                         has_exceptions: false,
                         selected: false,
+                        linked: false,
                     },
                     ArrangePlacementBlock {
                         id: 11,
@@ -498,9 +555,12 @@ mod tests {
                         part_name: "Arp 16th".into(),
                         start_step: 16,
                         length_steps: 48,
+                        section: None,
+                        own: false,
                         phase_restart: false,
                         has_exceptions: false,
                         selected: false,
+                        linked: false,
                     },
                 ],
                 override_info,
@@ -615,9 +675,12 @@ mod tests {
                 part_name: "Tiny Sliver".into(),
                 start_step: 0,
                 length_steps: 33,
+                section: None,
+                own: false,
                 phase_restart: false,
                 has_exceptions: false,
                 selected: false,
+                linked: false,
             },
             ArrangePlacementBlock {
                 id: 21,
@@ -625,9 +688,12 @@ mod tests {
                 part_name: "Long Verse Pad".into(),
                 start_step: 0,
                 length_steps: 96,
+                section: None,
+                own: false,
                 phase_restart: false,
                 has_exceptions: true,
                 selected: true,
+                linked: false,
             },
         ];
 

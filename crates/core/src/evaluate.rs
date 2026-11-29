@@ -4,7 +4,7 @@
 //! Offline rendering, the live ring window, and UI projection all evaluate
 //! patterns through this module so they are guaranteed to agree 100%.
 
-use crate::material::{Id, PatternValue, Project};
+use crate::material::{EvalContext, Id, PatternValue, Project};
 use crate::music::Step;
 use anyhow::Result;
 
@@ -49,7 +49,7 @@ pub struct EvaluatedEvent {
     pub step: Step,
 }
 
-/// Pure evaluation of any Notes-typed pattern at integer 16th-note `step`,
+/// Pure evaluation of any Notes-typed pattern on its own at integer 16th-note `step`,
 /// appending 0, 1, or many sub-step `EvaluatedEvent`s into `out` sorted by `offset`.
 pub fn evaluate_notes_into(
     project: &Project,
@@ -57,8 +57,26 @@ pub fn evaluate_notes_into(
     step: i64,
     out: &mut Vec<EvaluatedEvent>,
 ) -> Result<()> {
+    evaluate_notes_in(
+        project,
+        &project.definition_context(),
+        pattern_id,
+        step,
+        out,
+    )
+}
+
+/// The same evaluation in a context: the key and inherited harmony of the song step the
+/// events sound at ([`Project::context_at`]).
+pub fn evaluate_notes_in(
+    project: &Project,
+    ctx: &EvalContext<'_>,
+    pattern_id: Id,
+    step: i64,
+    out: &mut Vec<EvaluatedEvent>,
+) -> Result<()> {
     let start = out.len();
-    project.evaluate_notes_events_into(pattern_id, step, out)?;
+    project.evaluate_notes_events_into(ctx, pattern_id, step, out)?;
     if out.len() - start > 1 {
         out[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
     }
@@ -111,7 +129,7 @@ mod tests {
 
         let active_step = |degree: i16| Step {
             active: true,
-            degree,
+            pitch: crate::music::Pitch::degree(degree),
             velocity: 0.85,
             gate: 1.0,
             ..Step::default()
@@ -174,14 +192,18 @@ mod tests {
         chord_step.gate = 4.0;
         chord_step.chord = vec![
             ChordTone {
-                degree: 3,
-                accidental: 0,
+                pitch: crate::music::Pitch::Degree {
+                    degree: 3,
+                    accidental: 0,
+                },
                 velocity: 0.8,
                 gate: 4.0,
             },
             ChordTone {
-                degree: 5,
-                accidental: 0,
+                pitch: crate::music::Pitch::Degree {
+                    degree: 5,
+                    accidental: 0,
+                },
                 velocity: 0.8,
                 gate: 4.0,
             },
@@ -212,11 +234,11 @@ mod tests {
         assert_eq!(arp0.len(), 2);
         assert!((arp0[0].offset - 0.0).abs() < 1e-5);
         assert!((arp0[1].offset - 0.5).abs() < 1e-5);
-        assert_eq!(arp0[0].step.degree, 1);
-        assert_eq!(arp0[1].step.degree, 3);
+        assert_eq!(arp0[0].step.pitch, crate::music::Pitch::degree(1));
+        assert_eq!(arp0[1].step.pitch, crate::music::Pitch::degree(3));
         let arp1 = evaluate_notes_at(&p, arp_id, 1).unwrap();
-        assert_eq!(arp1[0].step.degree, 5);
-        assert_eq!(arp1[1].step.degree, 3);
+        assert_eq!(arp1[0].step.pitch, crate::music::Pitch::degree(5));
+        assert_eq!(arp1[1].step.pitch, crate::music::Pitch::degree(3));
 
         // 4. TimeScale (3/2 triplet compression + 2/1 double-time)
         let fast_id = next_id(&p);
@@ -294,8 +316,8 @@ mod tests {
             },
         });
         assert_eq!(
-            evaluate_notes_at(&p, shift_id, 1).unwrap()[0].step.degree,
-            1
+            evaluate_notes_at(&p, shift_id, 1).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(1)
         );
 
         let rev_id = next_id(&p);
@@ -304,8 +326,14 @@ mod tests {
             name: "Reversed".into(),
             kind: PatternKind::Reverse { source: tri_src },
         });
-        assert_eq!(evaluate_notes_at(&p, rev_id, 0).unwrap()[0].step.degree, 3);
-        assert_eq!(evaluate_notes_at(&p, rev_id, 2).unwrap()[0].step.degree, 1);
+        assert_eq!(
+            evaluate_notes_at(&p, rev_id, 0).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(3)
+        );
+        assert_eq!(
+            evaluate_notes_at(&p, rev_id, 2).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(1)
+        );
 
         let chance_id = next_id(&p);
         p.patterns.push(Pattern {
@@ -332,12 +360,12 @@ mod tests {
             },
         });
         assert_eq!(
-            evaluate_notes_at(&p, every_id, 0).unwrap()[0].step.degree,
-            1
+            evaluate_notes_at(&p, every_id, 0).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(1)
         );
         assert_eq!(
-            evaluate_notes_at(&p, every_id, 3).unwrap()[0].step.degree,
-            3
+            evaluate_notes_at(&p, every_id, 3).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(3)
         );
 
         let fold_id = next_id(&p);
@@ -351,7 +379,7 @@ mod tests {
             },
         });
         let folded = evaluate_notes_at(&p, fold_id, 0).unwrap()[0].step.clone();
-        let folded_midi = p.pitch_midi(folded.degree, folded.accidental, 0);
+        let folded_midi = p.midi_of(folded.pitch);
         assert!((36..=48).contains(&folded_midi), "midi={folded_midi}");
 
         let concat_id = next_id(&p);
@@ -364,8 +392,8 @@ mod tests {
         });
         assert_eq!(p.pattern_period(concat_id).unwrap(), 6);
         assert_eq!(
-            evaluate_notes_at(&p, concat_id, 3).unwrap()[0].step.degree,
-            3
+            evaluate_notes_at(&p, concat_id, 3).unwrap()[0].step.pitch,
+            crate::music::Pitch::degree(3)
         );
 
         let stack_id = next_id(&p);

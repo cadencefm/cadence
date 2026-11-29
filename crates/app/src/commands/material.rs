@@ -19,6 +19,8 @@ impl App {
             }
             MaterialVerb::Part => self.part_command(args),
             MaterialVerb::Derive => self.derive_command(args),
+            MaterialVerb::Wrap => self.wrap_command(args),
+            MaterialVerb::Unwrap => self.unwrap_command(args),
             MaterialVerb::Fork => {
                 ensure!((1..=2).contains(&args.len()), "Usage: :fork NAME [SOURCE]");
                 let source = args
@@ -68,7 +70,7 @@ impl App {
                     .parse::<usize>()?
                     .checked_sub(1)
                     .context("Steps start at 1")?;
-                let mut value = self.step_from_text(&args[1])?;
+                let mut value = self.step_from_text(&args[1], self.writes_fixed_notes())?;
                 if let Some(v) = args.get(2) {
                     value.velocity = parse_amount(v)?;
                     for c in &mut value.chord {
@@ -270,10 +272,11 @@ impl App {
         let kind = match args[0].as_str() {
             "notes" => {
                 ensure!(args.len() >= 3, "Add degree tokens or . rests");
+                let fixed_names = self.writes_fixed_notes();
                 PatternKind::Notes {
                     steps: args[2..]
                         .iter()
-                        .map(|s| self.step_from_text(s))
+                        .map(|s| self.step_from_text(s, fixed_names))
                         .collect::<Result<_>>()?,
                 }
             }
@@ -435,128 +438,107 @@ impl App {
         })
     }
 
-    pub(crate) fn derive_command(&mut self, args: &[String]) -> Result<Outcome> {
-        ensure!(args.len() >= 3, "Usage: :derive NAME OP SOURCE [ARGS...]");
-        let name = args[0].clone();
-        let kind = match args[1].as_str() {
+    /// Parse `OP ARGS...` into a derived kind: `words[0]` is the operation. `usage` is what a
+    /// malformed command reports.
+    fn derivation_kind(&self, words: &[String], usage: &str) -> Result<PatternKind> {
+        Ok(match words[0].as_str() {
             "add" => {
-                ensure!(args.len() == 4, "Usage: :derive NAME add NOTES DEGREES");
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::AddDegrees {
-                    notes: self.pattern_id(&args[2])?,
-                    values: self.pattern_id(&args[3])?,
+                    notes: self.pattern_id(&words[1])?,
+                    values: self.pattern_id(&words[2])?,
                 }
             }
             "mask" => {
-                ensure!(args.len() == 4, "Usage: :derive NAME mask NOTES RHYTHM");
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::Mask {
-                    notes: self.pattern_id(&args[2])?,
-                    rhythm: self.pattern_id(&args[3])?,
+                    notes: self.pattern_id(&words[1])?,
+                    rhythm: self.pattern_id(&words[2])?,
                 }
             }
             "transpose" => {
-                ensure!(
-                    args.len() == 4,
-                    "Usage: :derive NAME transpose SOURCE SEMITONES"
-                );
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::Transpose {
-                    source: self.pattern_id(&args[2])?,
-                    semitones: args[3].parse()?,
+                    source: self.pattern_id(&words[1])?,
+                    semitones: words[2].parse()?,
                 }
             }
             "from" => {
-                ensure!(
-                    (4..=7).contains(&args.len()),
-                    "Usage: :derive NAME from DEGREES RHYTHM [DEGREE_OFFSET VELOCITY GATE]"
-                );
+                ensure!((3..=6).contains(&words.len()), "{usage}");
                 PatternKind::NotesFromValues {
-                    values: self.pattern_id(&args[2])?,
-                    rhythm: self.pattern_id(&args[3])?,
-                    degree_offset: args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(0),
-                    velocity: args
-                        .get(5)
+                    values: self.pattern_id(&words[1])?,
+                    rhythm: self.pattern_id(&words[2])?,
+                    degree_offset: words.get(3).map(|s| s.parse()).transpose()?.unwrap_or(0),
+                    velocity: words
+                        .get(4)
                         .map(|s| parse_amount(s))
                         .transpose()?
                         .unwrap_or(0.8),
-                    gate: args.get(6).map(|s| s.parse()).transpose()?.unwrap_or(0.75),
+                    gate: words.get(5).map(|s| s.parse()).transpose()?.unwrap_or(0.75),
                 }
             }
             "fast" => {
-                ensure!(
-                    (4..=5).contains(&args.len()),
-                    "Usage: :derive NAME fast SOURCE NUM [DEN]"
-                );
+                ensure!((3..=4).contains(&words.len()), "{usage}");
                 PatternKind::TimeScale {
-                    source: self.pattern_id(&args[2])?,
-                    num: args[3].parse()?,
-                    den: args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(1),
+                    source: self.pattern_id(&words[1])?,
+                    num: words[2].parse()?,
+                    den: words.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1),
                 }
             }
             "slow" => {
-                ensure!(
-                    (4..=5).contains(&args.len()),
-                    "Usage: :derive NAME slow SOURCE DEN [NUM]"
-                );
+                ensure!((3..=4).contains(&words.len()), "{usage}");
                 PatternKind::TimeScale {
-                    source: self.pattern_id(&args[2])?,
-                    num: args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(1),
-                    den: args[3].parse()?,
+                    source: self.pattern_id(&words[1])?,
+                    num: words.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1),
+                    den: words[2].parse()?,
                 }
             }
             "swing" => {
-                ensure!(args.len() == 4, "Usage: :derive NAME swing SOURCE AMOUNT");
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::Swing {
-                    source: self.pattern_id(&args[2])?,
-                    amount: parse_amount(&args[3])?,
+                    source: self.pattern_id(&words[1])?,
+                    amount: parse_amount(&words[2])?,
                 }
             }
             "ratchet" => {
-                ensure!(args.len() == 4, "Usage: :derive NAME ratchet SOURCE COUNT");
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::Ratchet {
-                    source: self.pattern_id(&args[2])?,
-                    count: args[3].parse()?,
+                    source: self.pattern_id(&words[1])?,
+                    count: words[2].parse()?,
                 }
             }
             "shift" => {
-                ensure!(args.len() == 4, "Usage: :derive NAME shift SOURCE STEPS");
+                ensure!(words.len() == 3, "{usage}");
                 PatternKind::Shift {
-                    source: self.pattern_id(&args[2])?,
-                    steps: args[3].parse()?,
+                    source: self.pattern_id(&words[1])?,
+                    steps: words[2].parse()?,
                 }
             }
             "reverse" => {
-                ensure!(args.len() == 3, "Usage: :derive NAME reverse SOURCE");
+                ensure!(words.len() == 2, "{usage}");
                 PatternKind::Reverse {
-                    source: self.pattern_id(&args[2])?,
+                    source: self.pattern_id(&words[1])?,
                 }
             }
             "chance" => {
-                ensure!(
-                    (4..=5).contains(&args.len()),
-                    "Usage: :derive NAME chance SOURCE PROB [SEED]"
-                );
+                ensure!((3..=4).contains(&words.len()), "{usage}");
                 PatternKind::Chance {
-                    source: self.pattern_id(&args[2])?,
-                    probability: parse_amount(&args[3])?,
-                    seed: args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(1),
+                    source: self.pattern_id(&words[1])?,
+                    probability: parse_amount(&words[2])?,
+                    seed: words.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1),
                 }
             }
             "every" => {
-                ensure!(
-                    args.len() == 5,
-                    "Usage: :derive NAME every INTERVAL BASE ALT"
-                );
+                ensure!(words.len() == 4, "{usage}");
                 PatternKind::Every {
-                    interval: args[2].parse()?,
-                    base: self.pattern_id(&args[3])?,
-                    alt: self.pattern_id(&args[4])?,
+                    interval: words[1].parse()?,
+                    base: self.pattern_id(&words[2])?,
+                    alt: self.pattern_id(&words[3])?,
                 }
             }
             "arp" => {
-                ensure!(
-                    (4..=5).contains(&args.len()),
-                    "Usage: :derive NAME arp SOURCE up|down|updown|random [RATE]"
-                );
-                let mode = match args[3].to_ascii_lowercase().as_str() {
+                ensure!((3..=4).contains(&words.len()), "{usage}");
+                let mode = match words[2].to_ascii_lowercase().as_str() {
                     "up" => cadence_core::material::ArpMode::Up,
                     "down" => cadence_core::material::ArpMode::Down,
                     "updown" | "up-down" | "pingpong" => cadence_core::material::ArpMode::UpDown,
@@ -564,54 +546,107 @@ impl App {
                     _ => bail!("Arp modes: up, down, updown, random"),
                 };
                 PatternKind::Arp {
-                    source: self.pattern_id(&args[2])?,
+                    source: self.pattern_id(&words[1])?,
                     mode,
-                    rate: args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(1),
+                    rate: words.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1),
                 }
             }
             "fold" => {
-                ensure!(
-                    args.len() == 5,
-                    "Usage: :derive NAME fold SOURCE LOW_MIDI HIGH_MIDI"
-                );
+                ensure!(words.len() == 4, "{usage}");
                 PatternKind::RangeFold {
-                    source: self.pattern_id(&args[2])?,
-                    low_midi: args[3].parse()?,
-                    high_midi: args[4].parse()?,
+                    source: self.pattern_id(&words[1])?,
+                    low_midi: words[2].parse()?,
+                    high_midi: words[3].parse()?,
                 }
             }
             "concat" => {
-                ensure!(args.len() >= 4, "Usage: :derive NAME concat P1 P2 ...");
-                let parts = args[2..]
+                ensure!(words.len() >= 3, "{usage}");
+                let parts = words[1..]
                     .iter()
                     .map(|s| self.pattern_id(s))
                     .collect::<Result<Vec<_>>>()?;
                 PatternKind::Concat { parts }
             }
             "stack" => {
-                ensure!(args.len() >= 4, "Usage: :derive NAME stack P1 P2 ...");
-                let parts = args[2..]
+                ensure!(words.len() >= 3, "{usage}");
+                let parts = words[1..]
                     .iter()
                     .map(|s| self.pattern_id(s))
                     .collect::<Result<Vec<_>>>()?;
                 PatternKind::Stack { parts }
             }
             "shape" => {
-                ensure!(
-                    (4..=5).contains(&args.len()),
-                    "Usage: :derive NAME shape SOURCE VELOCITY [GATE]"
-                );
+                ensure!((3..=4).contains(&words.len()), "{usage}");
                 PatternKind::Shape {
-                    source: self.pattern_id(&args[2])?,
-                    velocity: self.pattern_id(&args[3])?,
-                    gate: args.get(4).map(|s| self.pattern_id(s)).transpose()?,
+                    source: self.pattern_id(&words[1])?,
+                    velocity: self.pattern_id(&words[2])?,
+                    gate: words.get(3).map(|s| self.pattern_id(s)).transpose()?,
                 }
             }
-            _ => bail!(
-                "Operations: add, mask, transpose, from, fast, slow, swing, ratchet, shift, reverse, chance, every, arp, fold, concat, stack, shape"
-            ),
-        };
+            _ => bail!("{usage}"),
+        })
+    }
+
+    pub(crate) fn derive_command(&mut self, args: &[String]) -> Result<Outcome> {
+        ensure!(args.len() >= 3, "Usage: :derive NAME OP SOURCE [ARGS...]");
+        let name = args[0].clone();
+        let grammar = derive_grammar(&args[1])?;
+        let kind = self.derivation_kind(&args[1..], &grammar.usage(":derive NAME", true))?;
+        // A derived pattern with this exact name is redefined in place, keeping its
+        // identity and everything that points at it. A source pattern is never overwritten.
+        if let Some(existing) = self
+            .doc
+            .project()
+            .patterns
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(&name))
+            .cloned()
+        {
+            ensure!(
+                !existing.kind.sources().is_empty(),
+                "Pattern '{}' is {}, not a derived pattern; choose a different name",
+                existing.name,
+                kind_label(&existing.kind)
+            );
+            return self.apply(Action::Edit {
+                edit: Edit::PutPattern {
+                    pattern: Pattern { kind, ..existing },
+                },
+            });
+        }
         self.apply(Action::CreatePattern { name, kind })
+    }
+
+    /// `:wrap PART OP [ARGS...]` adds a transform to what a part plays. The operation is
+    /// written as in `:derive`, without its main input: that is the part's current pattern.
+    pub(crate) fn wrap_command(&mut self, args: &[String]) -> Result<Outcome> {
+        ensure!(args.len() >= 2, "Usage: :wrap PART OP [ARGS...]");
+        let part = self.part_id(&args[0])?;
+        let input = self.part(part).context("Part missing")?.pattern;
+        let grammar = derive_grammar(&args[1])?;
+        let mut words = args[1..].to_vec();
+        let main_at = 1 + grammar.before.split_whitespace().count();
+        ensure!(
+            words.len() >= main_at,
+            "{}",
+            grammar.usage(":wrap PART", false)
+        );
+        words.insert(main_at, format!("#{input}"));
+        let kind = self.derivation_kind(&words, &grammar.usage(":wrap PART", false))?;
+        self.apply(Action::Wrap {
+            site: ChainSite::Part(part),
+            kind,
+            name: None,
+        })
+    }
+
+    /// `:unwrap PART` removes the last transform added to what a part plays.
+    pub(crate) fn unwrap_command(&mut self, args: &[String]) -> Result<Outcome> {
+        require_args(args, 1, ":unwrap PART")?;
+        let part = self.part_id(&args[0])?;
+        self.apply(Action::Unwrap {
+            site: ChainSite::Part(part),
+        })
     }
 
     pub(crate) fn part_command(&mut self, args: &[String]) -> Result<Outcome> {
@@ -624,17 +659,28 @@ impl App {
             }
             ensure!(
                 args.len() >= 4,
-                "Usage: :part new NAME synth|sampler|kit|modular|<PRESET> DEGREE..."
+                "Usage: :part new NAME synth|sampler|kit|modular|<PRESET>|@INSTRUMENT DEGREE..."
             );
-            let sound = parse_single_sound_token(
-                &self.assets.presets,
-                self.doc.asset_base(),
-                self.io.as_ref(),
-                &args[2],
-            )?;
+            // `@NAME` plays an instrument that exists, on a lane of its own.
+            let sound = match args[2].strip_prefix('@') {
+                Some(existing) => PlacedSound::Instrument(self.instrument_id(existing)?),
+                None => PlacedSound::New(parse_single_sound_token(
+                    &self.assets.presets,
+                    self.doc.asset_base(),
+                    self.io.as_ref(),
+                    &args[2],
+                )?),
+            };
+            // Note names are fixed notes when the part plays a kit.
+            let fixed_names = match &sound {
+                PlacedSound::Instrument(id) => self
+                    .instrument(*id)
+                    .is_some_and(|instrument| instrument.rack.is_kit()),
+                PlacedSound::New(choice) => self.materialize_sound_choice(choice, false)?.is_kit(),
+            };
             let notes = args[3..]
                 .iter()
-                .map(|s| self.step_from_text(s))
+                .map(|s| self.step_from_text(s, fixed_names))
                 .collect::<Result<Vec<_>>>()?;
             return self.apply(Action::PlacedPart {
                 name: args[1].clone(),
@@ -682,5 +728,90 @@ impl App {
             transpose: None,
             velocity_scale: None,
         })
+    }
+}
+
+/// How one `:derive` operation is written: the words before its main input, the main input,
+/// and the words after it. `:wrap` writes the same operation without the main input.
+struct DeriveGrammar {
+    op: &'static str,
+    before: &'static str,
+    main: &'static str,
+    after: &'static str,
+}
+
+const DERIVE_GRAMMAR: &[DeriveGrammar] = &[
+    derive_op("add", "", "NOTES", "DEGREES"),
+    derive_op("mask", "", "NOTES", "RHYTHM"),
+    derive_op("transpose", "", "SOURCE", "SEMITONES"),
+    derive_op(
+        "from",
+        "",
+        "DEGREES",
+        "RHYTHM [DEGREE_OFFSET VELOCITY GATE]",
+    ),
+    derive_op("fast", "", "SOURCE", "NUM [DEN]"),
+    derive_op("slow", "", "SOURCE", "DEN [NUM]"),
+    derive_op("swing", "", "SOURCE", "AMOUNT"),
+    derive_op("ratchet", "", "SOURCE", "COUNT"),
+    derive_op("shift", "", "SOURCE", "STEPS"),
+    derive_op("reverse", "", "SOURCE", ""),
+    derive_op("chance", "", "SOURCE", "PROB [SEED]"),
+    derive_op("every", "INTERVAL", "BASE", "ALT"),
+    derive_op("arp", "", "SOURCE", "up|down|updown|random [RATE]"),
+    derive_op("fold", "", "SOURCE", "LOW_MIDI HIGH_MIDI"),
+    derive_op("concat", "", "P1", "P2 ..."),
+    derive_op("stack", "", "P1", "P2 ..."),
+    derive_op("shape", "", "SOURCE", "VELOCITY [GATE]"),
+];
+
+const fn derive_op(
+    op: &'static str,
+    before: &'static str,
+    main: &'static str,
+    after: &'static str,
+) -> DeriveGrammar {
+    DeriveGrammar {
+        op,
+        before,
+        main,
+        after,
+    }
+}
+
+fn derive_grammar(op: &str) -> Result<&'static DeriveGrammar> {
+    DERIVE_GRAMMAR
+        .iter()
+        .find(|grammar| grammar.op == op)
+        .with_context(|| {
+            format!(
+                "Operations: {}",
+                DERIVE_GRAMMAR
+                    .iter()
+                    .map(|grammar| grammar.op)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
+impl DeriveGrammar {
+    /// `Usage: PREFIX OP ...`, with or without the main input.
+    fn usage(&self, prefix: &str, with_main: bool) -> String {
+        let words = [
+            prefix,
+            self.op,
+            self.before,
+            if with_main { self.main } else { "" },
+            self.after,
+        ];
+        format!(
+            "Usage: {}",
+            words
+                .into_iter()
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
     }
 }

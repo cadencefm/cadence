@@ -92,56 +92,159 @@ impl App {
         }
     }
 
+    /// How many nodes each column of the shown graph holds.
+    pub(crate) fn graph_column_lengths(&self) -> Vec<usize> {
+        match self.view_state.graph_mode {
+            GraphMode::Signal => self.graph_target_columns().iter().map(Vec::len).collect(),
+            GraphMode::Composition => self.composition_columns().iter().map(Vec::len).collect(),
+        }
+    }
+
+    /// The shown graph's cursor, as `(column, row)`.
+    pub(crate) fn graph_cursor(&mut self) -> (&mut usize, &mut usize) {
+        let view = &mut self.view_state;
+        match view.graph_mode {
+            GraphMode::Signal => (&mut view.graph_col, &mut view.graph_row),
+            GraphMode::Composition => (&mut view.composition_col, &mut view.composition_row),
+        }
+    }
+
+    /// Move the shown graph's cursor with `h`/`j`/`k`/`l` or the arrows. Empty columns are
+    /// stepped over.
+    fn move_graph_cursor(&mut self, key: KeyEvent, count: usize) -> bool {
+        let lengths = self.graph_column_lengths();
+        let last = lengths.len().saturating_sub(1);
+        let step_column = |from: usize, direction: isize| -> usize {
+            let mut column = from.min(last) as isize;
+            loop {
+                let next = column + direction;
+                if next < 0 || next > last as isize {
+                    return from.min(last);
+                }
+                column = next;
+                if lengths[column as usize] > 0 {
+                    return column as usize;
+                }
+            }
+        };
+        let (col, row) = self.graph_cursor();
+        match key.code {
+            KeyCode::Char('h') | KeyCode::Left => {
+                for _ in 0..count {
+                    *col = step_column(*col, -1);
+                }
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                for _ in 0..count {
+                    *col = step_column(*col, 1);
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => *row = row.saturating_sub(count),
+            KeyCode::Char('j') | KeyCode::Down => *row = row.saturating_add(count),
+            _ => return false,
+        }
+        *col = (*col).min(last);
+        *row = (*row).min(lengths.get(*col).map_or(0, |len| len.saturating_sub(1)));
+        true
+    }
+
     pub(super) fn handle_graph_key(
         &mut self,
         key: KeyEvent,
         count: usize,
     ) -> Option<Result<Outcome>> {
-        let cols = self.graph_target_columns();
-        let col_count = cols.len();
-        let max_col = col_count.saturating_sub(1);
-        let max_col_i = max_col as isize;
-        let move_col = |cur: usize, dir: isize| -> usize {
-            let mut c = (cur.min(max_col)) as isize;
-            for _ in 0..col_count {
-                c = (c + dir).clamp(0, max_col_i);
-                if !cols[c as usize].is_empty() {
-                    return c as usize;
-                }
-                if (dir < 0 && c == 0) || (dir > 0 && c == max_col_i) {
-                    break;
+        if key.code == KeyCode::Char('v') {
+            self.view_state.graph_mode = match self.view_state.graph_mode {
+                GraphMode::Signal => GraphMode::Composition,
+                GraphMode::Composition => GraphMode::Signal,
+            };
+            self.status = match self.view_state.graph_mode {
+                GraphMode::Signal => "Signal Graph · sound from parts to the master",
+                GraphMode::Composition => {
+                    "Composition Graph · music from sources through transforms to lanes"
                 }
             }
-            cur.min(max_col)
-        };
+            .into();
+            return Some(Ok(Outcome::default()));
+        }
+        if self.move_graph_cursor(key, count) {
+            return Some(Ok(Outcome::default()));
+        }
+        match self.view_state.graph_mode {
+            GraphMode::Signal => self.handle_signal_graph_key(key),
+            GraphMode::Composition => self.handle_composition_graph_key(key),
+        }
+    }
+
+    /// Composition Graph verbs: open a node, add a transform above it, remove it, edit it.
+    fn handle_composition_graph_key(&mut self, key: KeyEvent) -> Option<Result<Outcome>> {
+        use crate::view::CompositionTarget;
+        let target = self.selected_composition_target()?;
+        Some(match key.code {
+            KeyCode::Enter => match target {
+                CompositionTarget::Pattern(id) => {
+                    self.select_pattern(id).map(|()| Outcome::default())
+                }
+                CompositionTarget::Part(id) => {
+                    self.push_back();
+                    self.selected_part = Some(id);
+                    self.show_detail(Detail::Part(id));
+                    Ok(Outcome::default())
+                }
+                CompositionTarget::Lane(id) => {
+                    self.push_back();
+                    self.selected_lane = Some(id);
+                    self.show_workspace(Workspace::Arrange);
+                    self.select_at_cursor();
+                    Ok(Outcome::default())
+                }
+                CompositionTarget::Instrument(id) => {
+                    self.open_instrument(id).map(|()| Outcome::default())
+                }
+            },
+            KeyCode::Char('d') => match target {
+                CompositionTarget::Part(id) => self.begin_wrap(ChainSite::Part(id)),
+                CompositionTarget::Pattern(id) => match self.sole_reader_site(id) {
+                    Ok(site) => self.begin_wrap(site),
+                    Err(why) => {
+                        self.status = why;
+                        Ok(Outcome::default())
+                    }
+                },
+                _ => {
+                    self.status = "Add a transform on a part or a pattern".into();
+                    Ok(Outcome::default())
+                }
+            },
+            KeyCode::Char('x') => match target {
+                CompositionTarget::Part(id) => self.apply(Action::Unwrap {
+                    site: ChainSite::Part(id),
+                }),
+                CompositionTarget::Pattern(id) => match self.sole_reader_site(id) {
+                    Ok(site) => self.apply(Action::Unwrap { site }),
+                    Err(why) => {
+                        self.status = why;
+                        Ok(Outcome::default())
+                    }
+                },
+                _ => {
+                    self.status = "Remove a transform on a part or a pattern".into();
+                    Ok(Outcome::default())
+                }
+            },
+            KeyCode::Char('r') => match target {
+                CompositionTarget::Pattern(id) => Draft::edit(self.doc.project(), id)
+                    .and_then(|draft| self.begin_authoring(draft)),
+                CompositionTarget::Part(id) => self.begin_workflow(WorkflowKind::RenamePart(id)),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// Signal Graph verbs: open a node, route it, and add, edit or unlink its cables.
+    fn handle_signal_graph_key(&mut self, key: KeyEvent) -> Option<Result<Outcome>> {
         match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
-                for _ in 0..count {
-                    self.view_state.graph_col = move_col(self.view_state.graph_col, -1);
-                }
-                let max_r = cols[self.view_state.graph_col].len().saturating_sub(1);
-                self.view_state.graph_row = self.view_state.graph_row.min(max_r);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                for _ in 0..count {
-                    self.view_state.graph_col = move_col(self.view_state.graph_col, 1);
-                }
-                let max_r = cols[self.view_state.graph_col].len().saturating_sub(1);
-                self.view_state.graph_row = self.view_state.graph_row.min(max_r);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.view_state.graph_row = self.view_state.graph_row.saturating_sub(count);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                let len = cols[self.view_state.graph_col.min(max_col)].len();
-                if len > 0 {
-                    self.view_state.graph_row = (self.view_state.graph_row + count).min(len - 1);
-                }
-                Some(Ok(Outcome::default()))
-            }
             KeyCode::Enter => {
                 let target = self.selected_graph_target()?;
                 let res = match target {

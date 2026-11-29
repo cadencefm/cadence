@@ -1,6 +1,7 @@
 //! Song / Project Properties modal (`gP` and Action Palette):
 //! Title, Tempo (BPM), Key Root, Scale (13-scale `cadence_core::music::NAMED_SCALES` SPOT),
-//! Length (Bars), End Rule, and Project Live Timing — all landing cleanly on the `u` undo stack.
+//! the harmony and feel every lane inherits, Length (Bars), End Rule, and Project Live
+//! Timing — all landing cleanly on the `u` undo stack.
 use super::*;
 use cadence_core::material::{EditTiming, MAX_BARS, MAX_LATE_TOLERANCE};
 use cadence_core::music::{cycle_scale, note_name, scale_label, EndRule};
@@ -11,6 +12,8 @@ pub(crate) enum SongPropRow {
     Tempo,
     KeyRoot,
     Scale,
+    Harmony,
+    Feel,
     Bars,
     EndRule,
     LaunchQuantize,
@@ -19,11 +22,13 @@ pub(crate) enum SongPropRow {
 }
 
 impl SongPropRow {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Title,
         Self::Tempo,
         Self::KeyRoot,
         Self::Scale,
+        Self::Harmony,
+        Self::Feel,
         Self::Bars,
         Self::EndRule,
         Self::LaunchQuantize,
@@ -43,6 +48,7 @@ impl SongPropRow {
         match self {
             Self::Title | Self::Tempo => "PROJECT",
             Self::KeyRoot | Self::Scale => "MUSICAL KEY",
+            Self::Harmony | Self::Feel => "EVERY LANE",
             Self::Bars | Self::EndRule => "ARRANGEMENT",
             Self::LaunchQuantize | Self::EditTiming | Self::LateTolerance => "LIVE TIMING",
         }
@@ -92,6 +98,64 @@ impl App {
         self.input.mode = Mode::SongProperties;
     }
 
+    /// What every lane inherits at `song_step`, for the chrome line: `follows Harmony ·
+    /// swing 18%`. `None` when nothing is set there.
+    pub(crate) fn song_context_label(&self, song_step: u64) -> Option<String> {
+        let project = self.doc.project();
+        let mut parts = Vec::new();
+        // The harmony at the playhead: a section may set its own.
+        if let Some(harmony) = project
+            .harmony_at(song_step)
+            .and_then(|(id, _)| project.pattern(id))
+        {
+            parts.push(format!("follows {}", harmony.name));
+        }
+        if let Some(feel) = project.feel {
+            parts.push(format!("swing {:.0}%", feel * 100.0));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// The degree curves the song can follow, in project order.
+    pub(crate) fn harmony_candidates(&self) -> Vec<Id> {
+        let project = self.doc.project();
+        project
+            .patterns
+            .iter()
+            .filter(|pattern| {
+                project.pattern_type(pattern.id).ok()
+                    == Some(PatternType::Values(
+                        cadence_core::material::ValueUnit::Degrees,
+                    ))
+            })
+            .map(|pattern| pattern.id)
+            .collect()
+    }
+
+    /// Set or clear the harmony every lane follows.
+    pub(crate) fn set_song_harmony(&mut self, pattern: Option<Id>) -> Result<Outcome> {
+        let label = match pattern.and_then(|id| self.pattern(id)) {
+            Some(curve) => format!("Every lane follows {}", curve.name),
+            None => "No song harmony".into(),
+        };
+        self.commit(vec![Edit::SetHarmony { pattern }], label)
+    }
+
+    /// Set or clear the feel every lane plays with. Zero is straight.
+    pub(crate) fn set_song_feel(&mut self, amount: Option<f32>, coalesce: bool) -> Result<Outcome> {
+        let amount = amount.filter(|swing| *swing > 0.0);
+        let label = match amount {
+            Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
+            None => "Song feel is straight".into(),
+        };
+        self.commit_coalesced(
+            vec![Edit::SetFeel { amount }],
+            label,
+            document::CoalesceKey::SongFeel,
+            coalesce,
+        )
+    }
+
     pub fn song_properties_view(&self) -> Option<SongPropertiesView> {
         if self.input.mode != Mode::SongProperties {
             return None;
@@ -125,6 +189,23 @@ impl App {
                         "Scale",
                         scale_label(&p.scale).to_string(),
                         "Musical scale across 13 named scales (Alt+h/l or ,/. cycle · Alt+H/L or </> jump)",
+                        true,
+                    ),
+                    SongPropRow::Harmony => (
+                        "Harmony",
+                        p.harmony
+                            .and_then(|id| p.pattern(id))
+                            .map_or_else(|| "none".into(), |pattern| pattern.name.clone()),
+                        "A degree curve every lane follows unless its chain follows one of its own (Alt+h/l or ,/. cycle)",
+                        true,
+                    ),
+                    SongPropRow::Feel => (
+                        "Feel",
+                        p.feel.map_or_else(
+                            || "straight".into(),
+                            |amount| format!("swing {:.0}%", amount * 100.0),
+                        ),
+                        "Swing on every lane unless its chain swings on its own (0–45% · Alt+h/l or ,/. ±1% · Alt+H/L or </> ±5%)",
                         true,
                     ),
                     SongPropRow::Bars => (
@@ -252,6 +333,24 @@ impl App {
                     coalesce,
                 )
             }
+            SongPropRow::Harmony => {
+                // Cycle through "none" and every degree curve in the project.
+                let mut choices: Vec<Option<Id>> = vec![None];
+                choices.extend(self.harmony_candidates().into_iter().map(Some));
+                let at = choices
+                    .iter()
+                    .position(|choice| *choice == p.harmony)
+                    .unwrap_or(0) as isize;
+                let next = (at + isize::from(direction)).rem_euclid(choices.len() as isize);
+                self.set_song_harmony(choices[next as usize])
+            }
+            SongPropRow::Feel => {
+                let step = if coarse { 5.0 } else { 1.0 };
+                let percent = (p.feel.unwrap_or(0.0) * 100.0).round() + f32::from(direction) * step;
+                let bounds = cadence_core::material::SWING_AMOUNT;
+                let amount = (percent / 100.0).clamp(*bounds.start(), *bounds.end());
+                self.set_song_feel(Some(amount), coalesce)
+            }
             SongPropRow::Bars => {
                 let delta = isize::from(direction) * if coarse { 8 } else { 1 };
                 let bars = (p.bars as isize + delta).clamp(1, MAX_BARS as isize) as usize;
@@ -351,6 +450,8 @@ impl App {
                     label,
                 )
             }
+            SongPropRow::Harmony => self.set_song_harmony(None),
+            SongPropRow::Feel => self.set_song_feel(None, false),
             SongPropRow::Bars => self.commit(
                 vec![Edit::SetBars {
                     bars: defaults.bars,

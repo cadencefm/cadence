@@ -171,7 +171,7 @@ impl App {
                     if let Some(mac) = self.project().macro_control(mac_idx) {
                         project_macro_count += 1;
                         let live = self.live_macro_modulation(mac_idx, snapshot);
-                        let norm = live.as_ref().map_or(mac.value, |(v, _)| *v);
+                        let norm = live.as_ref().map_or(mac.value, |driven| driven.value);
                         return MidiMacroTileView {
                             slot,
                             label: mac.name.clone(),

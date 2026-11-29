@@ -305,13 +305,17 @@ impl WorkflowDraft {
         };
 
         let (init_start, init_duration) = match kind {
-            WorkflowKind::EditSection(id) => project
-                .sections
-                .iter()
-                .find(|s| s.id == id)
-                .map_or((start, 16.min(horizon - start)), |s| {
-                    (s.start_step, s.length_steps)
-                }),
+            WorkflowKind::EditSection(id) => {
+                project
+                    .section(id)
+                    .map_or((start, 16.min(horizon - start)), |section| {
+                        (
+                            super::plan::edited_instance(project, id, start)
+                                .map_or(start, |instance| instance.start_step),
+                            section.length_steps,
+                        )
+                    })
+            }
             WorkflowKind::Section => {
                 let remaining = horizon - start;
                 (start, 64.min(remaining).max(16.min(remaining)).max(1))

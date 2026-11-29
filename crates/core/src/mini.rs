@@ -11,7 +11,7 @@
 
 use crate::evaluate::{det_hash, EvaluatedEvent};
 use crate::material::Id;
-use crate::music::{ChordTone, Step, MAX_CHORD_TONES, MAX_DEGREE, MIN_DEGREE};
+use crate::music::{ChordTone, Pitch, Step, MAX_CHORD_TONES, MAX_DEGREE, MIN_DEGREE};
 use anyhow::{bail, ensure, Context, Result};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -606,31 +606,29 @@ fn emit_hit<F: Fn(u8) -> (i16, i8) + Copy>(
     let vel = if accent { 0.98 } else { 0.80 };
     let gate = (dur as f32 * 0.85).clamp(0.08, 64.0);
 
-    let resolve = |p: &PitchSpec| -> (i16, i8) {
-        match *p {
+    // A note name is spelled as a degree of the key it is evaluated in, so that it sounds the
+    // written note and still follows transposition.
+    let resolve = |p: &PitchSpec| -> Pitch {
+        let (degree, accidental) = match *p {
             PitchSpec::Midi(m) => (ctx.midi_to_degree)(m),
             PitchSpec::Degree { degree, accidental } => (degree, accidental),
-        }
+        };
+        Pitch::Degree { degree, accidental }
     };
-    let (degree, accidental) = resolve(&pitches[0]);
+    let pitch = resolve(&pitches[0]);
     let chord: Vec<ChordTone> = pitches[1..]
         .iter()
-        .map(|p| {
-            let (d, a) = resolve(p);
-            ChordTone {
-                degree: d,
-                accidental: a,
-                velocity: vel,
-                gate,
-            }
+        .map(|p| ChordTone {
+            pitch: resolve(p),
+            velocity: vel,
+            gate,
         })
         .collect();
     ctx.out.push(EvaluatedEvent {
         offset,
         step: Step {
             active: true,
-            degree,
-            accidental,
+            pitch,
             velocity: vel,
             gate,
             chord,
@@ -677,7 +675,7 @@ mod tests {
         let mut c1 = Vec::new();
         evaluate_mini_into(&ast, 16, 1, 12, id_deg, &mut c0);
         evaluate_mini_into(&ast, 16, 1, 28, id_deg, &mut c1);
-        assert_ne!(c0[0].step.degree, c1[0].step.degree);
+        assert_ne!(c0[0].step.pitch, c1[0].step.pitch);
 
         // Euclidean c4(3,8) over 8 steps -> 3 hits!
         let euc = parse_mini("c4(3,8)").unwrap();

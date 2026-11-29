@@ -586,7 +586,7 @@ mod tests {
         for i in (0..16).step_by(4) {
             steps[i] = Step {
                 active: true,
-                degree: 1,
+                pitch: cadence_core::music::Pitch::degree(1),
                 velocity: 0.9,
                 gate: 1.0,
                 ..Step::default()

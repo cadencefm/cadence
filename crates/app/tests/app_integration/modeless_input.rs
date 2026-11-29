@@ -318,13 +318,22 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
     assert_eq!(read_step(&app, 0).chord.len(), 1);
-    assert_eq!(read_step(&app, 0).chord[0].degree, 3);
+    assert_eq!(
+        read_step(&app, 0).chord[0].pitch,
+        cadence_core::music::Pitch::degree(3)
+    );
 
     // Stack a 3rd voice (`o` -> 5th) and transpose it down 1 octave (`Alt+J`) below root.
     app.press_keys("o").unwrap();
-    assert_eq!(read_step(&app, 0).chord[1].degree, 5);
+    assert_eq!(
+        read_step(&app, 0).chord[1].pitch,
+        cadence_core::music::Pitch::degree(5)
+    );
     app.press_keys("<m-J>").unwrap();
-    assert_eq!(read_step(&app, 0).chord[1].degree, -2);
+    assert_eq!(
+        read_step(&app, 0).chord[1].pitch,
+        cadence_core::music::Pitch::degree(-2)
+    );
     assert_eq!(app.mode_name(), "NORMAL");
 
     // Visual pitch ordering: `k` moves up to middle voice (root), `k` to top, `j` back to middle.
@@ -356,8 +365,13 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
 
     app.press_keys("<m-k>]<m-l><m-L>.c").unwrap();
     let after = read_step(&app, 0);
-    assert_eq!(after.degree, 2);
-    assert_eq!(after.accidental, 1);
+    assert_eq!(
+        after.pitch,
+        cadence_core::music::Pitch::Degree {
+            degree: 2,
+            accidental: 1
+        }
+    );
     assert!((after.gate - (gate_before + 1.25)).abs() < 1e-4);
     assert!((after.velocity - (vel_before + 0.05)).abs() < 1e-4);
     assert!(!after.condition.is_always());
@@ -366,7 +380,10 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
 
     // `[` flattens accidental back to 0; `C` cycles condition backwards to Always.
     app.press_keys("[C").unwrap();
-    assert_eq!(read_step(&app, 0).accidental, 0);
+    assert_eq!(
+        read_step(&app, 0).pitch,
+        cadence_core::music::Pitch::degree(2)
+    );
     assert!(read_step(&app, 0).condition.is_always());
 
     // `m` mutes/rests the step preserving pitch & chord, and `m` again restores it!
@@ -383,7 +400,10 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     app.press_keys("3").unwrap(); // sets selected voice (root) to degree 3, advances to step 1
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
-    assert_eq!(read_step(&app, 0).degree, 3);
+    assert_eq!(
+        read_step(&app, 0).pitch,
+        cadence_core::music::Pitch::degree(3)
+    );
     assert_eq!(
         read_step(&app, 0).chord.len(),
         2,
@@ -487,7 +507,7 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
         .unwrap()
         .id;
     let deg = |app: &App| match &app.project().pattern(pat_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].degree,
+        PatternKind::Notes { steps } => steps[0].pitch,
         _ => panic!("expected Notes"),
     };
     let d0 = deg(&app);
@@ -495,7 +515,7 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
     for _ in 0..3 {
         send_repeat(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
     }
-    assert_eq!(deg(&app), d0 + 4);
+    assert_eq!(deg(&app), d0.shifted_degrees(4));
     send_key(&mut app, KeyCode::Char('u'));
     assert_eq!(
         deg(&app),
@@ -511,10 +531,10 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
     send_mod(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
     let active_pat = app.selected_pattern.unwrap();
     let active_deg = match &app.project().pattern(active_pat).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].degree,
+        PatternKind::Notes { steps } => steps[0].pitch,
         _ => panic!("expected Notes"),
     };
-    assert_eq!(active_deg, d0 + 2);
+    assert_eq!(active_deg, d0.shifted_degrees(2));
 }
 
 // ---------------------------------------------------------------------------

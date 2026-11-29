@@ -226,6 +226,38 @@ impl App {
                 return self.rack_mod_subcommand(args);
             }
         }
+        // `:mod release` · `:mod NAME release` · `:mod NAME live VALUE` ride a driven
+        // parameter by hand over the curve the modulation NAME plays.
+        if args.len() == 1 && args[0].eq_ignore_ascii_case("release") {
+            return self.apply(Action::ReleaseLiveValues);
+        }
+        let live_value = match args {
+            [_, verb] if verb.eq_ignore_ascii_case("release") => Some(None),
+            [_, verb, value] if verb.eq_ignore_ascii_case("live") => {
+                Some(Some(param_ops::parse_normalized(value)?))
+            }
+            _ => None,
+        };
+        if let Some(value) = live_value {
+            let id = lookup(
+                &args[0],
+                self.doc
+                    .project()
+                    .modulations
+                    .iter()
+                    .map(|m| (m.id, m.name.as_str())),
+                "modulation",
+            )?;
+            let target = self
+                .doc
+                .project()
+                .modulations
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.target)
+                .context("Modulation missing")?;
+            return self.apply(Action::LiveValue { target, value });
+        }
         if args.len() == 3 {
             if let Some((instrument, parameter)) = self
                 .parse_dotted_zone_param(&args[1], true)
@@ -266,7 +298,7 @@ impl App {
         }
         ensure!(
             args.len() == 5,
-            "Usage: :mod add|del|rename ... | :mod NAME instrument|zone|effect|channel|send TARGET PARAMETER VALUE_PATTERN | :mod NAME KIT.ZONE.PARAM VALUE_PATTERN | :mod NAME macro 1..8 VALUE_PATTERN"
+"Usage: :mod add|del|rename ... | :mod NAME instrument|zone|effect|channel|send TARGET PARAMETER VALUE_PATTERN | :mod NAME KIT.ZONE.PARAM VALUE_PATTERN | :mod NAME macro 1..8 VALUE_PATTERN | :mod NAME live VALUE | :mod [NAME] release"
         );
         let pattern = self.pattern_id(&args[4])?;
         let kind_lower = args[1].trim().to_ascii_lowercase();

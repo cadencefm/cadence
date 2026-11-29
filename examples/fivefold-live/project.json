@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "Fivefold Current",
   "bpm": 136.0,
   "root_midi": 62,
@@ -5354,56 +5354,94 @@
     {
       "id": 1,
       "name": "Seed",
-      "start_step": 0,
       "length_steps": 64
     },
     {
       "id": 2,
       "name": "Pulse",
-      "start_step": 64,
       "length_steps": 64
     },
     {
       "id": 3,
       "name": "Weight",
-      "start_step": 128,
       "length_steps": 128
     },
     {
       "id": 4,
       "name": "Prism",
-      "start_step": 256,
       "length_steps": 128
     },
     {
       "id": 5,
       "name": "Unfold",
-      "start_step": 384,
       "length_steps": 128
     },
     {
       "id": 6,
       "name": "Current",
-      "start_step": 512,
       "length_steps": 128
     },
     {
       "id": 7,
       "name": "Crest",
-      "start_step": 640,
       "length_steps": 128
     },
     {
       "id": 8,
       "name": "Landing",
-      "start_step": 768,
       "length_steps": 128
     },
     {
       "id": 9,
       "name": "Afterglow",
-      "start_step": 896,
       "length_steps": 64
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 1,
+      "start_step": 0
+    },
+    {
+      "id": 2,
+      "section": 2,
+      "start_step": 64
+    },
+    {
+      "id": 3,
+      "section": 3,
+      "start_step": 128
+    },
+    {
+      "id": 4,
+      "section": 4,
+      "start_step": 256
+    },
+    {
+      "id": 5,
+      "section": 5,
+      "start_step": 384
+    },
+    {
+      "id": 6,
+      "section": 6,
+      "start_step": 512
+    },
+    {
+      "id": 7,
+      "section": 7,
+      "start_step": 640
+    },
+    {
+      "id": 8,
+      "section": 8,
+      "start_step": 768
+    },
+    {
+      "id": 9,
+      "section": 9,
+      "start_step": 896
     }
   ],
   "mixer": {

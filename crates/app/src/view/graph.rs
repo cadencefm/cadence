@@ -100,6 +100,34 @@ pub struct GraphDeckView {
     pub selected_cables: String,
 }
 
+/// Everything upstream of `selected` and everything downstream of it, with `selected`
+/// itself, over directed `(from, to)` edges. The Graph deck lights this path.
+pub(super) fn connected_path<T: Copy + Eq + std::hash::Hash>(
+    selected: T,
+    edges: &[(T, T)],
+) -> HashSet<T> {
+    let mut path = HashSet::from([selected]);
+    let mut queue = VecDeque::from([selected]);
+    while let Some(current) = queue.pop_front() {
+        for &(from, to) in edges {
+            if to == current && path.insert(from) {
+                queue.push_back(from);
+            }
+        }
+    }
+    let mut queue = VecDeque::from([selected]);
+    let mut seen_down = HashSet::from([selected]);
+    while let Some(current) = queue.pop_front() {
+        for &(from, to) in edges {
+            if from == current && seen_down.insert(to) {
+                path.insert(to);
+                queue.push_back(to);
+            }
+        }
+    }
+    path
+}
+
 fn effect_tag(kind: &EffectKind) -> &'static str {
     kind.short_tag()
 }
@@ -368,31 +396,11 @@ impl App {
             ));
         }
 
-        // Compute transitive upstream + downstream signal path for the selected node!
-        let mut path_nodes: HashSet<GraphTarget> = HashSet::new();
-        if let Some(sel) = selected_target {
-            path_nodes.insert(sel);
-            // Upstream BFS
-            let mut q = VecDeque::from([sel]);
-            while let Some(cur) = q.pop_front() {
-                for &(a, b, _) in &raw_edges {
-                    if b == cur && path_nodes.insert(a) {
-                        q.push_back(a);
-                    }
-                }
-            }
-            // Downstream BFS
-            let mut q = VecDeque::from([sel]);
-            let mut seen_down = HashSet::from([sel]);
-            while let Some(cur) = q.pop_front() {
-                for &(a, b, _) in &raw_edges {
-                    if a == cur && seen_down.insert(b) {
-                        path_nodes.insert(b);
-                        q.push_back(b);
-                    }
-                }
-            }
-        }
+        // The selected node's transitive upstream and downstream signal path.
+        let path_nodes: HashSet<GraphTarget> = selected_target.map_or_else(HashSet::new, |sel| {
+            let pairs: Vec<_> = raw_edges.iter().map(|&(a, b, _)| (a, b)).collect();
+            connected_path(sel, &pairs)
+        });
 
         // Build final edge structs.
         let mut edges = Vec::with_capacity(raw_edges.len());
@@ -485,11 +493,13 @@ impl App {
                         let live = self.live_macro_modulation(index, snapshot);
                         let eff = live
                             .as_ref()
-                            .map_or_else(|| mac.map_or(0.0, |m| m.value), |(v, _)| *v);
-                        let badge = if live.is_some() {
-                            format!("M{}·MOD", usize::from(index) + 1)
-                        } else {
-                            format!("M{}", usize::from(index) + 1)
+                            .map_or_else(|| mac.map_or(0.0, |m| m.value), |driven| driven.value);
+                        let badge = match &live {
+                            Some(driven) if driven.live => {
+                                format!("M{}·LIVE", usize::from(index) + 1)
+                            }
+                            Some(_) => format!("M{}·MOD", usize::from(index) + 1),
+                            None => format!("M{}", usize::from(index) + 1),
                         };
                         let binds = mac.map_or(0, |m| m.bindings.len());
                         let detail = format!("{:.0}% · {binds}t", eff * 100.0);

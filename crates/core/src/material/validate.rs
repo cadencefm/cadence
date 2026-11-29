@@ -4,7 +4,11 @@ use super::{
     Boundary, Consumer, Id, InstrumentInstance, LiveFlags, ModulationTarget, PatternKind,
     PatternType, Project, ValueUnit, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET,
     MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_PARTS,
-    MAX_PATTERNS, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS, VERSION,
+    MAX_PATTERNS, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, VERSION,
+};
+use super::{
+    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SWING_AMOUNT,
+    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES,
 };
 use crate::mixer::{ChannelKind, ChannelRef, EffectKind};
 use crate::music::{self, Step, StepCondition};
@@ -64,54 +68,250 @@ impl Project {
             .kind
             .sources())
     }
-    pub fn consumers(&self, id: Id) -> Vec<Consumer> {
-        let mut consumers = Vec::new();
-        for p in &self.patterns {
-            if p.kind.sources().contains(&id) {
-                consumers.push(Consumer {
-                    kind: "pattern".into(),
-                    id: p.id,
-                    name: p.name.clone(),
-                });
+    /// Everything placed above the song: the items of every section and the overrides of
+    /// every instance.
+    pub fn sheet_items(&self) -> impl Iterator<Item = &super::SectionItem> {
+        self.sections
+            .iter()
+            .flat_map(|section| section.items.iter())
+            .chain(
+                self.instances
+                    .iter()
+                    .flat_map(|instance| instance.overrides.iter()),
+            )
+    }
+    /// Every part `lane` plays or can launch: placed on the song, placed by a section or
+    /// one of its instances, or listed on the lane.
+    pub fn lane_parts<'a>(&'a self, lane: &'a super::Lane) -> impl Iterator<Item = Id> + 'a {
+        lane.placements
+            .iter()
+            .map(|placement| placement.part)
+            .chain(lane.parts.iter().map(|entry| entry.part))
+            .chain(
+                self.sheet_items()
+                    .filter(move |item| item.lane == lane.id)
+                    .map(|item| item.part),
+            )
+    }
+    /// How many placements lie on `lane`, on every sheet: the song's and those of every
+    /// section and instance.
+    pub fn placements_on(&self, lane: &super::Lane) -> usize {
+        lane.placements.len()
+            + self
+                .sheet_items()
+                .filter(|item| item.lane == lane.id)
+                .count()
+    }
+    /// The IDs of everything placed that plays a part `plays` accepts: the song's
+    /// placements and the items of every section. What has to go when those parts go.
+    pub fn placements_playing(&self, plays: impl Fn(Id) -> bool) -> Vec<Id> {
+        self.lanes
+            .iter()
+            .flat_map(|lane| lane.placements.iter().map(|p| (p.id, p.part)))
+            .chain(self.sheet_items().map(|item| (item.id, item.part)))
+            .filter(|(_, part)| plays(*part))
+            .map(|(id, _)| id)
+            .collect()
+    }
+    /// True when `lane` places or can launch a part that plays `instrument`.
+    pub fn lane_plays(&self, lane: &super::Lane, instrument: Id) -> bool {
+        self.lane_parts(lane)
+            .any(|part| self.part(part).is_some_and(|p| p.instrument == instrument))
+    }
+    /// True when two lanes play at least one instrument in common.
+    pub fn lanes_share_an_instrument(&self, a: &super::Lane, b: &super::Lane) -> bool {
+        self.lane_parts(a)
+            .filter_map(|part| self.part(part))
+            .any(|part| self.lane_plays(b, part.instrument))
+    }
+    /// What the chain under `pattern` takes from the song around it. A chain that follows a
+    /// harmony of its own, or swings on its own, does not also take the song's.
+    pub fn inheritance(&self, pattern: Id) -> super::Inheritance {
+        let mut inherits = super::Inheritance {
+            harmony: true,
+            feel: true,
+        };
+        let mut pending = vec![pattern];
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
             }
-        }
-        for part in &self.parts {
-            if part.pattern == id || part.parameter_links.iter().any(|l| l.pattern == id) {
-                consumers.push(Consumer {
-                    kind: "part".into(),
-                    id: part.id,
-                    name: part.name.clone(),
-                });
-            }
-        }
-        for m in &self.modulations {
-            if m.pattern == id {
-                consumers.push(Consumer {
-                    kind: "modulation".into(),
-                    id: m.id,
-                    name: m.name.clone(),
-                });
-            }
-        }
-        for dev in self.all_inserts() {
-            if let EffectKind::Filter(patch) = dev.kind {
-                if patch.env_pattern_id == Some(id) {
-                    consumers.push(Consumer {
-                        kind: "effect".into(),
-                        id: dev.id,
-                        name: dev.name.clone(),
-                    });
+            let Some(found) = self.pattern(id) else {
+                continue;
+            };
+            match &found.kind {
+                PatternKind::AddDegrees { notes, .. } => {
+                    inherits.harmony = false;
+                    pending.push(*notes);
+                }
+                PatternKind::Swing { source, .. } => {
+                    inherits.feel = false;
+                    pending.push(*source);
+                }
+                // Only inputs that carry notes are part of what the chain plays.
+                kind => {
+                    pending.extend(kind.sources().into_iter().filter(|source| {
+                        self.pattern_type(*source).ok() == Some(PatternType::Notes)
+                    }))
                 }
             }
         }
-        if matches!(self.timing.launch, Boundary::Cycle { pattern } if pattern == id) {
-            consumers.push(Consumer {
-                kind: "timing".into(),
-                id: 0,
-                name: "Launch cycle".into(),
-            });
+        inherits
+    }
+    /// True when the chain under `pattern` plays any degree note: only those follow a key
+    /// or a harmony. A chain of fixed notes, such as a kit pattern, does not.
+    pub fn plays_degree_notes(&self, pattern: Id) -> bool {
+        let mut pending = vec![pattern];
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(found) = self.pattern(id) else {
+                continue;
+            };
+            match &found.kind {
+                PatternKind::Notes { steps } => {
+                    let degree = |pitch: music::Pitch| !pitch.is_absolute();
+                    if steps.iter().any(|step| {
+                        step.active
+                            && (degree(step.pitch) || step.chord.iter().any(|t| degree(t.pitch)))
+                    }) {
+                        return true;
+                    }
+                }
+                PatternKind::Mini { .. } | PatternKind::NotesFromValues { .. } => return true,
+                kind => {
+                    pending.extend(kind.sources().into_iter().filter(|source| {
+                        self.pattern_type(*source).ok() == Some(PatternType::Notes)
+                    }))
+                }
+            }
         }
+        false
+    }
+    /// The modulation that drives `target`: the last one written, as the compiler has it.
+    pub fn driver(&self, target: ModulationTarget) -> Option<&super::Modulation> {
+        self.modulations.iter().rev().find(|m| m.target == target)
+    }
+    /// True when a modulation drives `target`. A driven parameter takes a live value over
+    /// its curve; one that is not driven is simply set.
+    pub fn is_driven(&self, target: ModulationTarget) -> bool {
+        self.driver(target).is_some()
+    }
+    /// True when a part is placed on a lane or can be launched from one.
+    pub fn part_in_use(&self, id: Id) -> bool {
+        self.lanes
+            .iter()
+            .any(|lane| self.lane_parts(lane).any(|part| part == id))
+    }
+    /// The chain under `pattern`, in the order events pass through it: the source pattern
+    /// first, then each transform along the main inputs, ending with `pattern` itself.
+    pub fn chain(&self, pattern: Id) -> Vec<Id> {
+        let mut chain = Vec::new();
+        let mut current = Some(pattern);
+        while let Some(id) = current {
+            if chain.contains(&id) {
+                break;
+            }
+            let Some(found) = self.pattern(id) else {
+                break;
+            };
+            chain.push(id);
+            current = found.kind.main_source();
+        }
+        chain.reverse();
+        chain
+    }
+    /// True when `id` reaches `ancestor` through its sources, at any depth.
+    pub fn derives_from(&self, id: Id, ancestor: Id) -> bool {
+        let mut pending = vec![id];
+        let mut seen = HashSet::new();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            let Some(pattern) = self.pattern(current) else {
+                continue;
+            };
+            for source in pattern.kind.sources() {
+                if source == ancestor {
+                    return true;
+                }
+                pending.push(source);
+            }
+        }
+        false
+    }
+    /// Calls `visit(pattern, kind, id, name)` once for each thing that reads a pattern: a
+    /// derived pattern, a part, a modulation, a filter groove, the song or a section as
+    /// its harmony, and the launch cycle. A reader that reads one pattern twice is
+    /// reported once.
+    fn for_each_reader(&self, mut visit: impl FnMut(Id, &'static str, Id, &str)) {
+        for p in &self.patterns {
+            let mut sources = p.kind.sources();
+            sources.sort_unstable();
+            sources.dedup();
+            for source in sources {
+                visit(source, "pattern", p.id, &p.name);
+            }
+        }
+        for part in &self.parts {
+            visit(part.pattern, "part", part.id, &part.name);
+            let mut links: Vec<Id> = part
+                .parameter_links
+                .iter()
+                .map(|link| link.pattern)
+                .filter(|pattern| *pattern != part.pattern)
+                .collect();
+            links.sort_unstable();
+            links.dedup();
+            for pattern in links {
+                visit(pattern, "part", part.id, &part.name);
+            }
+        }
+        for m in &self.modulations {
+            visit(m.pattern, "modulation", m.id, &m.name);
+        }
+        for dev in self.all_inserts() {
+            if let EffectKind::Filter(patch) = dev.kind {
+                if let Some(pattern) = patch.env_pattern_id {
+                    visit(pattern, "effect", dev.id, &dev.name);
+                }
+            }
+        }
+        if let Some(pattern) = self.harmony {
+            visit(pattern, "song", 0, "Song harmony");
+        }
+        for section in &self.sections {
+            if let Some(pattern) = section.harmony {
+                visit(pattern, "section", section.id, &section.name);
+            }
+        }
+        if let Boundary::Cycle { pattern } = self.timing.launch {
+            visit(pattern, "timing", 0, "Launch cycle");
+        }
+    }
+    /// Everything that reads `id`.
+    pub fn consumers(&self, id: Id) -> Vec<Consumer> {
+        let mut consumers = Vec::new();
+        self.for_each_reader(|pattern, kind, reader, name| {
+            if pattern == id {
+                consumers.push(Consumer {
+                    kind: kind.into(),
+                    id: reader,
+                    name: name.into(),
+                });
+            }
+        });
         consumers
+    }
+    /// How many things read each pattern, in one pass. A pattern nothing reads is absent.
+    pub fn reader_counts(&self) -> HashMap<Id, usize> {
+        let mut counts = HashMap::new();
+        self.for_each_reader(|pattern, _, _, _| *counts.entry(pattern).or_insert(0) += 1);
+        counts
     }
     pub fn validate_flags(&self, flags: &LiveFlags) -> Result<()> {
         for &id in flags.muted_lanes.iter().chain(&flags.solo_lanes) {
@@ -325,19 +525,27 @@ impl Project {
             self.bpm.is_finite() && (20.0..=300.0).contains(&self.bpm),
             "Tempo must be 20..300 BPM"
         );
-        ensure!(
-            self.root_midi <= 127
-                && !self.scale.is_empty()
-                && self.scale.len() <= 12
-                && self.scale[0] == 0
-                && self.scale.iter().all(|v| (0..=11).contains(v))
-                && self.scale.windows(2).all(|v| v[0] < v[1]),
-            "Invalid musical key/scale"
-        );
+        valid_key(self.root_midi, &self.scale)?;
         ensure!(
             (1..=MAX_BARS).contains(&self.bars),
             "Arrangement must have 1..{MAX_BARS} bars"
         );
+        if let Some(harmony) = self.harmony {
+            ensure!(
+                self.pattern(harmony).is_some(),
+                "The song harmony points at a missing pattern"
+            );
+            ensure!(
+                self.pattern_type(harmony)? == PatternType::Values(ValueUnit::Degrees),
+                "The song harmony must be a degree curve"
+            );
+        }
+        if let Some(feel) = self.feel {
+            ensure!(
+                feel.is_finite() && SWING_AMOUNT.contains(&feel),
+                "The song feel must be a swing of 0–45%"
+            );
+        }
         ensure!(
             self.patterns.len() <= MAX_PATTERNS
                 && self.instruments.len() <= MAX_INSTRUMENTS
@@ -436,25 +644,28 @@ impl Project {
                     );
                 }
                 PatternKind::TimeScale { num, den, .. } => ensure!(
-                    (1..=16).contains(num) && (1..=16).contains(den),
+                    TIME_SCALE_FACTOR.contains(num) && TIME_SCALE_FACTOR.contains(den),
                     "TimeScale ratio num/den must be 1..=16"
                 ),
                 PatternKind::Swing { amount, .. } => ensure!(
-                    amount.is_finite() && (0.0..=0.45).contains(amount),
+                    amount.is_finite() && SWING_AMOUNT.contains(amount),
                     "Swing amount must be within 0.0..=0.45"
                 ),
                 PatternKind::Ratchet { count, .. } => {
-                    ensure!((1..=8).contains(count), "Ratchet count must be 1..=8")
+                    ensure!(RATCHET_COUNT.contains(count), "Ratchet count must be 1..=8")
                 }
                 PatternKind::Chance { probability, .. } => ensure!(
-                    probability.is_finite() && (0.0..=1.0).contains(probability),
+                    probability.is_finite() && CHANCE_PROBABILITY.contains(probability),
                     "Chance probability must be 0..=1"
                 ),
                 PatternKind::Every { interval, .. } => {
-                    ensure!((2..=64).contains(interval), "Every interval must be 2..=64")
+                    ensure!(
+                        EVERY_INTERVAL.contains(interval),
+                        "Every interval must be 2..=64"
+                    )
                 }
                 PatternKind::Arp { rate, .. } => ensure!(
-                    (1..=4).contains(rate),
+                    ARP_RATE.contains(rate),
                     "Arp rate must be 1..=4 notes per step"
                 ),
                 PatternKind::RangeFold {
@@ -470,7 +681,7 @@ impl Project {
                     "Concat/Stack requires 1..=16 parts"
                 ),
                 PatternKind::Transpose { semitones, .. } => ensure!(
-                    (-96..=96).contains(semitones),
+                    TRANSPOSE_SEMITONES.contains(semitones),
                     "Transpose must be within ±96 semitones"
                 ),
                 PatternKind::NotesFromValues {
@@ -480,12 +691,11 @@ impl Project {
                     ..
                 } => {
                     ensure!(
-                        (-63..=63).contains(degree_offset),
+                        DEGREE_OFFSET.contains(degree_offset),
                         "Degree offset is outside bounds"
                     );
                     validate_source_step(&Step {
                         active: true,
-                        degree: 1,
                         velocity: *velocity,
                         gate: *gate,
                         ..Step::default()
@@ -551,7 +761,6 @@ impl Project {
             }
         }
         let mut placement_ids = HashSet::new();
-        let mut occupied: HashMap<Id, Vec<(u32, u32, Id)>> = HashMap::new();
         for lane in &self.lanes {
             let mut ranges = Vec::new();
             for place in &lane.placements {
@@ -570,48 +779,94 @@ impl Project {
                     place.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
                     "Phase offset exceeds bounds"
                 );
-                let part = self
-                    .part(place.part)
-                    .with_context(|| format!("Placement {} has a missing part", place.id))?;
+                ensure!(
+                    self.part(place.part).is_some(),
+                    "Placement {} has a missing part",
+                    place.id
+                );
                 ranges.push((place.start_step, end, place.id));
-                occupied.entry(part.instrument).or_default().push((
-                    place.start_step,
-                    end,
-                    place.id,
-                ));
-                let mut seen_exceptions = HashSet::new();
-                for local in &place.exceptions {
-                    ensure!(
-                        local.step < place.length_steps && seen_exceptions.insert(local.step),
-                        "Placement exceptions must have unique relative positions inside their placement"
-                    );
-                    validate_source_step(&local.value)?;
-                    // An exception addresses one occurrence, not another
-                    // repeating source. Conditional repetition belongs to the
-                    // reusable pattern that supplies the occurrence.
-                    ensure!(
-                        local.value.condition == StepCondition::ALWAYS,
-                        "Placement-local exceptions must be unconditional; put repeating conditions on the source pattern"
-                    );
-                }
+                valid_exceptions(&place.exceptions, place.length_steps)?;
             }
             nonoverlap(
                 &mut ranges,
                 &format!("Lane {} has overlapping placements", lane.name),
             )?;
         }
-        for (instrument, mut ranges) in occupied {
-            nonoverlap(&mut ranges,&format!("Instrument {instrument} is shared by overlapping placements; create a separate instance for simultaneous parts"))?;
+        // A section's items and an instance's overrides: placements in the section's own
+        // time, on lanes of the song.
+        for section in &self.sections {
+            self.valid_sheet_items(
+                &section.items,
+                section.length_steps,
+                &format!("section '{}'", section.name),
+                &mut placement_ids,
+            )?;
         }
+        for instance in &self.instances {
+            let Some(section) = self.section(instance.section) else {
+                continue;
+            };
+            self.valid_sheet_items(
+                &instance.overrides,
+                section.length_steps,
+                &format!(
+                    "the instance of '{}' at bar {}",
+                    section.name,
+                    instance.start_step / 16 + 1
+                ),
+                &mut placement_ids,
+            )?;
+        }
+        ensure!(
+            self.instances.len() <= MAX_SECTION_INSTANCES,
+            "Too many section instances"
+        );
+        let mut instance_ids = HashSet::new();
+        let mut spans = Vec::with_capacity(self.instances.len());
+        for instance in &self.instances {
+            ensure!(
+                instance_ids.insert(instance.id),
+                "Duplicate section instance ID {}",
+                instance.id
+            );
+            let section = self
+                .section(instance.section)
+                .with_context(|| format!("Instance {} places a missing section", instance.id))?;
+            let end = instance
+                .start_step
+                .checked_add(section.length_steps)
+                .filter(|end| *end <= self.arrangement_steps() as u32)
+                .with_context(|| {
+                    format!(
+                        "Section '{}' is placed past the end of the song",
+                        section.name
+                    )
+                })?;
+            spans.push((instance.start_step, end, instance.id));
+        }
+        nonoverlap(&mut spans, "Sections are placed over one another")?;
         for section in &self.sections {
             ensure!(
-                section.length_steps > 0
-                    && section
-                        .start_step
-                        .checked_add(section.length_steps)
-                        .is_some_and(|end| end <= self.arrangement_steps() as u32),
-                "Section range exceeds the arrangement"
+                section.length_steps > 0 && section.length_steps <= self.arrangement_steps() as u32,
+                "Section '{}' is longer than the song",
+                section.name
             );
+            if let Some(key) = &section.key {
+                valid_key(key.root_midi, &key.scale)
+                    .with_context(|| format!("Section '{}'", section.name))?;
+            }
+            if let Some(harmony) = section.harmony {
+                ensure!(
+                    self.pattern(harmony).is_some(),
+                    "The harmony of section '{}' points at a missing pattern",
+                    section.name
+                );
+                ensure!(
+                    self.pattern_type(harmony)? == PatternType::Values(ValueUnit::Degrees),
+                    "The harmony of section '{}' must be a degree curve",
+                    section.name
+                );
+            }
         }
         ensure!(
             self.modulations.len() <= MAX_GLOBAL_MODULATIONS,
@@ -776,6 +1031,76 @@ fn valid_instrument_parameter(
         .validate_automatable_param(target)
         .with_context(|| format!("Instrument {}", instrument.name))
 }
+impl Project {
+    /// The items of one sheet fit inside their section, play parts on lanes that exist,
+    /// and do not lie over one another on a lane.
+    fn valid_sheet_items(
+        &self,
+        items: &[super::SectionItem],
+        length_steps: u32,
+        owner: &str,
+        placement_ids: &mut HashSet<Id>,
+    ) -> Result<()> {
+        let mut by_lane: HashMap<Id, Vec<(u32, u32, Id)>> = HashMap::new();
+        for item in items {
+            ensure!(
+                placement_ids.insert(item.id),
+                "Duplicate placement ID {}",
+                item.id
+            );
+            ensure!(placement_ids.len() <= MAX_PLACEMENTS, "Too many placements");
+            ensure!(
+                self.lane(item.lane).is_some(),
+                "A block of {owner} plays on a missing lane"
+            );
+            ensure!(
+                self.part(item.part).is_some(),
+                "A block of {owner} plays a missing part"
+            );
+            let end = item
+                .start_step
+                .checked_add(item.length_steps)
+                .filter(|end| item.length_steps > 0 && *end <= length_steps)
+                .with_context(|| format!("A block of {owner} does not fit inside it"))?;
+            ensure!(
+                item.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                "Phase offset exceeds bounds"
+            );
+            valid_exceptions(&item.exceptions, item.length_steps)?;
+            by_lane
+                .entry(item.lane)
+                .or_default()
+                .push((item.start_step, end, item.id));
+        }
+        for ranges in by_lane.values_mut() {
+            nonoverlap(
+                ranges,
+                &format!("Two blocks of {owner} lie over each other on a lane"),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Exceptions address single steps of the placement that carries them.
+fn valid_exceptions(exceptions: &[super::Exception], length_steps: u32) -> Result<()> {
+    let mut seen = HashSet::new();
+    for local in exceptions {
+        ensure!(
+            local.step < length_steps && seen.insert(local.step),
+            "Placement exceptions must have unique relative positions inside their placement"
+        );
+        validate_source_step(&local.value)?;
+        // An exception addresses one occurrence, not another repeating source. Conditional
+        // repetition belongs to the reusable pattern that supplies the occurrence.
+        ensure!(
+            local.value.condition == StepCondition::ALWAYS,
+            "Placement-local exceptions must be unconditional; put repeating conditions on the source pattern"
+        );
+    }
+    Ok(())
+}
+
 fn nonoverlap(ranges: &mut [(u32, u32, Id)], message: &str) -> Result<()> {
     ranges.sort_by_key(|r| (r.0, r.1, r.2));
     ensure!(
@@ -795,4 +1120,18 @@ fn lcm(a: u64, b: u64) -> Result<u64> {
     (a / x)
         .checked_mul(b)
         .context("Combined pattern period exceeds clock range")
+}
+
+/// A key is a MIDI root and a scale of 1 to 12 strictly ascending offsets starting at 0.
+fn valid_key(root_midi: u8, scale: &[i8]) -> Result<()> {
+    ensure!(
+        root_midi <= 127
+            && !scale.is_empty()
+            && scale.len() <= 12
+            && scale[0] == 0
+            && scale.iter().all(|v| (0..=11).contains(v))
+            && scale.windows(2).all(|v| v[0] < v[1]),
+        "Invalid musical key/scale"
+    );
+    Ok(())
 }

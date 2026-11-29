@@ -290,6 +290,14 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             0.25,
         );
         assert_ne!(px_scroll, px_split);
+
+        // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
+        app.execute_command("macro 1 live 35%").unwrap();
+        app.press_keys("gk1").unwrap();
+        let fv_live = app.frame_view(&snap, STATUS);
+        assert_eq!(fv_live.chrome.live_values, 1);
+        let px_live = render_checked(gpu, "macros-05-live-value.png", &fv_live, &dark, 0.25);
+        assert_ne!(px_live, px_scroll);
     });
 }
 

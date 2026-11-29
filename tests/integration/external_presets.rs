@@ -531,7 +531,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         });
         let hit = |deg: i16, vel: f32| Step {
             active: true,
-            degree: deg,
+            pitch: cadence_core::music::Pitch::degree(deg),
             velocity: vel,
             gate: 1.0,
             ..Step::default()

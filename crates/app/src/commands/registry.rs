@@ -31,6 +31,8 @@ pub(crate) enum ArrangeVerb {
     Bars,
     Title,
     Key,
+    Harmony,
+    Feel,
     Lane,
     Place,
     Placement,
@@ -48,6 +50,8 @@ pub(crate) enum MaterialVerb {
     Open,
     Part,
     Derive,
+    Wrap,
+    Unwrap,
     Fork,
     Freeze,
     Len,
@@ -214,6 +218,8 @@ pub(crate) const EX_VERBS: &[(&str, ExVerb)] = &[
     ("bars", ExVerb::Arrange(ArrangeVerb::Bars)),
     ("title", ExVerb::Arrange(ArrangeVerb::Title)),
     ("key", ExVerb::Arrange(ArrangeVerb::Key)),
+    ("harmony", ExVerb::Arrange(ArrangeVerb::Harmony)),
+    ("feel", ExVerb::Arrange(ArrangeVerb::Feel)),
     ("lane", ExVerb::Arrange(ArrangeVerb::Lane)),
     ("place", ExVerb::Arrange(ArrangeVerb::Place)),
     ("placement", ExVerb::Arrange(ArrangeVerb::Placement)),
@@ -228,6 +234,8 @@ pub(crate) const EX_VERBS: &[(&str, ExVerb)] = &[
     ("open", ExVerb::Material(MaterialVerb::Open)),
     ("part", ExVerb::Material(MaterialVerb::Part)),
     ("derive", ExVerb::Material(MaterialVerb::Derive)),
+    ("wrap", ExVerb::Material(MaterialVerb::Wrap)),
+    ("unwrap", ExVerb::Material(MaterialVerb::Unwrap)),
     ("fork", ExVerb::Material(MaterialVerb::Fork)),
     ("freeze", ExVerb::Material(MaterialVerb::Freeze)),
     ("len", ExVerb::Material(MaterialVerb::Len)),
@@ -360,6 +368,8 @@ impl ExVerb {
                 | ArrangeVerb::Bars
                 | ArrangeVerb::Title
                 | ArrangeVerb::Key
+                | ArrangeVerb::Harmony
+                | ArrangeVerb::Feel
                 | ArrangeVerb::Lane
                 | ArrangeVerb::Place
                 | ArrangeVerb::Placement
@@ -376,6 +386,8 @@ impl ExVerb {
                 | MaterialVerb::Open
                 | MaterialVerb::Part
                 | MaterialVerb::Derive
+                | MaterialVerb::Wrap
+                | MaterialVerb::Unwrap
                 | MaterialVerb::Fork
                 | MaterialVerb::Freeze
                 | MaterialVerb::Len

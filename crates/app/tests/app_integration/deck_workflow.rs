@@ -370,7 +370,8 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             panic!()
         };
         assert_eq!(
-            note.degree, 2,
+            note.pitch,
+            cadence_core::music::Pitch::degree(2),
             "new header/selection must read the new definition"
         );
         a.press_keys("<Esc>").unwrap();
@@ -492,9 +493,18 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         view.items.iter().any(|(_, _, current)| *current),
         "the current pattern is marked"
     );
-    a.press_keys("1").unwrap();
+    assert!(
+        view.items.first().is_some_and(|(_, _, current)| *current),
+        "the current pattern is listed first, ahead of its relatives"
+    );
+    // Pick another pattern by name; positions follow relation to the current pattern.
+    let (motif, motif_name) = {
+        let first = &a.project().patterns[0];
+        (first.id, first.name.clone())
+    };
+    a.press_keys(&format!("/{motif_name}<Enter><Enter>"))
+        .unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
-    let motif = a.project().patterns[0].id;
     assert_eq!(pattern_of(&a), motif);
     let after: Vec<_> = a
         .project()

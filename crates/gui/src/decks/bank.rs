@@ -87,7 +87,16 @@ pub fn draw_bank(
                 None => String::new(),
             };
             let staged_prefix = if sec.staged { "◇ " } else { "" };
-            let label = format!("{staged_prefix}{key_prefix}{}", trim_label(&sec.name, 10));
+            // How often the section is placed: nothing for once, `×3`, or `–` for never.
+            let placed = match sec.placed {
+                0 => " –".to_string(),
+                1 => String::new(),
+                n => format!(" ×{n}"),
+            };
+            let label = format!(
+                "{staged_prefix}{key_prefix}{}{placed}",
+                trim_label(&sec.name, 10)
+            );
             let pw = (label.chars().count() as f32 * cw + 14.0).clamp(44.0, inner.w * 0.48);
             if sx + pw > inner.right() {
                 sx = inner.x;
@@ -252,10 +261,18 @@ pub fn draw_bank(
         );
         dl.text(
             Rect::new(r.x + 10.0, r.y + 16.0, r.w - 14.0, 14.0),
-            format!("{} · {} steps", pat.kind_label, pat.period),
+            if pat.unused {
+                format!("{} · {} steps · unused", pat.kind_label, pat.period)
+            } else {
+                format!("{} · {} steps", pat.kind_label, pat.period)
+            },
             theme.font.small - 1.0,
             false,
-            theme.text.muted,
+            if pat.unused {
+                theme.accent.warning_key
+            } else {
+                theme.text.muted
+            },
             TextAlign::Left,
         );
         y += item_h;
@@ -1033,9 +1050,10 @@ mod tests {
             patterns: vec![BankPatternItem {
                 id: 1,
                 name: "Lead Hook".into(),
-                kind_label: "Notes",
+                kind_label: "Notes".into(),
                 period: 16,
                 selected: true,
+                unused: false,
             }],
             total_patterns: 1,
             search_query: None,

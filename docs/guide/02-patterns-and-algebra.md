@@ -39,16 +39,63 @@ Because patterns are shared by reference, Cadence gives you five explicit ways t
 
 Cadence provides **6 source kinds** and **16 retained derivation operators** (`6 + 16 = 22`). Every derivation is evaluated lazily from its inputs and can be chained up to 32 levels deep.
 
+Running **`:derive`** with the name of an existing derived pattern redefines that pattern in place: it keeps its identity, so every part and derivation that uses it follows. A source pattern is never overwritten this way.
+
+A new derivation does not need a name. Leave the Derive form's **Name** empty and it is named after the source of its chain and what it does, such as `Hats motif chance`.
+
+### The chain under a part
+
+A part plays one pattern, and that pattern may be a stack of transforms on a source. The Part deck lists that stack under **`CHAIN`**, below the part's own settings and source first, each row showing the transform and its settings. A row read by more than one thing says how many (`2 readers`).
+
+| Key on the Part deck | What it does |
+|---|---|
+| **`d`** | **Add a transform.** The form asks only for the operation and its settings. On a `CHAIN` row the transform goes directly above that row; anywhere else it goes on top, so the part plays it. Nothing has to be named or rebound. |
+| **`x`** on a `CHAIN` row | **Remove that transform.** Whatever read it reads its input instead. The transform is deleted unless something else still reads it. |
+| **`,`/`.`** · **`<`/`>`** on a `CHAIN` row | Move that transform's main parameter, as on the Pattern deck. |
+| **`r`** on a `CHAIN` row | Edit that transform in the Derive form. |
+| **`Enter`** on a `CHAIN` row | Open that pattern in the Pattern deck. |
+
+From the command line, **`:wrap PART OP [ARGS...]`** adds a transform on top of what a part plays and **`:unwrap PART`** removes the top one. The operation is written as in `:derive`, without its main input:
+
+```text
+:wrap Hats fast 3
+:wrap Hats chance 30%
+:wrap Lead every 4 Answer
+:unwrap Hats
+```
+
+Adding below the top row changes a shared pattern, so every part that plays that pattern hears it. A transform that changes the type of its input, such as `from`, cannot be removed this way.
+
 ### A. Source Patterns (6)
 
 | `PatternKind` | Modal `n` | Ex Command | Description |
 |---|---|---|---|
-| **`Notes`** | `nn` | `:pattern notes NAME TOK...` | Literal step/chord sequence (degrees, MIDI names like `C4`, chords `0,2,4` up to 6 tones, `.` rests). |
+| **`Notes`** | `nn` | `:pattern notes NAME TOK...` | Literal step/chord sequence (degrees, note names like `C4`, fixed notes like `=C2`, chords `0,2,4` up to 6 tones, `.` rests). |
 | **`Rhythm`** | `nr` | `:pattern rhythm NAME x..x...` | Boolean trigger grid (`x`/`X`/`1`/`+` on, `.`/`~`/`-`/`0` off). |
 | **`Values`** *(Degrees / Normalized)* | `nd` / `nv` | `:pattern degrees\|values NAME PERIOD [hold\|ramp] STEP:VAL...` | Sparse breakpoint curve in `Degrees` or `Normalized` (`0..1`) with `Hold` or `Ramp` interpolation. |
 | **`SeededValues`** *(Degrees / Normalized)* | `ng` / `ns` | `:pattern seed\|seed-degrees NAME PERIOD SEED MIN MAX` | Deterministic hash-based value sequence reproducible across runs and platforms. |
 | **`Mini`** | `nm` | `:mini [NAME [STEPS]] <CODE...>`<br>`:pattern mini NAME STEPS <CODE...>` | Strudel/Tidal-inspired inline mini-notation with fractional sub-step timing. |
 | **`Euclidean`** | `ne` | `:pattern euclid NAME PULSES STEPS [ROT]` | Bjorklund Euclidean rhythm `E(pulses, steps, rotation)`. |
+
+**Degrees and fixed notes.** A note is either a scale degree or a fixed note.
+
+- A **degree** follows the song: change the key, follow a harmony, transpose a part, and it moves. Numbers are degrees (`0` is the tonic), and so is a note name written for a pitched instrument: `D4` in D minor is stored as the first degree.
+- A **fixed note** stays on its key whatever happens around it. That is what a drum pattern wants: the kick stays on the kick pad when the song changes key. Note names and piano keys write fixed notes when you are writing for a **kit**, and `=C2` writes one anywhere.
+- The Pattern deck shows a fixed note the way it is typed, `=C2`. **`Alt+j`/`k`** moves a fixed note by a semitone (**`Alt+J`/`K`** by an octave) where it moves a degree note by a scale degree, and **`[`/`]`** move it by a semitone.
+- `AddDegrees`, `Transpose` and `RangeFold` pass fixed notes through unchanged, so a transform over a mixed pattern re-pitches only its degree notes.
+
+**Harmony and feel for the whole song.** Two things can be set once on the song instead of being wired into every part:
+
+| Song setting | Set with | What every lane gets |
+|---|---|---|
+| **Harmony** | **`:harmony PATTERN`** (a degree curve) · `:harmony off` · **`gP`** → *Harmony* | Degree notes move with the curve at the bar they sound in. Fixed notes do not. |
+| **Feel** | **`:feel 18%`** · `:feel off` · **`gP`** → *Feel* | Swing on the song's 16th grid, after everything else in the chain. |
+
+**A section can set its own.** `:section Chorus key F4 major` puts everything that sounds inside the Chorus in F major, and `:section Chorus harmony Lift` gives it a harmony of its own, read from the section's first bar so that it plays the same wherever the section sits. `off` returns either to the song's. A section is defined once, so when the Chorus is placed three times all three are in F major, and changing the section changes all three. Arrange writes what a section sets on its band, and the chrome line shows the key at the playhead.
+
+**What you play is what plays back.** A note recorded while the song is playing is stored so that it sounds as you played it at that point: in the key there, under the harmony there, through the part's transpose. Play an A in the chorus and an A plays back in the chorus. The same note then moves with the harmony elsewhere, which is the point of writing in degrees.
+
+A lane whose chain follows a harmony of its own (`add`) keeps that one and does not also take the song's, and a lane with its own `swing` keeps its own. The chrome line shows what the song sets (`follows Harmony · swing 18%`), the Part deck lists what each part takes under **`FROM THE SONG`** (**`r`** there opens Song Properties on that row), and the Composition Graph draws the song harmony as dashed cables into the parts that follow it.
 
 ### B. Harmony & Pitch Derivations (5)
 
@@ -101,6 +148,8 @@ Open any pattern in the **Pattern deck (`gp` / `Ctrl+p`)**. Pattern editing foll
   - **`1–8`** enters scale degrees; **`z s x d c v g b h n j m ,`** plays and writes chromatic notes (`Shift` accents to `1.0` velocity); **`<`/`>`** shifts octave; **`.`** writes a rest; `Left`/`Right` steps cursor.
   - When overwriting a voice inside an existing chord stack, **`Step Insert` preserves all sibling chord voices** cleanly!
 - **Derive / Edit / Inspect:** **`n`** opens the create menu, **`d`** opens the Derive form targeting the current pattern, **`r`** edits the current pattern definition/length/rename in-place (works on `Notes`, `Mini`, `Euclidean`, `SeededValues`, and all derived patterns), **`A`** toggles pattern audition, **`f`** forks, **`F`** freezes derived/generator patterns to literal, **`;`** repeats the last single-step edit, and on derived patterns **`j`/`k`** highlights upstream source chips right in the `SOURCES:` bar while **`Enter`** / **`gs`** opens the selected source directly.
+- **Adjust a derivation in place:** On a derived or Euclidean pattern, **`,`/`.`** (fine) and **`<`/`>`** (coarse) move its main parameter directly: swing amount, chance probability, time-scale factor, ratchet count, transpose, shift, `Every` interval, arp rate, degree offset, or Euclidean pulses. Held repeats join one undo entry, and the value stops at its bound. The pattern header and every source chip show the current value (`Chance 30%`, `Time scale ×3`, `Swing 18%`), as do the Bank's Material list and the pattern pickers.
+- **Finding what is connected:** The Bank's Material list marks a pattern **`unused`** when no pattern, part, modulation, filter groove or cycle boundary points at it. When you rebind a part's pattern (**`r`** on the Part deck) or replace a placement's pattern, the picker lists the current pattern first, then every pattern derived from it (`· from NAME`), then the patterns it is made of (`· source`), then the rest.
 - **Clipboard (`[N]y`, `p`, `P`):** Press `y` to yank the step under the cursor—or type a count like `4y` to yank a 4-step span—then `p` to paste after/at cursor or `P` to paste before. Works seamlessly across `Notes`, `Rhythm`, and `Values` patterns.
 
 ### Value Curve Editor (`Degrees` & `Normalized`)

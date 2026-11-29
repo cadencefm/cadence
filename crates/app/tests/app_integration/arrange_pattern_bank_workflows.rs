@@ -214,7 +214,7 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .unwrap()
         .id;
     let first_degree = match &app.pattern(motif_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].degree,
+        PatternKind::Notes { steps } => steps[0].pitch,
         _ => unreachable!(),
     };
     app.apply(Action::SelectPattern { pattern: motif_id })
@@ -228,7 +228,7 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
     match &updated.kind {
         PatternKind::Notes { steps } => {
             assert_eq!(steps.len(), 8);
-            assert_eq!(steps[0].degree, first_degree);
+            assert_eq!(steps[0].pitch, first_degree);
         }
         other => panic!("expected literal Notes, got {other:?}"),
     }

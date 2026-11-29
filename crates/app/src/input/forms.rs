@@ -33,7 +33,13 @@ impl App {
             }
             DraftOutcome::Submit(submission) => {
                 let target = submission.target;
-                let result = if let Some(id) = target {
+                let result = if let Some(site) = submission.wrap {
+                    self.apply(Action::Wrap {
+                        site,
+                        kind: submission.kind,
+                        name: None,
+                    })
+                } else if let Some(id) = target {
                     if self.pattern(id).is_none() {
                         Err(anyhow::anyhow!("The edited pattern no longer exists"))
                     } else {

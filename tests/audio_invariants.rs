@@ -292,7 +292,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     ] {
         synth_steps[idx] = Step {
             active: true,
-            degree: deg,
+            pitch: cadence_core::music::Pitch::degree(deg),
             velocity: vel,
             gate: 1.5,
             ..Step::default()
@@ -302,7 +302,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     for &idx in &[2usize, 6, 10, 14] {
         smp_steps[idx] = Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 0.85,
             gate: 1.0,
             ..Step::default()
@@ -615,7 +615,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             .push(Channel::new(1, ChannelKind::Audio, "Pan"));
         let hit = Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 0.9,
             gate: 4.0,
             ..Step::default()
@@ -837,7 +837,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
         .push(Channel::new(1, ChannelKind::Audio, "Wall"));
     let hit = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 1.0,
         gate: 4.0,
         ..Step::default()
@@ -1026,7 +1026,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         .push(Channel::new(1, ChannelKind::Audio, "Kit"));
     let hit = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 0.5,
         gate: 2.0,
         ..Step::default()
@@ -1071,14 +1071,14 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     p.instruments[0].rack.zones.push(z_choker);
     let long_hit = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 0.8,
         gate: 3.5,
         ..Step::default()
     };
     let choke_hit = Step {
         active: true,
-        degree: 2,
+        pitch: cadence_core::music::Pitch::degree(2),
         velocity: 0.8,
         gate: 0.25,
         ..Step::default()

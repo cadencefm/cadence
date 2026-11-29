@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "TR-909",
   "bpm": 120.0,
   "root_midi": 60,
@@ -7454,8 +7454,14 @@
     {
       "id": 900,
       "name": "TR-909 Kit",
-      "start_step": 0,
       "length_steps": 88
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 900,
+      "start_step": 0
     }
   ],
   "mixer": {

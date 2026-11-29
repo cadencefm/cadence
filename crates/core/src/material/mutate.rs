@@ -642,7 +642,16 @@ impl Project {
                 }
             }
             Edit::PutLane { lane } => upsert(&mut self.lanes, lane.clone(), |p| p.id),
-            Edit::RemoveLane { id } => remove(&mut self.lanes, *id, |p| p.id, "Lane")?,
+            Edit::RemoveLane { id } => {
+                remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
+                // What sections and their instances played on the lane goes with it.
+                for section in &mut self.sections {
+                    section.items.retain(|item| item.lane != *id);
+                }
+                for instance in &mut self.instances {
+                    instance.overrides.retain(|item| item.lane != *id);
+                }
+            }
             Edit::ReorderLane { lane, target_index } => {
                 let pos = self
                     .lanes
@@ -691,9 +700,18 @@ impl Project {
                 }
             }
             Edit::RemovePlacement { id } => {
-                ensure!(self.placement(*id).is_some(), "Placement is missing");
+                ensure!(
+                    self.placement(*id).is_some() || self.sheet_items().any(|item| item.id == *id),
+                    "Placement is missing"
+                );
                 for lane in &mut self.lanes {
                     lane.placements.retain(|p| p.id != *id);
+                }
+                for section in &mut self.sections {
+                    section.items.retain(|item| item.id != *id);
+                }
+                for instance in &mut self.instances {
+                    instance.overrides.retain(|item| item.id != *id);
                 }
             }
             Edit::SetException {
@@ -701,21 +719,30 @@ impl Project {
                 step,
                 value,
             } => {
-                let place = self
-                    .placement_mut(*placement)
+                let (length, exceptions) = self
+                    .exceptions_mut(*placement)
                     .context("Placement is missing")?;
-                ensure!(*step < place.length_steps, "Exception is outside placement");
-                place.exceptions.retain(|o| o.step != *step);
+                ensure!(*step < length, "Exception is outside placement");
+                exceptions.retain(|o| o.step != *step);
                 if let Some(value) = value {
-                    place.exceptions.push(Exception {
+                    exceptions.push(Exception {
                         step: *step,
                         value: value.clone(),
                     });
-                    place.exceptions.sort_by_key(|o| o.step);
+                    exceptions.sort_by_key(|o| o.step);
                 }
             }
             Edit::PutSection { section } => upsert(&mut self.sections, section.clone(), |p| p.id),
-            Edit::RemoveSection { id } => remove(&mut self.sections, *id, |p| p.id, "Section")?,
+            Edit::RemoveSection { id } => {
+                remove(&mut self.sections, *id, |p| p.id, "Section")?;
+                self.instances.retain(|instance| instance.section != *id);
+            }
+            Edit::PutInstance { instance } => {
+                upsert(&mut self.instances, instance.clone(), |p| p.id);
+            }
+            Edit::RemoveInstance { id } => {
+                remove(&mut self.instances, *id, |p| p.id, "Section instance")?;
+            }
             Edit::CreateChannel { channel } => {
                 ensure!(
                     self.channel(channel.id).is_none(),
@@ -850,6 +877,8 @@ impl Project {
                 self.root_midi = *root_midi;
                 self.scale = scale.clone();
             }
+            Edit::SetHarmony { pattern } => self.harmony = *pattern,
+            Edit::SetFeel { amount } => self.feel = *amount,
             Edit::SetBars { bars } => self.bars = *bars,
             Edit::SetEndRule { end } => self.end = *end,
             Edit::RenameProject { title } => self.title = title.trim().into(),

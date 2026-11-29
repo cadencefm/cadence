@@ -2,13 +2,39 @@
 
 use super::{
     Id, Lane, LiveFlags, Part, PatternKind, PatternType, PatternValue, Placement, PlacementSample,
-    PreviewStep, Project, ValuePoint, ValueUnit, MAX_DEPTH, MAX_LITERAL_STEPS,
+    PreviewStep, Project, Section, SectionInstance, ValuePoint, ValueUnit, MAX_DEPTH,
+    MAX_LITERAL_STEPS, SWING_AMOUNT,
 };
 use crate::evaluate::EvaluatedEvent;
 use crate::music::{self, Step};
 use crate::params::ValueMode;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
+
+/// What notes are evaluated in: the key that turns degrees into pitches, and the degrees an
+/// inherited harmony adds where notes enter a chain. A pattern looked at on its own uses
+/// [`Project::definition_context`]; a placement sounding in the song uses
+/// [`Project::context_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvalContext<'a> {
+    pub root_midi: u8,
+    pub scale: &'a [i8],
+    pub harmony: i16,
+}
+
+impl EvalContext<'_> {
+    /// The MIDI note `pitch` sounds in this context's key.
+    pub fn midi_of(&self, pitch: music::Pitch) -> u8 {
+        pitch.midi(self.root_midi, self.scale)
+    }
+}
+
+/// What a chain takes from the song around it. `false` where the chain sets its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inheritance {
+    pub harmony: bool,
+    pub feel: bool,
+}
 
 /// Evaluate a sorted `Values` breakpoint sequence (`Hold` or wrapped `Ramp`) at arbitrary step time.
 ///
@@ -101,15 +127,124 @@ impl Project {
             _ => Ok(ValueMode::Hold),
         }
     }
+    /// The section instance that covers `song_step`, with its section. Instances do not
+    /// overlap, so there is at most one.
+    pub fn instance_at(&self, song_step: u64) -> Option<(&SectionInstance, &Section)> {
+        self.placed_sections().find(|(instance, section)| {
+            let start = u64::from(instance.start_step);
+            (start..start + u64::from(section.length_steps)).contains(&song_step)
+        })
+    }
+
+    /// Every instance with its section, in file order.
+    pub fn placed_sections(&self) -> impl Iterator<Item = (&SectionInstance, &Section)> {
+        self.instances
+            .iter()
+            .filter_map(|instance| Some((instance, self.section(instance.section)?)))
+    }
+
+    /// The song's form: every instance with its section, in the order they play.
+    pub fn form(&self) -> Vec<(&SectionInstance, &Section)> {
+        let mut form: Vec<_> = self.placed_sections().collect();
+        form.sort_by_key(|(instance, _)| instance.start_step);
+        form
+    }
+
+    /// The instances of one section, in the order they play.
+    pub fn instances_of(&self, section: Id) -> Vec<&SectionInstance> {
+        let mut instances: Vec<_> = self
+            .instances
+            .iter()
+            .filter(|instance| instance.section == section)
+            .collect();
+        instances.sort_by_key(|instance| instance.start_step);
+        instances
+    }
+
+    pub fn section(&self, id: Id) -> Option<&Section> {
+        self.sections.iter().find(|section| section.id == id)
+    }
+
+    /// The instance whose section sets something at `song_step`, with that section.
+    fn conducting_section(
+        &self,
+        song_step: u64,
+        sets: impl Fn(&Section) -> bool,
+    ) -> Option<(&SectionInstance, &Section)> {
+        self.instance_at(song_step)
+            .filter(|(_, section)| sets(section))
+    }
+
+    /// The key at a song step: the covering section's, otherwise the song's.
+    pub fn key_at(&self, song_step: u64) -> (u8, &[i8]) {
+        self.conducting_section(song_step, |section| section.key.is_some())
+            .and_then(|(_, section)| section.key.as_ref())
+            .map_or((self.root_midi, self.scale.as_slice()), |key| {
+                (key.root_midi, key.scale.as_slice())
+            })
+    }
+
+    /// The harmony at a song step, as the curve and the time it is read at: a section's
+    /// harmony runs from its instance's first step, the song's from the start of the song.
+    pub fn harmony_at(&self, song_step: u64) -> Option<(Id, u64)> {
+        self.conducting_section(song_step, |section| section.harmony.is_some())
+            .and_then(|(instance, section)| {
+                Some((section.harmony?, song_step - u64::from(instance.start_step)))
+            })
+            .or_else(|| Some((self.harmony?, song_step)))
+    }
+
+    /// The context a chain's notes are evaluated in when they sound at `song_step`: the
+    /// key there, and the harmony there when the chain inherits one.
+    pub fn context_at(&self, song_step: u64, inherits: Inheritance) -> EvalContext<'_> {
+        let (root_midi, scale) = self.key_at(song_step);
+        let harmony = match self.harmony_at(song_step) {
+            Some((curve, time)) if inherits.harmony => self
+                .value_inner(curve, time as f64)
+                .map_or(0, |degrees| degrees.round() as i16),
+            _ => 0,
+        };
+        EvalContext {
+            root_midi,
+            scale,
+            harmony,
+        }
+    }
+    /// The swing a chain's events take from the song when it inherits the feel.
+    pub fn feel_for(&self, inherits: Inheritance) -> f32 {
+        match self.feel {
+            Some(amount) if inherits.feel => {
+                amount.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
+            }
+            _ => 0.0,
+        }
+    }
+    /// A pattern on its own: the song's key and no inherited harmony. This is what the
+    /// Pattern deck, previews and the Bank show.
+    pub fn definition_context(&self) -> EvalContext<'_> {
+        EvalContext {
+            root_midi: self.root_midi,
+            scale: &self.scale,
+            harmony: 0,
+        }
+    }
+    /// The primary value of a pattern at a step, on its own.
     pub fn evaluate_pattern(&self, id: Id, time: i64) -> Result<PatternValue> {
         self.pattern_type(id)?;
-        self.evaluate_inner(id, time, 0)
+        self.evaluate_inner(&self.definition_context(), id, time, 0)
     }
-    pub(super) fn evaluate_inner(&self, id: Id, time: i64, depth: usize) -> Result<PatternValue> {
-        self.evaluate_memoized(id, time, depth, &mut HashMap::new())
+    pub(super) fn evaluate_inner(
+        &self,
+        ctx: &EvalContext<'_>,
+        id: Id,
+        time: i64,
+        depth: usize,
+    ) -> Result<PatternValue> {
+        self.evaluate_memoized(ctx, id, time, depth, &mut HashMap::new())
     }
     fn evaluate_memoized(
         &self,
+        ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         depth: usize,
@@ -141,6 +276,8 @@ impl Project {
                 step.active &= cycle.rem_euclid(i64::from(condition.every.max(1)))
                     == i64::from(condition.turn.saturating_sub(1));
                 step.source_part = None;
+                // Written notes are where an inherited harmony enters a chain.
+                shift_degrees(&mut step, ctx.harmony);
                 PatternValue::Notes(step)
             }
             PatternKind::Rhythm { steps } => {
@@ -162,7 +299,7 @@ impl Project {
             | PatternKind::RangeFold { .. }
             | PatternKind::Shape { .. } => {
                 let mut buf = Vec::with_capacity(2);
-                self.evaluate_notes_events_depth(id, time, depth, &mut buf)?;
+                self.evaluate_notes_events_depth(ctx, id, time, depth, &mut buf)?;
                 PatternValue::Notes(earliest_step(buf))
             }
             PatternKind::TimeScale { source, num, den } => match self.pattern_type(*source)? {
@@ -176,7 +313,7 @@ impl Project {
                     let mut active = false;
                     for st in first..=last {
                         if self
-                            .evaluate_memoized(*source, st, depth + 1, memo)?
+                            .evaluate_memoized(ctx, *source, st, depth + 1, memo)?
                             .active()
                         {
                             active = true;
@@ -188,25 +325,25 @@ impl Project {
                 PatternType::Values(_) => PatternValue::Value(self.value_inner(id, time as f64)?),
                 PatternType::Notes => {
                     let mut buf = Vec::with_capacity(2);
-                    self.evaluate_notes_events_depth(id, time, depth, &mut buf)?;
+                    self.evaluate_notes_events_depth(ctx, id, time, depth, &mut buf)?;
                     PatternValue::Notes(earliest_step(buf))
                 }
             },
             PatternKind::Shift { source, steps } => {
                 let shifted = time - i64::from(*steps);
-                self.evaluate_memoized(*source, shifted, depth + 1, memo)?
+                self.evaluate_memoized(ctx, *source, shifted, depth + 1, memo)?
             }
             PatternKind::Reverse { source } => {
                 if self.pattern_type(*source)? == PatternType::Notes {
                     let mut buf = Vec::with_capacity(2);
-                    self.evaluate_notes_events_depth(id, time, depth, &mut buf)?;
+                    self.evaluate_notes_events_depth(ctx, id, time, depth, &mut buf)?;
                     PatternValue::Notes(earliest_step(buf))
                 } else {
                     let period = self.pattern_period(*source)? as i64;
                     let cycle = time.div_euclid(period);
                     let idx = time.rem_euclid(period);
                     let rev = cycle * period + (period - 1 - idx);
-                    self.evaluate_memoized(*source, rev, depth + 1, memo)?
+                    self.evaluate_memoized(ctx, *source, rev, depth + 1, memo)?
                 }
             }
             PatternKind::Chance {
@@ -215,7 +352,7 @@ impl Project {
                 seed,
             } => {
                 let keep = crate::evaluate::det_hash(*seed, id, time, 0) < *probability;
-                match self.evaluate_memoized(*source, time, depth + 1, memo)? {
+                match self.evaluate_memoized(ctx, *source, time, depth + 1, memo)? {
                     PatternValue::Notes(mut s) => {
                         s.active &= keep;
                         PatternValue::Notes(s)
@@ -230,18 +367,18 @@ impl Project {
                 alt,
             } => {
                 let target = self.resolve_every_target(*interval, *base, *alt, time)?;
-                self.evaluate_memoized(target, time, depth + 1, memo)?
+                self.evaluate_memoized(ctx, target, time, depth + 1, memo)?
             }
             PatternKind::Concat { parts } => {
                 let (chosen, rem) = self.resolve_concat_step(parts, time)?;
-                self.evaluate_memoized(chosen, rem, depth + 1, memo)?
+                self.evaluate_memoized(ctx, chosen, rem, depth + 1, memo)?
             }
             PatternKind::Stack { parts } => {
                 if self.pattern_type(parts[0])? == PatternType::Rhythm {
                     let mut any = false;
                     for &part in parts {
                         if self
-                            .evaluate_memoized(part, time, depth + 1, memo)?
+                            .evaluate_memoized(ctx, part, time, depth + 1, memo)?
                             .active()
                         {
                             any = true;
@@ -251,13 +388,13 @@ impl Project {
                     PatternValue::Rhythm(any)
                 } else {
                     let mut buf = Vec::with_capacity(4);
-                    self.evaluate_notes_events_depth(id, time, depth, &mut buf)?;
+                    self.evaluate_notes_events_depth(ctx, id, time, depth, &mut buf)?;
                     PatternValue::Notes(earliest_step(buf))
                 }
             }
             PatternKind::AddDegrees { notes, values } => {
                 let PatternValue::Notes(mut step) =
-                    self.evaluate_memoized(*notes, time, depth + 1, memo)?
+                    self.evaluate_memoized(ctx, *notes, time, depth + 1, memo)?
                 else {
                     bail!("Degree-add source is not Notes")
                 };
@@ -267,22 +404,22 @@ impl Project {
             }
             PatternKind::Mask { notes, rhythm } => {
                 let PatternValue::Notes(mut step) =
-                    self.evaluate_memoized(*notes, time, depth + 1, memo)?
+                    self.evaluate_memoized(ctx, *notes, time, depth + 1, memo)?
                 else {
                     bail!("Mask source is not Notes")
                 };
                 step.active &= self
-                    .evaluate_memoized(*rhythm, time, depth + 1, memo)?
+                    .evaluate_memoized(ctx, *rhythm, time, depth + 1, memo)?
                     .active();
                 PatternValue::Notes(step)
             }
             PatternKind::Transpose { source, semitones } => {
                 let PatternValue::Notes(mut step) =
-                    self.evaluate_memoized(*source, time, depth + 1, memo)?
+                    self.evaluate_memoized(ctx, *source, time, depth + 1, memo)?
                 else {
                     bail!("Transpose source is not Notes")
                 };
-                self.transpose_step(&mut step, *semitones);
+                self.transpose_step(ctx, &mut step, *semitones);
                 PatternValue::Notes(step)
             }
             PatternKind::NotesFromValues {
@@ -297,15 +434,17 @@ impl Project {
                     + 1)
                 .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
                     as i16;
-                PatternValue::Notes(Step {
+                let mut step = Step {
                     active: self
-                        .evaluate_memoized(*rhythm, time, depth + 1, memo)?
+                        .evaluate_memoized(ctx, *rhythm, time, depth + 1, memo)?
                         .active(),
-                    degree,
+                    pitch: music::Pitch::degree(degree),
                     velocity: *velocity,
                     gate: *gate,
                     ..Step::default()
-                })
+                };
+                shift_degrees(&mut step, ctx.harmony);
+                PatternValue::Notes(step)
             }
         };
         memo.insert((id, time), value.clone());
@@ -400,7 +539,7 @@ impl Project {
                     .context("Preview clock overflow")?;
                 Ok(PreviewStep {
                     time,
-                    value: self.evaluate_inner(id, time, 0)?,
+                    value: self.evaluate_inner(&self.definition_context(), id, time, 0)?,
                 })
             })
             .collect()
@@ -452,16 +591,19 @@ impl Project {
             .checked_add(local_step)
             .context("Placement clock overflow")?;
         let pattern_time = place.pattern_time(song_step);
+        let ctx = self.context_at(u64::from(song_step), self.inheritance(part.pattern));
         let local = place.exceptions.iter().find(|o| o.step == local_step);
         let mut value = if let Some(local) = local {
-            local.value.clone()
+            let mut written = local.value.clone();
+            shift_degrees(&mut written, ctx.harmony);
+            written
         } else {
-            match self.evaluate_inner(part.pattern, pattern_time, 0)? {
+            match self.evaluate_inner(&ctx, part.pattern, pattern_time, 0)? {
                 PatternValue::Notes(step) => step,
                 _ => bail!("Part source is not Notes"),
             }
         };
-        self.interpret(part, &mut value);
+        self.interpret(&ctx, part, &mut value);
         let eligible = value.active && flags.lane_enabled(lane.id);
         Ok(PlacementSample {
             lane: lane.id,
@@ -534,32 +676,26 @@ impl Project {
     pub fn midi_to_degree(&self, midi: u8) -> (i16, i8) {
         music::midi_to_degree(self.root_midi, &self.scale, midi, 0)
     }
-    pub(super) fn transpose_step(&self, step: &mut Step, semitones: i16) {
+    /// The MIDI note `pitch` sounds in the project key.
+    pub fn midi_of(&self, pitch: music::Pitch) -> u8 {
+        pitch.midi(self.root_midi, &self.scale)
+    }
+    pub(super) fn transpose_step(&self, ctx: &EvalContext<'_>, step: &mut Step, semitones: i16) {
         if semitones == 0 {
             return;
         }
-        (step.degree, step.accidental) = self.midi_to_degree(self.pitch_midi(
-            step.degree,
-            step.accidental,
-            i32::from(semitones),
-        ));
+        let moved =
+            |pitch: music::Pitch| pitch.transposed(i32::from(semitones), ctx.root_midi, ctx.scale);
+        step.pitch = moved(step.pitch);
         for tone in &mut step.chord {
-            (tone.degree, tone.accidental) = self.midi_to_degree(self.pitch_midi(
-                tone.degree,
-                tone.accidental,
-                i32::from(semitones),
-            ));
+            tone.pitch = moved(tone.pitch);
         }
     }
 }
 
 pub(super) fn shift_degrees(step: &mut Step, offset: i16) {
-    let clamp_deg = |deg: i16| -> i16 {
-        (i32::from(deg) + i32::from(offset))
-            .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE)) as i16
-    };
-    step.degree = clamp_deg(step.degree);
+    step.pitch = step.pitch.shifted_degrees(offset);
     for tone in &mut step.chord {
-        tone.degree = clamp_deg(tone.degree);
+        tone.pitch = tone.pitch.shifted_degrees(offset);
     }
 }

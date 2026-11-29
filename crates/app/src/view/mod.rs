@@ -6,6 +6,7 @@
 //! this layer directly without touching `App` internals or `model::Project`.
 mod arrange;
 mod bank;
+mod composition;
 pub mod effect;
 mod graph;
 mod instrument;
@@ -28,6 +29,10 @@ pub use arrange::{
 pub use bank::{
     BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, BankPatternItem, BankSectionItem,
 };
+pub use composition::{
+    CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
+    CompositionTarget,
+};
 pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual};
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
@@ -36,6 +41,7 @@ pub use instrument::{
     OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
     PatchbayNodeView, RackDeckView, RackModulePillView, RackZoneView,
 };
+pub(crate) use live_params::{direct_mod_target, Driven};
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
 pub use midi::{
     AudioDeckRowView, AudioDeckView, AudioInputView, MidiDeckView, MidiDeviceRowView,
@@ -127,6 +133,8 @@ pub struct ChromeView {
     pub substep: u64,
     pub root_note: String,
     pub scale_name: &'static str,
+    /// What every lane inherits from the song, such as `follows Harmony · swing 18%`.
+    pub song_context: Option<String>,
     pub loop_label: String,
     pub live_timing_label: String,
     pub live_timing_cycle: bool,
@@ -154,6 +162,8 @@ pub struct ChromeView {
     pub midi_last: Option<String>,
     pub active_macro_count: usize,
     pub active_macro_automated: usize,
+    /// How many driven parameters have a live value heard in place of their curve.
+    pub live_values: usize,
     pub output_observed: bool,
     pub show_dsp_cpu: bool,
     pub show_compact_meter: bool,
@@ -194,6 +204,7 @@ pub enum DeckView {
     Mixer(MixerDeckView),
     Take(TakeDeckView),
     Graph(GraphDeckView),
+    Composition(CompositionDeckView),
     Midi(MidiDeckView),
     Macros(MacrosDeckView),
     Instrument(InstrumentDeckView),
@@ -273,24 +284,27 @@ impl App {
         let project = self.project();
         let bank_count = self.jam_bank_count();
         let bank = self.clamped_bank();
-        let heard = self.song_step_heard();
-        let queued_section = self.live.pending.iter().find_map(|p| match p.change {
-            Change::Timeline { segment } => Some(segment.song),
-            _ => None,
-        });
+        let heard_section = self.section_heard_at(self.song_step_heard());
+        let queued_section = self
+            .live
+            .pending
+            .iter()
+            .find_map(|p| match p.change {
+                Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            })
+            .and_then(|start| self.section_starting_at(start));
         let sections = self
             .effective_bank_sections()
             .into_iter()
             .enumerate()
             .filter_map(|(i, id)| {
-                let s = project.sections.iter().find(|s| s.id == id)?;
-                let start = u64::from(s.start_step);
-                let len = u64::from(s.length_steps.max(16));
+                let s = project.section(id)?;
                 Some((
                     SECTION_KEYS[i],
                     s.name.clone(),
-                    (start..start + len).contains(&heard),
-                    queued_section == Some(start),
+                    heard_section == Some(id),
+                    queued_section == Some(id),
                 ))
             })
             .collect();
@@ -447,6 +461,8 @@ impl App {
             cadence_core::runtime::CapturePhase::Finishing => Some("● REC · saving…".into()),
         };
 
+        // The key shown is the key at the playhead: a section may set its own.
+        let (key_root, key_scale) = self.project().key_at(song_step);
         ChromeView {
             theme: self.config.theme,
             title: self.project().title.clone(),
@@ -463,8 +479,9 @@ impl App {
             bar: song_step / 16 + 1,
             beat: (song_step % 16) / 4 + 1,
             substep: song_step % 4 + 1,
-            root_note: note_name(self.project().root_midi),
-            scale_name: scale_name(&self.project().scale),
+            root_note: note_name(key_root),
+            scale_name: scale_name(key_scale),
+            song_context: self.song_context_label(song_step),
             loop_label: loop_text,
             live_timing_label,
             live_timing_cycle,
@@ -496,12 +513,13 @@ impl App {
                 .macros
                 .iter()
                 .filter(|mc| {
-                    self.project().modulations.iter().any(|m| {
-                        m.target
-                            == cadence_core::material::ModulationTarget::Macro { index: mc.index }
-                    })
+                    self.project()
+                        .is_driven(cadence_core::material::ModulationTarget::Macro {
+                            index: mc.index,
+                        })
                 })
                 .count(),
+            live_values: self.live.live_values().len(),
             output_observed: output_observed(snapshot),
             show_dsp_cpu: self.config.show_top_bar_cpu,
             show_compact_meter: match self.config.top_bar_meter {
@@ -573,7 +591,12 @@ impl App {
             DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
             DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
-            DeckKind::Graph => DeckView::Graph(self.build_graph_view(snapshot)),
+            DeckKind::Graph => match self.view_state.graph_mode {
+                crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(snapshot)),
+                crate::GraphMode::Composition => {
+                    DeckView::Composition(self.build_composition_view())
+                }
+            },
             DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
             DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),

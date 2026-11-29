@@ -114,38 +114,293 @@ impl StepCondition {
     }
 }
 
+/// How a note names its pitch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pitch {
+    /// A scale degree (one-based) with a chromatic offset. It follows the key, the harmony
+    /// and transposition.
+    Degree { degree: i16, accidental: i8 },
+    /// A fixed MIDI note, as a drum pattern uses. It is never re-pitched: the key, the
+    /// harmony, transposition and range folding leave it as written.
+    Midi(u8),
+}
+
+impl Default for Pitch {
+    fn default() -> Self {
+        Self::degree(1)
+    }
+}
+
+impl Pitch {
+    /// The natural scale degree `degree`.
+    pub const fn degree(degree: i16) -> Self {
+        Self::Degree {
+            degree,
+            accidental: 0,
+        }
+    }
+
+    /// True for a fixed MIDI note.
+    pub const fn is_absolute(self) -> bool {
+        matches!(self, Self::Midi(_))
+    }
+
+    /// The MIDI note this pitch sounds in a key.
+    pub fn midi(self, root_midi: u8, scale: &[i8]) -> u8 {
+        match self {
+            Self::Degree { degree, accidental } => {
+                pitch_midi(root_midi, scale, degree, accidental, 0)
+            }
+            Self::Midi(midi) => midi,
+        }
+    }
+
+    /// The pitch a number of scale degrees away. An absolute note is left as written.
+    pub fn shifted_degrees(self, offset: i16) -> Self {
+        match self {
+            Self::Degree { degree, accidental } => Self::Degree {
+                degree: (i32::from(degree) + i32::from(offset))
+                    .clamp(i32::from(MIN_DEGREE), i32::from(MAX_DEGREE))
+                    as i16,
+                accidental,
+            },
+            Self::Midi(_) => self,
+        }
+    }
+
+    /// The pitch a number of semitones away in a key, spelled as the nearest scale degree.
+    /// An absolute note is left as written.
+    pub fn transposed(self, semitones: i32, root_midi: u8, scale: &[i8]) -> Self {
+        match self {
+            Self::Degree { degree, accidental } => Self::from_midi_in_key(
+                pitch_midi(root_midi, scale, degree, accidental, semitones),
+                root_midi,
+                scale,
+            ),
+            Self::Midi(_) => self,
+        }
+    }
+
+    /// The scale degree and accidental that sound `midi` in a key.
+    pub fn from_midi_in_key(midi: u8, root_midi: u8, scale: &[i8]) -> Self {
+        let (degree, accidental) = midi_to_degree(root_midi, scale, midi, 0);
+        Self::Degree { degree, accidental }
+    }
+
+    /// The pitch one editing step away: a scale degree for a degree note (seven when
+    /// `coarse`), a semitone for an absolute note (an octave when `coarse`).
+    pub fn nudged(self, direction: i16, coarse: bool) -> Self {
+        match self {
+            Self::Degree { .. } => {
+                self.shifted_degrees(direction.saturating_mul(if coarse { 7 } else { 1 }))
+            }
+            Self::Midi(midi) => {
+                let span = if coarse { 12 } else { 1 };
+                Self::Midi((i32::from(midi) + i32::from(direction) * span).clamp(0, 127) as u8)
+            }
+        }
+    }
+
+    /// The pitch a chromatic step away: the accidental of a degree note, held to one flat or
+    /// sharp, or a semitone for an absolute note.
+    pub fn inflected(self, delta: i8) -> Self {
+        match self {
+            Self::Degree { degree, accidental } => Self::Degree {
+                degree,
+                accidental: (accidental + delta).clamp(-1, 1),
+            },
+            Self::Midi(_) => self.nudged(i16::from(delta), false),
+        }
+    }
+
+    fn validate(self, what: &str) -> Result<()> {
+        match self {
+            Self::Degree { degree, accidental } => {
+                ensure!(
+                    (MIN_DEGREE..=MAX_DEGREE).contains(&degree),
+                    "{what} scale degree must be between {MIN_DEGREE} and {MAX_DEGREE}"
+                );
+                ensure!(
+                    (-6..=6).contains(&accidental),
+                    "{what} accidental must be between −6 and 6 semitones"
+                );
+            }
+            Self::Midi(midi) => ensure!(midi <= 127, "{what} MIDI note must be 0 to 127"),
+        }
+        Ok(())
+    }
+}
+
+/// How a pitch is written in a project file, flat beside the note's other fields: a `degree`
+/// with an optional `accidental`, or a `midi` note.
+struct PitchFields {
+    degree: Option<i16>,
+    accidental: Option<i8>,
+    midi: Option<u8>,
+}
+
+impl From<Pitch> for PitchFields {
+    fn from(pitch: Pitch) -> Self {
+        match pitch {
+            Pitch::Degree { degree, accidental } => Self {
+                degree: Some(degree),
+                accidental: Some(accidental),
+                midi: None,
+            },
+            Pitch::Midi(midi) => Self {
+                degree: None,
+                accidental: None,
+                midi: Some(midi),
+            },
+        }
+    }
+}
+
+impl TryFrom<PitchFields> for Pitch {
+    type Error = String;
+    fn try_from(fields: PitchFields) -> std::result::Result<Self, String> {
+        match (fields.degree, fields.accidental, fields.midi) {
+            (Some(degree), accidental, None) => Ok(Self::Degree {
+                degree,
+                accidental: accidental.unwrap_or(0),
+            }),
+            (None, None, Some(midi)) => Ok(Self::Midi(midi)),
+            (None, _, None) => Err("a note needs a `degree` or a `midi` note".into()),
+            _ => Err("a note has either a `degree` or a `midi` note, not both".into()),
+        }
+    }
+}
+
 /// Additional stacked chord voice on a polyphonic `Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ChordToneFile", into = "ChordToneFile")]
 pub struct ChordTone {
-    pub degree: i16,
-    pub accidental: i8,
+    pub pitch: Pitch,
     pub velocity: f32,
     pub gate: f32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ChordToneFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    degree: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accidental: Option<i8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    midi: Option<u8>,
+    velocity: f32,
+    gate: f32,
+}
+
+impl From<ChordTone> for ChordToneFile {
+    fn from(tone: ChordTone) -> Self {
+        let PitchFields {
+            degree,
+            accidental,
+            midi,
+        } = tone.pitch.into();
+        Self {
+            degree,
+            accidental,
+            midi,
+            velocity: tone.velocity,
+            gate: tone.gate,
+        }
+    }
+}
+
+impl TryFrom<ChordToneFile> for ChordTone {
+    type Error = String;
+    fn try_from(file: ChordToneFile) -> std::result::Result<Self, String> {
+        Ok(Self {
+            pitch: PitchFields {
+                degree: file.degree,
+                accidental: file.accidental,
+                midi: file.midi,
+            }
+            .try_into()?,
+            velocity: file.velocity,
+            gate: file.gate,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "StepFile", into = "StepFile")]
 pub struct Step {
     pub active: bool,
-    pub degree: i16,
-    pub accidental: i8,
+    pub pitch: Pitch,
     pub velocity: f32,
     pub gate: f32,
     pub condition: StepCondition,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chord: Vec<ChordTone>,
     /// Transient provenance for the prepared score; never persisted in files.
-    #[serde(skip)]
     pub source_part: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepFile {
+    active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    degree: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accidental: Option<i8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    midi: Option<u8>,
+    velocity: f32,
+    gate: f32,
+    condition: StepCondition,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chord: Vec<ChordTone>,
+}
+
+impl From<Step> for StepFile {
+    fn from(step: Step) -> Self {
+        let PitchFields {
+            degree,
+            accidental,
+            midi,
+        } = step.pitch.into();
+        Self {
+            active: step.active,
+            degree,
+            accidental,
+            midi,
+            velocity: step.velocity,
+            gate: step.gate,
+            condition: step.condition,
+            chord: step.chord,
+        }
+    }
+}
+
+impl TryFrom<StepFile> for Step {
+    type Error = String;
+    fn try_from(file: StepFile) -> std::result::Result<Self, String> {
+        Ok(Self {
+            active: file.active,
+            pitch: PitchFields {
+                degree: file.degree,
+                accidental: file.accidental,
+                midi: file.midi,
+            }
+            .try_into()?,
+            velocity: file.velocity,
+            gate: file.gate,
+            condition: file.condition,
+            chord: file.chord,
+            source_part: None,
+        })
+    }
 }
 
 impl Default for Step {
     fn default() -> Self {
         Self {
             active: false,
-            degree: 1,
-            accidental: 0,
+            pitch: Pitch::degree(1),
             velocity: 0.8,
             gate: 0.75,
             condition: StepCondition::ALWAYS,
@@ -387,14 +642,7 @@ pub fn parse_root_midi(input: &str) -> Option<u8> {
 }
 
 pub fn validate_step(step: &Step) -> Result<()> {
-    ensure!(
-        (MIN_DEGREE..=MAX_DEGREE).contains(&step.degree),
-        "Scale degree must be between {MIN_DEGREE} and {MAX_DEGREE}"
-    );
-    ensure!(
-        (-6..=6).contains(&step.accidental),
-        "Accidental offset must be between −6 and 6 semitones"
-    );
+    step.pitch.validate("Note")?;
     ensure!(
         step.velocity.is_finite() && (0.0..=1.0).contains(&step.velocity),
         "Velocity must be between 0 and 1"
@@ -415,14 +663,7 @@ pub fn validate_step(step: &Step) -> Result<()> {
         "A step can stack at most {MAX_CHORD_TONES} extra chord voices"
     );
     for tone in &step.chord {
-        ensure!(
-            (MIN_DEGREE..=MAX_DEGREE).contains(&tone.degree),
-            "Chord tone scale degree must be between {MIN_DEGREE} and {MAX_DEGREE}"
-        );
-        ensure!(
-            (-6..=6).contains(&tone.accidental),
-            "Chord tone accidental must be between −6 and 6 semitones"
-        );
+        tone.pitch.validate("Chord tone")?;
         ensure!(
             tone.velocity.is_finite() && (0.0..=1.0).contains(&tone.velocity),
             "Chord tone velocity must be between 0 and 1"

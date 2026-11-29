@@ -2,8 +2,8 @@
 
 use super::{
     InstrumentInstance, Lane, LanePart, LiveTiming, MixerGraph, Modulation, ModulationTarget,
-    ParameterLink, Part, Pattern, PatternKind, Placement, Project, Section, ValuePoint, ValueUnit,
-    VERSION,
+    ParameterLink, Part, Pattern, PatternKind, Placement, Project, Section, SectionInstance,
+    ValuePoint, ValueUnit, VERSION,
 };
 use crate::mixer::{Channel, ChannelKind, ChannelRef, Duck, EffectDevice, MasterChannel};
 use crate::music::{EndRule, Step};
@@ -19,11 +19,14 @@ impl Project {
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
             bars: 16,
+            harmony: None,
+            feel: None,
             patterns: Vec::new(),
             instruments: Vec::new(),
             parts: Vec::new(),
             lanes: Vec::new(),
             sections: Vec::new(),
+            instances: Vec::new(),
             mixer: MixerGraph {
                 master: MasterChannel {
                     strip: crate::mixer::ChannelStrip {
@@ -68,7 +71,7 @@ impl Project {
         project.bpm = 136.0;
         let note = |degree: i16| Step {
             active: true,
-            degree: degree + 1,
+            pitch: crate::music::Pitch::degree(degree + 1),
             velocity: 0.78,
             gate: 0.68,
             ..Step::default()
@@ -250,19 +253,10 @@ impl Project {
         drums.parts.push(LanePart::new(4));
         drums.placements.push(Placement::new(4, 4, 64, 192));
         project.lanes = vec![lead, bass, drums];
-        project.sections = vec![
-            Section {
-                id: 1,
-                name: "Seed".into(),
-                start_step: 0,
-                length_steps: 64,
-            },
-            Section {
-                id: 2,
-                name: "Motion".into(),
-                start_step: 64,
-                length_steps: 192,
-            },
+        project.sections = vec![Section::new(1, "Seed", 64), Section::new(2, "Motion", 192)];
+        project.instances = vec![
+            SectionInstance::new(1, 1, 0),
+            SectionInstance::new(2, 2, 64),
         ];
         project.modulations.push(Modulation {
             id: 1,

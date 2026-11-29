@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 fn note(degree: i16) -> Step {
     Step {
         active: true,
-        degree,
+        pitch: cadence_core::music::Pitch::degree(degree),
         velocity: 0.85,
         gate: 0.5,
         ..Step::default()
@@ -174,8 +174,6 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
         inst_idx: 0,
         part_id: Some(1),
         offset,
-        degree: 1,
-        accidental: 0,
         midi,
         velocity: 0.9,
         gate: 0.2,
@@ -254,14 +252,18 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     let mut chord_step = note(1);
     chord_step.chord = vec![
         ChordTone {
-            degree: 3,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 3,
+                accidental: 0,
+            },
             velocity: 0.7,
             gate: 0.5,
         },
         ChordTone {
-            degree: 5,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 5,
+                accidental: 0,
+            },
             velocity: 0.7,
             gate: 0.5,
         },
@@ -1049,8 +1051,6 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         inst_idx: 0,
         part_id: Some(1),
         offset,
-        degree: 1,
-        accidental: 0,
         midi,
         velocity: 0.9,
         gate: 1.0,
@@ -1423,7 +1423,7 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
     for step in steps.iter_mut().take(4) {
         *step = Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 1.0,
             gate: 0.9,
             ..Step::default()
@@ -2474,8 +2474,6 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
             inst_idx: 0,
             part_id: Some(1),
             offset: 0.25 + (i as f32 * 0.001).min(0.6),
-            degree: 1,
-            accidental: 0,
             midi: 60,
             velocity: 0.8,
             gate: 0.25,
@@ -2550,8 +2548,6 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
         inst_idx,
         part_id: Some(1),
         offset,
-        degree: 1,
-        accidental: 0,
         midi,
         velocity: 0.85,
         gate: 0.25,
@@ -3344,7 +3340,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
         let render_rms = |rack_cutoff: f32| -> (f64, bool) {
             let held = Step {
                 active: true,
-                degree: 1,
+                pitch: cadence_core::music::Pitch::degree(1),
                 velocity: 1.0,
                 gate: 1.0,
                 ..Step::default()

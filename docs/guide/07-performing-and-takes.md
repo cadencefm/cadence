@@ -16,6 +16,48 @@ Inside the **Arrange deck (`ga` / `Ctrl+a`)**, navigate lanes and bars with `h`/
 | **`vo`** | **Evaluated Overview** | Multi-lane note overview evaluated directly from retained patterns and derivations—zero extra material created. |
 | **`vr`** | **Lane Roll** | Full-height pitch roll of the selected lane's evaluated notes. |
 
+### Sections: Defined Once, Placed as Often as the Song Needs
+
+A **section** is a named stretch of the song with a length. It is defined once and **placed** on the song as one or more **instances**, drawn as bands above the lanes. Whatever a section sets (its [key and harmony](02-patterns-and-algebra.md)) applies inside every instance, and changing the section changes them all.
+
+```text
+:section Verse 1 8            # Define an 8-bar Verse and place it at bar 1
+:section Chorus 9 8           # Define the Chorus and place it at bar 9
+:section Verse place 17       # The same Verse again at bar 17
+:section Chorus place 25      # ...and the same Chorus at bar 25
+:section Chorus move 25 33    # Move the instance at bar 25 to bar 33
+:section Verse unplace 17     # Take the instance at bar 17 off the song
+:section Verse start 3        # Move a section that is placed once
+:section Chorus length 4      # Every Chorus is now 4 bars
+:section Chorus               # Put the cursor on the next Chorus
+```
+
+A section can also **own what it plays**. Write the music on the lanes as usual, then hand those bars to the section:
+
+```text
+:section Verse capture        # The Verse takes what the song plays under it (the instance under the cursor, or its first)
+:section Verse place 17       # Bars 17–24 now play the same music
+:section Verse detach 17      # Bars 17–24 become ordinary placements again; the Verse keeps its other instances
+:section Verse capture 17     # The Verse becomes what bars 17–24 play now, and is placed there
+```
+
+- **Capture changes nothing you hear.** The bars sound as they did; they now belong to the section, and every other instance plays them too. A captured block is drawn with the section sign (`§ Lead`).
+- **A section plays over the song.** On each lane it has music for, an instance plays the section's block in place of whatever the song has there. A lane the section says nothing about plays the song straight through, so a pad placed across the whole song runs under every section.
+- **Every instance sounds the same.** A captured block reads its pattern from the start of its instance, wherever that instance is.
+- **A `§` block is a placement like any other, and what you do to it reaches every instance.** The cursor selects it. `Alt+h`/`l` move it, `,`/`.` resize it, `Alt+j`/`k` move it to another lane, `d` duplicates it, `y` and `p` copy and paste it and `x` deletes it, all inside the section: the status line says `in every Verse`. A block stays inside its section and off its other blocks.
+- **`Enter` opens its detail**, titled with whose block it is (`every Verse`). Part, start, length, phase and offset are edited there as on a placement of the song; `o` opens it in the pattern editor, where a changed step is a local exception that every instance plays; `r` and `i` give it another pattern or sound.
+- **A block has a third phase, `Section`.** It reads its pattern from the first step of its instance, so every instance sounds the same; that is what a captured block gets. `Restart` begins the pattern where the block does, and `Song` keeps the song's clock, so the instances may differ.
+- **One instance can differ.** `:section Verse own` (or *Make This Block This Verse's Own* in the palette) turns the block under the cursor into that instance's own, drawn `‡ Lead`. The keys then change it there only (`in this Verse`), and `x` removes it so the section's block plays there again. Moving the instance takes its own blocks with it.
+- **Keeping over a section.** A part launched over a section and kept (`Alt+c`) is written where it will be heard: on the song where the song plays the lane, and as the instance's own (`‡`) where a section plays it. The second chorus can have a fill the first does not.
+- **For anything more:** `detach` one instance, edit those bars as ordinary placements, then `capture` them again at that bar. `capture BAR` where the section is not placed makes the section exactly what is heard there.
+- **Without typing a command:** with the cursor on a bar in Arrange, the palette (`:`) offers *Place Section Here*, *Capture Into Section*, *Detach Section Here* and *Redefine Section From Here* for each section, whichever apply at that bar.
+- A paste with the cursor on a `§` or `‡` block goes into that section or instance, so it is heard there; anywhere else it is a placement of the song.
+
+- Instances do not lie over one another. Placing one past the end makes the song longer.
+- **`n → t`** defines a section and places it; **`r`** on a band edits the section and moves the instance under the cursor; **`X`** deletes the section with every instance of it.
+- The number row and `:loop SECTION` go to the section's **next instance** from the playhead (or from the cursor when stopped) and wrap round to its first, so pressing a section's key again steps through its instances.
+- The Bank's section chips show how often each is placed (`Chorus ×3`, or `–` for a section that is defined but not placed).
+
 ### Event Provenance (`Enter` in `vo` / `vr`)
 In **Evaluated Overview** or **Lane Roll**, jump from note to note with **`w`/`b`** (sections with **`H`/`L`**, pages with `PgUp`/`PgDn`), then press **`Enter`** (or **`:inspect-event`**) to open **Event Provenance**:
 - Shows the exact derivation tree and pattern times that produced that note (e.g., `Motif` + `Harmony` → `Moving` → `LeadPart` at bar 12, step 5).
@@ -25,7 +67,7 @@ In **Evaluated Overview** or **Lane Roll**, jump from note to note with **`w`/`b
 
 ## 2. Performing Over the Arrangement
 
-Your arrangement plays linearly (or loops a section/region) on a single performance clock. Launching a part on a lane creates a **live override** over that lane—everything else keeps playing the arrangement, and **releasing** the lane hands control right back to the arranged song.
+Your arrangement plays linearly (or loops a section/region) on a single performance clock. Launching a part on a lane creates a **live override** over that lane—everything else keeps playing the arrangement, and **releasing** the lane hands control right back to the arranged song. An override replaces only its own lane: another lane that plays the same instrument keeps playing, and the instrument hears both.
 
 ### Row-Oriented Bank Launchpad (`gb` / `Ctrl+b`)
 Press **`gb`** (`Ctrl+b`) to focus the **Bank** deck (`v` toggles between **Parts Launchpad** and **Material Library**; press **`zz`** to expand full-screen). Lanes run vertically as rows (`j`/`k`) and each lane's launchable parts run horizontally left-to-right (`h`/`l`) in both docked and zoomed views—matching Arrange with zero axis flip. Populate any lane's launchable parts with **`a`** or `:lane LANE add PART [song|restart] [OFFSET]` (and remove with **`X`** or `:lane LANE drop PART`):
@@ -45,7 +87,7 @@ Press **`gj`** or **`Ctrl+Shift+j`** to toggle **Jam Mode**—framed by a glowin
 
 ![Afterglow Jam Mode HUD with keyboard layout and Bank Launchpad](../screenshots/09-jam-perform.png)
 
-- **`1–0` (number row):** Jump to Sections 1–10 in the current bank (looping the section automatically if loop is enabled!).
+- **`1–0` (number row):** Jump to Sections 1–10 in the current bank (looping the section automatically if loop is enabled!). A section placed more than once goes to its next instance from the playhead, wrapping to its first.
 - **`q w e r t y u i o p` (lane row):** Open a **Lane Layer** for Lanes 1–10:
   - Press **`1–9`** to launch that lane's part override (re-launching the active part restarts it).
   - Press the **same lane key again** to toggle the lane override on/off.

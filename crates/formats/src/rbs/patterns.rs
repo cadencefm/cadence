@@ -7,7 +7,7 @@ use super::calibration::{
 use super::controls::TR808_SELECTOR_SPECS;
 use super::model::{DrumPattern, Tb303Pattern, Tb303Step};
 use cadence_core::material::{Part, Pattern, PatternKind, MAX_PARTS};
-use cadence_core::music::{ChordTone, Step, MAX_CHORD_TONES};
+use cadence_core::music::{ChordTone, Pitch, Step, MAX_CHORD_TONES};
 use cadence_core::rack::drum_midi;
 
 const MAX_STEP_HITS: usize = 1 + MAX_CHORD_TONES;
@@ -56,8 +56,7 @@ pub(super) fn tb303_step_to_cadence(s: Tb303Step, next: Tb303NextStep) -> Step {
     };
     Step {
         active: true,
-        degree,
-        accidental: 0,
+        pitch: Pitch::degree(degree),
         velocity: if s.accent {
             RBS_303_ACCENT_VEL
         } else {
@@ -131,16 +130,20 @@ fn hits_to_step(hits: &[(i16, f32)]) -> Step {
     };
     let mut step = Step {
         active: true,
-        degree: first_deg,
-        accidental: 0,
+        pitch: Pitch::Degree {
+            degree: first_deg,
+            accidental: 0,
+        },
         velocity: first_vel,
         gate: 0.5,
         ..Step::default()
     };
     for &(deg, vel) in hits.iter().skip(1).take(MAX_CHORD_TONES) {
         step.chord.push(ChordTone {
-            degree: deg,
-            accidental: 0,
+            pitch: Pitch::Degree {
+                degree: deg,
+                accidental: 0,
+            },
             velocity: vel,
             gate: 0.5,
         });
@@ -316,7 +319,20 @@ fn find_303_transposition(base: &[Step], cand: &[Step]) -> Option<i16> {
         if !a.active {
             continue;
         }
-        if a.accidental != b.accidental
+        let (
+            Pitch::Degree {
+                degree: from,
+                accidental: from_accidental,
+            },
+            Pitch::Degree {
+                degree: to,
+                accidental: to_accidental,
+            },
+        ) = (a.pitch, b.pitch)
+        else {
+            return None;
+        };
+        if from_accidental != to_accidental
             || a.velocity != b.velocity
             || a.gate != b.gate
             || a.condition != b.condition
@@ -324,7 +340,7 @@ fn find_303_transposition(base: &[Step], cand: &[Step]) -> Option<i16> {
         {
             return None;
         }
-        let d = i32::from(b.degree) - i32::from(a.degree);
+        let d = i32::from(to) - i32::from(from);
         if d == 0 || !(-36..=36).contains(&d) {
             return None;
         }

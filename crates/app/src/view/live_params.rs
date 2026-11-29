@@ -9,6 +9,9 @@
 //! 3. **Direct `Modulation`** (`project.modulations` last-write-wins, always
 //!    overriding Macro fan-out independent of `project.modulations` ordering).
 //!
+//! A live value ([`App::set_live_value`]) is heard, and shown, in place of the curve it
+//! rides at every stage: [`App::driven_value_at`] is the one place that decides.
+//!
 //! All views share [`App::live_query_time`] so modulated curves and meters track
 //! smooth sub-step song position (`song_position_smooth`) across loops and live
 //! section jumps without desyncing on raw `absolute_step`.
@@ -26,7 +29,7 @@ use cadence_core::runtime::AudioSnapshot;
 /// `MixerParamTarget::ChannelGainScale` (which multiplies the channel's strip/macro
 /// [`ChannelParam::Gain`]), so `ChannelParam::Gain` has no direct replacement target
 /// here — evaluate `ChannelGain` via [`App::evaluate_channel_gain_scale_at`].
-fn direct_mod_target(address: ParamAddress) -> Option<ModulationTarget> {
+pub(crate) fn direct_mod_target(address: ParamAddress) -> Option<ModulationTarget> {
     if let Some((instrument, parameter)) = address.as_instrument() {
         return Some(ModulationTarget::Instrument {
             instrument,
@@ -48,6 +51,17 @@ fn direct_mod_target(address: ParamAddress) -> Option<ModulationTarget> {
         | ParamAddress::Module { .. }
         | ParamAddress::Cable { .. } => unreachable!(),
     }
+}
+
+/// What a driven parameter is doing at one moment.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Driven {
+    /// The normalized value in effect (`0.0..=1.0`).
+    pub value: f32,
+    /// Name of the curve that drives the parameter.
+    pub curve: String,
+    /// True when a live value is heard in place of the curve.
+    pub live: bool,
 }
 
 impl App {
@@ -72,37 +86,48 @@ impl App {
         }
     }
 
-    /// Evaluate the live automated position (`0.0..=1.0`) and source pattern name
-    /// for Project Macro `index` at `query_time`, using last-write-wins semantics.
-    pub(crate) fn live_macro_modulation_at(
+    /// What drives `target` at `query_time`: its live value if it has one, otherwise the
+    /// value of its curve. `None` when no modulation drives `target`.
+    pub(crate) fn driven_value_at(
         &self,
-        index: u8,
+        target: ModulationTarget,
         query_time: f64,
-    ) -> Option<(f32, String)> {
+    ) -> Option<Driven> {
         let project = self.project();
-        let m = project
-            .modulations
-            .iter()
-            .rev()
-            .find(|m| m.target == ModulationTarget::Macro { index })?;
+        let m = project.driver(target)?;
+        let curve = project
+            .pattern(m.pattern)
+            .map_or_else(|| m.name.clone(), |p| p.name.clone());
+        if let Some(value) = self.live.live_value(target) {
+            return Some(Driven {
+                value: value.clamp(0.0, 1.0),
+                curve,
+                live: true,
+            });
+        }
         let value = project
             .value_at(m.pattern, query_time)
             .ok()
             .filter(|v| v.is_finite())?
             .clamp(0.0, 1.0);
-        let pat_name = project
-            .pattern(m.pattern)
-            .map_or_else(|| m.name.clone(), |p| p.name.clone());
-        Some((value, pat_name))
+        Some(Driven {
+            value,
+            curve,
+            live: false,
+        })
     }
 
-    /// Evaluate the live automated position (`0.0..=1.0`) and source pattern name
-    /// for Project Macro `index` at the current smooth transport time.
+    /// What drives Project Macro `index` at `query_time`, if a modulation does.
+    pub(crate) fn live_macro_modulation_at(&self, index: u8, query_time: f64) -> Option<Driven> {
+        self.driven_value_at(ModulationTarget::Macro { index }, query_time)
+    }
+
+    /// What drives Project Macro `index` at the current smooth transport time.
     pub(crate) fn live_macro_modulation(
         &self,
         index: u8,
         snapshot: &AudioSnapshot,
-    ) -> Option<(f32, String)> {
+    ) -> Option<Driven> {
         self.live_macro_modulation_at(index, self.live_query_time(snapshot))
     }
 
@@ -143,10 +168,10 @@ impl App {
                 if !mac.bindings.iter().any(|b| b.target == address) {
                     continue;
                 }
-                if let Some((macro_val, _)) = self.live_macro_modulation_at(mac.index, query_time) {
+                if let Some(driven) = self.live_macro_modulation_at(mac.index, query_time) {
                     for binding in &mac.bindings {
                         if binding.target == address {
-                            resolved = Some(binding.evaluate(macro_val).clamp(0.0, 1.0));
+                            resolved = Some(binding.evaluate(driven.value).clamp(0.0, 1.0));
                         }
                     }
                 }
@@ -156,20 +181,8 @@ impl App {
         // Stage 3: Direct Modulation (last-write-wins in `project.modulations` order,
         // always overriding Macro fan-out independent of Vec order).
         if let Some(target) = direct_mod_target(address) {
-            if let Some(direct) = project
-                .modulations
-                .iter()
-                .rev()
-                .find(|m| m.target == target)
-                .and_then(|m| {
-                    project
-                        .value_at(m.pattern, query_time)
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .map(|v| v.clamp(0.0, 1.0))
-                })
-            {
-                resolved = Some(direct);
+            if let Some(direct) = self.driven_value_at(target, query_time) {
+                resolved = Some(direct.value);
             }
         }
 
@@ -184,19 +197,8 @@ impl App {
         channel: ChannelRef,
         query_time: f64,
     ) -> Option<f32> {
-        let project = self.project();
-        project
-            .modulations
-            .iter()
-            .rev()
-            .find(|m| m.target == ModulationTarget::ChannelGain { channel })
-            .and_then(|m| {
-                project
-                    .value_at(m.pattern, query_time)
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v.clamp(0.0, 1.0))
-            })
+        self.driven_value_at(ModulationTarget::ChannelGain { channel }, query_time)
+            .map(|driven| driven.value)
     }
 
     /// Return formatted Macro labels (`"M1 <name>"`) bound to `address`, in ascending macro index order.
@@ -231,6 +233,10 @@ impl App {
         }
 
         if let Some(target) = self.param_address_to_mod_target(address) {
+            // A live value is what is heard, so it is named before the curve it rides.
+            if self.live.live_value(target).is_some() {
+                pills.push("LIVE".into());
+            }
             for m in project.modulations.iter().filter(|m| m.target == target) {
                 let label = if m.name.trim().is_empty() {
                     project

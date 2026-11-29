@@ -55,12 +55,10 @@ fn render_single_hit(
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Voice"));
-    let (degree, accidental) = p.midi_to_degree(midi);
     let mut pat_steps = vec![Step::default(); steps as usize];
     pat_steps[0] = Step {
         active: true,
-        degree,
-        accidental,
+        pitch: cadence_core::music::Pitch::Midi(midi),
         velocity: 0.9,
         gate: gate_steps,
         ..Step::default()
@@ -966,7 +964,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     });
     let step = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 0.85,
         gate: 0.75,
         ..Step::default()
@@ -1036,7 +1034,6 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     write_document_json(&mut json_buf, &p, &LiveFlags::default()).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
     assert_eq!(raw["version"], VERSION);
-    assert_eq!(VERSION, 1);
     let (reloaded_proj, _) = parse_document_json(&json_buf).unwrap();
     assert_eq!(reloaded_proj, p);
     let score_mod = reloaded_proj.compile().unwrap();
@@ -1141,7 +1138,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     ];
     let hit = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 0.85,
         gate: 1.0,
         ..Step::default()
@@ -1298,8 +1295,10 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut steps = vec![Step::default(); 16];
         steps[0] = Step {
             active: true,
-            degree: oh_deg,
-            accidental: oh_acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: oh_deg,
+                accidental: oh_acc,
+            },
             velocity: 0.9,
             gate: 1.0,
             ..Step::default()
@@ -1307,8 +1306,10 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         if include_choke_hit {
             steps[1] = Step {
                 active: true,
-                degree: ch_deg,
-                accidental: ch_acc,
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: ch_deg,
+                    accidental: ch_acc,
+                },
                 velocity: 0.9,
                 gate: 1.0,
                 ..Step::default()
@@ -1382,8 +1383,10 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut steps = vec![Step::default(); 16];
         steps[0] = Step {
             active: true,
-            degree: bd_deg,
-            accidental: bd_acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: bd_deg,
+                accidental: bd_acc,
+            },
             velocity: 1.0,
             gate: 1.0,
             ..Step::default()

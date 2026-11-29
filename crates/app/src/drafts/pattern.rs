@@ -2,17 +2,19 @@
 //!
 //! A draft owns presentation input only. It never allocates authored identities
 //! or edits a Project; its final submission uses the ordinary application action.
-use super::form::{bounded_integer, parse_midi_note, parse_normalized};
+use super::form::{bounded, bounded_integer, parse_midi_note, parse_normalized};
 pub use super::form::{
     DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftOutcome, DraftSubmission,
     DraftView,
 };
-use super::pattern_view::{depends_on, preview_project, type_label};
+use super::pattern_view::{preview_project, type_label};
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{
-    ArpMode, Id, PatternKind, PatternType, Project, ValuePoint, ValueUnit, MAX_BARS,
-    MAX_LITERAL_STEPS, MAX_PATTERNS, STEPS_PER_BAR,
+    ArpMode, Id, PatternKind, PatternType, Project, ValuePoint, ValueUnit, ARP_RATE, DEGREE_OFFSET,
+    EVERY_INTERVAL, MAX_BARS, MAX_LITERAL_STEPS, MAX_PATTERNS, RATCHET_COUNT, STEPS_PER_BAR,
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES,
 };
 use cadence_core::music::Step;
 use cadence_core::params::ValueMode;
@@ -52,6 +54,9 @@ pub(super) enum Operation {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
     pub(super) derived: bool,
+    /// Set when the form adds a transform to a chain: where it goes, the pattern it will read
+    /// and the name of what reads the chain.
+    pub(super) wrap: Option<(ChainSite, Id, String)>,
     pub(super) target: Option<Id>,
     pub(super) preferred: Option<Id>,
     pub(super) field: DraftField,
@@ -106,6 +111,7 @@ impl Draft {
     pub fn new_pattern() -> Self {
         Self {
             derived: false,
+            wrap: None,
             target: None,
             preferred: None,
             field: DraftField::Kind,
@@ -178,6 +184,23 @@ impl Draft {
             field: DraftField::Name,
             ..Self::new_pattern()
         }
+    }
+
+    /// A transform to add between `site` and `input`, the pattern it reads now. The form asks
+    /// for the transform and its settings only: its main input and its name are given.
+    pub fn wrap(project: &Project, site: ChainSite, input: Id, reader: String) -> Self {
+        let mut draft = Self {
+            derived: true,
+            wrap: Some((site, input, reader)),
+            preferred: Some(input),
+            operation: Operation::Swing,
+            notes: Some(input),
+            source: Some(input),
+            degrees: Some(input),
+            ..Self::new_pattern()
+        };
+        draft.enter(DraftField::Operation, project);
+        draft
     }
 
     pub fn edit(project: &Project, target: Id) -> Result<Self> {
@@ -403,6 +426,12 @@ impl Draft {
         Ok(draft)
     }
 
+    /// True for a new derivation: left without a name, it is named after its input and what
+    /// it does.
+    pub(super) fn names_itself(&self) -> bool {
+        self.derived && self.target.is_none()
+    }
+
     pub fn set_error(&mut self, error: String) {
         self.error = Some(error);
     }
@@ -570,28 +599,48 @@ impl Draft {
     pub(super) fn fields(&self) -> Vec<DraftField> {
         use DraftField::*;
         if self.derived {
-            let mut fields = vec![Name, Operation];
-            fields.extend(match self.operation {
-                self::Operation::Add => vec![Notes, Degrees],
-                self::Operation::Mask => vec![Notes, Rhythm],
-                self::Operation::Transpose => vec![Notes, Semitones],
-                self::Operation::From => {
-                    vec![Degrees, Rhythm, DegreeOffset, Velocity, Gate]
+            let mut fields = if self.wrap.is_some() {
+                vec![Operation]
+            } else {
+                vec![Name, Operation]
+            };
+            let main_input = match self.operation {
+                self::Operation::From => Degrees,
+                self::Operation::TimeScale
+                | self::Operation::Shift
+                | self::Operation::Reverse
+                | self::Operation::Chance
+                | self::Operation::Every
+                | self::Operation::Concat
+                | self::Operation::Stack => Source,
+                _ => Notes,
+            };
+            let wrapping = self.wrap.is_some();
+            fields.extend(
+                match self.operation {
+                    self::Operation::Add => vec![Notes, Degrees],
+                    self::Operation::Mask => vec![Notes, Rhythm],
+                    self::Operation::Transpose => vec![Notes, Semitones],
+                    self::Operation::From => {
+                        vec![Degrees, Rhythm, DegreeOffset, Velocity, Gate]
+                    }
+                    self::Operation::TimeScale => vec![Source, TimeNum, TimeDen],
+                    self::Operation::Swing => vec![Notes, SwingAmount],
+                    self::Operation::Ratchet => vec![Notes, RatchetCount],
+                    self::Operation::Shift => vec![Source, ShiftSteps],
+                    self::Operation::Reverse => vec![Source],
+                    self::Operation::Chance => vec![Source, Probability, Seed],
+                    self::Operation::Every => vec![EveryInterval, Source, AltSource],
+                    self::Operation::Arp => vec![Notes, ArpMode, ArpRate],
+                    self::Operation::RangeFold => vec![Notes, LowMidi, HighMidi],
+                    self::Operation::Concat | self::Operation::Stack => {
+                        vec![Source, AltSource, ExtraParts]
+                    }
+                    self::Operation::Shape => vec![Notes, VelocitySource, GateSource],
                 }
-                self::Operation::TimeScale => vec![Source, TimeNum, TimeDen],
-                self::Operation::Swing => vec![Notes, SwingAmount],
-                self::Operation::Ratchet => vec![Notes, RatchetCount],
-                self::Operation::Shift => vec![Source, ShiftSteps],
-                self::Operation::Reverse => vec![Source],
-                self::Operation::Chance => vec![Source, Probability, Seed],
-                self::Operation::Every => vec![EveryInterval, Source, AltSource],
-                self::Operation::Arp => vec![Notes, ArpMode, ArpRate],
-                self::Operation::RangeFold => vec![Notes, LowMidi, HighMidi],
-                self::Operation::Concat | self::Operation::Stack => {
-                    vec![Source, AltSource, ExtraParts]
-                }
-                self::Operation::Shape => vec![Notes, VelocitySource, GateSource],
-            });
+                .into_iter()
+                .filter(|field| !(wrapping && *field == main_input)),
+            );
             fields
         } else if self.target.is_some() {
             match self.kind {
@@ -960,7 +1009,7 @@ impl Draft {
         let target = self.target;
         self.extra_parts.retain(|&id| {
             project.pattern_type(id).ok() == Some(base_type)
-                && target.is_none_or(|t| !depends_on(project, id, t))
+                && target.is_none_or(|t| id != t && !project.derives_from(id, t))
         });
     }
 
@@ -1002,7 +1051,7 @@ impl Draft {
         type_ok
             && self
                 .target
-                .is_none_or(|target| !depends_on(project, id, target))
+                .is_none_or(|target| id != target && !project.derives_from(id, target))
     }
 
     pub(super) fn references(&self, project: &Project, field: DraftField) -> Vec<DraftCandidate> {
@@ -1146,6 +1195,9 @@ impl Draft {
         match field {
             DraftField::Name => {
                 let name = self.name.trim();
+                if name.is_empty() && self.names_itself() {
+                    return Ok(());
+                }
                 ensure!(
                     !name.is_empty()
                         && name.chars().count() <= 120
@@ -1239,10 +1291,10 @@ impl Draft {
                 }
             }
             DraftField::Semitones => {
-                bounded_integer(&self.semitones, -96, 96, "Transpose")?;
+                bounded(&self.semitones, &TRANSPOSE_SEMITONES, "Transpose")?;
             }
             DraftField::DegreeOffset => {
-                bounded_integer(&self.degree_offset, -63, 63, "Degree offset")?;
+                bounded(&self.degree_offset, &DEGREE_OFFSET, "Degree offset")?;
             }
             DraftField::Velocity => {
                 parse_normalized(&self.velocity)?;
@@ -1261,20 +1313,20 @@ impl Draft {
                 );
             }
             DraftField::TimeNum => {
-                bounded_integer(&self.time_num, 1, 16, "Speed numerator")?;
+                bounded(&self.time_num, &TIME_SCALE_FACTOR, "Speed numerator")?;
             }
             DraftField::TimeDen => {
-                bounded_integer(&self.time_den, 1, 16, "Speed denominator")?;
+                bounded(&self.time_den, &TIME_SCALE_FACTOR, "Speed denominator")?;
             }
             DraftField::SwingAmount => {
                 let amt = parse_normalized(&self.swing_amount)?;
                 ensure!(
-                    (0.0..=0.45).contains(&amt),
+                    SWING_AMOUNT.contains(&amt),
                     "Swing amount must be 0–45% (0.0–0.45)"
                 );
             }
             DraftField::RatchetCount => {
-                bounded_integer(&self.ratchet_count, 1, 8, "Ratchet hits")?;
+                bounded(&self.ratchet_count, &RATCHET_COUNT, "Ratchet hits")?;
             }
             DraftField::ShiftSteps => {
                 let steps = self
@@ -1291,10 +1343,10 @@ impl Draft {
                 parse_normalized(&self.probability)?;
             }
             DraftField::EveryInterval => {
-                bounded_integer(&self.every_interval, 2, 64, "Every interval")?;
+                bounded(&self.every_interval, &EVERY_INTERVAL, "Every interval")?;
             }
             DraftField::ArpRate => {
-                bounded_integer(&self.arp_rate, 1, 4, "Arp rate")?;
+                bounded(&self.arp_rate, &ARP_RATE, "Arp rate")?;
             }
             DraftField::LowMidi => {
                 let low = parse_midi_note(&self.low_midi)?;
@@ -1364,7 +1416,7 @@ impl Draft {
         for field in self.fields().into_iter().filter(|f| *f != DraftField::Name) {
             self.validate_field(project, field)?;
         }
-        Ok(if self.derived {
+        let kind = if self.derived {
             match self.operation {
                 Operation::Add => PatternKind::AddDegrees {
                     notes: self.notes.context("Choose notes")?,
@@ -1376,19 +1428,19 @@ impl Draft {
                 },
                 Operation::Transpose => PatternKind::Transpose {
                     source: self.notes.context("Choose notes")?,
-                    semitones: bounded_integer(&self.semitones, -96, 96, "Transpose")?,
+                    semitones: bounded(&self.semitones, &TRANSPOSE_SEMITONES, "Transpose")?,
                 },
                 Operation::From => PatternKind::NotesFromValues {
                     values: self.degrees.context("Choose degree values")?,
                     rhythm: self.rhythm.context("Choose a trigger source")?,
-                    degree_offset: bounded_integer(&self.degree_offset, -63, 63, "Degree offset")?,
+                    degree_offset: bounded(&self.degree_offset, &DEGREE_OFFSET, "Degree offset")?,
                     velocity: parse_normalized(&self.velocity)?,
                     gate: self.gate.trim().parse()?,
                 },
                 Operation::TimeScale => PatternKind::TimeScale {
                     source: self.source.context("Choose source pattern")?,
-                    num: bounded_integer(&self.time_num, 1, 16, "Speed numerator")? as u16,
-                    den: bounded_integer(&self.time_den, 1, 16, "Speed denominator")? as u16,
+                    num: bounded(&self.time_num, &TIME_SCALE_FACTOR, "Speed numerator")?,
+                    den: bounded(&self.time_den, &TIME_SCALE_FACTOR, "Speed denominator")?,
                 },
                 Operation::Swing => PatternKind::Swing {
                     source: self.notes.context("Choose notes")?,
@@ -1396,7 +1448,7 @@ impl Draft {
                 },
                 Operation::Ratchet => PatternKind::Ratchet {
                     source: self.notes.context("Choose notes")?,
-                    count: bounded_integer(&self.ratchet_count, 1, 8, "Ratchet hits")? as u8,
+                    count: bounded(&self.ratchet_count, &RATCHET_COUNT, "Ratchet hits")?,
                 },
                 Operation::Shift => PatternKind::Shift {
                     source: self.source.context("Choose source pattern")?,
@@ -1411,15 +1463,14 @@ impl Draft {
                     seed: self.seed.trim().parse()?,
                 },
                 Operation::Every => PatternKind::Every {
-                    interval: bounded_integer(&self.every_interval, 2, 64, "Every interval")?
-                        as u16,
+                    interval: bounded(&self.every_interval, &EVERY_INTERVAL, "Every interval")?,
                     base: self.source.context("Choose base pattern")?,
                     alt: self.alt_source.context("Choose alternate pattern")?,
                 },
                 Operation::Arp => PatternKind::Arp {
                     source: self.notes.context("Choose notes")?,
                     mode: self.arp_mode,
-                    rate: bounded_integer(&self.arp_rate, 1, 4, "Arp rate")? as u8,
+                    rate: bounded(&self.arp_rate, &ARP_RATE, "Arp rate")?,
                 },
                 Operation::RangeFold => PatternKind::RangeFold {
                     source: self.notes.context("Choose notes")?,
@@ -1521,11 +1572,17 @@ impl Draft {
                     rotation: self.rotation.trim().parse()?,
                 },
             }
-        })
+        };
+        match &self.wrap {
+            Some((_, input, _)) => kind.with_main_source(*input).context("Choose a transform"),
+            None => Ok(kind),
+        }
     }
 
     fn submission(&self, project: &Project) -> Result<DraftSubmission> {
-        self.validate_field(project, DraftField::Name)?;
+        if self.wrap.is_none() {
+            self.validate_field(project, DraftField::Name)?;
+        }
         ensure!(
             self.target.is_some() || project.patterns.len() < MAX_PATTERNS,
             "The pattern library is full ({MAX_PATTERNS} definitions)"
@@ -1541,9 +1598,14 @@ impl Draft {
         // the arrangement or touching its instruments/assets.
         let (preview, root) = preview_project(project, &kind, self.target)?;
         preview.pattern_type(root)?;
+        let name = match self.name.trim() {
+            "" if self.names_itself() => crate::derivation_name(project, &kind),
+            name => name.into(),
+        };
         Ok(DraftSubmission {
             target: self.target,
-            name: self.name.trim().into(),
+            wrap: self.wrap.as_ref().map(|(site, ..)| *site),
+            name,
             kind,
         })
     }

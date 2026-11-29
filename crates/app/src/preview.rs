@@ -335,10 +335,7 @@ impl App {
         if !step.active {
             return Ok(Outcome::default());
         }
-        let midi = self
-            .doc
-            .project()
-            .pitch_midi(step.degree, step.accidental, 0);
+        let midi = self.doc.project().midi_of(step.pitch);
         if let Some(id) = self.selected_instrument {
             self.instrument_samples_ready(id)?;
             Ok(Outcome {

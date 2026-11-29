@@ -613,13 +613,13 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         );
     }
 
-    // 5. Row 4: Length (Bars) `j` -> `Alt+l` (+1 bar), `Alt+L` (+8 bars).
-    app.press_keys("j<m-l>").unwrap();
+    // 5. Past Harmony and Feel to Length (Bars): `Alt+l` (+1 bar), `Alt+L` (+8 bars).
+    app.press_keys("jjj<m-l>").unwrap();
     assert_eq!(app.project().bars, orig_bars + 1);
     app.press_keys("<m-L>").unwrap();
     assert_eq!(app.project().bars, orig_bars + 9);
 
-    // 6. Row 5: End Rule cycles Loop -> Stop -> Continue -> Loop!
+    // 6. End Rule cycles Loop -> Stop -> Continue -> Loop!
     app.press_keys("j<m-l>").unwrap();
     assert_eq!(app.project().end, orig_end.next());
     app.press_keys("<m-l>").unwrap();
@@ -629,7 +629,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     app.press_keys("<m-l>").unwrap();
     assert_eq!(app.project().end, EndRule::Stop);
 
-    // 7. Rows 6–8: Live Timing (Launch Quantize, Edit Timing, Late Tolerance)!
+    // 7. Live Timing (Launch Quantize, Edit Timing, Late Tolerance)!
     let orig_tol = app.project().timing.late_tolerance_steps;
     app.press_keys("j<m-l>").unwrap();
     assert_eq!(app.project().timing.launch, Boundary::Bars { count: 2 });
@@ -908,12 +908,13 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
     assert!(app.takes.armed);
 
     // 5. Dynamic project section jump from Action Palette!
-    app.execute_command("section Bridge 5 4").unwrap();
+    app.execute_command("section Motion length 4").unwrap();
+    app.execute_command("section Bridge 9 4").unwrap();
     app.press_keys(":jump bridge<Enter>").unwrap();
     assert_eq!(
         app.arrange_ui.step,
-        4 * 16,
-        "Jump Section: Bridge must move arrange cursor to bar 5"
+        8 * 16,
+        "Jump Section: Bridge must move arrange cursor to bar 9"
     );
 
     // 6. Seamless Command Passthrough when user hasn't moved cursor off index 0!

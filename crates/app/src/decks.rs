@@ -446,10 +446,7 @@ impl App {
                 .is_some_and(|m| matches!(m.kind, ModuleKind::Sampler(_))),
             Target::Instrument(id) => project.instrument(id).is_some(),
             Target::Part(id) => project.part(id).is_some(),
-            Target::Placement(id) => project
-                .lanes
-                .iter()
-                .any(|l| l.placements.iter().any(|p| p.id == id)),
+            Target::Placement(id) => project.block(id, None).is_some(),
             Target::Channel(ChannelRef::Channel(id)) => {
                 project.mixer.channels.iter().any(|c| c.id == id)
             }

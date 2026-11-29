@@ -120,6 +120,33 @@ Selecting any node illuminates its complete **upstream and downstream signal pat
 | `e` | Edit an attached Send, Modulation, or Duck cable (opens a picker if multiple cables touch the node) |
 | `x` / `X` | Unlink one cable (picker if multiple) / unlink **all** removable cables on the selected node |
 | `zz` | Zoom the Signal Graph full-screen |
+| `v` | Switch to the **Composition Graph** |
+
+### Composition Graph (`v` in `gG`)
+
+The Signal Graph follows sound from parts to the master. Press **`v`** and the same deck follows the music instead, from where it is written to where it is played:
+
+1. **`SOURCES`** — the patterns you wrote: notes, rhythms, value curves
+2. **`STAGE 1`, `STAGE 2`, …** — one column for each level of transforms, so a chain reads left to right
+3. **`PARTS`** — what binds a chain to an instrument
+4. **`LANES`** — where each part is placed or can be launched
+5. **`INSTRUMENTS`** — what each lane's parts play, so lanes that share an instrument meet at one node
+
+![Afterglow in the Composition Graph with the harmony selected and every chain that follows it lit](../screenshots/19-composition-graph.png)
+
+Rows follow lane order, and a node takes its lane's colour, so each lane's chain runs across the deck as one band. A solid cable is a **main input** (what a transform passes through); a dashed cable is a **side input** (a harmony, a mask, a velocity curve). One harmony followed by three lanes shows as one node with three dashed cables. Material nothing reads is dimmed and says `unused`. While the song plays, everything that is sounding at the playhead is lit, back through every input.
+
+| Key | Action |
+|---|---|
+| `h`/`j`/`k`/`l` | Move across columns and nodes; the selected node's whole upstream and downstream path lights up |
+| `Enter` | Open the pattern, part, lane (in Arrange) or instrument |
+| `,`/`.` · `<`/`>` | Move the selected transform's parameter where it sits: swing, chance, time scale, ratchet, transpose |
+| `d` | Add a transform above the selected part or pattern |
+| `x` | Remove the selected transform |
+| `r` | Edit the selected pattern, or rename the part |
+| `v` | Back to the Signal Graph |
+
+`d` and `x` act where exactly one thing reads the pattern as its main input. On a pattern that several things read, do it from the part or the pattern that should change.
 
 ---
 

@@ -4,7 +4,7 @@
 //! pitch), per-voice pitch/accidental/gate/velocity editing, chord stacking (`o`), single-voice
 //! deletion (`x`), and whole-step clear (`X`).
 use super::*;
-use cadence_core::music::{note_name, MAX_CHORD_TONES, MAX_DEGREE, MIN_DEGREE};
+use cadence_core::music::{note_name, Pitch, MAX_CHORD_TONES};
 
 /// Authoritative location of one voice inside a [`Step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,8 +26,7 @@ impl StepVoiceSlot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StepVoiceInfo {
     pub slot: StepVoiceSlot,
-    pub degree: i16,
-    pub accidental: i8,
+    pub pitch: Pitch,
     pub midi: u8,
     pub velocity: f32,
     pub gate: f32,
@@ -42,24 +41,32 @@ pub(crate) fn step_voices_sorted(project: &Project, step: &Step) -> Vec<StepVoic
     let mut out = Vec::with_capacity(1 + step.chord.len());
     out.push(StepVoiceInfo {
         slot: StepVoiceSlot::Root,
-        degree: step.degree,
-        accidental: step.accidental,
-        midi: project.pitch_midi(step.degree, step.accidental, 0),
+        pitch: step.pitch,
+        midi: project.midi_of(step.pitch),
         velocity: step.velocity,
         gate: step.gate,
     });
     for (idx, tone) in step.chord.iter().enumerate() {
         out.push(StepVoiceInfo {
             slot: StepVoiceSlot::Chord(idx),
-            degree: tone.degree,
-            accidental: tone.accidental,
-            midi: project.pitch_midi(tone.degree, tone.accidental, 0),
+            pitch: tone.pitch,
+            midi: project.midi_of(tone.pitch),
             velocity: tone.velocity,
             gate: tone.gate,
         });
     }
-    out.sort_by_key(|v| (v.midi, v.degree, v.accidental, v.slot.sort_key()));
+    out.sort_by_key(|v| (v.midi, v.pitch, v.slot.sort_key()));
     out
+}
+
+impl StepVoiceInfo {
+    /// The voice's note name. A fixed note is written the way it is typed, `=C2`.
+    pub(crate) fn name(&self) -> String {
+        match self.pitch {
+            Pitch::Degree { .. } => note_name(self.midi),
+            Pitch::Midi(_) => format!("={}", note_name(self.midi)),
+        }
+    }
 }
 
 /// Canonical header/status readout for the focused voice on a step
@@ -74,13 +81,85 @@ pub(crate) fn format_voice_readout(voices: &[StepVoiceInfo], selected: usize) ->
         "Voice {}/{} · {} · len {:.2} · vel {:.0}%",
         idx + 1,
         voices.len(),
-        note_name(v.midi),
+        v.name(),
         v.gate,
         v.velocity * 100.0
     ))
 }
 
+/// The pitch of the voice at `slot`, to change in place.
+fn voice_pitch_mut(step: &mut Step, slot: StepVoiceSlot) -> Option<&mut Pitch> {
+    match slot {
+        StepVoiceSlot::Root => Some(&mut step.pitch),
+        StepVoiceSlot::Chord(idx) => step.chord.get_mut(idx).map(|tone| &mut tone.pitch),
+    }
+}
+
 impl App {
+    /// True when notes are being written for a kit, so note names and piano keys write fixed
+    /// notes: the selected instrument answers each of its zones on a single key.
+    pub(crate) fn writes_fixed_notes(&self) -> bool {
+        self.selected_instrument
+            .and_then(|id| self.instrument(id))
+            .is_some_and(|instrument| instrument.rack.is_kit())
+    }
+
+    /// The pitch a note written on an empty step starts from: the kit's first pad when
+    /// writing for a kit, the first scale degree otherwise.
+    pub(crate) fn first_note_pitch(&self) -> Pitch {
+        self.selected_instrument
+            .and_then(|id| self.instrument(id))
+            .filter(|instrument| instrument.rack.is_kit())
+            .and_then(|instrument| instrument.rack.lowest_key())
+            .map_or(Pitch::degree(1), Pitch::Midi)
+    }
+
+    /// The pitch that sounds `midi` for the instrument being written for: a fixed note for
+    /// a kit, the nearest scale degree otherwise.
+    pub(crate) fn pitch_for_midi(&self, midi: u8) -> Pitch {
+        if self.writes_fixed_notes() {
+            Pitch::Midi(midi)
+        } else {
+            let project = self.doc.project();
+            Pitch::from_midi_in_key(midi, project.root_midi, &project.scale)
+        }
+    }
+
+    /// The pitch to write into `pattern` so that `midi` is what sounds when the note plays
+    /// at `song_step`: a fixed note for a kit; otherwise the degree of the key at that step,
+    /// less the harmony and the transpose it will be heard through. Recording while the
+    /// song plays uses this, so a take plays back as it was played.
+    pub(crate) fn pitch_sounding_at(&self, midi: u8, song_step: u64, pattern: Id) -> Pitch {
+        if self.writes_fixed_notes() {
+            return Pitch::Midi(midi);
+        }
+        let project = self.doc.project();
+        // The selected part decides what the pattern inherits, when it plays the pattern.
+        let reader = self
+            .selected_part
+            .and_then(|id| project.part(id))
+            .filter(|part| part.pattern == pattern || project.derives_from(part.pattern, pattern));
+        let ctx = project.context_at(
+            song_step,
+            project.inheritance(reader.map_or(pattern, |part| part.pattern)),
+        );
+        let written = i32::from(midi) - reader.map_or(0, |part| i32::from(part.transpose));
+        Pitch::from_midi_in_key(written.clamp(0, 127) as u8, ctx.root_midi, ctx.scale)
+            .shifted_degrees(-ctx.harmony)
+    }
+
+    /// The MIDI note and velocity of the voice at `slot`, for auditioning an edit.
+    fn voice_sound(&self, step: &Step, slot: StepVoiceSlot) -> (u8, f32) {
+        let project = self.doc.project();
+        match slot {
+            StepVoiceSlot::Chord(idx) if idx < step.chord.len() => {
+                let tone = step.chord[idx];
+                (project.midi_of(tone.pitch), tone.velocity)
+            }
+            _ => (project.midi_of(step.pitch), step.velocity),
+        }
+    }
+
     pub(super) fn edits_for_current_note(&self, value: Step) -> Result<Edit> {
         match self.scope {
             EditScope::Definition => {
@@ -217,8 +296,7 @@ impl App {
             StepVoiceSlot::Root => {
                 if !step.chord.is_empty() {
                     let promoted = step.chord.remove(0);
-                    step.degree = promoted.degree;
-                    step.accidental = promoted.accidental;
+                    step.pitch = promoted.pitch;
                     step.velocity = promoted.velocity;
                     step.gate = promoted.gate;
                 } else {
@@ -252,7 +330,9 @@ impl App {
     }
 
     /// Add/stack a new chord voice on the current step (`o`) while staying in `Mode::Normal`.
-    /// Defaults to root degree `1` on an empty step, or `+2` scale degrees above the highest voice.
+    /// An empty step gets the first note of the instrument being written for. Otherwise the
+    /// new voice sits above the highest one: two scale degrees up, or the next key for a
+    /// fixed note.
     pub(crate) fn stack_chord_voice(&mut self) -> Result<Outcome> {
         ensure!(
             self.can_edit_current_pattern_notes(),
@@ -261,12 +341,11 @@ impl App {
         let mut step = self.current_note()?;
         let (target_slot, new_midi, new_vel) = if !step.active {
             step.active = true;
-            step.degree = 1;
-            step.accidental = 0;
+            step.pitch = self.first_note_pitch();
             step.velocity = 0.8;
             step.gate = 0.75;
             step.chord.clear();
-            let midi = self.doc.project().pitch_midi(step.degree, 0, 0);
+            let midi = self.doc.project().midi_of(step.pitch);
             (StepVoiceSlot::Root, midi, step.velocity)
         } else {
             ensure!(
@@ -279,22 +358,18 @@ impl App {
                 .last()
                 .copied()
                 .context("Active step has no voices")?;
-            let degree = highest
-                .degree
-                .saturating_add(2)
-                .clamp(MIN_DEGREE, MAX_DEGREE);
+            let pitch = match highest.pitch {
+                Pitch::Degree { degree, .. } => Pitch::degree(degree).shifted_degrees(2),
+                fixed @ Pitch::Midi(_) => fixed.nudged(1, false),
+            };
             let tone = ChordTone {
-                degree,
-                accidental: 0,
+                pitch,
                 velocity: highest.velocity,
                 gate: highest.gate,
             };
             step.chord.push(tone);
             let slot = StepVoiceSlot::Chord(step.chord.len() - 1);
-            let midi = self
-                .doc
-                .project()
-                .pitch_midi(tone.degree, tone.accidental, 0);
+            let midi = self.doc.project().midi_of(tone.pitch);
             (slot, midi, tone.velocity)
         };
         let edit = self.edits_for_current_note(step.clone())?;
@@ -320,109 +395,53 @@ impl App {
         )
     }
 
-    /// Shift ONLY the selected voice's scale degree by `degree_delta` (`Alt+j/k` ±1, `Alt+J/K` ±1 oct).
+    /// Move ONLY the selected voice's pitch (`Alt+j/k`, coarse with `Alt+J/K`): a scale degree
+    /// or seven for a degree note, a semitone or an octave for a fixed note.
     pub(crate) fn edit_selected_voice_pitch(
         &mut self,
-        degree_delta: i16,
+        direction: i16,
+        coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
         let mut step = self.current_note()?;
         let slot = if !step.active {
             step.active = true;
-            step.degree = 1i16
-                .checked_add(degree_delta)
-                .unwrap_or(1)
-                .clamp(MIN_DEGREE, MAX_DEGREE);
-            step.accidental = 0;
+            step.pitch = self.first_note_pitch().nudged(direction, coarse);
             step.chord.clear();
             StepVoiceSlot::Root
         } else {
             let Some(slot) = self.selected_slot_in(&step) else {
                 return Ok(Outcome::default());
             };
-            match slot {
-                StepVoiceSlot::Root => {
-                    step.degree = step
-                        .degree
-                        .checked_add(degree_delta)
-                        .context("Degree overflow")?
-                        .clamp(MIN_DEGREE, MAX_DEGREE);
-                }
-                StepVoiceSlot::Chord(idx) => {
-                    let tone = step.chord.get_mut(idx).context("Chord voice missing")?;
-                    tone.degree = tone
-                        .degree
-                        .checked_add(degree_delta)
-                        .context("Degree overflow")?
-                        .clamp(MIN_DEGREE, MAX_DEGREE);
-                }
-            }
+            let pitch = voice_pitch_mut(&mut step, slot).context("Chord voice missing")?;
+            *pitch = pitch.nudged(direction, coarse);
             slot
         };
-        let (midi, vel) = match slot {
-            StepVoiceSlot::Root => (
-                self.doc
-                    .project()
-                    .pitch_midi(step.degree, step.accidental, 0),
-                step.velocity,
-            ),
-            StepVoiceSlot::Chord(idx) => {
-                let t = step.chord[idx];
-                (
-                    self.doc.project().pitch_midi(t.degree, t.accidental, 0),
-                    t.velocity,
-                )
-            }
-        };
+        let (midi, vel) = self.voice_sound(&step, slot);
         let mut out = self.commit_step_coalesced(step.clone(), coalesce)?;
         self.attach_note_audition(&mut out, midi, vel);
         self.retrack_slot(&step, slot);
         Ok(out)
     }
 
-    /// Adjust ONLY the selected voice's accidental (`[` / `]` / `#`, clamped to `-1..=+1`).
+    /// Move ONLY the selected voice a chromatic step (`[` / `]` / `#`): the accidental of a
+    /// degree note, held to one flat or sharp, or a semitone for a fixed note.
     pub(crate) fn edit_selected_voice_accidental(&mut self, delta: i8) -> Result<Outcome> {
         let mut step = self.current_note()?;
-        if !step.active {
+        let slot = if !step.active {
             step.active = true;
-            step.degree = 1;
-            step.accidental = delta.clamp(-1, 1);
+            step.pitch = self.first_note_pitch().inflected(delta);
             step.chord.clear();
-            let midi = self
-                .doc
-                .project()
-                .pitch_midi(step.degree, step.accidental, 0);
-            let vel = step.velocity;
-            let edit = self.edits_for_current_note(step.clone())?;
-            let mut out = self.apply(Action::Edit { edit })?;
-            self.attach_note_audition(&mut out, midi, vel);
-            self.retrack_slot(&step, StepVoiceSlot::Root);
-            return Ok(out);
-        }
-        let Some(slot) = self.selected_slot_in(&step) else {
-            return Ok(Outcome::default());
+            StepVoiceSlot::Root
+        } else {
+            let Some(slot) = self.selected_slot_in(&step) else {
+                return Ok(Outcome::default());
+            };
+            let pitch = voice_pitch_mut(&mut step, slot).context("Chord voice missing")?;
+            *pitch = pitch.inflected(delta);
+            slot
         };
-        let (midi, vel) = match slot {
-            StepVoiceSlot::Root => {
-                step.accidental = (step.accidental + delta).clamp(-1, 1);
-                (
-                    self.doc
-                        .project()
-                        .pitch_midi(step.degree, step.accidental, 0),
-                    step.velocity,
-                )
-            }
-            StepVoiceSlot::Chord(idx) => {
-                let tone = step.chord.get_mut(idx).context("Chord voice missing")?;
-                tone.accidental = (tone.accidental + delta).clamp(-1, 1);
-                (
-                    self.doc
-                        .project()
-                        .pitch_midi(tone.degree, tone.accidental, 0),
-                    tone.velocity,
-                )
-            }
-        };
+        let (midi, vel) = self.voice_sound(&step, slot);
         let edit = self.edits_for_current_note(step.clone())?;
         let mut out = self.apply(Action::Edit { edit })?;
         self.attach_note_audition(&mut out, midi, vel);
@@ -539,6 +558,37 @@ impl App {
         let out = self.commit_step_coalesced(step.clone(), coalesce)?;
         self.retrack_slot(&step, slot);
         Ok(out)
+    }
+
+    /// Move a pattern's primary derivation parameter (`,`/`.` fine, `<`/`>` coarse), such as
+    /// a swing amount, a chance probability or a time-scale factor.
+    pub(crate) fn nudge_pattern_parameter(
+        &mut self,
+        pattern: Id,
+        direction: i8,
+        coarse: bool,
+        coalesce: bool,
+    ) -> Result<Outcome> {
+        let Some(pattern) = self.pattern(pattern).cloned() else {
+            return Ok(Outcome::default());
+        };
+        let Some(kind) = pattern.kind.nudged(i32::from(direction), coarse) else {
+            return Ok(Outcome::default());
+        };
+        if kind == pattern.kind {
+            self.status = format!("{} · {} is at its limit", pattern.name, kind.summary());
+            return Ok(Outcome::default());
+        }
+        let label = format!("{} · {}", pattern.name, kind.summary());
+        let id = pattern.id;
+        self.commit_coalesced(
+            vec![Edit::PutPattern {
+                pattern: Pattern { kind, ..pattern },
+            }],
+            label,
+            document::CoalesceKey::PatternParameter(id),
+            coalesce,
+        )
     }
 
     /// Toggle rest/active state on the current step (`m` on Notes, or rhythm toggle).

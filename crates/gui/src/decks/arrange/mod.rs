@@ -402,6 +402,13 @@ fn draw_section_strip(
                 theme.accent.focus,
                 theme.accent.focus,
             )
+        } else if sec.under_cursor {
+            // The instance the cursor is in, outlined whole: `r`, `X` and `tl` act on it.
+            (
+                theme.surface.elevated,
+                theme.accent.focus.with_alpha(0.85),
+                theme.text.primary,
+            )
         } else {
             (
                 theme.surface.elevated,
@@ -428,6 +435,10 @@ fn draw_section_strip(
                 Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
                 Some(k) => format!("{prefix}⌥{k} {}", sec.name),
                 None => format!("{prefix}{}", sec.name),
+            };
+            let lbl = match &sec.context {
+                Some(context) => format!("{lbl} · {context}"),
+                None => lbl,
             };
             let max_c = (lbl_rect.w / theme.char_width(theme.font.small)) as usize;
             dl.text(

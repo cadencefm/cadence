@@ -2098,7 +2098,7 @@ mod effect_meter_tests {
             .push(Channel::new(1, ChannelKind::Audio, "Lead"));
         let hit = Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 1.0,
             gate: 0.9,
             ..Step::default()

@@ -89,7 +89,7 @@ pub fn draw_pattern(
             } else {
                 format!("{} ({})", chip.name, chip.kind_label)
             };
-            let w = (lbl.chars().count() as f32 * cw + 16.0).min(196.0);
+            let w = (lbl.chars().count() as f32 * cw + 16.0).min(260.0);
             if sx + w > src_row.right() {
                 break;
             }
@@ -1180,7 +1180,7 @@ mod tests {
             empty: false,
             pattern_id: Some(1),
             name: "Test Pat".into(),
-            kind_label,
+            kind_label: kind_label.into(),
             scope_label: scope_label.into(),
             editable_literal,
             is_placement_scope,
@@ -1312,7 +1312,7 @@ mod tests {
         derived.sources.push(PatternSourceChip {
             id: 2,
             name: "Lead".into(),
-            kind_label: "Notes",
+            kind_label: "Notes".into(),
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 360.0, 1.0);
@@ -1423,7 +1423,7 @@ mod tests {
         derived_vals.sources.push(PatternSourceChip {
             id: 2,
             name: "Cutoff".into(),
-            kind_label: "Values",
+            kind_label: "Values".into(),
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 320.0, 1.0);

@@ -240,6 +240,8 @@ pub(super) fn material_changed(before: &Project, after: &Project) -> bool {
             .iter()
             .zip(&after.lanes)
             .any(|(a, b)| a.id != b.id || a.placements != b.placements)
+        || before.sections != after.sections
+        || before.instances != after.instances
         || before.parts.len() != after.parts.len()
         || before
             .parts

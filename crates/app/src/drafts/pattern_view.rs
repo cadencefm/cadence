@@ -3,7 +3,7 @@ use super::form::{DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftV
 use super::pattern::{Draft, NewKind, Operation};
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{
-    Id, Pattern, PatternKind, PatternType, PatternValue, Project, ValueUnit, MAX_PATTERNS,
+    Id, Pattern, PatternKind, PatternType, PatternValue, Project, MAX_PATTERNS,
 };
 use cadence_core::music::note_name;
 use cadence_core::params::ValueMode;
@@ -137,25 +137,40 @@ impl Draft {
                         "edit text"
                     },
                 ),
-                ("Enter", "accept"),
+                (
+                    "Enter",
+                    if self.field == DraftField::Name
+                        && self.name.trim().is_empty()
+                        && self.names_itself()
+                    {
+                        "name it automatically"
+                    } else {
+                        "accept"
+                    },
+                ),
                 ("Ctrl+u", "clear"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
             ]
         };
         DraftView {
-            title: if self.target.is_some() {
+            title: if let Some((_, input, reader)) = &self.wrap {
+                format!(
+                    "ADD TRANSFORM · {reader} ← {}",
+                    project.pattern(*input).map_or("?", |p| p.name.as_str())
+                )
+            } else if self.target.is_some() {
                 if self.derived {
                     "EDIT DERIVATION"
                 } else {
                     "EDIT PATTERN"
                 }
+                .into()
             } else if self.derived {
-                "DERIVE PATTERN"
+                "DERIVE PATTERN".into()
             } else {
-                "NEW PATTERN"
-            }
-            .into(),
+                "NEW PATTERN".into()
+            },
             fields,
             field: self.field,
             field_label: self.field.label().into(),
@@ -232,6 +247,9 @@ impl Draft {
             }
             .into(),
             DraftField::ArpMode => self.arp_mode.label().into(),
+            DraftField::Name if self.name.trim().is_empty() && self.names_itself() => {
+                "automatic".into()
+            }
             DraftField::Name => self.name.clone(),
             DraftField::Period => self.period.clone(),
             DraftField::MiniCode => self.mini_code.clone(),
@@ -290,31 +308,7 @@ impl Draft {
 }
 
 pub(super) fn type_label(kind: PatternType) -> &'static str {
-    match kind {
-        PatternType::Notes => "Notes",
-        PatternType::Rhythm => "Rhythm",
-        PatternType::Values(ValueUnit::Degrees) => "Degree values",
-        PatternType::Values(ValueUnit::Normalized) => "Normalized values",
-    }
-}
-
-pub(super) fn depends_on(project: &Project, source: Id, target: Id) -> bool {
-    let mut visited = HashSet::new();
-    let mut pending = VecDeque::from([source]);
-    while let Some(id) = pending.pop_front() {
-        if id == target {
-            return true;
-        }
-        if visited.insert(id) {
-            if visited.len() > MAX_PATTERNS {
-                return true;
-            }
-            if let Some(pattern) = project.pattern(id) {
-                pending.extend(pattern.kind.sources());
-            }
-        }
-    }
-    false
+    crate::pattern_type_label(kind)
 }
 
 /// Build only the draft's needed source graph, with no instrument, mixer,
@@ -359,7 +353,7 @@ pub(super) fn preview_project(
 fn format_preview(project: &Project, value: &PatternValue) -> String {
     match value {
         PatternValue::Notes(step) if step.active => {
-            let first = note_name(project.pitch_midi(step.degree, step.accidental, 0));
+            let first = note_name(project.midi_of(step.pitch));
             if step.chord.is_empty() {
                 first
             } else {

@@ -1,4 +1,5 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
+use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, PatternKind, STEPS_PER_BAR};
 
@@ -341,6 +342,8 @@ pub struct DraftView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DraftSubmission {
     pub target: Option<Id>,
+    /// Where the new transform goes when the form adds one to a chain.
+    pub wrap: Option<ChainSite>,
     pub name: String,
     pub kind: PatternKind,
 }
@@ -436,6 +439,26 @@ pub(super) fn unique_name<'a>(
     limit: usize,
 ) -> String {
     crate::unique_name(base, names, Some(limit))
+}
+
+/// Parse an integer field and hold it to `bounds`, one of the parameter bounds in
+/// `cadence_core::material`.
+pub(super) fn bounded<T>(text: &str, bounds: &std::ops::RangeInclusive<T>, label: &str) -> Result<T>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+{
+    let value = text
+        .trim()
+        .parse::<T>()
+        .ok()
+        .with_context(|| format!("{label} must be an integer"))?;
+    ensure!(
+        bounds.contains(&value),
+        "{label} must be {}..{}",
+        bounds.start(),
+        bounds.end()
+    );
+    Ok(value)
 }
 
 pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> Result<i16> {

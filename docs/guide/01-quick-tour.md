@@ -27,7 +27,7 @@ Press **`Space`** to start playback and **`Space`** again to pause. Press **`Hom
 - Press **`:`** or **`Ctrl+Shift+p`** anywhere to open the **Fuzzy Action Palette**—search any deck, layout, workflow, FX, theme, section, pattern, or instrument by name (`↑`/`↓`/`Tab` select, `Enter` run, `Esc` close). Power users can also type any Ex command directly (e.g., `bpm 132`, `derive Moving add Motif Harmony`) and run it from the top **`▶ Run command:`** slot!
 - Press **`?`** (or **`Ctrl+Shift+/`**) anywhere to open the **tabbed, searchable Help reference** (`H`/`L`, `h`/`l`, or `Tab`/`Shift-Tab` switch tabs across *All*, *Navigate*, *Compose*, *Mini & Algebra*, *Sound & FX*, *Live & Jam*, and *Files & CLI*; press **`/`** to filter as you type, `Enter` to lock the filter for `j`/`k` scrolling, and `Esc` to clear the filter then close).
 - Open the Action Palette (`:` / `Ctrl+Shift+p`) and run **Interactive Tutorial** (or `:tutorial`) to walk through the built-in 10-step guided tour (`j`/`k` picks a lesson, `Enter` prefills its command into the Action Palette so you can inspect or run it).
-- Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), Key Root, Scale (all **13** named scales), Length (Bars), End Rule, and Live Timing on the normal `u` undo stack without memorizing `:key` or `:bpm` commands.
+- Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), Key Root, Scale (all **13** named scales), the Harmony and Feel every lane inherits, Length (Bars), End Rule, and Live Timing on the normal `u` undo stack without memorizing `:key` or `:bpm` commands.
 - Press **`g,`** (or **`Ctrl+,`**) to configure **Global Settings**—focus **GPU Theme** with `j`/`k`, switch instantly between **Cadence Dark**, **Midnight Neon**, and **Studio Light** with **`Alt+h`/`l`** or **`,`/`.`**, and press **`Ctrl+s`** to save (see [Chapter 6 · Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md#4-global-settings--gpu-themes-g--ctrl) for all settings and themes).
 
 ![Afterglow Fuzzy Action Palette filtering effects, patterns, and modulations over Arrange](../screenshots/16-action-palette.png)
@@ -93,8 +93,9 @@ Cadence organizes everything into **decks**. Pinned decks stay anchored (wide de
 |---|---|---|
 | `Space` | — | Play / pause transport |
 | `Home` or `ts` | `:stop` | Stop and rewind to bar 1 |
-| `\` | `:loop` | Toggle the song/region loop on or off |
+| `\` | `:loop` | Toggle the loop: the remembered region, otherwise the section under the Arrange cursor, otherwise the bar under it |
 | `tl` | `:loop SECTION` | Loop the section under the Arrange cursor |
+| — | `:loop BAR BARS` | Loop a span of bars, written like `:section` and `:place` (`:loop 5 4` loops bars 5–8) |
 | `tx` | `:loop clear` | Clear remembered loop brackets and return to linear song playback |
 | `tf` | `:follow` | Toggle viewport follow (auto-pauses when you scroll manually; `tf` resumes) |
 | `tc` / `tp` / `tg` | `:cue` / `:play` | Cue transport to Arrange cursor (paused / playing) or jump to an exact bar (`tg`) |
@@ -137,12 +138,15 @@ Now attach sounds and schedule them on the timeline—plus register a launchable
 | Step | Modal Form Workflow | Equivalent Ex Command (via `:` Palette) |
 |---|---|---|
 | 2a. Lead synth Rack | **`n`** → **`i`** (*Instrument*), name `Lead`, choose **`pulse-lead`** (or **Init Synth**; creates its `Lead` Audio channel automatically; press `gi` then **`P`** anytime to preview presets across all 6 categories!). | `:instrument Lead pulse-lead` *(or `:new synth Lead`)* |
-| 2b. Bind material → sound | **`n`** → **`b`** (*Part*), name `LeadPart`, pattern `Moving`, instrument `Lead`. | `:part LeadPart Moving Lead` |
+| 2b. Bind material → sound | **`n`** → **`b`** (*Part*), name `LeadPart`, pattern `Moving`, instrument `Lead`. Rebind later with **`r`** on the Part deck. | `:part LeadPart Moving Lead`<br>`:part LeadPart pattern\|instrument\|transpose\|velocity VALUE` |
 | 2c. Create lane | **`n`** → **`l`** (*Lane*), name `LeadLane`. | `:lane LeadLane` |
 | 2d. Place on timeline | **`n`** → **`o`** (*Placement*), part `LeadPart`, lane `LeadLane`, bar `1`, length `8` bars, phase `Song`. | `:place LeadPart LeadLane 1 8 song` |
 | 2e. Quick 1-step bass part | **`n`** → **`p`** (*Placed part*) creates Pattern + Instrument + Part + Lane + Placement in one atomic form! | `:part new Bass sub-bass 0 . . . 0 . 4 .` |
 | 2f. Add drums (`TR-808` Rack kit) | **`n`** → **`i`** → `Drums` → **`tr-808`** (or **`tr-808-synth`** synthesized kit), then **`n`** → **`m`** (*Mini*) + **`n`** → **`b`** + **`n`** → **`o`**. | `:kit Drums tr-808`<br>`:mini Beat 16 c2 ~ f#2 ~ c#2 ~ f#2 ~ c2 ~ f#2 c2 c#2 ~ a#2 ~`<br>`:part DrumPart Beat Drums`<br>`:lane DrumLane`<br>`:place DrumPart DrumLane 1 8 song` |
 | 2g. Add to Bank launchpad | Open **`gb`** (Bank Launchpad) to launch lane parts during playback. | `:lane LeadLane add LeadPart song` |
+| 2h. A second lane on the same instrument | **`n`** → **`p`** (*Placed part*), then choose the existing instrument instead of a new sound. | `:part new Hats @Drums . . F#2 . . . F#2 .` |
+
+**Lanes can share an instrument.** Each lane is one line of music, and an instrument plays every lane that points at it. A drum kit can have a lane each for kick, hats and clap, so each can be muted, launched and edited on its own; two lanes on one mono synth interleave through its single voice. When two lanes hit an instrument at the same instant it hears them in lane order, top to bottom. Layering is another lane, not another instrument. A lane made on an existing instrument is placed directly below the lanes that already play it, and Arrange joins them with a bracket down the left edge.
 
 ### Step 3 · Watch Relationships Update Together
 

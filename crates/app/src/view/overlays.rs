@@ -185,8 +185,14 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "GRAPH",
-        keys: "gG/Ctrl+g · hjkl · Enter · o/r · a · s/m/d · e · x/X",
-        summary: "Interactive 5/6-column Signal Graph incl. FX nodes: open deck · route bus · add/edit/unlink Send, Mod & Duck cables",
+        keys: "gG/Ctrl+g · hjkl · Enter · o/r · a · s/m/d · e · x/X · v",
+        summary: "Interactive 5/6-column Signal Graph incl. FX nodes: open deck · route bus · add/edit/unlink Send, Mod & Duck cables · v shows the Composition Graph",
+    },
+    HelpEntry {
+        tab: HelpTab::Navigate,
+        category: "COMPOSITION",
+        keys: "gG then v · hjkl · Enter · ,/. & </> · d · x · r · v",
+        summary: "Sources, each stage of transforms, parts, lanes and instruments · solid cable main input, dashed side input · adjust, add or remove a transform where it sits",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -218,6 +224,18 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         category: "FORK & FREEZE",
         keys: "' (apostrophe) · f fork · F freeze · o local (Placement)",
         summary: "Arm From-Here fork (next edit forks from current bar) · fork pattern · freeze to literal · open local occurrence",
+    },
+    HelpEntry {
+        tab: HelpTab::Compose,
+        category: "DERIVED",
+        keys: "j/k source · Enter/gs open · ,/. & </> parameter · r edit · F freeze",
+        summary: "Browse source chips · open one · move the parameter in place (swing, chance, time scale, ratchet, transpose) · freeze",
+    },
+    HelpEntry {
+        tab: HelpTab::Compose,
+        category: "CHAIN",
+        keys: "Part deck · d add transform · x remove · ,/. & </> parameter · r edit · Enter open",
+        summary: "The CHAIN rows list what a part plays, source first · add a transform above the focused row without naming or rebinding · remove one",
     },
     HelpEntry {
         tab: HelpTab::Compose,

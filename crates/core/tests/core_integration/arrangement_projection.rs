@@ -15,7 +15,7 @@ use cadence_core::{
 fn note(degree: i16, gate: f32) -> Step {
     Step {
         active: true,
-        degree: degree + 1,
+        pitch: cadence_core::music::Pitch::degree(degree + 1),
         velocity: 0.8,
         gate,
         ..Step::default()
@@ -136,10 +136,7 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
             .resolve_placement(event.key.placement, event.local_step)
             .unwrap();
         assert!(sample.eligible);
-        assert_eq!(
-            event.midi,
-            project.pitch_midi(sample.value.degree, sample.value.accidental, 0)
-        );
+        assert_eq!(event.midi, project.midi_of(sample.value.pitch));
         assert_eq!(event.velocity, sample.value.velocity);
         assert_eq!(event.gate, sample.value.gate);
     }
@@ -192,14 +189,18 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
     steps[0] = note(0, 1.0);
     steps[0].chord = vec![
         ChordTone {
-            degree: 3,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 3,
+                accidental: 0,
+            },
             velocity: 0.6,
             gate: 7.5,
         },
         ChordTone {
-            degree: 5,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 5,
+                accidental: 0,
+            },
             velocity: 0.3,
             gate: 16.0,
         },
@@ -262,8 +263,10 @@ fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources
         step: 27,
         value: Step {
             chord: vec![ChordTone {
-                degree: 8,
-                accidental: 0,
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: 8,
+                    accidental: 0,
+                },
                 velocity: 0.9,
                 gate: 9.0,
             }],
@@ -398,8 +401,10 @@ fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
     }
     steps[0] = note(0, 1.0);
     steps[0].chord.push(ChordTone {
-        degree: 5,
-        accidental: 0,
+        pitch: cadence_core::music::Pitch::Degree {
+            degree: 5,
+            accidental: 0,
+        },
         velocity: 0.7,
         gate: 1.0,
     });
@@ -507,8 +512,10 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     let mut dense = note(0, 16.0);
     dense.chord = (1..=5)
         .map(|i| ChordTone {
-            degree: i + 1,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: i + 1,
+                accidental: 0,
+            },
             velocity: 0.5,
             gate: 16.0,
         })

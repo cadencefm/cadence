@@ -27,13 +27,55 @@ impl App {
             .project()
             .macro_control(index)
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
-        let label = format!("M{} {name} → {:.0}%", usize::from(index) + 1, value * 100.0);
+        // The written value of a macro that a curve drives is not what is heard: say so.
+        let slot = usize::from(index) + 1;
+        let label = match self.driven_now(ModulationTarget::Macro { index }) {
+            Some(driven) => format!(
+                "M{slot} {name} written as {:.0}% · {} plays over it (:macro {slot} live rides it)",
+                value * 100.0,
+                driven.curve,
+            ),
+            None => format!("M{slot} {name} → {:.0}%", value * 100.0),
+        };
         self.commit_coalesced(
             vec![Edit::SetMacroValue { index, value }],
             label,
             document::CoalesceKey::Macro(index),
             coalesce,
         )
+    }
+
+    /// Set a macro by hand, from its dial, its value field or a knob: a macro that a
+    /// curve drives is ridden with a live value, and any other has its value edited.
+    pub(crate) fn set_macro_by_hand(
+        &mut self,
+        index: u8,
+        value: f32,
+        coalesce: bool,
+    ) -> Result<Outcome> {
+        let target = ModulationTarget::Macro { index };
+        if !self.doc.project().is_driven(target) {
+            return self.commit_macro_value(index, value, coalesce);
+        }
+        let name = self
+            .doc
+            .project()
+            .macro_control(index)
+            .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
+        self.ride(
+            target,
+            &format!("M{} {name}", usize::from(index) + 1),
+            value,
+        )
+    }
+
+    /// Where Project Macro `index` is now: where it is driven to if a curve drives it,
+    /// otherwise its written value.
+    pub(crate) fn macro_position(&self, index: u8) -> f32 {
+        self.driven_now(ModulationTarget::Macro { index })
+            .map(|driven| driven.value)
+            .or_else(|| self.doc.project().macro_control(index).map(|m| m.value))
+            .unwrap_or(0.0)
     }
 
     pub(super) fn apply_rename_macro(&mut self, index: u8, name: String) -> Result<Outcome> {
@@ -209,7 +251,7 @@ impl App {
         let index = Self::parse_macro_slot(&args[0])?;
         ensure!(
             args.len() >= 2,
-            "Usage: :macro 1..8 <VALUE> | name <NAME> | bind <rack|zone|module|cable|effect|channel|send> ... | unbind <INDEX|all> | clear"
+"Usage: :macro 1..8 <VALUE> | live <VALUE> | release | name <NAME> | bind <rack|zone|module|cable|effect|channel|send> ... | unbind <INDEX|all> | clear"
         );
         match args[1].to_ascii_lowercase().as_str() {
             "name" | "rename" => {
@@ -217,6 +259,23 @@ impl App {
                 let name = args[2..].join(" ");
                 self.view_state.macro_cursor = usize::from(index);
                 self.apply(Action::RenameMacro { index, name })
+            }
+            "live" => {
+                ensure!(args.len() == 3, "Usage: :macro 1..8 live <VALUE>");
+                let value = parse_amount(&args[2])?;
+                self.view_state.macro_cursor = usize::from(index);
+                self.apply(Action::LiveValue {
+                    target: ModulationTarget::Macro { index },
+                    value: Some(value),
+                })
+            }
+            "release" => {
+                ensure!(args.len() == 2, "Usage: :macro 1..8 release");
+                self.view_state.macro_cursor = usize::from(index);
+                self.apply(Action::LiveValue {
+                    target: ModulationTarget::Macro { index },
+                    value: None,
+                })
             }
             "clear" | "delete" | "remove" => {
                 ensure!(args.len() == 2, "Usage: :macro 1..8 clear");
@@ -448,11 +507,7 @@ impl App {
         let slot = self.view_state.macro_cursor as u8;
         match self.view_state.macro_binding_cursor {
             None => {
-                let current = self
-                    .doc
-                    .project()
-                    .macro_control(slot)
-                    .map_or(0.0, |m| m.value);
+                let current = self.macro_position(slot);
                 let step = if coarse { 0.10 } else { 0.02 };
                 let next = (((current + f32::from(direction) * step) * 100.0).round() / 100.0)
                     .clamp(0.0, 1.0);
@@ -501,8 +556,14 @@ impl App {
         let slot = self.view_state.macro_cursor as u8;
         match self.view_state.macro_binding_cursor {
             None => {
+                let name = format!("M{}", usize::from(slot) + 1);
+                if let Some(released) =
+                    self.release_live_value(ModulationTarget::Macro { index: slot }, &name)?
+                {
+                    return Ok(released);
+                }
                 if self.doc.project().macro_control(slot).is_none() {
-                    self.status = format!("M{} is already at 0%", usize::from(slot) + 1);
+                    self.status = format!("{name} is already at 0%");
                     return Ok(Outcome::default());
                 }
                 self.apply_macro_nudge(slot, 0.0, false)
@@ -574,7 +635,7 @@ impl App {
 
     fn apply_macro_nudge(&mut self, index: u8, next: f32, repeat: bool) -> Result<Outcome> {
         let rounded = (next * 1000.0).round() / 1000.0;
-        self.commit_macro_value(index, rounded, repeat)
+        self.set_macro_by_hand(index, rounded, repeat)
     }
 
     pub(crate) fn macro_slot_status(&self, index: u8) -> String {
@@ -592,11 +653,20 @@ impl App {
                     );
                 }
             }
+            // What is heard: a live value, the curve's value now, or the written value.
+            let position = match self.driven_now(ModulationTarget::Macro { index }) {
+                Some(driven) if driven.live => format!(
+                    "live {:.0}% over {} · Alt+Backspace releases",
+                    driven.value * 100.0,
+                    driven.curve
+                ),
+                Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
+                None => format!("{:.0}%", mac.value * 100.0),
+            };
             format!(
-                "M{} {} · {:.0}% · {} binding{}",
+                "M{} {} · {position} · {} binding{}",
                 usize::from(index) + 1,
                 mac.name,
-                mac.value * 100.0,
                 mac.bindings.len(),
                 if mac.bindings.len() == 1 { "" } else { "s" }
             )

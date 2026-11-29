@@ -31,14 +31,15 @@ use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::material::{
     write_document_json, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
     MacroBinding, MacroControl, MixerGraph, Modulation, ModulationTarget, ParameterLink, Part,
-    Pattern, PatternKind, PhaseMode, Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    Pattern, PatternKind, PhaseMode, Placement, Project, Section, SectionInstance, ValuePoint,
+    ValueUnit, VERSION,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch,
     CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind,
     EffectParam, EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{midi_to_degree, ChordTone, EndRule, Step};
+use cadence_core::music::{ChordTone, EndRule, Pitch, Step};
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
@@ -93,8 +94,7 @@ fn fx(id: Id, name: &str, kind: EffectKind) -> EffectDevice {
 fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
     Step {
         active: true,
-        degree,
-        accidental: 0,
+        pitch: Pitch::degree(degree),
         velocity,
         gate,
         ..Step::default()
@@ -106,8 +106,10 @@ fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
     s.chord = degrees[1..]
         .iter()
         .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
+            pitch: Pitch::Degree {
+                degree: d,
+                accidental: 0,
+            },
             velocity,
             gate,
         })
@@ -115,14 +117,11 @@ fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
     s
 }
 
-/// Convert exact drum MIDI note (e.g. `drum_midi::BD = 36`) into a scale-relative `Step`
-/// in A natural minor (`root_midi = 45`).
+/// A kit hit on a fixed MIDI note (e.g. `drum_midi::BD = 36`), whatever the song key.
 fn drum_step(midi: u8, velocity: f32) -> Step {
-    let (degree, accidental) = midi_to_degree(ROOT_MIDI, &SCALE_A_MINOR, midi, 0);
     Step {
         active: true,
-        degree,
-        accidental,
+        pitch: Pitch::Midi(midi),
         velocity,
         gate: 0.75,
         ..Step::default()
@@ -134,14 +133,10 @@ fn drum_chord(hits: &[(u8, f32)]) -> Step {
     let mut s = drum_step(hits[0].0, hits[0].1);
     s.chord = hits[1..]
         .iter()
-        .map(|&(midi, velocity)| {
-            let (degree, accidental) = midi_to_degree(ROOT_MIDI, &SCALE_A_MINOR, midi, 0);
-            ChordTone {
-                degree,
-                accidental,
-                velocity,
-                gate: 0.75,
-            }
+        .map(|&(midi, velocity)| ChordTone {
+            pitch: Pitch::Midi(midi),
+            velocity,
+            gate: 0.75,
         })
         .collect();
     s
@@ -3149,44 +3144,26 @@ fn build_iron_circuit() -> Result<Project> {
         },
     ];
 
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Boot".into(),
-            start_step: 0,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Circuit".into(),
-            start_step: 8 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Acid Line".into(),
-            start_step: 16 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Overload".into(),
-            start_step: 24 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Voltage Drop".into(),
-            start_step: 32 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Surge & Out".into(),
-            start_step: 40 * 16,
-            length_steps: 8 * 16,
-        },
+    // Each section with the step it is placed at.
+    let placed: Vec<(Section, u32)> = vec![
+        (Section::new(ids.next(), "Boot", 8 * 16), 0),
+        (Section::new(ids.next(), "Circuit", 8 * 16), 8 * 16),
+        (Section::new(ids.next(), "Acid Line", 8 * 16), 16 * 16),
+        (Section::new(ids.next(), "Overload", 8 * 16), 24 * 16),
+        (Section::new(ids.next(), "Voltage Drop", 8 * 16), 32 * 16),
+        (Section::new(ids.next(), "Surge & Out", 8 * 16), 40 * 16),
     ];
+    let instances: Vec<SectionInstance> = placed
+        .iter()
+        .enumerate()
+        .map(|(index, (section, start_step))| SectionInstance {
+            id: index as u64 + 1,
+            section: section.id,
+            start_step: *start_step,
+            overrides: Vec::new(),
+        })
+        .collect();
+    let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
     // ─── 8. Sidechain Ducking (808 Kick -> Synths Group) ───
     let ducks = vec![Duck {
@@ -3596,11 +3573,14 @@ fn build_iron_circuit() -> Result<Project> {
         root_midi: ROOT_MIDI,
         scale: SCALE_A_MINOR.to_vec(),
         bars: 48,
+        harmony: None,
+        feel: None,
         patterns,
         instruments,
         parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks,
         modulations,
@@ -3663,10 +3643,10 @@ fn main() -> Result<()> {
             rep.output.full_scale_samples
         );
         let frames_per_step = (f64::from(sr) * 60.0 / project.bpm) / 4.0;
-        for sec in &project.sections {
-            let f0 = ((sec.start_step as f64) * frames_per_step).round() as usize;
-            let f1 =
-                (((sec.start_step + sec.length_steps) as f64) * frames_per_step).round() as usize;
+        for (instance, sec) in project.form() {
+            let f0 = ((instance.start_step as f64) * frames_per_step).round() as usize;
+            let f1 = (((instance.start_step + sec.length_steps) as f64) * frames_per_step).round()
+                as usize;
             let slice = &pcm[f0.min(pcm.len())..f1.min(pcm.len())];
             let mut pk = 0.0_f64;
             let mut sq = 0.0_f64;
@@ -3680,8 +3660,8 @@ fn main() -> Result<()> {
             println!(
                 "  Section {:14} (bars {:2}..={:2}): peak={:+6.2} dBFS  RMS={:+6.2} dBFS",
                 sec.name,
-                sec.start_step / 16 + 1,
-                (sec.start_step + sec.length_steps) / 16,
+                instance.start_step / 16 + 1,
+                (instance.start_step + sec.length_steps) / 16,
                 lin_to_db_f64(pk),
                 lin_to_db_f64(rms),
             );

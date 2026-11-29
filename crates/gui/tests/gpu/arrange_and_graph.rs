@@ -369,3 +369,398 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         assert_ne!(px_fx_cables, px_macro_cables);
     });
 }
+
+#[test]
+fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let mut app =
+            App::new_in_memory(Project::empty(), "shared_instrument.json".into()).unwrap();
+        // Three lanes interleave through one synth; Bass has a sound of its own.
+        app.execute_command("part new Acid synth 0 . . . 4 . . .")
+            .unwrap();
+        app.execute_command("part new Bass synth 0 . . 0 . . 4 .")
+            .unwrap();
+        app.execute_command("part new Answer \"@Acid sound\" . . 7 . . . 2 .")
+            .unwrap();
+        app.execute_command("part new Ghost \"@Acid sound\" . 9 . . . . . 9")
+            .unwrap();
+        let snap = build_snapshot(app.project(), 4);
+        app.press_keys("ga").unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let lanes: Vec<_> = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck")
+            .lanes
+            .iter()
+            .map(|l| {
+                (
+                    l.name.as_str(),
+                    l.shares_instrument_above,
+                    l.shares_instrument_below,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lanes,
+            [
+                ("Acid", false, true),
+                ("Answer", true, true),
+                ("Ghost", true, false),
+                ("Bass", false, false),
+            ],
+            "the lanes on one synth sit together and Bass stays outside the bracket"
+        );
+        render_checked(
+            gpu,
+            "arrange-08-shared-instrument-dark.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+        render_checked(
+            gpu,
+            "arrange-09-shared-instrument-light.png",
+            &frame,
+            &light,
+            0.10,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_the_composition_graph_with_stages_and_a_lit_path() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+
+        // 1. A small song: one harmony followed by two lanes, a kit split over two lanes.
+        let mut app = App::new_in_memory(Project::empty(), "composition.json".into()).unwrap();
+        app.execute_command("pattern degrees Harmony 32 hold 0:0 16:3")
+            .unwrap();
+        app.execute_command("part new Lead synth 0 . 2 . 4 . 2 .")
+            .unwrap();
+        app.execute_command("part new Bass synth 0 . . . 0 . . .")
+            .unwrap();
+        app.execute_command("part new Acid synth 0 . . 0 . . 4 .")
+            .unwrap();
+        app.execute_command("part new Answer \"@Acid sound\" . . 7 . . . 2 .")
+            .unwrap();
+        app.execute_command("wrap Lead add Harmony").unwrap();
+        app.execute_command("wrap Lead swing 18%").unwrap();
+        app.execute_command("wrap Bass add Harmony").unwrap();
+        app.execute_command("wrap Answer chance 60%").unwrap();
+        let snap = build_snapshot(app.project(), 4);
+        app.press_keys("gGvzz").unwrap();
+
+        let view = |app: &mut App| {
+            let frame = app.frame_view(&snap, STATUS);
+            frame
+                .decks
+                .iter()
+                .find_map(|d| match &d.view {
+                    DeckView::Composition(view) => Some(view.clone()),
+                    _ => None,
+                })
+                .expect("the Graph deck shows the Composition Graph")
+        };
+        let graph = view(&mut app);
+        let titles: Vec<_> = graph.columns.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "SOURCES",
+                "STAGE 1",
+                "STAGE 2",
+                "PARTS",
+                "LANES",
+                "INSTRUMENTS"
+            ]
+        );
+        let names = |col: usize| -> Vec<String> {
+            graph.columns[col]
+                .nodes
+                .iter()
+                .map(|n| n.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(3),
+            ["Lead", "Bass", "Acid", "Answer"],
+            "parts follow lane order"
+        );
+        assert_eq!(
+            names(2),
+            ["Lead motif swing"],
+            "the swing sits a stage after the follow"
+        );
+        assert_eq!(names(5), ["Lead sound", "Bass sound", "Acid sound"]);
+
+        // Select the harmony: everything that follows it lights up, across both lanes.
+        let harmony = graph.columns[0]
+            .nodes
+            .iter()
+            .position(|n| n.name == "Harmony")
+            .unwrap();
+        app.view_state.composition_col = 0;
+        app.view_state.composition_row = harmony;
+        let lit = view(&mut app);
+        let in_path = |col: usize, name: &str| {
+            lit.columns[col]
+                .nodes
+                .iter()
+                .find(|n| n.name == name)
+                .is_some_and(|n| n.in_path)
+        };
+        assert!(in_path(3, "Lead") && in_path(3, "Bass"));
+        assert!(!in_path(3, "Acid") && !in_path(3, "Answer"));
+        assert!(lit.selected_summary.starts_with("Harmony"));
+        let px_lit = render_checked(
+            gpu,
+            "graph-05-composition-harmony-path.png",
+            &app.frame_view(&snap, STATUS),
+            &dark,
+            0.10,
+        );
+        render_checked(
+            gpu,
+            "graph-06-composition-light.png",
+            &app.frame_view(&snap, STATUS),
+            &light,
+            0.10,
+        );
+
+        // Moving to a transform and nudging it changes its card in place.
+        app.press_keys("ll").unwrap();
+        let before = view(&mut app);
+        assert_eq!(before.columns[2].nodes[0].detail, "18%");
+        app.press_keys(".").unwrap();
+        assert_eq!(view(&mut app).columns[2].nodes[0].detail, "19%");
+        let px_moved = render_checked(
+            gpu,
+            "graph-07-composition-transform-selected.png",
+            &app.frame_view(&snap, STATUS),
+            &dark,
+            0.10,
+        );
+        assert!(crate::common::frame_diff_ratio(&px_lit, &px_moved) > 0.001);
+
+        // 2. A full song.
+        let (project, demo_path) = load_demo_project();
+        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
+        let mut song = App::new_with_library(project.clone(), demo_path, lib).unwrap();
+        song.press_keys("gGvzz").unwrap();
+        let song_snap = build_snapshot(&project, 324);
+        render_checked(
+            gpu,
+            "graph-08-composition-afterglow.png",
+            &song.frame_view(&song_snap, STATUS),
+            &dark,
+            0.20,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_a_section_placed_twice_as_two_bands_and_counts_it_in_the_bank() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let mut app = App::new_in_memory(Project::demo(), "instances.json".into()).unwrap();
+        app.execute_command("section Motion length 4").unwrap();
+        app.execute_command("section Seed place 9").unwrap();
+        app.execute_command("section Motion place 13").unwrap();
+        app.execute_command("section Motion key F4 major").unwrap();
+        let snap = build_snapshot(app.project(), 9 * 16 + 2);
+        app.press_keys("ga").unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange
+                .sections
+                .iter()
+                .map(|band| (band.name.as_str(), band.start_step / 16 + 1))
+                .collect::<Vec<_>>(),
+            [("Seed", 1), ("Motion", 5), ("Seed", 9), ("Motion", 13)]
+        );
+        let bank = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Bank(view) => Some(view),
+                _ => None,
+            })
+            .expect("Bank deck");
+        assert_eq!(
+            bank.sections
+                .iter()
+                .map(|section| (section.name.as_str(), section.placed))
+                .collect::<Vec<_>>(),
+            [("Seed", 2), ("Motion", 2)]
+        );
+        render_checked(gpu, "arrange-09-section-instances.png", &frame, &dark, 0.10);
+
+        // The sections take their bars, and the second Seed gets a lead of its own: the
+        // section's blocks carry the section sign, the instance's own the double dagger.
+        app.execute_command("section Seed capture 1").unwrap();
+        app.execute_command("section Motion capture 5").unwrap();
+        app.arrange_ui.step = 8 * 16;
+        app.select_at_cursor();
+        app.execute_command("section Seed own").unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange.lanes[0]
+                .placements
+                .iter()
+                .map(|block| (
+                    block.start_step / 16 + 1,
+                    block.section.is_some(),
+                    block.own
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, false),
+                (5, true, false),
+                (9, true, true),
+                (13, true, false)
+            ]
+        );
+        render_checked(
+            gpu,
+            "arrange-10-instance-own-block.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_the_shared_ground_example_in_arrange_and_the_composition_graph() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let path = crate::common::repo_root().join("examples/shared-ground/project.json");
+        let project = cadence_app::load_project(&path).expect("load Shared Ground");
+        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&path));
+        let mut app = App::new_with_library(project.clone(), path, lib).unwrap();
+        let snap = build_snapshot(&project, 8 * 16 + 4);
+
+        // Arrange, zoomed out to the whole form: the kit's three lanes are bracketed, each
+        // chorus band names its context, and the block under the cursor is selected whole
+        // with its twin in the other verse linked to it.
+        app.press_keys("gazz-").unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        let bracketed: Vec<_> = arrange
+            .lanes
+            .iter()
+            .filter(|l| l.shares_instrument_above || l.shares_instrument_below)
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(bracketed, ["Kick", "Hats", "Clap"]);
+        assert_eq!(
+            arrange.lanes[0]
+                .placements
+                .iter()
+                .map(|block| (block.start_step / 16 + 1, block.selected, block.linked))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, false),
+                (9, false, false),
+                (17, false, true),
+                (25, false, false)
+            ]
+        );
+        assert_eq!(
+            arrange
+                .sections
+                .iter()
+                .map(|band| band.under_cursor)
+                .collect::<Vec<_>>(),
+            [true, false, false, false],
+            "the band the cursor is in"
+        );
+        assert_eq!(
+            arrange.sections[1].context.as_deref(),
+            Some("F4 Major · follows Lift")
+        );
+        assert_eq!(
+            frame.chrome.song_context.as_deref(),
+            Some("follows Lift · swing 16%"),
+            "the playhead is in the chorus"
+        );
+        assert_eq!(frame.chrome.root_note, "F4");
+        render_checked(
+            gpu,
+            "example-01-shared-ground-arrange.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+
+        // Composition Graph: the progression reaches every pitched part, three lanes meet at
+        // the kit.
+        app.press_keys("zzgGvzz").unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let graph = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Composition(view) => Some(view),
+                _ => None,
+            })
+            .expect("Composition Graph");
+        let kit = graph
+            .columns
+            .last()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.badge == "KIT")
+            .expect("the kit");
+        assert_eq!(kit.detail, "3 lanes");
+        let followers = graph
+            .edges
+            .iter()
+            .filter(|e| e.kind == cadence_app::view::CompositionEdgeKind::Side)
+            .count();
+        assert_eq!(
+            followers, 4,
+            "the progression reaches bass, pad and lead, and the lead reads its answer"
+        );
+        render_checked(
+            gpu,
+            "example-02-shared-ground-composition.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+    });
+}

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "TR-808",
   "bpm": 120.0,
   "root_midi": 60,
@@ -7598,14 +7598,24 @@
     {
       "id": 900,
       "name": "Primary 11",
-      "start_step": 0,
       "length_steps": 88
     },
     {
       "id": 901,
       "name": "Alt Voices",
-      "start_step": 88,
       "length_steps": 40
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 900,
+      "start_step": 0
+    },
+    {
+      "id": 2,
+      "section": 901,
+      "start_step": 88
     }
   ],
   "mixer": {

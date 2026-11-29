@@ -314,10 +314,14 @@ fn draw_macro_card(
     } else if automated {
         dl.text(
             top_row,
-            "MOD",
+            if slot.live_value { "LIVE" } else { "MOD" },
             theme.font.small - 1.5,
             true,
-            theme.accent.modulation,
+            if slot.live_value {
+                theme.accent.warning_key
+            } else {
+                theme.accent.modulation
+            },
             TextAlign::Right,
         );
     }
@@ -420,10 +424,14 @@ fn draw_macro_card(
         if automated {
             dl.text(
                 Rect::new(dial_area.x, cy + 7.0, dial_area.w, 12.0),
-                "MOD",
+                if slot.live_value { "LIVE" } else { "MOD" },
                 theme.font.small - 2.0,
                 true,
-                theme.accent.modulation,
+                if slot.live_value {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.modulation
+                },
                 TextAlign::Center,
             );
         }
@@ -465,7 +473,11 @@ fn draw_macro_card(
     );
     if sub_row.h >= 12.0 {
         let sub_text = if let Some(pat) = &slot.mod_pattern_name {
-            format!("∾ {} · {}t", pat, slot.bindings.len())
+            if slot.live_value {
+                format!("◆ live · {pat}")
+            } else {
+                format!("∾ {} · {}t", pat, slot.bindings.len())
+            }
         } else if !slot.bindings.is_empty() {
             format!(
                 "{} target{}",
@@ -544,12 +556,16 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
 
     let right_info =
         if let Some((eff, pat)) = slot.effective_value.zip(slot.mod_pattern_name.as_deref()) {
-            format!(
-                "MOD: {}  ·  LIVE {:.0}% (BASE {:.0}%)",
-                pat,
-                eff * 100.0,
-                slot.value * 100.0
-            )
+            if slot.live_value {
+                format!("LIVE VALUE {:.0}%  ·  OVER {}", eff * 100.0, pat)
+            } else {
+                format!(
+                    "MOD: {}  ·  NOW {:.0}% (BASE {:.0}%)",
+                    pat,
+                    eff * 100.0,
+                    slot.value * 100.0
+                )
+            }
         } else {
             format!("STATIC VALUE  ·  {:.0}%", slot.value * 100.0)
         };
@@ -914,6 +930,7 @@ mod tests {
                     value: 0.5,
                     effective_value: None,
                     mod_pattern_name: None,
+                    live_value: false,
                     midi_badge: None,
                     learning: false,
                     selected: usize::from(i) == selected_slot,

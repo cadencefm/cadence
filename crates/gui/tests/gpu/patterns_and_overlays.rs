@@ -32,6 +32,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("patterns_overlays.json")).unwrap();
+        app.execute_command("delete section Seed").unwrap();
+        app.execute_command("delete section Motion").unwrap();
         app.execute_command("section Intro 1 4").unwrap();
         app.execute_command("section Drop 5 4").unwrap();
         app.execute_command("mini AcidRiff 16 c4 [e4 g4] ~ [b4 c5] g4 ~ e4 d4")
@@ -611,5 +613,51 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.25,
         );
         assert_ne!(px_sfx_dark, px_sfx_light);
+    });
+}
+
+#[test]
+fn gpu_renders_part_chain_rows_and_the_add_transform_form() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+
+        let mut app =
+            App::new_in_memory(Project::empty(), PathBuf::from("part_chain.json")).unwrap();
+        app.execute_command("part new Ghost synth 0 . . .").unwrap();
+        app.execute_command("part new Hats synth 0 . 0 0 . 0 0 .")
+            .unwrap();
+        app.execute_command("wrap Hats fast 3").unwrap();
+        app.execute_command("part Ghost pattern \"Hats motif time scale\"")
+            .unwrap();
+        app.execute_command("wrap Hats chance 30%").unwrap();
+        let snap = build_snapshot(app.project(), 4);
+
+        // 1. Part deck: the chain under the part, source first, with the cursor on a transform.
+        app.press_keys("ga<Enter><Enter>jjjjjj").unwrap();
+        let fv_chain = app.frame_view(&snap, STATUS);
+        let rows: Vec<_> = app
+            .control_descriptors()
+            .into_iter()
+            .filter(|c| matches!(c.target, ControlTarget::Chain { .. }))
+            .map(|c| c.display)
+            .collect();
+        assert_eq!(
+            rows,
+            ["Notes", "Time scale ×3 · 2 readers", "Chance 30%"],
+            "the chain lists the source first and counts readers of a shared transform"
+        );
+        let px_chain = render_checked(gpu, "part-01-chain-dark.png", &fv_chain, &dark, 0.10);
+        render_checked(gpu, "part-02-chain-light.png", &fv_chain, &light, 0.10);
+
+        // 2. `d` opens the transform form with no name and no main input to fill in.
+        app.press_keys("d").unwrap();
+        let fv_form = app.frame_view(&snap, STATUS);
+        assert!(matches!(
+            fv_form.overlay,
+            Some(OverlayView::Authoring(ref draft)) if draft.title.starts_with("ADD TRANSFORM · Hats")
+        ));
+        let px_form = render_checked(gpu, "part-03-add-transform-form.png", &fv_form, &dark, 0.15);
+        assert!(frame_diff_ratio(&px_chain, &px_form) > 0.01);
     });
 }

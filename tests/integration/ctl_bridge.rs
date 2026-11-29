@@ -77,14 +77,14 @@ fn build_loud_synth_project() -> (Project, u64) {
 
     let bass_step = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 1.0,
         gate: 0.9,
         ..Step::default()
     };
     let lead_step = Step {
         active: true,
-        degree: 8,
+        pitch: cadence_core::music::Pitch::degree(8),
         velocity: 0.9,
         gate: 0.8,
         ..Step::default()

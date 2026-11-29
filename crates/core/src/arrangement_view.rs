@@ -523,10 +523,11 @@ impl<'a> Resolver<'a> {
             .project
             .lane(origin.lane)
             .context("Prepared lane missing")?;
-        let placement = lane
-            .placements
-            .iter()
-            .find(|p| p.id == origin.placement)
+        let sheets = self.project.sheets();
+        let placement = sheets
+            .at(lane.id, u64::from(origin.song_step))
+            .map(|played| played.placement.as_ref())
+            .filter(|p| p.id == origin.placement)
             .context("Prepared placement missing")?;
         let part = self
             .project

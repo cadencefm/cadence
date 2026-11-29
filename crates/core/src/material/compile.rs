@@ -1,8 +1,9 @@
 //! Project-to-`ScoreWindow` compilation, static/automated Macro resolution, and Filter patterns.
 
 use super::{
-    EventOrigin, Id, LiveFlags, MacroControl, Modulation, ModulationTarget, Part, PatternKind,
-    PatternType, PatternValue, Project, ValueUnit, STEPS_PER_BAR,
+    EvalContext, EventOrigin, Id, Inheritance, LiveFlags, MacroControl, Modulation,
+    ModulationTarget, Part, PatternKind, PatternType, PatternValue, Project, ValueUnit,
+    STEPS_PER_BAR,
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
@@ -184,31 +185,46 @@ impl Project {
     }
     pub(super) fn compile_validated(&self, flags: &LiveFlags) -> Result<ScoreWindow> {
         let mut out = self.score_builder(self.bars, flags)?;
-        let mut eval_buf = Vec::with_capacity(4);
+        let mut sounding = Vec::with_capacity(4);
+        let sheets = self.sheets();
         for lane in &self.lanes {
             if !flags.lane_enabled(lane.id) {
                 continue;
             }
-            for place in &lane.placements {
+            for played in sheets.lane(lane.id) {
+                let place = played.placement.as_ref();
                 let part = self.part(place.part).expect("validated part");
-                for local_step in 0..place.length_steps {
-                    let song_step = place.start_step + local_step;
-                    let pattern_time = place.pattern_time(song_step);
-                    let exception = place.exceptions.iter().find(|o| o.step == local_step);
-                    if let Some(ex) = exception {
-                        let mut step = ex.value.clone();
-                        let eligible = step.active;
-                        if !eligible {
-                            continue;
-                        }
-                        self.interpret(part, &mut step);
+                let inherits = self.inheritance(part.pattern);
+                let source = |local_step: u32| StepSource {
+                    time: place.pattern_time(place.start_step + local_step),
+                    song_step: Some(u64::from(place.start_step + local_step)),
+                    exception: place
+                        .exceptions
+                        .iter()
+                        .find(|o| o.step == local_step)
+                        .map(|o| &o.value),
+                };
+                for song_step in played.from..played.until {
+                    let local_step = song_step - place.start_step;
+                    sounding.clear();
+                    self.sounding_events(
+                        part,
+                        inherits,
+                        song_step % 2 == 1,
+                        source(local_step),
+                        // The step before carries late events over only when it is heard.
+                        (song_step > played.from).then(|| source(local_step - 1)),
+                        &mut sounding,
+                    )?;
+                    for event in sounding.drain(..) {
                         out.write_event(
                             self,
                             EventWrite {
                                 at: song_step as usize,
-                                offset: 0.0,
+                                offset: event.offset,
+                                ctx: event.ctx,
                                 part,
-                                step,
+                                step: event.step,
                                 origin: EventOrigin {
                                     song_step,
                                     lane: lane.id,
@@ -216,49 +232,18 @@ impl Project {
                                     part: part.id,
                                     pattern: part.pattern,
                                     instrument: part.instrument,
-                                    pattern_time,
-                                    local_exception: true,
+                                    pattern_time: event.pattern_time,
+                                    local_exception: event.local_exception,
                                 },
                             },
                         )?;
-                    } else {
-                        eval_buf.clear();
-                        crate::evaluate::evaluate_notes_into(
-                            self,
-                            part.pattern,
-                            pattern_time,
-                            &mut eval_buf,
-                        )?;
-                        for mut ev in eval_buf.drain(..) {
-                            if !ev.step.active {
-                                continue;
-                            }
-                            self.interpret(part, &mut ev.step);
-                            out.write_event(
-                                self,
-                                EventWrite {
-                                    at: song_step as usize,
-                                    offset: ev.offset,
-                                    part,
-                                    step: ev.step,
-                                    origin: EventOrigin {
-                                        song_step,
-                                        lane: lane.id,
-                                        placement: place.id,
-                                        part: part.id,
-                                        pattern: part.pattern,
-                                        instrument: part.instrument,
-                                        pattern_time,
-                                        local_exception: false,
-                                    },
-                                },
-                            )?;
-                        }
                     }
                 }
             }
         }
-        out.write_modulations(self, |pattern, at| self.value_inner(pattern, at as f64))?;
+        out.write_modulations(self, |modulation, at| {
+            self.value_inner(modulation.pattern, at as f64)
+        })?;
         out.finish()
     }
 
@@ -279,7 +264,6 @@ impl Project {
             instruments,
             mixer,
             buckets: vec![Vec::new(); length],
-            step_owners: vec![Vec::new(); length],
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
@@ -313,14 +297,189 @@ impl Project {
         Ok(next)
     }
 
+    /// The events `part` sounds on one step of the song, appended to `out`: its chain in
+    /// the context of that step, the part's transpose and velocity, and the inherited feel.
+    ///
+    /// `now` is the step itself and `before` the step that precedes it when the same
+    /// placement or launch covers both. With a feel, events on an odd step (`odd`) are late
+    /// by that amount, and those pushed past the end of the step sound on the next one,
+    /// which is where they are returned.
+    pub(super) fn sounding_events<'a>(
+        &'a self,
+        part: &Part,
+        inherits: Inheritance,
+        odd: bool,
+        now: StepSource<'_>,
+        before: Option<StepSource<'_>>,
+        out: &mut Vec<Sounding<'a>>,
+    ) -> Result<()> {
+        let feel = f64::from(self.feel_for(inherits));
+        if feel <= 0.0 {
+            return self.chain_events(part, inherits, now, out);
+        }
+        if odd {
+            let start = out.len();
+            self.chain_events(part, inherits, now, out)?;
+            let mut kept = start;
+            for index in start..out.len() {
+                let late = f64::from(out[index].offset) + feel;
+                if late < 1.0 {
+                    out[index].offset = (late as f32).clamp(0.0, 0.9999);
+                    out.swap(kept, index);
+                    kept += 1;
+                }
+            }
+            out.truncate(kept);
+        } else {
+            if let Some(before) = before {
+                let start = out.len();
+                self.chain_events(part, inherits, before, out)?;
+                let mut kept = start;
+                for index in start..out.len() {
+                    let late = f64::from(out[index].offset) + feel;
+                    if late >= 1.0 {
+                        out[index].offset = ((late - 1.0) as f32).clamp(0.0, 0.9999);
+                        out.swap(kept, index);
+                        kept += 1;
+                    }
+                }
+                out.truncate(kept);
+            }
+            self.chain_events(part, inherits, now, out)?;
+        }
+        Ok(())
+    }
+
+    /// The notes `part` sounds on `song_step`, resolved to MIDI: its chain read at pattern
+    /// time `time` (and `time_before` on the step before, when the part was already
+    /// sounding), in the key and harmony of that step, with the part's transpose and
+    /// velocity and the inherited feel. This is what the compiler writes for the step.
+    pub fn part_notes_at(
+        &self,
+        part: &Part,
+        song_step: u64,
+        time: i64,
+        time_before: Option<i64>,
+    ) -> Result<Vec<SoundingNote>> {
+        let source = |song_step: u64, time: i64| StepSource {
+            time,
+            song_step: Some(song_step),
+            exception: None,
+        };
+        let mut sounding = Vec::with_capacity(4);
+        self.sounding_events(
+            part,
+            self.inheritance(part.pattern),
+            song_step % 2 == 1,
+            source(song_step, time),
+            song_step
+                .checked_sub(1)
+                .zip(time_before)
+                .map(|(step, time)| source(step, time)),
+            &mut sounding,
+        )?;
+        let mut notes = Vec::with_capacity(sounding.len());
+        for event in sounding {
+            notes.push(SoundingNote {
+                offset: event.offset,
+                midi: event.ctx.midi_of(event.step.pitch),
+                velocity: event.step.velocity,
+                gate: event.step.gate,
+            });
+            notes.extend(event.step.chord.iter().map(|tone| SoundingNote {
+                offset: event.offset,
+                midi: event.ctx.midi_of(tone.pitch),
+                velocity: tone.velocity,
+                gate: tone.gate,
+            }));
+        }
+        Ok(notes)
+    }
+
+    /// One step of a part's chain before any feel: a literal exception or the evaluated
+    /// chain, in the step's context, with the part's transpose and velocity.
+    fn chain_events<'a>(
+        &'a self,
+        part: &Part,
+        inherits: Inheritance,
+        source: StepSource<'_>,
+        out: &mut Vec<Sounding<'a>>,
+    ) -> Result<()> {
+        let ctx = match source.song_step {
+            Some(song_step) => self.context_at(song_step, inherits),
+            None => self.definition_context(),
+        };
+        if let Some(written) = source.exception {
+            if written.active {
+                let mut step = written.clone();
+                super::eval::shift_degrees(&mut step, ctx.harmony);
+                self.interpret(&ctx, part, &mut step);
+                out.push(Sounding {
+                    offset: 0.0,
+                    step,
+                    ctx,
+                    pattern_time: source.time,
+                    local_exception: true,
+                });
+            }
+            return Ok(());
+        }
+        let mut events = Vec::with_capacity(4);
+        crate::evaluate::evaluate_notes_in(self, &ctx, part.pattern, source.time, &mut events)?;
+        for mut event in events {
+            if !event.step.active {
+                continue;
+            }
+            self.interpret(&ctx, part, &mut event.step);
+            out.push(Sounding {
+                offset: event.offset,
+                step: event.step,
+                ctx,
+                pattern_time: source.time,
+                local_exception: false,
+            });
+        }
+        Ok(())
+    }
+
     /// A part's interpretation of its source: transpose and velocity scale.
-    pub(super) fn interpret(&self, part: &Part, value: &mut Step) {
-        self.transpose_step(value, part.transpose);
+    pub(super) fn interpret(&self, ctx: &EvalContext<'_>, part: &Part, value: &mut Step) {
+        self.transpose_step(ctx, value, part.transpose);
         value.velocity = (value.velocity * part.velocity_scale).clamp(0.0, 1.0);
         for tone in &mut value.chord {
             tone.velocity = (tone.velocity * part.velocity_scale).clamp(0.0, 1.0);
         }
     }
+}
+
+/// One note a part sounds on a step, resolved to a MIDI note in its context.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundingNote {
+    pub offset: f32,
+    pub midi: u8,
+    pub velocity: f32,
+    pub gate: f32,
+}
+
+/// Where a part reads from on one step of the song.
+#[derive(Clone, Copy)]
+pub(super) struct StepSource<'a> {
+    /// The pattern time the part's chain is read at.
+    pub(super) time: i64,
+    /// The song step the events sound at, which decides the key and harmony. `None` away
+    /// from the arrangement's clock.
+    pub(super) song_step: Option<u64>,
+    /// A literal note that replaces the chain on this step.
+    pub(super) exception: Option<&'a Step>,
+}
+
+/// One event a part sounds on a step, ready to be written into the score.
+pub(super) struct Sounding<'a> {
+    pub(super) offset: f32,
+    pub(super) step: Step,
+    pub(super) ctx: EvalContext<'a>,
+    pub(super) pattern_time: i64,
+    pub(super) local_exception: bool,
 }
 
 /// Native `ScoreWindow` builder shared by song compilation and live sliding rings.
@@ -334,10 +493,9 @@ pub(super) struct ScoreBuilder {
     pub(super) live_window: Option<crate::score::LiveWindow>,
     instruments: Vec<ScoreInstrument>,
     mixer: Mixer,
-    buckets: Vec<Vec<ScoreEvent>>,
-    /// Per-step `(inst_idx, lane)` owners so one lane can emit multiple sub-step
-    /// events per instrument per step while earlier lanes still win cross-lane ties.
-    step_owners: Vec<Vec<(u8, Id)>>,
+    /// Per-step events with the order of the lane that wrote each one, so events that reach
+    /// one instrument at the same instant arrive in lane order.
+    buckets: Vec<Vec<(usize, ScoreEvent)>>,
     locks: Vec<ParamLock>,
     mod_lanes: Vec<ModLane>,
     provenance: Vec<EventOrigin>,
@@ -348,6 +506,8 @@ pub(super) struct ScoreBuilder {
 pub(super) struct EventWrite<'a> {
     pub(super) at: usize,
     pub(super) offset: f32,
+    /// The context the event sounds in; its key turns the event's pitch into a MIDI note.
+    pub(super) ctx: EvalContext<'a>,
     pub(super) part: &'a Part,
     pub(super) step: Step,
     pub(super) origin: EventOrigin,
@@ -358,17 +518,14 @@ impl ScoreBuilder {
         self.instruments.iter().position(|i| i.id == instrument)
     }
 
-    fn pitch_midi(&self, degree: i16, accidental: i8) -> u8 {
-        music::pitch_midi(self.root_midi, &self.scale, degree, accidental, 0)
-    }
-
     /// Writes one interpreted sub-step event at timeline slot `at` with fractional
-    /// `offset ∈ [0.0, 1.0)`. Multiple sub-step events from the same lane are preserved;
-    /// a different lane colliding on the same instrument at the same step is ignored.
-    pub(super) fn write_event(&mut self, song: &Project, write: EventWrite<'_>) -> Result<bool> {
+    /// `offset ∈ [0.0, 1.0)`. Every lane that plays an instrument writes to it: the
+    /// instrument receives the events of all of them and applies its own voice rules.
+    pub(super) fn write_event(&mut self, song: &Project, write: EventWrite<'_>) -> Result<()> {
         let EventWrite {
             at,
             offset,
+            ctx,
             part,
             mut step,
             origin,
@@ -377,16 +534,11 @@ impl ScoreBuilder {
             .instrument_index(part.instrument)
             .context("Part instrument is missing from the score")?;
         let inst_idx = index as u8;
-        if let Some((_, owner_lane)) = self.step_owners[at]
+        let lane_order = song
+            .lanes
             .iter()
-            .find(|(idx, _)| *idx == inst_idx)
-        {
-            if *owner_lane != origin.lane {
-                return Ok(false);
-            }
-        } else {
-            self.step_owners[at].push((inst_idx, origin.lane));
-        }
+            .position(|lane| lane.id == origin.lane)
+            .unwrap_or(usize::MAX);
         step.active = true;
         step.condition = StepCondition::ALWAYS;
         music::validate_step(&step).with_context(|| {
@@ -408,22 +560,20 @@ impl ScoreBuilder {
             });
         }
         let lock_len = (self.locks.len() as u32 - lock_start) as u16;
-        let midi = self.pitch_midi(step.degree, step.accidental);
+        let midi = ctx.midi_of(step.pitch);
         let mut chord = [crate::score::ResolvedChordTone::default(); crate::music::MAX_CHORD_TONES];
         let chord_len = step.chord.len().min(crate::music::MAX_CHORD_TONES);
         for (i, tone) in step.chord.iter().take(chord_len).enumerate() {
             chord[i] = crate::score::ResolvedChordTone {
-                midi: self.pitch_midi(tone.degree, tone.accidental),
+                midi: ctx.midi_of(tone.pitch),
                 velocity: tone.velocity,
                 gate: tone.gate,
             };
         }
-        self.buckets[at].push(ScoreEvent {
+        let event = ScoreEvent {
             inst_idx,
             part_id: (part.id != 0).then_some(part.id),
             offset: clamped_offset,
-            degree: step.degree,
-            accidental: step.accidental,
             midi,
             velocity: step.velocity,
             gate: step.gate,
@@ -431,10 +581,11 @@ impl ScoreBuilder {
             chord_len: chord_len as u8,
             lock_start,
             lock_len,
-        });
+        };
+        self.buckets[at].push((lane_order, event));
         self.required.insert(part.instrument);
         self.provenance.push(origin);
-        Ok(true)
+        Ok(())
     }
 
     /// Samples every global control relationship of `statics` once per step with
@@ -444,7 +595,7 @@ impl ScoreBuilder {
     pub(super) fn write_modulations(
         &mut self,
         statics: &Project,
-        mut value_at: impl FnMut(Id, usize) -> Result<f32>,
+        mut value_at: impl FnMut(&Modulation, usize) -> Result<f32>,
     ) -> Result<()> {
         let mut macro_mods: Vec<(u8, &Modulation)> = statics
             .modulations
@@ -464,7 +615,7 @@ impl ScoreBuilder {
         for modulation in macro_mods.into_iter().map(|(_, m)| m).chain(direct_mods) {
             let mode = statics.value_mode(modulation.pattern)?;
             let values = (0..self.length)
-                .map(|at| value_at(modulation.pattern, at))
+                .map(|at| value_at(modulation, at))
                 .collect::<Result<Vec<f32>>>()?;
             let mixer_points = || {
                 values
@@ -648,13 +799,14 @@ impl ScoreBuilder {
         let mut events = Vec::new();
         let mut step_ranges = Vec::with_capacity(self.length);
         for mut bucket in self.buckets {
-            bucket.sort_by(|a, b| {
+            bucket.sort_by(|(lane_a, a), (lane_b, b)| {
                 a.offset
                     .total_cmp(&b.offset)
                     .then_with(|| a.inst_idx.cmp(&b.inst_idx))
+                    .then_with(|| lane_a.cmp(lane_b))
             });
             let start = events.len() as u32;
-            events.extend(bucket);
+            events.extend(bucket.into_iter().map(|(_, event)| event));
             let end = events.len() as u32;
             step_ranges.push((start, end));
         }

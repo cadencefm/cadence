@@ -1,7 +1,7 @@
 //! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset pattern evaluation.
 
 use super::eval::shift_degrees;
-use super::{ArpMode, Id, PatternKind, PatternType, PatternValue, Project, MAX_DEPTH};
+use super::{ArpMode, EvalContext, Id, PatternKind, PatternType, PatternValue, Project, MAX_DEPTH};
 use crate::evaluate::EvaluatedEvent;
 use crate::music::{self, Step};
 use anyhow::{bail, ensure, Context, Result};
@@ -9,15 +9,17 @@ use anyhow::{bail, ensure, Context, Result};
 impl Project {
     pub(crate) fn evaluate_notes_events_into(
         &self,
+        ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
-        self.evaluate_notes_events_depth(id, time, 0, out)
+        self.evaluate_notes_events_depth(ctx, id, time, 0, out)
     }
 
     fn evaluate_rhythm_offsets_depth(
         &self,
+        ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         depth: usize,
@@ -29,7 +31,7 @@ impl Project {
             .with_context(|| format!("Missing pattern {id}"))?;
         if self.pattern_type(id)? == PatternType::Notes {
             let mut tmp = Vec::with_capacity(4);
-            self.evaluate_notes_events_depth(id, time, depth, &mut tmp)?;
+            self.evaluate_notes_events_depth(ctx, id, time, depth, &mut tmp)?;
             for ev in tmp {
                 if ev.step.active {
                     out.push(ev.offset);
@@ -39,7 +41,7 @@ impl Project {
         }
         match &p.kind {
             PatternKind::Rhythm { .. } | PatternKind::Euclidean { .. } => {
-                if self.evaluate_inner(id, time, depth)?.active() {
+                if self.evaluate_inner(ctx, id, time, depth)?.active() {
                     out.push(0.0);
                 }
             }
@@ -54,7 +56,7 @@ impl Project {
                 let mut tmp = Vec::with_capacity(4);
                 for st in first_step..=last_step {
                     tmp.clear();
-                    self.evaluate_rhythm_offsets_depth(*source, st, depth + 1, &mut tmp)?;
+                    self.evaluate_rhythm_offsets_depth(ctx, *source, st, depth + 1, &mut tmp)?;
                     for off in tmp.drain(..) {
                         let exact_src = st as f64 + f64::from(off);
                         if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
@@ -67,6 +69,7 @@ impl Project {
             }
             PatternKind::Shift { source, steps } => {
                 self.evaluate_rhythm_offsets_depth(
+                    ctx,
                     *source,
                     time - i64::from(*steps),
                     depth + 1,
@@ -81,7 +84,13 @@ impl Project {
                 let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
                 let mut tmp = Vec::with_capacity(4);
                 if rev_zero == rev_frac {
-                    self.evaluate_rhythm_offsets_depth(*source, rev_zero, depth + 1, &mut tmp)?;
+                    self.evaluate_rhythm_offsets_depth(
+                        ctx,
+                        *source,
+                        rev_zero,
+                        depth + 1,
+                        &mut tmp,
+                    )?;
                     for off in tmp {
                         out.push(if off <= 1e-6 {
                             0.0
@@ -90,13 +99,25 @@ impl Project {
                         });
                     }
                 } else {
-                    self.evaluate_rhythm_offsets_depth(*source, rev_zero, depth + 1, &mut tmp)?;
+                    self.evaluate_rhythm_offsets_depth(
+                        ctx,
+                        *source,
+                        rev_zero,
+                        depth + 1,
+                        &mut tmp,
+                    )?;
                     for off in tmp.drain(..) {
                         if off <= 1e-6 {
                             out.push(0.0);
                         }
                     }
-                    self.evaluate_rhythm_offsets_depth(*source, rev_frac, depth + 1, &mut tmp)?;
+                    self.evaluate_rhythm_offsets_depth(
+                        ctx,
+                        *source,
+                        rev_frac,
+                        depth + 1,
+                        &mut tmp,
+                    )?;
                     for off in tmp.drain(..) {
                         if off > 1e-6 {
                             out.push((1.0 - off).clamp(0.0, 0.9999));
@@ -110,7 +131,7 @@ impl Project {
                 seed,
             } => {
                 let mut tmp = Vec::with_capacity(4);
-                self.evaluate_rhythm_offsets_depth(*source, time, depth + 1, &mut tmp)?;
+                self.evaluate_rhythm_offsets_depth(ctx, *source, time, depth + 1, &mut tmp)?;
                 tmp.sort_by(f32::total_cmp);
                 for (i, off) in tmp.into_iter().enumerate() {
                     if crate::evaluate::det_hash(*seed, id, time, i as u32) < *probability {
@@ -124,15 +145,15 @@ impl Project {
                 alt,
             } => {
                 let target = self.resolve_every_target(*interval, *base, *alt, time)?;
-                self.evaluate_rhythm_offsets_depth(target, time, depth + 1, out)?;
+                self.evaluate_rhythm_offsets_depth(ctx, target, time, depth + 1, out)?;
             }
             PatternKind::Concat { parts } => {
                 let (chosen, rem) = self.resolve_concat_step(parts, time)?;
-                self.evaluate_rhythm_offsets_depth(chosen, rem, depth + 1, out)?;
+                self.evaluate_rhythm_offsets_depth(ctx, chosen, rem, depth + 1, out)?;
             }
             PatternKind::Stack { parts } => {
                 for &part in parts {
-                    self.evaluate_rhythm_offsets_depth(part, time, depth + 1, out)?;
+                    self.evaluate_rhythm_offsets_depth(ctx, part, time, depth + 1, out)?;
                 }
             }
             _ => bail!("Expected Rhythm or Notes source"),
@@ -142,6 +163,7 @@ impl Project {
 
     pub(super) fn evaluate_notes_events_depth(
         &self,
+        ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         depth: usize,
@@ -153,7 +175,7 @@ impl Project {
             .with_context(|| format!("Missing pattern {id}"))?;
         match &p.kind {
             PatternKind::Notes { .. } => {
-                if let PatternValue::Notes(step) = self.evaluate_inner(id, time, depth)? {
+                if let PatternValue::Notes(step) = self.evaluate_inner(ctx, id, time, depth)? {
                     if step.active {
                         out.push(EvaluatedEvent { offset: 0.0, step });
                     }
@@ -167,7 +189,7 @@ impl Project {
                 gate,
             } => {
                 let mut offsets = Vec::with_capacity(4);
-                self.evaluate_rhythm_offsets_depth(*rhythm, time, depth + 1, &mut offsets)?;
+                self.evaluate_rhythm_offsets_depth(ctx, *rhythm, time, depth + 1, &mut offsets)?;
                 for offset in offsets {
                     let degree = (self
                         .value_inner(*values, time as f64 + f64::from(offset))?
@@ -176,32 +198,35 @@ impl Project {
                         + 1)
                     .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
                         as i16;
-                    out.push(EvaluatedEvent {
-                        offset,
-                        step: Step {
-                            active: true,
-                            degree,
-                            velocity: *velocity,
-                            gate: *gate,
-                            ..Step::default()
-                        },
-                    });
+                    let mut step = Step {
+                        active: true,
+                        pitch: music::Pitch::degree(degree),
+                        velocity: *velocity,
+                        gate: *gate,
+                        ..Step::default()
+                    };
+                    shift_degrees(&mut step, ctx.harmony);
+                    out.push(EvaluatedEvent { offset, step });
                 }
             }
             PatternKind::Mini { code, steps } => {
                 let ast = crate::mini::parse_mini(code)?;
+                let start = out.len();
                 crate::mini::evaluate_mini_into(
                     &ast,
                     *steps,
                     id,
                     time,
-                    |m| self.midi_to_degree(m),
+                    |m| music::midi_to_degree(ctx.root_midi, ctx.scale, m, 0),
                     out,
                 );
+                for ev in &mut out[start..] {
+                    shift_degrees(&mut ev.step, ctx.harmony);
+                }
             }
             PatternKind::AddDegrees { notes, values } => {
                 let start = out.len();
-                self.evaluate_notes_events_depth(*notes, time, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, *notes, time, depth + 1, out)?;
                 for ev in &mut out[start..] {
                     let offset = self
                         .value_inner(*values, time as f64 + f64::from(ev.offset))?
@@ -210,16 +235,16 @@ impl Project {
                 }
             }
             PatternKind::Mask { notes, rhythm } => {
-                let active = self.evaluate_inner(*rhythm, time, depth + 1)?.active();
+                let active = self.evaluate_inner(ctx, *rhythm, time, depth + 1)?.active();
                 if active {
-                    self.evaluate_notes_events_depth(*notes, time, depth + 1, out)?;
+                    self.evaluate_notes_events_depth(ctx, *notes, time, depth + 1, out)?;
                 }
             }
             PatternKind::Transpose { source, semitones } => {
                 let start = out.len();
-                self.evaluate_notes_events_depth(*source, time, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
                 for ev in &mut out[start..] {
-                    self.transpose_step(&mut ev.step, *semitones);
+                    self.transpose_step(ctx, &mut ev.step, *semitones);
                 }
             }
             PatternKind::TimeScale { source, num, den } => {
@@ -233,7 +258,7 @@ impl Project {
                 let mut tmp = Vec::with_capacity(4);
                 for st in first_step..=last_step {
                     tmp.clear();
-                    self.evaluate_notes_events_depth(*source, st, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, st, depth + 1, &mut tmp)?;
                     for mut ev in tmp.drain(..) {
                         let exact_src = st as f64 + f64::from(ev.offset);
                         if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
@@ -252,12 +277,12 @@ impl Project {
             PatternKind::Swing { source, amount } => {
                 let shift = amount.clamp(0.0, 0.45);
                 if shift <= 0.0 {
-                    self.evaluate_notes_events_depth(*source, time, depth + 1, out)?;
+                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
                 } else if time.rem_euclid(2) == 1 {
                     // Odd step: delay hits by `shift`; hits carrying into `time + 1`
                     // (`offset + shift >= 1.0`) are picked up on the following even step.
                     let mut tmp = Vec::with_capacity(4);
-                    self.evaluate_notes_events_depth(*source, time, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
                     for mut ev in tmp {
                         let shifted = f64::from(ev.offset) + f64::from(shift);
                         if shifted < 1.0 {
@@ -269,7 +294,7 @@ impl Project {
                     // Even step: pull carry-ins from the preceding odd step (`time - 1`)
                     // alongside unshifted hits on `time`.
                     let mut prev = Vec::with_capacity(4);
-                    self.evaluate_notes_events_depth(*source, time - 1, depth + 1, &mut prev)?;
+                    self.evaluate_notes_events_depth(ctx, *source, time - 1, depth + 1, &mut prev)?;
                     for mut ev in prev {
                         let shifted = f64::from(ev.offset) + f64::from(shift);
                         if shifted >= 1.0 {
@@ -277,7 +302,7 @@ impl Project {
                             out.push(ev);
                         }
                     }
-                    self.evaluate_notes_events_depth(*source, time, depth + 1, out)?;
+                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
                 }
             }
             PatternKind::Ratchet { source, count } => {
@@ -314,18 +339,19 @@ impl Project {
                     };
                 let mut tmp = Vec::with_capacity(4);
                 if n > 1 {
-                    self.evaluate_notes_events_depth(*source, time - 1, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, time - 1, depth + 1, &mut tmp)?;
                     for ev in tmp.drain(..) {
                         emit_ratchet(ev, true, out);
                     }
                 }
-                self.evaluate_notes_events_depth(*source, time, depth + 1, &mut tmp)?;
+                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
                 for ev in tmp.drain(..) {
                     emit_ratchet(ev, false, out);
                 }
             }
             PatternKind::Shift { source, steps } => {
                 self.evaluate_notes_events_depth(
+                    ctx,
                     *source,
                     time - i64::from(*steps),
                     depth + 1,
@@ -345,7 +371,7 @@ impl Project {
                 let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
                 let mut tmp = Vec::with_capacity(4);
                 if rev_zero == rev_frac {
-                    self.evaluate_notes_events_depth(*source, rev_zero, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, rev_zero, depth + 1, &mut tmp)?;
                     for mut ev in tmp.drain(..) {
                         if ev.offset > 1e-6 {
                             ev.offset = (1.0 - ev.offset).clamp(0.0, 0.9999);
@@ -355,14 +381,14 @@ impl Project {
                         out.push(ev);
                     }
                 } else {
-                    self.evaluate_notes_events_depth(*source, rev_zero, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, rev_zero, depth + 1, &mut tmp)?;
                     for mut ev in tmp.drain(..) {
                         if ev.offset <= 1e-6 {
                             ev.offset = 0.0;
                             out.push(ev);
                         }
                     }
-                    self.evaluate_notes_events_depth(*source, rev_frac, depth + 1, &mut tmp)?;
+                    self.evaluate_notes_events_depth(ctx, *source, rev_frac, depth + 1, &mut tmp)?;
                     for mut ev in tmp.drain(..) {
                         if ev.offset > 1e-6 {
                             ev.offset = (1.0 - ev.offset).clamp(0.0, 0.9999);
@@ -377,7 +403,7 @@ impl Project {
                 seed,
             } => {
                 let mut tmp = Vec::with_capacity(4);
-                self.evaluate_notes_events_depth(*source, time, depth + 1, &mut tmp)?;
+                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
                 tmp.sort_by(|a, b| a.offset.total_cmp(&b.offset));
                 for (i, ev) in tmp.into_iter().enumerate() {
                     if crate::evaluate::det_hash(*seed, id, time, i as u32) < *probability {
@@ -391,26 +417,32 @@ impl Project {
                 alt,
             } => {
                 let target = self.resolve_every_target(*interval, *base, *alt, time)?;
-                self.evaluate_notes_events_depth(target, time, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, target, time, depth + 1, out)?;
             }
             PatternKind::Arp { source, mode, rate } => {
                 // Collect every note currently sounding at `time` (struck on `time` or held
                 // across its gate from any prior step — do not stop lookback at a short note
                 // when an earlier chord is still held underneath!).
                 let period = self.pattern_period(*source)? as i64;
-                let mut pitches: Vec<(i16, i8, f32)> = Vec::new();
+                let mut pitches: Vec<(music::Pitch, f32)> = Vec::new();
                 let mut probe = Vec::with_capacity(4);
                 for back in 0..period.min(65) {
                     probe.clear();
-                    self.evaluate_notes_events_depth(*source, time - back, depth + 1, &mut probe)?;
+                    self.evaluate_notes_events_depth(
+                        ctx,
+                        *source,
+                        time - back,
+                        depth + 1,
+                        &mut probe,
+                    )?;
                     for ev in &probe {
                         let held = back == 0 || (ev.offset + ev.step.gate) > back as f32;
                         if held {
-                            pitches.push((ev.step.degree, ev.step.accidental, ev.step.velocity));
+                            pitches.push((ev.step.pitch, ev.step.velocity));
                         }
                         for t in &ev.step.chord {
                             if back == 0 || (ev.offset + t.gate) > back as f32 {
-                                pitches.push((t.degree, t.accidental, t.velocity));
+                                pitches.push((t.pitch, t.velocity));
                             }
                         }
                     }
@@ -418,8 +450,8 @@ impl Project {
                 if pitches.is_empty() {
                     return Ok(());
                 }
-                pitches.sort_by_key(|&(d, a, _)| self.pitch_midi(d, a, 0));
-                pitches.dedup_by_key(|(d, a, _)| self.pitch_midi(*d, *a, 0));
+                pitches.sort_by_key(|&(pitch, _)| ctx.midi_of(pitch));
+                pitches.dedup_by_key(|(pitch, _)| ctx.midi_of(*pitch));
                 let r = (*rate).clamp(1, 4);
                 let sub_span = 1.0 / f32::from(r);
                 let len = pitches.len();
@@ -446,13 +478,12 @@ impl Project {
                             ((h * len as f32) as usize).min(len - 1)
                         }
                     };
-                    let (degree, accidental, vel) = pitches[idx];
+                    let (pitch, vel) = pitches[idx];
                     out.push(EvaluatedEvent {
                         offset: (f32::from(k) * sub_span).clamp(0.0, 0.999),
                         step: Step {
                             active: true,
-                            degree,
-                            accidental,
+                            pitch,
                             velocity: vel,
                             gate: (0.72 * sub_span).clamp(0.08, 2.0),
                             ..Step::default()
@@ -466,7 +497,7 @@ impl Project {
                 high_midi,
             } => {
                 let start = out.len();
-                self.evaluate_notes_events_depth(*source, time, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
                 let fold = |midi: u8| -> u8 {
                     let mut m = i32::from(midi);
                     let lo = i32::from(*low_midi);
@@ -479,22 +510,29 @@ impl Project {
                     }
                     m.clamp(lo, hi) as u8
                 };
+                // Only degree notes are folded: an absolute note stays where it was written.
+                let folded = |pitch: music::Pitch| match pitch {
+                    music::Pitch::Degree { .. } => music::Pitch::from_midi_in_key(
+                        fold(ctx.midi_of(pitch)),
+                        ctx.root_midi,
+                        ctx.scale,
+                    ),
+                    music::Pitch::Midi(_) => pitch,
+                };
                 for ev in &mut out[start..] {
-                    let m = fold(self.pitch_midi(ev.step.degree, ev.step.accidental, 0));
-                    (ev.step.degree, ev.step.accidental) = self.midi_to_degree(m);
+                    ev.step.pitch = folded(ev.step.pitch);
                     for tone in &mut ev.step.chord {
-                        let tm = fold(self.pitch_midi(tone.degree, tone.accidental, 0));
-                        (tone.degree, tone.accidental) = self.midi_to_degree(tm);
+                        tone.pitch = folded(tone.pitch);
                     }
                 }
             }
             PatternKind::Concat { parts } => {
                 let (chosen, rem) = self.resolve_concat_step(parts, time)?;
-                self.evaluate_notes_events_depth(chosen, rem, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, chosen, rem, depth + 1, out)?;
             }
             PatternKind::Stack { parts } => {
                 for &part in parts {
-                    self.evaluate_notes_events_depth(part, time, depth + 1, out)?;
+                    self.evaluate_notes_events_depth(ctx, part, time, depth + 1, out)?;
                 }
             }
             PatternKind::Shape {
@@ -503,7 +541,7 @@ impl Project {
                 gate,
             } => {
                 let start = out.len();
-                self.evaluate_notes_events_depth(*source, time, depth + 1, out)?;
+                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
                 for ev in &mut out[start..] {
                     let t = time as f64 + f64::from(ev.offset);
                     let v = self.value_inner(*velocity, t)?.clamp(0.0, 1.0);

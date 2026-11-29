@@ -245,7 +245,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
         .push(Channel::new(1, ChannelKind::Audio, "HotLead"));
     let hit = Step {
         active: true,
-        degree: 1,
+        pitch: cadence_core::music::Pitch::degree(1),
         velocity: 1.0,
         gate: 0.95,
         ..Step::default()
@@ -508,7 +508,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
             .push(Channel::new(1, ChannelKind::Audio, "FM"));
         let hit = Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 0.9,
             gate: 0.95,
             ..Step::default()

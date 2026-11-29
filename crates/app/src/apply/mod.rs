@@ -118,6 +118,8 @@ impl App {
                 velocity_scale,
             }),
             Action::Fork { source, name } => self.apply_fork(source, name),
+            Action::Wrap { site, kind, name } => self.apply_wrap(site, kind, name),
+            Action::Unwrap { site } => self.apply_unwrap(site),
             Action::Freeze {
                 source,
                 name,
@@ -426,6 +428,8 @@ impl App {
             Action::CancelAudioRecord => self.cancel_audio_recording(),
             Action::CycleInputMonitor => self.cycle_input_monitor(),
             Action::SetMacro { index, value } => self.apply_set_macro(index, value),
+            Action::LiveValue { target, value } => self.apply_live_value(target, value),
+            Action::ReleaseLiveValues => self.release_live_values(),
             Action::RenameMacro { index, name } => self.apply_rename_macro(index, name),
             Action::BindMacro {
                 index,

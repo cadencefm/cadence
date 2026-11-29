@@ -702,6 +702,11 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
+        // A parameter that a curve drives is ridden by hand: its written value is not heard.
+        if let Some(target) = self.driven_target(address) {
+            let (_, name) = self.format_macro_target(address);
+            return self.nudge_live_value(target, &name, direction, coarse);
+        }
         if let Some((instrument, ip)) = address.as_instrument() {
             let mut rack = self
                 .instrument(instrument)
@@ -851,8 +856,45 @@ impl App {
         }
     }
 
+    /// The normalized position (`0.0..=1.0`) of `native` on the control at `address`.
+    pub(crate) fn normalized_for_native(&self, address: ParamAddress, native: f32) -> Option<f32> {
+        if let Some((instrument, ip)) = address.as_instrument() {
+            let mut rack = self.instrument(instrument)?.rack.clone();
+            rack.write_param_native(ip, native).ok()?;
+            let frames = self.total_frames_for_instrument_param(instrument, ip);
+            return rack.read_param_normalized(ip, frames);
+        }
+        match address {
+            ParamAddress::Effect { device, param } => {
+                let mut device = self.effect(device)?.1.clone();
+                device.write_native(param, native).ok()?;
+                device.read_normalized(param)
+            }
+            ParamAddress::Channel { param, .. } => Some(param.normalize(native)),
+            ParamAddress::Send { .. } => Some(native.clamp(0.0, 1.0)),
+            ParamAddress::Rack { .. }
+            | ParamAddress::Zone { .. }
+            | ParamAddress::Module { .. }
+            | ParamAddress::Cable { .. } => None,
+        }
+    }
+
+    /// The modulation target of `address` when a curve writes that parameter directly, so
+    /// that the parameter's written value is not what is heard.
+    pub(crate) fn driven_target(&self, address: ParamAddress) -> Option<ModulationTarget> {
+        crate::view::direct_mod_target(address)
+            .filter(|target| self.doc.project().is_driven(*target))
+    }
+
     /// Reset any `ParamAddress` back to its authoritative default value (`Alt+Backspace`).
+    /// A parameter with a live value is released to its curve instead.
     pub(crate) fn reset_param_default(&mut self, address: ParamAddress) -> Result<Outcome> {
+        if let Some(target) = self.driven_target(address) {
+            let (_, name) = self.format_macro_target(address);
+            if let Some(released) = self.release_live_value(target, &name)? {
+                return Ok(released);
+            }
+        }
         let Some(value) = self.default_param_native(address) else {
             return Ok(Outcome::default());
         };

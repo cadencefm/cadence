@@ -1,7 +1,7 @@
 //! Semantic Arrange deck view (Placements, Evaluated Overview, Evaluated Lane Roll).
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
-use cadence_core::material::{Id, PhaseMode};
+use cadence_core::material::{Id, ItemPhase, PhaseMode, Sheet};
 use cadence_core::mixer::ChannelRef;
 use cadence_core::music::note_name;
 use cadence_core::runtime::AudioSnapshot;
@@ -33,14 +33,21 @@ pub struct ArrangeDeckView {
 
 #[derive(Clone, Debug)]
 pub struct SectionBand {
+    /// The section this band is an instance of.
     pub id: Id,
+    /// The instance the band draws.
+    pub instance: Id,
     pub name: String,
+    /// What the section sets for every lane, such as `F4 Major · follows Chorus chords`.
+    pub context: Option<String>,
     pub start_step: u32,
     pub length_steps: u32,
     pub key_char: Option<char>,
     pub active: bool,
     pub queued: bool,
     pub staged: bool,
+    /// True for the instance the Arrange cursor is in: the one the section keys act on.
+    pub under_cursor: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +56,10 @@ pub struct ArrangeLaneRow {
     pub index: usize,
     pub name: String,
     pub key_char: Option<char>,
+    /// True when this lane and the lane above it play an instrument in common.
+    pub shares_instrument_above: bool,
+    /// True when this lane and the lane below it play an instrument in common.
+    pub shares_instrument_below: bool,
     pub selected: bool,
     pub muted: bool,
     pub solo: bool,
@@ -68,11 +79,23 @@ pub struct ArrangePlacementBlock {
     pub id: Id,
     pub part_id: Id,
     pub part_name: String,
+    /// The stretch that is heard. A placement of the song is drawn only where no section
+    /// plays over it.
     pub start_step: u32,
     pub length_steps: u32,
+    /// The section that plays this block, when it is a section's item or an override of
+    /// one of its instances and not a placement of the song.
+    pub section: Option<String>,
+    /// True when the block is this instance's own override and not the section's item.
+    pub own: bool,
     pub phase_restart: bool,
     pub has_exceptions: bool,
+    /// True for the block the cursor is on: the whole placement, or the section's block
+    /// in the instance under the cursor. It is what the placement keys act on.
     pub selected: bool,
+    /// True for the same section block in the section's other instances, which change
+    /// with the selected one.
+    pub linked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -146,12 +169,16 @@ impl App {
             });
         let bank_lanes = self.play_bank_lanes();
         let bank_sections = self.effective_bank_sections();
-        let staged_section = self.staged_section();
+        // A staged jump lands on the section's next instance, so that band shows it.
+        let staged_instance = self
+            .staged_section()
+            .and_then(|id| self.next_instance_of(id))
+            .map(|placed| placed.instance);
         let sections: Vec<SectionBand> = project
-            .sections
-            .iter()
-            .map(|s| {
-                let start = s.start_step;
+            .form()
+            .into_iter()
+            .map(|(instance, s)| {
+                let start = instance.start_step;
                 let len = s.length_steps.max(16);
                 let key_char = bank_sections
                     .iter()
@@ -159,13 +186,16 @@ impl App {
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
                 SectionBand {
                     id: s.id,
+                    instance: instance.id,
                     name: s.name.clone(),
+                    context: section_context_label(project, s),
                     start_step: start,
                     length_steps: len,
                     key_char,
                     active: (start..start + len).contains(&heard_step),
                     queued: queued_section_start == Some(u64::from(start)),
-                    staged: staged_section == Some(s.id),
+                    staged: staged_instance == Some(instance.id),
+                    under_cursor: (start..start + s.length_steps).contains(&self.arrange_ui.step),
                 }
             })
             .collect();
@@ -176,6 +206,14 @@ impl App {
             .region
             .map_or((song_bars * 16) as u64, |(start, len)| start + len);
 
+        let sheets = project.sheets();
+        // The section block under the cursor: its other instances are drawn as linked.
+        let item_under_cursor = self.selected_lane.and_then(|lane| {
+            sheets
+                .at(lane, u64::from(self.arrange_ui.step))
+                .filter(|played| played.instance.is_some())
+                .map(|played| played.placement.id)
+        });
         let lanes: Vec<ArrangeLaneRow> = project
             .lanes
             .iter()
@@ -185,20 +223,39 @@ impl App {
                     .iter()
                     .position(|&id| id == lane.id)
                     .and_then(|pos| LANE_KEYS.get(pos).copied());
-                let placements = lane
-                    .placements
+                let placements = sheets
+                    .lane(lane.id)
                     .iter()
-                    .map(|p| ArrangePlacementBlock {
-                        id: p.id,
-                        part_id: p.part,
-                        part_name: self
-                            .part(p.part)
-                            .map_or_else(|| "?".into(), |part| part.name.clone()),
-                        start_step: p.start_step,
-                        length_steps: p.length_steps,
-                        phase_restart: p.phase == PhaseMode::Restart,
-                        has_exceptions: !p.exceptions.is_empty(),
-                        selected: Some(p.id) == self.selected_placement,
+                    .map(|played| {
+                        let p = played.placement.as_ref();
+                        let under_cursor = Some(lane.id) == self.selected_lane
+                            && played.covers(u64::from(self.arrange_ui.step));
+                        let cursor_item = item_under_cursor == Some(p.id);
+                        ArrangePlacementBlock {
+                            id: p.id,
+                            part_id: p.part,
+                            part_name: self
+                                .part(p.part)
+                                .map_or_else(|| "?".into(), |part| part.name.clone()),
+                            start_step: played.from,
+                            length_steps: played.until - played.from,
+                            section: played
+                                .instance
+                                .and_then(|instance| project.section(instance.section))
+                                .map(|section| section.name.clone()),
+                            own: played.sheet == Sheet::Instance,
+                            // A section's item restarts only when it was written to.
+                            phase_restart: match played.item_phase {
+                                Some(phase) => phase == ItemPhase::Restart,
+                                None => p.phase == PhaseMode::Restart,
+                            },
+                            has_exceptions: !p.exceptions.is_empty(),
+                            selected: match played.instance {
+                                None => Some(p.id) == self.selected_placement,
+                                Some(_) => under_cursor,
+                            },
+                            linked: played.sheet == Sheet::Section && cursor_item && !under_cursor,
+                        }
                     })
                     .collect();
                 let override_info = self.override_from(lane.id).and_then(|from| {
@@ -246,11 +303,18 @@ impl App {
                 } else {
                     (None, false, false)
                 };
+                let shares = |neighbour: Option<&cadence_core::material::Lane>| {
+                    neighbour.is_some_and(|other| project.lanes_share_an_instrument(lane, other))
+                };
                 ArrangeLaneRow {
                     id: lane.id,
                     index,
                     name: lane.name.clone(),
                     key_char,
+                    shares_instrument_above: shares(
+                        index.checked_sub(1).and_then(|i| project.lanes.get(i)),
+                    ),
+                    shares_instrument_below: shares(project.lanes.get(index + 1)),
                     selected: Some(lane.id) == self.selected_lane,
                     muted: self.flags().lane_muted(lane.id),
                     solo: self.flags().lane_solo(lane.id),
@@ -320,7 +384,6 @@ impl App {
             // Lane Roll display both the underlying arrangement ghost and the live notes.
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_bars * 16) as u64;
-            let mut eval_buf = Vec::with_capacity(4);
             for lane_row in &lanes {
                 if lane_filter.is_some_and(|id| id != lane_row.id)
                     || !self.flags().lane_enabled(lane_row.id)
@@ -344,48 +407,37 @@ impl App {
                     .channel_muted(ChannelRef::Channel(inst.channel));
                 let ov_start = ov.from_step.max(vis_start);
                 let ov_end = ov.end_step.min(vis_end);
-                for song_step in ov_start..ov_end {
-                    let pattern_time = match state.part.phase {
-                        PhaseMode::Song => song_step as i64 + i64::from(state.part.offset_steps),
-                        PhaseMode::Restart => {
-                            (song_step.saturating_sub(ov.from_step)) as i64
-                                + i64::from(state.part.offset_steps)
-                        }
-                    };
-                    eval_buf.clear();
-                    if cadence_core::evaluate::evaluate_notes_into(
-                        project,
-                        part.pattern,
-                        pattern_time,
-                        &mut eval_buf,
-                    )
-                    .is_err()
-                    {
-                        continue;
+                let pattern_time = |song_step: u64| match state.part.phase {
+                    PhaseMode::Song => song_step as i64 + i64::from(state.part.offset_steps),
+                    PhaseMode::Restart => {
+                        (song_step.saturating_sub(ov.from_step)) as i64
+                            + i64::from(state.part.offset_steps)
                     }
-                    for ev in eval_buf.drain(..) {
-                        if !ev.step.active {
-                            continue;
-                        }
+                };
+                for song_step in ov_start..ov_end {
+                    // What the launched part sounds here: its chain in the key and harmony
+                    // of this step, with the part's settings and the song's feel.
+                    let Ok(sounding) = project.part_notes_at(
+                        part,
+                        song_step,
+                        pattern_time(song_step),
+                        (song_step > ov.from_step).then(|| pattern_time(song_step - 1)),
+                    ) else {
+                        continue;
+                    };
+                    for note in sounding {
                         if notes.len() >= MAX_VISIBLE_NOTES {
                             break;
                         }
-                        let offset = ev.offset.clamp(0.0, 0.9999);
-                        let main_midi = project.pitch_midi(
-                            ev.step.degree,
-                            ev.step.accidental,
-                            i32::from(part.transpose),
-                        );
-                        let main_vel = (ev.step.velocity * part.velocity_scale).clamp(0.0, 1.0);
-                        min_midi = min_midi.min(main_midi);
-                        max_midi = max_midi.max(main_midi);
+                        min_midi = min_midi.min(note.midi);
+                        max_midi = max_midi.max(note.midi);
                         notes.push(ArrangeEvalNote {
                             step: song_step as u32,
-                            offset,
-                            gate: ev.step.gate,
-                            midi: main_midi,
-                            note_name: note_name(main_midi),
-                            velocity: main_vel,
+                            offset: note.offset.clamp(0.0, 0.9999),
+                            gate: note.gate,
+                            midi: note.midi,
+                            note_name: note_name(note.midi),
+                            velocity: note.velocity,
                             lane_id: lane_row.id,
                             lane_index: lane_row.index,
                             local_exception: false,
@@ -393,33 +445,6 @@ impl App {
                             selected: false,
                             channel_muted: ch_muted,
                         });
-                        for tone in &ev.step.chord {
-                            if notes.len() >= MAX_VISIBLE_NOTES {
-                                break;
-                            }
-                            let midi = project.pitch_midi(
-                                tone.degree,
-                                tone.accidental,
-                                i32::from(part.transpose),
-                            );
-                            let velocity = (tone.velocity * part.velocity_scale).clamp(0.0, 1.0);
-                            min_midi = min_midi.min(midi);
-                            max_midi = max_midi.max(midi);
-                            notes.push(ArrangeEvalNote {
-                                step: song_step as u32,
-                                offset,
-                                gate: tone.gate,
-                                midi,
-                                note_name: note_name(midi),
-                                velocity,
-                                lane_id: lane_row.id,
-                                lane_index: lane_row.index,
-                                local_exception: false,
-                                live_override: true,
-                                selected: false,
-                                channel_muted: ch_muted,
-                            });
-                        }
                     }
                 }
             }
@@ -513,6 +538,25 @@ impl App {
         }
         (observed.then_some(peak), hot, clipped)
     }
+}
+
+/// What a section sets for every lane inside it: its key, the harmony it follows, or both.
+pub(crate) fn section_context_label(
+    project: &cadence_core::material::Project,
+    section: &cadence_core::material::Section,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(key) = &section.key {
+        parts.push(format!(
+            "{} {}",
+            cadence_core::music::note_name(key.root_midi),
+            cadence_core::music::scale_label(&key.scale)
+        ));
+    }
+    if let Some(harmony) = section.harmony.and_then(|id| project.pattern(id)) {
+        parts.push(format!("follows {}", harmony.name));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[cfg(test)]

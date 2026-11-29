@@ -67,6 +67,8 @@ pub struct MacroSlotView {
     /// Live evaluated macro position (`0.0..=1.0`) when automated via `ModulationTarget::Macro`.
     pub effective_value: Option<f32>,
     pub mod_pattern_name: Option<String>,
+    /// True when a live value is heard in place of the curve.
+    pub live_value: bool,
     pub midi_badge: Option<String>,
     pub learning: bool,
     pub selected: bool,
@@ -103,8 +105,9 @@ impl App {
         for slot_i in 0..MAX_PROJECT_MACROS {
             let index = slot_i as u8;
             let live_mod = self.live_macro_modulation_at(index, query_time);
-            let effective_value = live_mod.as_ref().map(|(v, _)| *v);
-            let mod_pattern_name = live_mod.map(|(_, name)| name);
+            let effective_value = live_mod.as_ref().map(|driven| driven.value);
+            let live_value = live_mod.as_ref().is_some_and(|driven| driven.live);
+            let mod_pattern_name = live_mod.map(|driven| driven.curve);
             let midi_badge = self.midi_badge_for_macro(slot_i);
             let learning = self.is_macro_learning(slot_i);
             let selected = slot_i == selected_index;
@@ -143,6 +146,7 @@ impl App {
                     value: mac.value,
                     effective_value,
                     mod_pattern_name,
+                    live_value,
                     midi_badge,
                     learning,
                     selected,
@@ -156,6 +160,7 @@ impl App {
                     value: 0.0,
                     effective_value,
                     mod_pattern_name,
+                    live_value,
                     midi_badge,
                     learning,
                     selected,

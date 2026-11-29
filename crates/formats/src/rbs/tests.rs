@@ -506,7 +506,7 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
         next_id += 1;
         id
     };
-    let sections = song.detect_musical_sections(
+    let (sections, instances) = song.detect_musical_sections(
         8,
         2,
         &bar_states,
@@ -517,8 +517,8 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
         &mut fresh,
     );
     assert!(
-        sections.len() >= 2 && sections.iter().any(|s| s.start_step == 64),
-        "ChannelGain fade-to-0 at bar 4 (step 64) must create a section boundary at step 64: {sections:?}"
+        sections.len() >= 2 && instances.iter().any(|i| i.start_step == 64),
+        "ChannelGain fade-to-0 at bar 4 (step 64) must create a section boundary at step 64: {sections:?} {instances:?}"
     );
 }
 

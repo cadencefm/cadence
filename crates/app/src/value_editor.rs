@@ -781,12 +781,12 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
+        let block = self.block(placement).context("Placement missing")?;
         let part_name = self
-            .part(pl.part)
+            .part(block.placement.part)
             .map_or("Placement", |p| p.name.as_str())
             .to_string();
-        let current_offset = pl.offset_steps;
+        let current_offset = block.offset_steps;
         self.open_value_input_state(
             ValueInputTarget::PlacementOffset {
                 placement,
@@ -1481,6 +1481,14 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let native = self.parse_param_native(*address, trimmed)?;
+                // A value typed into a control that a curve drives rides it.
+                if let Some(target) = self.driven_target(*address) {
+                    let norm = self
+                        .normalized_for_native(*address, native)
+                        .context("That value has no position on the control")?;
+                    let (_, name) = self.format_macro_target(*address);
+                    return self.ride(target, &name, norm);
+                }
                 self.apply(Action::SetParam {
                     address: *address,
                     value: native,
@@ -1501,10 +1509,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let val = parse_normalized(trimmed)?;
-                self.apply(Action::SetMacro {
-                    index: *index,
-                    value: val,
-                })
+                self.set_macro_by_hand(*index, val, false)
             }
             ValueInputTarget::DuckDepth { duck, .. } => {
                 if trimmed.is_empty() {
@@ -1599,15 +1604,9 @@ impl App {
                     offset.unsigned_abs() <= 1_048_576,
                     "Offset must be within ±1048576 steps"
                 );
-                let (lane, pl) = self.placement(*placement).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.offset_steps = offset;
+                let phase = self.block(*placement).context("Placement missing")?.phase;
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
+                    vec![self.put_placement_clock(*placement, phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
                 )
             }

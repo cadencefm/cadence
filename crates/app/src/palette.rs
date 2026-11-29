@@ -128,6 +128,15 @@ enum PaletteAction {
     Redo,
     JumpSection(Id),
     LoopSection(Id),
+    /// Place another instance of the section at the Arrange cursor's bar.
+    PlaceSection(Id),
+    /// Make the section what is heard at the Arrange cursor: under one of its instances,
+    /// take in what the song plays there; elsewhere, redefine it from those bars.
+    CaptureSection(Id),
+    /// Write the instance under the Arrange cursor back to the song.
+    DetachSection(Id),
+    /// Make the section's block under the Arrange cursor this instance's own.
+    OwnSectionBlock,
     OpenPattern(Id),
     OpenInstrument(Id),
     OpenPart(Id),
@@ -1413,13 +1422,21 @@ impl App {
 
         // 7. Dynamic Live Project Entries (Sections, Patterns, Instruments, Parts, Channels, Effects, Lanes, Modulations)
         for sec in &p.sections {
-            let start_bar = sec.start_step / 16 + 1;
             let len_bars = sec.length_steps.div_ceil(16);
+            let placed = match p.instances_of(sec.id).as_slice() {
+                [] => "not placed".to_string(),
+                [only] => format!("bar {}", only.start_step / 16 + 1),
+                several => format!(
+                    "placed {} times from bar {}",
+                    several.len(),
+                    several[0].start_step / 16 + 1
+                ),
+            };
             push(
                 &mut entries,
                 "SECTION",
                 format!("Jump Section: {}", sec.name),
-                format!("Bar {start_bar} ({len_bars} bars)"),
+                format!("{len_bars} bars · {placed}"),
                 format!("jump section goto {}", sec.name),
                 "Alt+1–0",
                 PaletteAction::JumpSection(sec.id),
@@ -1428,14 +1445,66 @@ impl App {
                 &mut entries,
                 "SECTION",
                 format!("Loop Section: {}", sec.name),
-                format!(
-                    "Set loop region to bars {start_bar}–{}",
-                    start_bar + len_bars - 1
-                ),
+                format!("Loop its next {len_bars} bars · {placed}"),
                 format!("loop section repeat {}", sec.name),
                 "tl",
                 PaletteAction::LoopSection(sec.id),
             );
+            // What can be done with the section at the Arrange cursor's bar.
+            let here = self.arrange_ui.step / 16 + 1;
+            let under_cursor = self
+                .section_at_cursor()
+                .is_some_and(|placed| placed.section == sec.id);
+            if under_cursor {
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Capture Into Section: {}", sec.name),
+                    "Take what the song plays under it here; every instance plays it",
+                    format!("capture section own take {}", sec.name),
+                    "",
+                    PaletteAction::CaptureSection(sec.id),
+                );
+                if self.section_block_at_cursor().is_some() {
+                    push(
+                        &mut entries,
+                        "SECTION",
+                        format!("Make This Block This {}'s Own", sec.name),
+                        "The keys then change this instance only; x gives it the section's again",
+                        format!("own vary override instance block {}", sec.name),
+                        "",
+                        PaletteAction::OwnSectionBlock,
+                    );
+                }
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Detach Section Here: {}", sec.name),
+                    "These bars become the song's own placements again",
+                    format!("detach section unfold edit {}", sec.name),
+                    "",
+                    PaletteAction::DetachSection(sec.id),
+                );
+            } else {
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Place Section Here: {}", sec.name),
+                    format!("Another instance at bar {here} · {placed}"),
+                    format!("place section instance repeat {}", sec.name),
+                    "",
+                    PaletteAction::PlaceSection(sec.id),
+                );
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Redefine Section From Here: {}", sec.name),
+                    format!("It becomes what bar {here} onward plays, and is placed here"),
+                    format!("capture redefine section from {}", sec.name),
+                    "",
+                    PaletteAction::CaptureSection(sec.id),
+                );
+            }
         }
         for pat in &p.patterns {
             push(
@@ -1549,8 +1618,8 @@ impl App {
                 format!("Open Lane: {}", lane.name),
                 format!(
                     "{} placement{} · {} bank part{}",
-                    lane.placements.len(),
-                    if lane.placements.len() == 1 { "" } else { "s" },
+                    p.placements_on(lane),
+                    if p.placements_on(lane) == 1 { "" } else { "s" },
                     lane.parts.len(),
                     if lane.parts.len() == 1 { "" } else { "s" }
                 ),
@@ -2116,20 +2185,33 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::LoopSection(id) => {
-                if let Some(sec) = self
-                    .doc
-                    .project()
-                    .sections
-                    .iter()
-                    .find(|s| s.id == id)
-                    .cloned()
-                {
-                    self.arrange_ui.step = sec.start_step;
+                if let Some(placed) = self.next_instance_of(id) {
+                    self.arrange_ui.step = placed.start_step;
                     self.select_at_cursor();
                     return self.loop_section_at_cursor();
                 }
                 Ok(Outcome::default())
             }
+            PaletteAction::PlaceSection(id) => {
+                let name = self
+                    .doc
+                    .project()
+                    .section(id)
+                    .context("Section missing")?
+                    .name
+                    .clone();
+                let bar = self.arrange_ui.step / 16 + 1;
+                self.execute_command(&format!("section \"{name}\" place {bar}"))
+            }
+            PaletteAction::CaptureSection(id) => {
+                let under_cursor = self
+                    .section_at_cursor()
+                    .is_some_and(|placed| placed.section == id);
+                let at = (!under_cursor).then_some(self.arrange_ui.step / 16 * 16);
+                self.capture_section(id, at)
+            }
+            PaletteAction::DetachSection(id) => self.detach_section(id, Some(self.arrange_ui.step)),
+            PaletteAction::OwnSectionBlock => self.own_block_at_cursor(),
             PaletteAction::OpenPattern(id) => {
                 self.select_pattern(id)?;
                 self.go_to_deck(self.workspace_deck(Workspace::Pattern));

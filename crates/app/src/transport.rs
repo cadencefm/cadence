@@ -196,13 +196,9 @@ impl App {
         }
         let cursor = self.arrange_ui.step;
         let region = self.transport.loop_region.unwrap_or_else(|| {
-            self.doc
-                .project()
-                .sections
-                .iter()
-                .find(|s| (s.start_step..s.start_step + s.length_steps).contains(&cursor))
-                .map_or((cursor / 16 * 16, cursor / 16 * 16 + 16), |s| {
-                    (s.start_step, s.start_step + s.length_steps)
+            self.placed_section_at(cursor)
+                .map_or((cursor / 16 * 16, cursor / 16 * 16 + 16), |placed| {
+                    placed.region()
                 })
         });
         self.activate_loop(region)

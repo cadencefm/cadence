@@ -271,3 +271,56 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
         MidiFeedback::Display { line2, .. } if line2 == "50%"
     )));
 }
+
+#[test]
+fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
+    use cadence_core::material::ModulationTarget;
+    use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
+
+    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+    let curve = app.project().pattern(7).unwrap().name.clone();
+    app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
+        .unwrap();
+    app.execute_command(&format!("mod Sweep macro 1 {curve}"))
+        .unwrap();
+    let target = ModulationTarget::Macro { index: 0 };
+    app.config.midi_pickup = false;
+    app.config.midi_mappings.push(MidiMapping {
+        id: 601,
+        label: "M1 Knob".into(),
+        source: MidiSource::Cc {
+            channel: None,
+            cc: 74,
+        },
+        mode: MidiValueMode::Absolute,
+        target: MidiTarget::ProjectMacro { slot: 0 },
+        min: 0.0,
+        max: 1.0,
+        invert: false,
+        pickup: false,
+    });
+    let knob = |value| MidiMessage::Control {
+        channel: 0,
+        controller: 74,
+        value,
+    };
+    let revision = app.revision();
+    let written = app.project().macro_control(0).unwrap().value;
+
+    // The knob is heard over the curve, and the song is not edited.
+    let out = app.handle_midi(knob(127)).unwrap();
+    assert_eq!(app.live.live_value(target), Some(1.0));
+    assert_eq!(app.revision(), revision);
+    assert_eq!(app.project().macro_control(0).unwrap().value, written);
+    assert!(out.midi_feedback.iter().any(|f| matches!(
+        f,
+        MidiFeedback::Display { line2, .. } if line2 == "100%"
+    )));
+
+    // Recording the knob writes the curve, so the live value steps aside to let it be heard.
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.press_keys("R").unwrap();
+    app.handle_midi(knob(64)).unwrap();
+    assert_eq!(app.live.live_value(target), None);
+    assert!(app.revision() > revision);
+}

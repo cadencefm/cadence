@@ -13,7 +13,7 @@ use cadence_core::{
 fn note(degree: i16) -> Step {
     Step {
         active: true,
-        degree,
+        pitch: cadence_core::music::Pitch::degree(degree),
         velocity: 0.8,
         gate: 0.75,
         ..Step::default()
@@ -45,16 +45,13 @@ fn independent_clocks_and_explicit_placement_phase_survive_moves() {
             panic!()
         };
         let actual = compiled.event_for(lead, at).unwrap();
-        assert_eq!(
-            actual.midi,
-            p.pitch_midi(source.degree, source.accidental, 0)
-        );
+        assert_eq!(actual.midi, p.midi_of(source.pitch));
         assert_eq!(actual.part_id, Some(2));
     }
     let song = p.resolve_placement(2, 0).unwrap().value;
     p.placement_mut(2).unwrap().phase = PhaseMode::Restart;
     let restart = p.resolve_placement(2, 0).unwrap().value;
-    assert_ne!(song.degree, restart.degree);
+    assert_ne!(song.pitch, restart.pitch);
     p.placement_mut(2).unwrap().start_step = 80;
     p.placement_mut(2).unwrap().length_steps = 176;
     assert_eq!(p.resolve_placement(2, 0).unwrap().value, restart);
@@ -220,18 +217,54 @@ fn invalid_dependencies_and_transactions_leave_the_source_document_unchanged() {
 }
 
 #[test]
-fn shared_instances_reject_overlap_even_when_one_lane_is_muted() {
+fn lanes_sharing_an_instrument_all_reach_it_in_lane_order() {
     let mut p = Project::demo();
-    let before = p.clone();
-    let mut lane = Lane::new(4, "Hidden overlap");
+    let shared = p.part(1).unwrap().instrument;
+    let events = |score: &cadence_core::score::ScoreWindow| {
+        let instrument = score.instrument_index(shared).unwrap();
+        (80..96_u64)
+            .flat_map(|step| score.step_events(step).to_vec())
+            .filter(|event| usize::from(event.inst_idx) == instrument)
+            .count()
+    };
+    let alone = events(&p.compile().unwrap());
+    assert!(alone > 0, "the demo plays part 1 across steps 80..96");
+
+    // A second lane places the same part over the same bar. Both lanes are heard.
+    let mut lane = Lane::new(4, "Layer");
     lane.placements.push(Placement::new(5, 1, 80, 16));
-    let error = p.apply(Edit::PutLane { lane }).unwrap_err().to_string();
-    assert!(error.contains("separate instance"), "{error}");
-    assert_eq!(p, before);
-    let mut safe = p.lane(1).unwrap().clone();
-    safe.placements[1].start_step = 64;
-    safe.placements[1].length_steps = 192;
-    p.apply(Edit::PutLane { lane: safe }).unwrap();
+    p.apply(Edit::PutLane { lane }).unwrap();
+    let layered = p.compile().unwrap();
+    assert_eq!(events(&layered), alone * 2);
+
+    // At each instant the instrument hears the lanes in lane order.
+    let order: Vec<_> = p.lanes.iter().map(|l| l.id).collect();
+    let instrument = layered.instrument_index(shared).unwrap();
+    for step in 80..96_u64 {
+        let heard: Vec<_> = layered
+            .step_events(step)
+            .iter()
+            .filter(|event| usize::from(event.inst_idx) == instrument)
+            .collect();
+        for pair in heard.windows(2) {
+            assert!(pair[0].offset <= pair[1].offset);
+        }
+    }
+    let lanes_heard: Vec<_> = layered
+        .provenance
+        .iter()
+        .filter(|o| o.instrument == shared && (80..96).contains(&o.song_step))
+        .map(|o| order.iter().position(|&id| id == o.lane).unwrap())
+        .collect();
+    assert!(
+        lanes_heard.contains(&(order.len() - 1)),
+        "the new lane is heard"
+    );
+
+    // Deactivating one lane removes only that lane's events.
+    let mut flags = LiveFlags::default();
+    flags.set_lane_muted(4, true);
+    assert_eq!(events(&p.compile_with_flags(&flags).unwrap()), alone);
 }
 
 #[test]

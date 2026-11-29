@@ -35,6 +35,15 @@ pub enum ControlTarget {
     Part(Id),
     PartTranspose(Id),
     PartVelocity(Id),
+    /// The song harmony a part follows.
+    SongHarmony(Id),
+    /// The song feel a part plays with.
+    SongFeel,
+    /// One pattern in a part's chain, and what reads it.
+    Chain {
+        pattern: Id,
+        site: crate::ChainSite,
+    },
     Output(Id),
     ChannelOutput(Id),
     Duck(Id),
@@ -1041,6 +1050,55 @@ impl App {
                         format!("{:.0}%", b.velocity_scale * 100.0),
                         ControlTarget::PartVelocity(id),
                     ));
+                    let project = self.doc.project();
+                    // What the part takes from the song, so that notes moving with the
+                    // harmony or the swing are explained where the part is edited.
+                    let inherits = project.inheritance(b.pattern);
+                    if let Some(harmony) = project
+                        .harmony
+                        .filter(|_| inherits.harmony && project.plays_degree_notes(b.pattern))
+                    {
+                        result.push(text(
+                            "FROM THE SONG",
+                            "Harmony",
+                            project
+                                .pattern(harmony)
+                                .map_or("Missing", |p| p.name.as_str())
+                                .into(),
+                            ControlTarget::SongHarmony(harmony),
+                        ));
+                    }
+                    if let Some(feel) = project.feel.filter(|_| inherits.feel) {
+                        result.push(text(
+                            "FROM THE SONG",
+                            "Feel",
+                            format!("swing {:.0}%", feel * 100.0),
+                            ControlTarget::SongFeel,
+                        ));
+                    }
+                    let chain = project.chain(b.pattern);
+                    for (index, &pattern) in chain.iter().enumerate() {
+                        let Some(link) = project.pattern(pattern) else {
+                            continue;
+                        };
+                        let readers = project.consumers(pattern).len();
+                        let display = if readers > 1 {
+                            format!("{} · {readers} readers", link.kind.summary())
+                        } else {
+                            link.kind.summary()
+                        };
+                        let site = chain
+                            .get(index + 1)
+                            .map_or(crate::ChainSite::Part(id), |&reader| {
+                                crate::ChainSite::Pattern(reader)
+                            });
+                        result.push(text(
+                            "CHAIN",
+                            &link.name,
+                            display,
+                            ControlTarget::Chain { pattern, site },
+                        ));
+                    }
                     for (idx, link) in b.parameter_links.iter().enumerate() {
                         result.push(text(
                             "LINKS",
@@ -1102,20 +1160,20 @@ impl App {
                         format!("{} steps", p.length_steps),
                         ControlTarget::PlacementLength(id),
                     ));
+                    let (phase, offset_steps) =
+                        self.block(id).map_or((ItemPhase::Song, 0), |block| {
+                            (block.phase, block.offset_steps)
+                        });
                     result.push(text(
                         "TIMING",
                         "Phase",
-                        match p.phase {
-                            PhaseMode::Song => "Song",
-                            PhaseMode::Restart => "Restart",
-                        }
-                        .into(),
+                        phase.label().into(),
                         ControlTarget::PlacementPhase(id),
                     ));
                     result.push(text(
                         "TIMING",
                         "Offset",
-                        format!("{:+} steps", p.offset_steps),
+                        format!("{offset_steps:+} steps"),
                         ControlTarget::PlacementOffset(id),
                     ));
                     result.push(text(
@@ -1358,6 +1416,9 @@ impl App {
                 self.commit_coalesced(vec![Edit::PutPart { part }], label, key, coalesce)
             }
             ControlTarget::Param(address) => self.nudge_param(address, direction, coarse, coalesce),
+            ControlTarget::Chain { pattern, .. } => {
+                self.nudge_pattern_parameter(pattern, direction, coarse, coalesce)
+            }
             ControlTarget::Mute(channel) => self.apply(Action::SetChannelMuted {
                 channel,
                 muted: !self.doc.flags().channel_muted(channel),
@@ -1397,41 +1458,24 @@ impl App {
                 self.reshape_placement(id, 0, resize, coalesce)
             }
             ControlTarget::PlacementPhase(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.phase = match updated.phase {
-                    PhaseMode::Song => PhaseMode::Restart,
-                    PhaseMode::Restart => PhaseMode::Song,
-                };
-                let label = format!(
-                    "Placement phase → {}",
-                    match updated.phase {
-                        PhaseMode::Song => "Song",
-                        PhaseMode::Restart => "Restart",
-                    }
-                );
+                let block = self.block(id).context("Placement missing")?;
+                let phases = block.home.phases();
+                let at = phases.iter().position(|phase| *phase == block.phase);
+                let next = phases[at.map_or(0, |at| {
+                    (at as i64 + i64::from(direction)).rem_euclid(phases.len() as i64) as usize
+                })];
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    label,
+                    vec![self.put_placement_clock(id, next, block.offset_steps)?],
+                    format!("Placement phase → {}", next.label()),
                 )
             }
             ControlTarget::PlacementOffset(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
+                let block = self.block(id).context("Placement missing")?;
                 let step = i32::from(direction) * if coarse { 16 } else { 1 };
-                updated.offset_steps = (updated.offset_steps + step).clamp(-1_048_576, 1_048_576);
-                let label = format!("Placement offset → {:+} steps", updated.offset_steps);
+                let offset = (block.offset_steps + step).clamp(-1_048_576, 1_048_576);
                 self.commit_coalesced(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    label,
+                    vec![self.put_placement_clock(id, block.phase, offset)?],
+                    format!("Placement offset → {offset:+} steps"),
                     document::CoalesceKey::PlacementOffset(id),
                     coalesce,
                 )
@@ -1613,29 +1657,18 @@ impl App {
                 self.commit(vec![Edit::PutPart { part }], label)
             }
             ControlTarget::PlacementOffset(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.offset_steps = 0;
+                let block = self.block(id).context("Placement missing")?;
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
+                    vec![self.put_placement_clock(id, block.phase, 0)?],
                     "Reset placement offset → 0 steps".into(),
                 )
             }
             ControlTarget::PlacementPhase(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.phase = PhaseMode::Song;
+                let block = self.block(id).context("Placement missing")?;
+                let phase = block.home.phases()[0];
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    "Reset placement phase → Song".into(),
+                    vec![self.put_placement_clock(id, phase, block.offset_steps)?],
+                    format!("Reset placement phase → {}", phase.label()),
                 )
             }
             ControlTarget::Mute(channel) => self.apply(Action::SetChannelMuted {

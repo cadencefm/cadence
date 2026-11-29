@@ -1424,8 +1424,9 @@ fn musical_section_detection_tracks_arrangement_form_and_preserves_loop_region()
     ];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("FormDetect"), "FormDetect").unwrap();
-    let starts: Vec<u32> = proj.sections.iter().map(|s| s.start_step / 16).collect();
-    let names: Vec<&str> = proj.sections.iter().map(|s| s.name.as_str()).collect();
+    let form = proj.form();
+    let starts: Vec<u32> = form.iter().map(|(i, _)| i.start_step / 16).collect();
+    let names: Vec<&str> = form.iter().map(|(_, s)| s.name.as_str()).collect();
     assert_eq!(
         starts,
         vec![0, 4, 12, 16, 28],
@@ -1461,14 +1462,14 @@ fn musical_section_detection_tracks_arrangement_form_and_preserves_loop_region()
     let (loop_proj, _) = import_rbs_bytes(&looped.build("LoopPreserved"), "LoopPreserved").unwrap();
     assert!(
         loop_proj
-            .sections
+            .form()
             .iter()
-            .any(|s| s.start_step == 8 * 16 && s.length_steps == 16 * 16 && s.name == "Loop"),
+            .any(|(i, s)| i.start_step == 8 * 16 && s.length_steps == 16 * 16 && s.name == "Loop"),
         "expected preserved Loop section at bars 8..24, got {:?}",
         loop_proj
-            .sections
+            .form()
             .iter()
-            .map(|s| (&s.name, s.start_step / 16, s.length_steps / 16))
+            .map(|(i, s)| (&s.name, i.start_step / 16, s.length_steps / 16))
             .collect::<Vec<_>>()
     );
 }

@@ -5,12 +5,14 @@
 
 mod codec;
 mod compile;
+pub use compile::SoundingNote;
 mod demo;
 mod eval;
 mod eval_events;
 mod live;
 mod mutate;
 mod set;
+mod sheets;
 mod types;
 mod validate;
 
@@ -18,7 +20,7 @@ mod validate;
 mod tests;
 
 use compile::ScoreBuilder;
-pub use eval::eval_value_points;
+pub use eval::{eval_value_points, EvalContext, Inheritance};
 use types::MAX_DERIVED_OFFSET;
 
 pub use crate::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
@@ -32,11 +34,17 @@ pub use set::{
     edit_label, Boundary, EditTiming, LanePart, LiveTiming, MAX_LANE_PARTS, MAX_LATE_TOLERANCE,
     MAX_PARTS_ON_LANES,
 };
+pub use sheets::{Block, Home, InstanceAt, Played, Sheet, Sheets};
 pub use types::{
-    ArpMode, Consumer, Edit, EventOrigin, Exception, Id, InstrumentInstance, Lane, MixerGraph,
-    Modulation, ModulationTarget, ParameterLink, Part, Pattern, PatternKind, PatternType,
-    PatternValue, PhaseMode, Placement, PlacementSample, PreviewStep, Project, Section, ValuePoint,
-    ValueUnit, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS,
-    MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS, MAX_PLACEMENTS, MAX_SECTIONS,
-    MAX_TRANSACTION_EDITS, VERSION,
+    ArpMode, Consumer, Edit, EventOrigin, Exception, Id, InstrumentInstance, ItemPhase, Key, Lane,
+    MixerGraph, Modulation, ModulationTarget, ParameterLink, Part, Pattern, PatternKind,
+    PatternType, PatternValue, PhaseMode, Placement, PlacementSample, PreviewStep, Project,
+    Section, SectionInstance, SectionItem, ValuePoint, ValueUnit, MAX_BARS, MAX_DEPTH,
+    MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_PARTS,
+    MAX_PATTERNS, MAX_PLACEMENTS, MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_TRANSACTION_EDITS,
+    VERSION,
+};
+pub use types::{
+    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SWING_AMOUNT,
+    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES,
 };

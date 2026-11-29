@@ -94,8 +94,6 @@ pub struct ScoreEvent {
     pub part_id: Option<Id>,
     /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
     pub offset: f32,
-    pub degree: i16,
-    pub accidental: i8,
     pub midi: u8,
     pub velocity: f32,
     pub gate: f32,

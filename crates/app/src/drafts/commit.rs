@@ -873,19 +873,46 @@ impl App {
             }
             WorkflowPlan::Section {
                 id,
+                instance,
                 name,
                 start_step,
                 length_steps,
             } => {
                 let sec_id = id.unwrap_or_else(|| builder.id());
+                // Editing a section keeps the key and harmony it carries.
+                let carried = id.and_then(|edited| {
+                    self.doc
+                        .project()
+                        .sections
+                        .iter()
+                        .find(|section| section.id == edited)
+                        .cloned()
+                });
                 builder.edits.push(Edit::PutSection {
                     section: Section {
                         id: sec_id,
                         name: name.clone(),
-                        start_step: *start_step,
                         length_steps: *length_steps,
+                        ..carried.unwrap_or_else(|| Section::new(sec_id, "", *length_steps))
                     },
                 });
+                // An instance that is moved keeps what it plays of its own.
+                let moved = instance.and_then(|moved| {
+                    self.doc
+                        .project()
+                        .instances
+                        .iter()
+                        .find(|existing| existing.id == moved)
+                        .cloned()
+                });
+                let placed = match moved {
+                    Some(existing) => SectionInstance {
+                        start_step: *start_step,
+                        ..existing
+                    },
+                    None => SectionInstance::new(builder.id(), sec_id, *start_step),
+                };
+                builder.edits.push(Edit::PutInstance { instance: placed });
                 builder.selected.section_start = Some(*start_step);
                 if id.is_some() {
                     format!("Updated section {name}")

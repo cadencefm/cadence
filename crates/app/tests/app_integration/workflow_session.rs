@@ -446,10 +446,10 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     // 2. `Action::PlacedPart` supports Rack kit presets ("tr-808").
     a.apply(Action::PlacedPart {
         name: "EightOhEight".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
+        sound: cadence_app::PlacedSound::New(SoundChoice::Preset("tr-808".into())),
         notes: vec![Step {
             active: true,
-            degree: 0,
+            pitch: cadence_core::music::Pitch::degree(0),
             velocity: 0.9,
             gate: 1.0,
             ..Step::default()
@@ -515,10 +515,10 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert!(a
         .apply(Action::PlacedPart {
             name: "BadScale".into(),
-            sound: SoundChoice::Template(RackTemplate::Synth),
+            sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
             notes: vec![Step {
                 active: true,
-                degree: 1,
+                pitch: cadence_core::music::Pitch::degree(1),
                 velocity: 0.9,
                 gate: 1.0,
                 ..Step::default()
@@ -532,10 +532,10 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     a.apply(Action::PlacedPart {
         name: "ScaledPlaced".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
+        sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         notes: vec![Step {
             active: true,
-            degree: 1,
+            pitch: cadence_core::music::Pitch::degree(1),
             velocity: 0.9,
             gate: 1.0,
             ..Step::default()

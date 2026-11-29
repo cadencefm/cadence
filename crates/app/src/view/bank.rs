@@ -1,5 +1,5 @@
 //! Semantic Bank deck view: sections strip (1..0), lane part launchers (q..p × 1..9), and material library.
-use crate::{kind_label, App, BankMode, LANE_KEYS, SECTION_KEYS};
+use crate::{App, BankMode, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::material::{Id, PhaseMode};
 
@@ -22,7 +22,10 @@ pub struct BankDeckView {
 pub struct BankSectionItem {
     pub key_char: Option<char>,
     pub name: String,
-    pub start_bar: usize,
+    /// The bar of the section's first instance, or `None` when it is not placed.
+    pub start_bar: Option<usize>,
+    /// How many times the section is placed on the song.
+    pub placed: usize,
     pub bars: usize,
     pub active: bool,
     pub queued: bool,
@@ -72,36 +75,43 @@ pub enum BankPartStatus {
 pub struct BankPatternItem {
     pub id: Id,
     pub name: String,
-    pub kind_label: &'static str,
+    /// Kind and scalar parameters, such as `Swing 18%`.
+    pub kind_label: String,
     pub period: usize,
     pub selected: bool,
+    /// True when no pattern, part, modulation, filter groove or cycle boundary points at it.
+    pub unused: bool,
 }
 
 impl App {
     pub(super) fn build_bank_view(&self) -> BankDeckView {
         let project = self.project();
         let heard = self.song_step_heard();
+        let heard_section = self.section_heard_at(heard);
         let queued_section_start: Option<u64> =
             self.live.pending.iter().find_map(|p| match p.change {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             });
+        let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
         let staged_section = self.staged_section();
         let sections: Vec<BankSectionItem> = self
             .effective_bank_sections()
             .into_iter()
             .enumerate()
             .filter_map(|(i, id)| {
-                let s = project.sections.iter().find(|s| s.id == id)?;
-                let start = u64::from(s.start_step);
-                let len = u64::from(s.length_steps.max(16));
+                let s = project.section(id)?;
+                let instances = project.instances_of(id);
                 Some(BankSectionItem {
                     key_char: SECTION_KEYS.get(i).copied(),
                     name: s.name.clone(),
-                    start_bar: s.start_step as usize / 16 + 1,
+                    start_bar: instances
+                        .first()
+                        .map(|instance| instance.start_step as usize / 16 + 1),
+                    placed: instances.len(),
                     bars: (s.length_steps as usize).div_ceil(16).max(1),
-                    active: (start..start + len).contains(&heard),
-                    queued: queued_section_start == Some(start),
+                    active: heard_section == Some(id),
+                    queued: queued_section == Some(id),
                     staged: staged_section == Some(s.id),
                 })
             })
@@ -113,6 +123,7 @@ impl App {
             .bank_lane_idx
             .min(project.lanes.len().saturating_sub(1));
         let mut lanes = Vec::with_capacity(project.lanes.len());
+        let sheets = project.sheets();
         for (index, lane) in project.lanes.iter().enumerate() {
             let lane_id = lane.id;
             let key_char = bank_lanes
@@ -122,14 +133,9 @@ impl App {
             let overriding = self.live.lane_state(lane_id).map(|s| s.part);
             let staged_launch_part = self.staged_launch_on_lane(lane_id);
             let staged_release = self.staged_release_on_lane(lane_id);
-            let arranged = lane
-                .placements
-                .iter()
-                .find(|p| {
-                    (u64::from(p.start_step)..u64::from(p.start_step + p.length_steps))
-                        .contains(&heard)
-                })
-                .map(|p| p.part)
+            let arranged = sheets
+                .at(lane_id, heard)
+                .map(|played| played.placement.part)
                 .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
             let all_parts = self.lane_parts(lane_id);
             let total_parts = all_parts.len();
@@ -210,15 +216,17 @@ impl App {
             });
         }
 
+        let readers = self.doc.project().reader_counts();
         let patterns = self
             .visible_patterns()
             .into_iter()
             .map(|p| BankPatternItem {
                 id: p.id,
                 name: p.name.clone(),
-                kind_label: kind_label(&p.kind),
+                kind_label: p.kind.summary(),
                 period: self.pattern_period(p.id),
                 selected: Some(p.id) == self.selected_pattern,
+                unused: !readers.contains_key(&p.id),
             })
             .collect();
 

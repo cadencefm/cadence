@@ -1,7 +1,7 @@
 //! Live MIDI Note + CC + Project Macro automation recording (`R`).
 use crate::*;
 use cadence_core::midi_map::MidiFeedback;
-use cadence_core::music::{midi_to_degree, note_name, ChordTone, MAX_CHORD_TONES};
+use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
 use std::time::Instant;
 
 fn trim_name(text: &str, max_chars: usize) -> String {
@@ -95,14 +95,12 @@ impl App {
             (cadence_core::material::MAX_BARS * cadence_core::material::STEPS_PER_BAR) as u32;
         let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
+        // What is recorded has to be heard: a live value would play over it.
+        if self.live.live_value(mod_target).is_some() {
+            self.set_live_value(mod_target, None, String::new())?;
+        }
 
-        let existing_mod = self
-            .doc
-            .project()
-            .modulations
-            .iter()
-            .find(|m| m.target == mod_target)
-            .cloned();
+        let existing_mod = self.doc.project().driver(mod_target).cloned();
 
         let existing_values_pat = existing_mod.as_ref().and_then(|m| {
             self.pattern(m.pattern).and_then(|p| match &p.kind {
@@ -255,14 +253,8 @@ impl App {
             |m| m.name.clone(),
         );
         let val_str = format!("{:.0}%", value * 100.0);
-        let label = format!("M{} {name} → {val_str}", usize::from(index) + 1);
         let coalesce = self.take_midi_coalesce_window();
-        let out = self.commit_coalesced(
-            vec![Edit::SetMacroValue { index, value }],
-            label,
-            document::CoalesceKey::Macro(index),
-            coalesce,
-        )?;
+        let out = self.set_macro_by_hand(index, value, coalesce)?;
         Ok((out, name, val_str))
     }
 
@@ -340,16 +332,15 @@ impl App {
             _ => bail!("Pattern is not editable notes"),
         };
 
-        let project = self.doc.project();
-        let (degree, accidental) = midi_to_degree(project.root_midi, &project.scale, midi, 0);
         let vel = (f32::from(velocity) / 127.0).clamp(0.05, 1.0);
 
         let (step_idx, step_value, label) = if !self.transport.playing {
+            // A played key records the note it sounds: fixed for a kit, a degree otherwise.
+            let pitch = self.pitch_for_midi(midi);
             let idx = self.cursor % pat_len;
             let step = Step {
                 active: true,
-                degree,
-                accidental,
+                pitch,
                 velocity: vel,
                 gate: 0.75,
                 condition: cadence_core::music::StepCondition::ALWAYS,
@@ -364,28 +355,26 @@ impl App {
             )
         } else {
             let song_step = self.song_step_heard();
+            // While the song plays, the note is written so that it plays back as it was
+            // played here: in the key at this step, under the harmony it will follow.
+            let pitch = self.pitch_sounding_at(midi, song_step, pat_id);
             let idx = (song_step as usize) % pat_len;
             let mut step = existing_steps.get(idx).cloned().unwrap_or_default();
             let same_live_step = self.midi.last_rec_step == Some(song_step) && step.active;
             if same_live_step
-                && (step.degree != degree || step.accidental != accidental)
-                && !step
-                    .chord
-                    .iter()
-                    .any(|c| c.degree == degree && c.accidental == accidental)
+                && step.pitch != pitch
+                && !step.chord.iter().any(|c| c.pitch == pitch)
                 && step.chord.len() < MAX_CHORD_TONES
             {
                 step.chord.push(ChordTone {
-                    degree,
-                    accidental,
+                    pitch,
                     velocity: vel,
                     gate: 0.75,
                 });
             } else {
                 step = Step {
                     active: true,
-                    degree,
-                    accidental,
+                    pitch,
                     velocity: vel,
                     gate: 0.75,
                     condition: cadence_core::music::StepCondition::ALWAYS,

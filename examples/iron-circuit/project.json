@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "Iron Circuit",
   "bpm": 132.0,
   "root_midi": 45,
@@ -235,8 +235,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 1.0,
             "gate": 0.75,
             "condition": {
@@ -301,8 +300,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.92,
             "gate": 0.75,
             "condition": {
@@ -345,8 +343,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.98,
             "gate": 0.75,
             "condition": {
@@ -420,8 +417,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 1.0,
             "gate": 0.75,
             "condition": {
@@ -486,8 +482,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.92,
             "gate": 0.75,
             "condition": {
@@ -530,8 +525,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.96,
             "gate": 0.75,
             "condition": {
@@ -574,8 +568,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.86,
             "gate": 0.75,
             "condition": {
@@ -615,8 +608,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -4,
-            "accidental": 0,
+            "midi": 36,
             "velocity": 0.96,
             "gate": 0.75,
             "condition": {
@@ -844,8 +836,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.94,
             "gate": 0.75,
             "condition": {
@@ -854,8 +845,7 @@
             },
             "chord": [
               {
-                "degree": 0,
-                "accidental": 0,
+                "midi": 43,
                 "velocity": 0.82,
                 "gate": 0.75
               }
@@ -940,8 +930,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.98,
             "gate": 0.75,
             "condition": {
@@ -950,8 +939,7 @@
             },
             "chord": [
               {
-                "degree": 0,
-                "accidental": 0,
+                "midi": 43,
                 "velocity": 0.88,
                 "gate": 0.75
               }
@@ -1166,8 +1154,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.78,
             "gate": 0.75,
             "condition": {
@@ -1238,8 +1225,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -1249,8 +1235,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.56,
             "gate": 0.75,
             "condition": {
@@ -1271,8 +1256,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.62,
             "gate": 0.75,
             "condition": {
@@ -1293,8 +1277,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 1,
+            "midi": 46,
             "velocity": 0.76,
             "gate": 0.75,
             "condition": {
@@ -1304,8 +1287,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.78,
             "gate": 0.75,
             "condition": {
@@ -1315,8 +1297,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.58,
             "gate": 0.75,
             "condition": {
@@ -1337,8 +1318,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.68,
             "gate": 0.75,
             "condition": {
@@ -1359,8 +1339,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.6,
             "gate": 0.75,
             "condition": {
@@ -1381,8 +1360,7 @@
           },
           {
             "active": true,
-            "degree": 4,
-            "accidental": 1,
+            "midi": 51,
             "velocity": 0.64,
             "gate": 0.75,
             "condition": {
@@ -1419,8 +1397,7 @@
         "steps": [
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1430,8 +1407,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1441,8 +1417,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1452,8 +1427,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1463,8 +1437,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1474,8 +1447,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1485,8 +1457,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1496,8 +1467,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1507,8 +1477,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1518,8 +1487,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1529,8 +1497,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1540,8 +1507,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1551,8 +1517,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1562,8 +1527,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1573,8 +1537,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1584,8 +1547,7 @@
           },
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1769,8 +1731,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1780,8 +1741,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1791,8 +1751,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 1,
+            "midi": 46,
             "velocity": 0.84,
             "gate": 0.75,
             "condition": {
@@ -1802,8 +1761,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1813,8 +1771,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1824,8 +1781,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1835,8 +1791,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1846,8 +1801,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1857,8 +1811,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1868,8 +1821,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1879,8 +1831,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 1,
+            "midi": 46,
             "velocity": 0.88,
             "gate": 0.75,
             "condition": {
@@ -1890,8 +1841,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1901,8 +1851,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1912,8 +1861,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -1923,8 +1871,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 1,
+            "midi": 46,
             "velocity": 0.82,
             "gate": 0.75,
             "condition": {
@@ -1934,8 +1881,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.8,
             "gate": 0.75,
             "condition": {
@@ -2092,8 +2038,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2147,8 +2092,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 0,
+            "midi": 41,
             "velocity": 0.56,
             "gate": 0.75,
             "condition": {
@@ -2180,8 +2124,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.76,
             "gate": 0.75,
             "condition": {
@@ -2277,8 +2220,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.74,
             "gate": 0.75,
             "condition": {
@@ -2365,8 +2307,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.82,
             "gate": 0.75,
             "condition": {
@@ -2375,8 +2316,7 @@
             },
             "chord": [
               {
-                "degree": 0,
-                "accidental": 0,
+                "midi": 43,
                 "velocity": 0.7,
                 "gate": 0.75
               }
@@ -2384,8 +2324,7 @@
           },
           {
             "active": true,
-            "degree": -2,
-            "accidental": 0,
+            "midi": 40,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2395,8 +2334,7 @@
           },
           {
             "active": true,
-            "degree": -3,
-            "accidental": 1,
+            "midi": 39,
             "velocity": 0.78,
             "gate": 0.75,
             "condition": {
@@ -2406,8 +2344,7 @@
           },
           {
             "active": true,
-            "degree": -3,
-            "accidental": 0,
+            "midi": 38,
             "velocity": 0.82,
             "gate": 0.75,
             "condition": {
@@ -2447,8 +2384,7 @@
         "steps": [
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2458,8 +2394,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2469,8 +2404,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2480,8 +2414,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2491,8 +2424,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2502,8 +2434,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2513,8 +2444,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2524,8 +2454,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2535,8 +2464,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2546,8 +2474,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2557,8 +2484,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2568,8 +2494,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2579,8 +2504,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2590,8 +2514,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2601,8 +2524,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2612,8 +2534,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 0,
+            "midi": 45,
             "velocity": 0.72,
             "gate": 0.75,
             "condition": {
@@ -2663,8 +2584,7 @@
         "steps": [
           {
             "active": true,
-            "degree": 0,
-            "accidental": 1,
+            "midi": 44,
             "velocity": 0.86,
             "gate": 0.75,
             "condition": {
@@ -2859,8 +2779,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.56,
             "gate": 0.75,
             "condition": {
@@ -2903,8 +2822,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.48,
             "gate": 0.75,
             "condition": {
@@ -2947,8 +2865,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.56,
             "gate": 0.75,
             "condition": {
@@ -2969,8 +2886,7 @@
           },
           {
             "active": true,
-            "degree": 1,
-            "accidental": 1,
+            "midi": 46,
             "velocity": 0.62,
             "gate": 0.75,
             "condition": {
@@ -2991,8 +2907,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.48,
             "gate": 0.75,
             "condition": {
@@ -3013,8 +2928,7 @@
           },
           {
             "active": true,
-            "degree": -1,
-            "accidental": 1,
+            "midi": 42,
             "velocity": 0.52,
             "gate": 0.75,
             "condition": {
@@ -3044,8 +2958,7 @@
         "steps": [
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.45,
             "gate": 0.75,
             "condition": {
@@ -3066,8 +2979,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.5193333,
             "gate": 0.75,
             "condition": {
@@ -3088,8 +3000,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.5886667,
             "gate": 0.75,
             "condition": {
@@ -3110,8 +3021,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.658,
             "gate": 0.75,
             "condition": {
@@ -3132,8 +3042,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.7273333,
             "gate": 0.75,
             "condition": {
@@ -3143,8 +3052,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.76199996,
             "gate": 0.75,
             "condition": {
@@ -3154,8 +3062,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.7966666,
             "gate": 0.75,
             "condition": {
@@ -3165,8 +3072,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.8313333,
             "gate": 0.75,
             "condition": {
@@ -3176,8 +3082,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.86599994,
             "gate": 0.75,
             "condition": {
@@ -3187,8 +3092,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.90066665,
             "gate": 0.75,
             "condition": {
@@ -3198,8 +3102,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.9353333,
             "gate": 0.75,
             "condition": {
@@ -3209,8 +3112,7 @@
           },
           {
             "active": true,
-            "degree": -4,
-            "accidental": 1,
+            "midi": 37,
             "velocity": 0.96999997,
             "gate": 0.75,
             "condition": {
@@ -9879,38 +9781,64 @@
     {
       "id": 180,
       "name": "Boot",
-      "start_step": 0,
       "length_steps": 128
     },
     {
       "id": 181,
       "name": "Circuit",
-      "start_step": 128,
       "length_steps": 128
     },
     {
       "id": 182,
       "name": "Acid Line",
-      "start_step": 256,
       "length_steps": 128
     },
     {
       "id": 183,
       "name": "Overload",
-      "start_step": 384,
       "length_steps": 128
     },
     {
       "id": 184,
       "name": "Voltage Drop",
-      "start_step": 512,
       "length_steps": 128
     },
     {
       "id": 185,
       "name": "Surge & Out",
-      "start_step": 640,
       "length_steps": 128
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 180,
+      "start_step": 0
+    },
+    {
+      "id": 2,
+      "section": 181,
+      "start_step": 128
+    },
+    {
+      "id": 3,
+      "section": 182,
+      "start_step": 256
+    },
+    {
+      "id": 4,
+      "section": 183,
+      "start_step": 384
+    },
+    {
+      "id": 5,
+      "section": 184,
+      "start_step": 512
+    },
+    {
+      "id": 6,
+      "section": 185,
+      "start_step": 640
     }
   ],
   "mixer": {

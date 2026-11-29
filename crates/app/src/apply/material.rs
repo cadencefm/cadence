@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 pub(super) struct PlacedPartSpec {
     pub name: String,
-    pub sound: workflow::SoundChoice,
+    pub sound: PlacedSound,
     pub notes: Vec<Step>,
     pub start_step: u32,
     pub length_steps: Option<u32>,
@@ -158,33 +158,45 @@ impl App {
             velocity_scale,
         } = spec;
         let (transpose, velocity_scale) = validate_part_scalars(transpose, velocity_scale)?;
-        let rack = self.materialize_sound_choice(&sound, false)?;
+        let new_rack = match &sound {
+            PlacedSound::New(choice) => Some(self.materialize_sound_choice(choice, false)?),
+            PlacedSound::Instrument(id) => {
+                ensure!(self.instrument(*id).is_some(), "Instrument {id} is missing");
+                None
+            }
+        };
         let remaining = (self.doc.project().bars as u32 * 16)
             .checked_sub(start_step)
             .context("Placement starts beyond the song")?;
         let length_steps = length_steps.unwrap_or(remaining);
         let ids = self.doc.fresh_ids(6)?;
-        let (pattern, lane, instrument, channel, part, placement) =
+        let (pattern, lane, new_instrument, channel, part, placement) =
             (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
-        let edits = vec![
-            Edit::PutPattern {
-                pattern: Pattern {
-                    id: pattern,
-                    name: format!("{name} motif"),
-                    kind: PatternKind::Notes { steps: notes },
-                },
+        let instrument = match sound {
+            PlacedSound::Instrument(id) => id,
+            PlacedSound::New(_) => new_instrument,
+        };
+        let mut edits = vec![Edit::PutPattern {
+            pattern: Pattern {
+                id: pattern,
+                name: format!("{name} motif"),
+                kind: PatternKind::Notes { steps: notes },
             },
-            Edit::CreateChannel {
+        }];
+        if let Some(rack) = new_rack {
+            edits.push(Edit::CreateChannel {
                 channel: Channel::new(channel, ChannelKind::Audio, name.clone()),
-            },
-            Edit::CreateInstrument {
+            });
+            edits.push(Edit::CreateInstrument {
                 instrument: InstrumentInstance {
                     id: instrument,
                     name: format!("{name} sound"),
                     rack,
                     channel,
                 },
-            },
+            });
+        }
+        edits.extend([
             Edit::PutPart {
                 part: Part {
                     id: part,
@@ -216,13 +228,154 @@ impl App {
                     exceptions: Vec::new(),
                 },
             },
-        ];
+        ]);
+        // A lane on an instrument that other lanes play goes directly below the last of them.
+        let project = self.doc.project();
+        if let Some(last) = project
+            .lanes
+            .iter()
+            .rposition(|other| project.lane_plays(other, instrument))
+        {
+            edits.push(Edit::ReorderLane {
+                lane,
+                target_index: last + 1,
+            });
+        }
         let out = self.commit(
             edits,
             format!("Created part {name} · one transaction · Space plays"),
         )?;
         self.show_workspace(Workspace::Arrange);
         self.select_placement(placement)?;
+        Ok(out)
+    }
+
+    /// The pattern `site` reads, and the name of the thing that reads it.
+    fn chain_site_reads(&self, site: ChainSite) -> Result<(Id, String)> {
+        match site {
+            ChainSite::Part(id) => {
+                let part = self.part(id).context("Part missing")?;
+                Ok((part.pattern, part.name.clone()))
+            }
+            ChainSite::Pattern(id) => {
+                let pattern = self.pattern(id).context("Pattern missing")?;
+                let input = pattern.kind.main_source().with_context(|| {
+                    format!("'{}' is a source pattern with no input", pattern.name)
+                })?;
+                Ok((input, pattern.name.clone()))
+            }
+        }
+    }
+
+    /// The edit that makes `site` read `pattern`.
+    fn chain_site_edit(&self, site: ChainSite, pattern: Id) -> Result<Edit> {
+        Ok(match site {
+            ChainSite::Part(id) => {
+                let mut part = self.part(id).context("Part missing")?.clone();
+                part.pattern = pattern;
+                Edit::PutPart { part }
+            }
+            ChainSite::Pattern(id) => {
+                let reader = self.pattern(id).context("Pattern missing")?.clone();
+                let kind = reader
+                    .kind
+                    .with_main_source(pattern)
+                    .context("A source pattern has no input")?;
+                Edit::PutPattern {
+                    pattern: Pattern { kind, ..reader },
+                }
+            }
+        })
+    }
+
+    /// Keep the Part deck's cursor on the chain row for `pattern` after the chain changed.
+    fn focus_chain_row(&mut self, pattern: Id) {
+        if let Some(row) = self.control_descriptors().iter().position(
+            |c| matches!(c.target, ControlTarget::Chain { pattern: p, .. } if p == pattern),
+        ) {
+            self.control_cursor = row;
+        }
+    }
+
+    pub(super) fn apply_wrap(
+        &mut self,
+        site: ChainSite,
+        kind: PatternKind,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        let (input, reader) = self.chain_site_reads(site)?;
+        let kind = kind
+            .with_main_source(input)
+            .context("Wrap with a transform, not a source pattern")?;
+        let name = match name {
+            Some(name) => name,
+            None => crate::derivation_name(self.doc.project(), &kind),
+        };
+        let id = self.doc.fresh_ids(1)?[0];
+        let label = format!("{reader} now plays {name} · {}", kind.summary());
+        let redirect = self.chain_site_edit(site, id)?;
+        let out = self.commit(
+            vec![
+                Edit::PutPattern {
+                    pattern: Pattern { id, name, kind },
+                },
+                redirect,
+            ],
+            label,
+        )?;
+        if matches!(site, ChainSite::Part(_)) {
+            self.selected_pattern = Some(id);
+        }
+        self.sync_view();
+        self.focus_chain_row(id);
+        Ok(out)
+    }
+
+    pub(super) fn apply_unwrap(&mut self, site: ChainSite) -> Result<Outcome> {
+        let (removed, reader) = self.chain_site_reads(site)?;
+        let transform = self.pattern(removed).context("Pattern missing")?.clone();
+        let input = transform.kind.main_source().with_context(|| {
+            format!(
+                "'{}' is the source, not a transform; rebind {reader} to change it",
+                transform.name
+            )
+        })?;
+        let project = self.doc.project();
+        let (before, after) = (project.pattern_type(input)?, project.pattern_type(removed)?);
+        ensure!(
+            before == after,
+            "'{}' turns {} into {}, so {reader} cannot read its input directly",
+            transform.name,
+            crate::pattern_type_label(before).to_lowercase(),
+            crate::pattern_type_label(after).to_lowercase()
+        );
+        let redirect = self.chain_site_edit(site, input)?;
+        let mut remaining = project.clone();
+        remaining.apply(redirect.clone())?;
+        let still_read = !remaining.consumers(removed).is_empty();
+        let label = if still_read {
+            format!(
+                "{reader} no longer plays {} · {} (still used elsewhere)",
+                transform.name,
+                transform.kind.summary()
+            )
+        } else {
+            format!(
+                "Removed {} · {} from {reader}",
+                transform.name,
+                transform.kind.summary()
+            )
+        };
+        let mut edits = vec![redirect];
+        if !still_read {
+            edits.push(Edit::RemovePattern { id: removed });
+        }
+        let out = self.commit(edits, label)?;
+        if self.selected_pattern == Some(removed) {
+            self.selected_pattern = Some(input);
+        }
+        self.sync_view();
+        self.focus_chain_row(input);
         Ok(out)
     }
 
@@ -264,17 +417,23 @@ impl App {
         start_step: u32,
         length_steps: u32,
     ) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
+        let ids = self.doc.fresh_ids(2)?;
+        let label = format!("Created section {name} and placed it");
         self.commit(
-            vec![Edit::PutSection {
-                section: Section {
-                    id,
-                    name,
-                    start_step,
-                    length_steps,
+            vec![
+                Edit::PutSection {
+                    section: Section::new(ids[0], name, length_steps),
                 },
-            }],
-            "Created named section".into(),
+                Edit::PutInstance {
+                    instance: SectionInstance {
+                        id: ids[1],
+                        section: ids[0],
+                        start_step,
+                        overrides: Vec::new(),
+                    },
+                },
+            ],
+            label,
         )
     }
 
@@ -468,12 +627,8 @@ impl App {
                 edits.push(Edit::RemoveDuck { id: duck.id });
             }
         }
-        for lane in &project.lanes {
-            for pl in &lane.placements {
-                if del_parts.contains(&pl.part) {
-                    edits.push(Edit::RemovePlacement { id: pl.id });
-                }
-            }
+        for id in project.placements_playing(|part| del_parts.contains(&part)) {
+            edits.push(Edit::RemovePlacement { id });
         }
         for m in &project.modulations {
             if del_pats.contains(&m.pattern) {
@@ -551,12 +706,7 @@ impl App {
     pub(crate) fn part_delete_summary(&self, id: Id) -> Result<String> {
         let project = self.doc.project();
         let part = project.part(id).context("Part missing")?;
-        let placements: usize = project
-            .lanes
-            .iter()
-            .flat_map(|l| &l.placements)
-            .filter(|p| p.part == id)
-            .count();
+        let placements = project.placements_playing(|part| part == id).len();
         let ducks = project.ducks.iter().filter(|d| d.source_part == id).count();
         let bank_slots = project
             .lanes
@@ -606,12 +756,8 @@ impl App {
                 edits.push(Edit::RemoveDuck { id: duck.id });
             }
         }
-        for lane in &project.lanes {
-            for pl in &lane.placements {
-                if pl.part == id {
-                    edits.push(Edit::RemovePlacement { id: pl.id });
-                }
-            }
+        for placement in project.placements_playing(|part| part == id) {
+            edits.push(Edit::RemovePlacement { id: placement });
         }
         edits.push(Edit::RemovePart { id });
         let out = self.commit(edits, format!("Deleted part '{part_name}' · u restores"))?;
@@ -624,7 +770,7 @@ impl App {
 
     pub(crate) fn lane_delete_summary(&self, id: Id) -> Result<String> {
         let lane = self.lane(id).context("Lane missing")?;
-        let placements = lane.placements.len();
+        let placements = self.doc.project().placements_on(lane);
         let bank_slots = lane.parts.len();
         let mut notes = Vec::new();
         if placements > 0 {
@@ -713,11 +859,8 @@ fn collect_pattern_delete_impact(
         .collect();
     let del_parts: HashSet<Id> = dep_parts.iter().copied().collect();
     let dep_placements = project
-        .lanes
-        .iter()
-        .flat_map(|l| &l.placements)
-        .filter(|pl| del_parts.contains(&pl.part))
-        .count();
+        .placements_playing(|part| del_parts.contains(&part))
+        .len();
     let dep_mods = project
         .modulations
         .iter()

@@ -3,7 +3,7 @@
 use super::*;
 use cadence_core::evaluate::EvaluatedEvent;
 use cadence_core::mini::{evaluate_mini_into, parse_mini};
-use cadence_core::music::{note_name, pitch_midi};
+use cadence_core::music::note_name;
 
 #[derive(Clone, Debug)]
 pub struct MiniEditorView {
@@ -99,13 +99,7 @@ impl App {
                     total_events += buf.len();
                     for ev in &buf {
                         if preview_notes.len() < 12 {
-                            let midi = pitch_midi(
-                                project.root_midi,
-                                &project.scale,
-                                ev.step.degree,
-                                ev.step.accidental,
-                                0,
-                            );
+                            let midi = project.midi_of(ev.step.pitch);
                             preview_notes.push(note_name(midi));
                         }
                     }

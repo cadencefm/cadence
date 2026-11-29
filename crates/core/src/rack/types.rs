@@ -1045,6 +1045,24 @@ impl RackPatch {
         self.sampler_modules().next().is_some()
     }
 
+    /// True when the rack is a kit: it carries a kit name and its zones are pads, each
+    /// answering a single key, or it has only its first, still unassigned zone. A kit is
+    /// played by fixed notes, so notes written for it are absolute by default. A multisample
+    /// spreads its zones over key ranges and is played by pitch, so it is not a kit.
+    pub fn is_kit(&self) -> bool {
+        !self.kit_name.is_empty()
+            && (self.zones.len() == 1
+                || self
+                    .zones
+                    .iter()
+                    .all(|zone| zone.low_midi == zone.high_midi))
+    }
+
+    /// The lowest key any zone answers, the first pad of a kit.
+    pub fn lowest_key(&self) -> Option<u8> {
+        self.zones.iter().map(|zone| zone.low_midi).min()
+    }
+
     pub fn zone(&self, zone_id: u16) -> Option<&RackZone> {
         self.zones.iter().find(|z| z.id == zone_id)
     }

@@ -955,9 +955,9 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
 fn section_part_placement_and_live_timing_cycle_workflows() {
     let mut app = demo_app();
 
-    // 1. Section UI workflows: extend song so bar 9 has no pre-existing demo section,
-    // then create via `n→t`, edit via `r` in Arrange, delete via `X` + Undo!
-    app.execute_command("bars 16").unwrap();
+    // 1. Section UI workflows: end the demo's Motion at bar 8 so bar 9 is free, then
+    // create via `n→t`, edit via `r` in Arrange, delete via `X` + Undo!
+    app.execute_command("section Motion length 4").unwrap();
     app.press_keys("ga").unwrap();
     let sec_count_before = app.project().sections.len();
     app.press_keys("ntBridge<Enter>9<Enter>4<Enter>").unwrap();
@@ -969,23 +969,26 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         .find(|s| s.name == "Bridge")
         .expect("Bridge section created")
         .clone();
-    assert_eq!(bridge.start_step, 8 * 16);
+    let placed_at = |app: &App| -> Vec<u32> {
+        app.project()
+            .instances_of(bridge.id)
+            .iter()
+            .map(|instance| instance.start_step)
+            .collect()
+    };
+    assert_eq!(placed_at(&app), [8 * 16], "defined and placed in one step");
     assert_eq!(bridge.length_steps, 4 * 16);
-    // Arrange cursor is now at Bridge's start_step; edit via `r` (`WorkflowKind::EditSection`).
-    app.arrange_ui.step = bridge.start_step;
+    // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
+    // the form renames and resizes the section and moves the instance under the cursor.
+    app.arrange_ui.step = 8 * 16;
     app.press_keys("rBridgeOut<Enter>10<Enter>2<Enter>")
         .unwrap();
-    let edited = app
-        .project()
-        .sections
-        .iter()
-        .find(|s| s.id == bridge.id)
-        .unwrap();
+    let edited = app.project().section(bridge.id).unwrap().clone();
     assert_eq!(edited.name, "BridgeOut");
-    assert_eq!(edited.start_step, 9 * 16);
+    assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `X` in Arrange (Confirm guarded) + undo!
-    app.arrange_ui.step = edited.start_step;
+    app.arrange_ui.step = 9 * 16;
     app.press_keys("X").unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys("y").unwrap();
@@ -1624,10 +1627,32 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         }
     );
 
-    // 3. Nudging the synthetic Mod-only send materializes an explicit ChannelSend AND
-    //    re-anchors `mixer_slot` to the newly materialized send (which moved to index 0)!
+    // 3. A curve drives the Mod-only send, so nudging it rides it with a live value: no
+    //    ChannelSend is written and the focus stays where it is. Alt+Backspace releases it.
+    let throw = ModulationTarget::Send {
+        channel: ch0_ref,
+        target: ret_mod_id,
+    };
+    let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     app.press_keys(".").unwrap();
+    assert_eq!(app.live.live_value(throw), Some(0.52));
+    assert!(app.channel(ch0_id).unwrap().sends.is_empty());
+    assert_eq!(app.revision(), revision);
+    assert_eq!(app.view_state.mixer_slot, cadence_app::MixerSlot::Send(1));
+    app.press_keys("<m-bs>").unwrap();
+    assert_eq!(app.live.live_value(throw), None);
+
+    //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
+    //    to the newly materialized send (which moved to index 0)!
+    app.apply(Action::SetParam {
+        address: ParamAddress::Send {
+            channel: ch0_ref,
+            target: ret_mod_id,
+        },
+        value: 0.01,
+    })
+    .unwrap();
     let sends = &app.channel(ch0_id).unwrap().sends;
     assert_eq!(sends.len(), 1);
     assert_eq!(sends[0].target, ret_mod_id);
@@ -1833,4 +1858,193 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     assert_eq!(duck.name, "PumpEdited");
     assert!((duck.depth - 0.68).abs() < 1e-4);
     assert!((duck.recovery_ms - 210.0).abs() < 1e-3);
+}
+
+#[test]
+fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
+    let mut app = empty_app();
+    app.execute_command("pattern notes Hats 0 . 0 .").unwrap();
+    app.execute_command("derive Loose chance Hats 70%").unwrap();
+    let loose = app.selected_pattern.unwrap();
+
+    // The header names the parameter, and the hints offer the adjust keys.
+    assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
+    assert!(app
+        .frame_view(&AudioSnapshot::default(), "ready")
+        .chrome
+        .hints
+        .iter()
+        .any(|(keys, what)| keys == ",/. </>" && what == "adjust"));
+
+    // `,` moves it one fine step; held repeats join the same undo entry.
+    let key = |app: &mut App, c: char, kind: KeyEventKind| {
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Char(c),
+            KeyModifiers::NONE,
+            kind,
+        ))
+        .unwrap()
+    };
+    key(&mut app, ',', KeyEventKind::Press);
+    key(&mut app, ',', KeyEventKind::Repeat);
+    key(&mut app, ',', KeyEventKind::Repeat);
+    let probability = |app: &App| match app.pattern(loose).unwrap().kind {
+        PatternKind::Chance { probability, .. } => probability,
+        ref other => panic!("expected Chance, got {other:?}"),
+    };
+    assert!((probability(&app) - 0.55).abs() < 1e-6);
+    assert_eq!(pattern_view(&mut app).kind_label, "Chance 55%");
+    app.execute_command("undo").unwrap();
+    assert!((probability(&app) - 0.70).abs() < 1e-6);
+
+    // `>` is the coarse step, and the parameter stops at its bound.
+    key(&mut app, '>', KeyEventKind::Press);
+    assert!((probability(&app) - 0.85).abs() < 1e-6);
+    key(&mut app, '>', KeyEventKind::Press);
+    key(&mut app, '>', KeyEventKind::Press);
+    assert!((probability(&app) - 1.0).abs() < 1e-6);
+    let revision = app.revision();
+    key(&mut app, '>', KeyEventKind::Press);
+    assert_eq!(
+        app.revision(),
+        revision,
+        "a nudge at the bound changes nothing"
+    );
+
+    // A pattern that uses it shows the parameter on its source chip.
+    app.execute_command("derive Kit stack Loose Hats").unwrap();
+    let kit = pattern_view(&mut app);
+    assert_eq!(kit.kind_label, "Stack");
+    assert_eq!(kit.sources[0].name, "Loose");
+    assert_eq!(kit.sources[0].kind_label, "Chance 100%");
+    assert_eq!(kit.sources[1].kind_label, "Notes");
+
+    // Kinds without a scalar parameter ignore the adjust keys.
+    let revision = app.revision();
+    key(&mut app, '.', KeyEventKind::Press);
+    assert_eq!(app.revision(), revision);
+}
+
+#[test]
+fn derive_command_redefines_a_derived_pattern_in_place_and_never_overwrites_a_source() {
+    let mut app = empty_app();
+    app.execute_command("pattern notes Hats 0 . 0 .").unwrap();
+    let hats = app.selected_pattern.unwrap();
+    app.execute_command("derive Fast fast Hats 2").unwrap();
+    let fast = app.selected_pattern.unwrap();
+    app.execute_command("derive Kit stack Fast Hats").unwrap();
+    let kit = app.selected_pattern.unwrap();
+    let count = app.project().patterns.len();
+
+    // Same name, new parameter: the pattern keeps its identity and its consumers.
+    app.execute_command("derive Fast fast Hats 3").unwrap();
+    assert_eq!(app.project().patterns.len(), count);
+    assert_eq!(
+        app.pattern(fast).unwrap().kind,
+        PatternKind::TimeScale {
+            source: hats,
+            num: 3,
+            den: 1
+        }
+    );
+    assert_eq!(
+        app.pattern(kit).unwrap().kind,
+        PatternKind::Stack {
+            parts: vec![fast, hats]
+        }
+    );
+
+    // The operation itself may change.
+    app.execute_command("derive Fast chance Hats 50%").unwrap();
+    assert!(matches!(
+        app.pattern(fast).unwrap().kind,
+        PatternKind::Chance { source, .. } if source == hats
+    ));
+    app.execute_command("undo").unwrap();
+    assert!(matches!(
+        app.pattern(fast).unwrap().kind,
+        PatternKind::TimeScale { num: 3, .. }
+    ));
+
+    // A redefinition that would make the pattern depend on itself is refused and changes nothing.
+    assert!(app.execute_command("derive Fast stack Kit Hats").is_err());
+    assert!(matches!(
+        app.pattern(fast).unwrap().kind,
+        PatternKind::TimeScale { num: 3, .. }
+    ));
+
+    // A source pattern is never replaced by a derivation of the same name.
+    let err = app
+        .execute_command("derive Hats reverse Fast")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a derived pattern"), "{err}");
+    assert!(matches!(
+        app.pattern(hats).unwrap().kind,
+        PatternKind::Notes { .. }
+    ));
+}
+
+#[test]
+fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material() {
+    let mut app = empty_app();
+    app.execute_command("pattern notes Other 0 . . .").unwrap();
+    app.execute_command("part new Pad synth 0 . 2 .").unwrap();
+    let pad_motif = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "Pad motif")
+        .unwrap()
+        .id;
+    app.execute_command("derive PadSwing swing \"Pad motif\" 30%")
+        .unwrap();
+
+    // Nothing points at the new derivation yet, and the Bank says so.
+    app.press_keys("gb").unwrap();
+    let frame = app.frame_view(&AudioSnapshot::default(), "ready");
+    let bank = frame
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Bank(b) => Some(b),
+            _ => None,
+        })
+        .expect("Bank deck visible after gb");
+    let unused = |name: &str| {
+        bank.patterns
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .unused
+    };
+    assert!(unused("PadSwing"));
+    assert!(unused("Other"));
+    assert!(!unused("Pad motif"));
+
+    // Rebinding the part: the pattern it plays comes first, then what derives from it.
+    app.press_keys("ga<Enter><Enter>r").unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    let picker = match app.frame_view(&AudioSnapshot::default(), "ready").overlay {
+        Some(OverlayView::Picker(p)) => p,
+        other => panic!("expected the rebind picker, got {other:?}"),
+    };
+    let names: Vec<&str> = picker
+        .items
+        .iter()
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["Pad motif", "PadSwing", "Other"]);
+    assert_eq!(picker.items[1].1, "Swing 30% · from Pad motif");
+
+    // Choosing it connects the derivation, and the Bank mark goes away.
+    app.press_keys("j<Enter>").unwrap();
+    let part = app
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name == "Pad")
+        .unwrap();
+    assert_ne!(part.pattern, pad_motif);
+    assert!(app.project().consumers(part.pattern).len() == 1);
 }

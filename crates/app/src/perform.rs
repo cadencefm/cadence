@@ -3,7 +3,7 @@
 use super::{Action, App, KeyCode, KeyEvent, Mode, Outcome};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::live::{beats_until, position_label, Change, Landed, StagedChange};
-use cadence_core::material::{Boundary, Edit, EditTiming, Id, LanePart, Project};
+use cadence_core::material::{Boundary, Edit, EditTiming, Id, LanePart, ModulationTarget, Project};
 use cadence_core::mixer::{ChannelRef, LiveFlags};
 use cadence_core::runtime::MidiMessage;
 use std::sync::Arc;
@@ -352,6 +352,162 @@ impl App {
         self.set_live_flags(next, label)
     }
 
+    /// Give a driven parameter a live value, or release it to its curve with `None`.
+    ///
+    /// A live value is heard at once in place of the curve. It is a performance gesture,
+    /// not an edit: the song is not changed, there is nothing to undo, and an armed take
+    /// records it.
+    pub(crate) fn set_live_value(
+        &mut self,
+        target: ModulationTarget,
+        value: Option<f32>,
+        label: String,
+    ) -> Result<Outcome> {
+        ensure!(
+            self.doc.project().is_driven(target),
+            "No curve drives that parameter, so there is nothing to ride: set it directly"
+        );
+        if let Some(value) = value {
+            ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "A live value is within 0.0..=1.0 (or 0%..=100%)"
+            );
+        }
+        if value.is_none() && self.live.live_value(target).is_none() {
+            self.status = "That parameter already follows its curve".into();
+            return Ok(Outcome::default());
+        }
+        let landed = self.live.set_live_value(target, value, label.clone());
+        if let Some(take) = self.takes.active.as_mut() {
+            take.record(&[landed]);
+            self.takes.saved = false;
+        }
+        self.refresh_audio()?;
+        self.status = label;
+        Ok(Outcome {
+            changed: true,
+            ..Outcome::default()
+        })
+    }
+
+    /// Ride or release the parameter that `target` names, called by the modulation that
+    /// drives it.
+    pub(crate) fn apply_live_value(
+        &mut self,
+        target: ModulationTarget,
+        value: Option<f32>,
+    ) -> Result<Outcome> {
+        let name = self
+            .doc
+            .project()
+            .driver(target)
+            .map(|m| m.name.clone())
+            .context("No curve drives that parameter, so there is nothing to ride")?;
+        match value {
+            Some(value) => self.ride(target, &name, value),
+            None => match self.release_live_value(target, &name)? {
+                Some(released) => Ok(released),
+                None => {
+                    self.status = format!("{name} already follows its curve");
+                    Ok(Outcome::default())
+                }
+            },
+        }
+    }
+
+    /// Release every live value, returning each parameter to its curve.
+    pub(crate) fn release_live_values(&mut self) -> Result<Outcome> {
+        let targets: Vec<ModulationTarget> = self
+            .live
+            .live_values()
+            .iter()
+            .map(|(target, _)| *target)
+            .collect();
+        if targets.is_empty() {
+            self.status = "No live values to release".into();
+            return Ok(Outcome::default());
+        }
+        let count = targets.len();
+        for target in targets {
+            self.set_live_value(target, None, String::new())?;
+        }
+        self.status = format!(
+            "Released {count} live value{} · curves play again",
+            if count == 1 { "" } else { "s" }
+        );
+        Ok(Outcome {
+            changed: true,
+            ..Outcome::default()
+        })
+    }
+
+    /// What drives `target` at the position being heard, or at the cursor when stopped.
+    pub(crate) fn driven_now(&self, target: ModulationTarget) -> Option<crate::view::Driven> {
+        let query_time = if self.transport.playing {
+            self.song_step_heard()
+        } else {
+            self.arrange_ui.step as u64
+        };
+        self.driven_value_at(target, query_time as f64)
+    }
+
+    /// Set a driven parameter by hand: `name` is how the status line calls it.
+    pub(crate) fn ride(
+        &mut self,
+        target: ModulationTarget,
+        name: &str,
+        value: f32,
+    ) -> Result<Outcome> {
+        let curve = self
+            .driven_now(target)
+            .map(|driven| driven.curve)
+            .context("No curve drives that parameter")?;
+        self.set_live_value(
+            target,
+            Some(value),
+            format!(
+                "{name} live at {:.0}% over {curve} · Alt+Backspace releases",
+                value * 100.0
+            ),
+        )
+    }
+
+    /// Nudge a driven parameter by hand from where it is now: its live value, or where its
+    /// curve has it.
+    pub(crate) fn nudge_live_value(
+        &mut self,
+        target: ModulationTarget,
+        name: &str,
+        direction: i8,
+        coarse: bool,
+    ) -> Result<Outcome> {
+        let current = self
+            .driven_now(target)
+            .map(|driven| driven.value)
+            .context("No curve drives that parameter")?;
+        let step = if coarse { 0.10 } else { 0.02 };
+        let next =
+            (((current + f32::from(direction) * step) * 100.0).round() / 100.0).clamp(0.0, 1.0);
+        self.ride(target, name, next)
+    }
+
+    /// Release the live value of `target` if it has one. `None` when it has none, so the
+    /// caller's reset means what it meant before.
+    pub(crate) fn release_live_value(
+        &mut self,
+        target: ModulationTarget,
+        name: &str,
+    ) -> Result<Option<Outcome>> {
+        if self.live.live_value(target).is_none() {
+            return Ok(None);
+        }
+        let curve = self
+            .driven_now(target)
+            .map_or_else(|| "its curve".to_string(), |driven| driven.curve);
+        self.set_live_value(target, None, format!("{name} released · follows {curve}"))
+            .map(Some)
+    }
+
     pub(super) fn describe_landing(&self, label: &str) -> String {
         let Some(pending) = self.live.pending.last() else {
             return label.to_string();
@@ -636,20 +792,12 @@ impl App {
                         .enqueue(at, Change::Release { lane: *lane }, label);
                 }
                 StagedChange::JumpSection { section } => {
-                    if let Some(sec) = self
-                        .doc
-                        .project()
-                        .sections
-                        .iter()
-                        .find(|s| s.id == *section)
-                        .cloned()
-                    {
+                    if let Some(sec) = self.next_instance_of(*section) {
                         let looping = self.playing_loop().is_some();
                         let start = u64::from(sec.start_step);
                         let len = u64::from(sec.length_steps);
                         if looping {
-                            self.transport.loop_region =
-                                Some((sec.start_step, sec.start_step + sec.length_steps));
+                            self.transport.loop_region = Some(sec.region());
                         }
                         let segment = cadence_core::timeline::Segment::new(
                             at,
@@ -1048,6 +1196,10 @@ impl App {
             "next_step": self.transport.next_step,
             "sequence": live.sequence,
             "active": live.active(),
+            "live_values": live.live_values().iter().map(|(target, value)| serde_json::json!({
+                "target": target,
+                "value": value,
+            })).collect::<Vec<_>>(),
             "pending": live.pending.iter().map(|p| serde_json::json!({
                 "id": p.id,
                 "at": p.at,
@@ -1105,9 +1257,54 @@ impl App {
             Edit::PutPart { part } => format!("Edited part {}", part.name),
             Edit::AddLanePart { .. } => "Added part to lane".into(),
             Edit::DropLanePart { .. } => "Dropped part from lane".into(),
+            Edit::SetException {
+                placement,
+                step,
+                value,
+            } => {
+                let lane = self
+                    .placement(*placement)
+                    .map_or_else(|| format!("placement {placement}"), |(l, _)| l.name.clone());
+                match value {
+                    Some(_) => format!("{lane} step {} changed in this placement only", step + 1),
+                    None => format!("{lane} step {} follows its pattern again", step + 1),
+                }
+            }
+            Edit::PutPlacement { lane, .. } => format!(
+                "Edited placement on {}",
+                self.lane(*lane)
+                    .map_or_else(|| format!("lane {lane}"), |l| l.name.clone())
+            ),
+            Edit::RemovePlacement { .. } => "Removed placement".into(),
+            Edit::PutLane { lane } => format!("Edited lane {}", lane.name),
+            Edit::PutSection { section } => format!("Edited section {}", section.name),
+            Edit::PutInstance { instance } => format!(
+                "Placed {} at bar {}",
+                self.doc
+                    .project()
+                    .section(instance.section)
+                    .map_or("section", |section| section.name.as_str()),
+                instance.start_step / 16 + 1
+            ),
+            Edit::RemoveInstance { .. } => "Took a section off the song".into(),
             Edit::SetTempo { bpm } => format!("Tempo {bpm:.1} BPM"),
+            Edit::SetKey { root_midi, scale } => format!(
+                "Key {} {}",
+                cadence_core::music::note_name(*root_midi),
+                cadence_core::music::scale_label(scale)
+            ),
+            Edit::SetBars { bars } => format!("Song length {bars} bars"),
+            Edit::RenameProject { title } => format!("Song title {title}"),
+            Edit::SetHarmony { pattern: curve } => match curve {
+                Some(id) => format!("Every lane follows {}", pattern(*id)),
+                None => "No song harmony".into(),
+            },
+            Edit::SetFeel { amount } => match amount {
+                Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
+                None => "Song feel is straight".into(),
+            },
             Edit::SetLiveTiming { .. } => "Live timing".into(),
-            _ => "Edited musical definition".into(),
+            _ => "Edited the project".into(),
         }
     }
 
@@ -1405,4 +1602,230 @@ pub fn parse_duration(text: &str) -> Result<u64> {
         other => bail!("Unknown duration unit {other}"),
     };
     Ok(count * per)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::DeckView;
+    use cadence_core::runtime::AudioSnapshot;
+
+    /// The demo with M1 bound to the Saw's cutoff and driven by the demo's contour curve.
+    fn app_with_a_driven_macro() -> (App, ModulationTarget) {
+        let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
+        let curve = app.project().pattern(7).unwrap().name.clone();
+        app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
+            .unwrap();
+        app.execute_command(&format!("mod Sweep macro 1 {curve}"))
+            .unwrap();
+        (app, ModulationTarget::Macro { index: 0 })
+    }
+
+    /// The cutoff values the engine is given for the Saw, one per step of the window.
+    fn cutoff_lane(app: &App) -> Vec<f32> {
+        let lanes = &app.audio_score.mod_lanes;
+        assert_eq!(lanes.len(), 1, "only the Saw's cutoff is driven");
+        lanes[0].values.clone()
+    }
+
+    fn macro_slot(app: &App, slot: usize) -> crate::view::MacroSlotView {
+        let frame = app.frame_view(&AudioSnapshot::default(), "test");
+        frame
+            .decks
+            .iter()
+            .find_map(|deck| match &deck.view {
+                DeckView::Macros(macros) => Some(macros.slots[slot].clone()),
+                _ => None,
+            })
+            .expect("the Macros deck is open")
+    }
+
+    #[test]
+    fn riding_a_driven_macro_is_heard_at_once_and_does_not_edit_the_song() {
+        let (mut app, target) = app_with_a_driven_macro();
+        let curve = cutoff_lane(&app);
+        assert!(
+            curve.iter().any(|v| (v - curve[0]).abs() > 1e-3),
+            "the curve moves the cutoff"
+        );
+        let revision = app.revision();
+        let written = app.project().macro_control(0).unwrap().value;
+
+        // Riding the macro is heard at once on every step, over the curve.
+        app.execute_command("macro 1 live 30%").unwrap();
+        assert!(cutoff_lane(&app).iter().all(|v| (v - 0.3).abs() < 1e-6));
+        assert_eq!(app.live.live_value(target), Some(0.3));
+        assert!(app.status.contains("live at 30%"), "{}", app.status);
+
+        // The song is untouched: nothing was written and there is nothing to undo.
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.project().macro_control(0).unwrap().value, written);
+
+        // The Macros deck and the top bar say a live value is playing.
+        app.press_keys("gk").unwrap();
+        let slot = macro_slot(&app, 0);
+        assert!(slot.live_value);
+        assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
+        let frame = app.frame_view(&AudioSnapshot::default(), "test");
+        assert_eq!(frame.chrome.live_values, 1);
+
+        // Nudging moves it from where it is, and Alt+Backspace gives the curve back.
+        app.press_keys("<m-l>").unwrap();
+        assert_eq!(app.live.live_value(target), Some(0.32));
+        app.press_keys("<m-bs>").unwrap();
+        assert_eq!(app.live.live_value(target), None);
+        assert_eq!(cutoff_lane(&app), curve);
+        assert!(!macro_slot(&app, 0).live_value);
+        assert_eq!(app.revision(), revision);
+    }
+
+    #[test]
+    fn a_nudge_starts_from_where_the_curve_has_the_parameter() {
+        let (mut app, target) = app_with_a_driven_macro();
+        let now = app.driven_now(target).unwrap();
+        assert!(!now.live);
+        app.press_keys("gk").unwrap();
+        app.press_keys("<m-l>").unwrap();
+        let expected = ((now.value + 0.02) * 100.0).round() / 100.0;
+        assert_eq!(app.live.live_value(target), Some(expected.clamp(0.0, 1.0)));
+    }
+
+    #[test]
+    fn live_values_have_commands_and_typed_actions_and_only_ride_what_is_driven() {
+        let (mut app, target) = app_with_a_driven_macro();
+
+        app.execute_command("mod Sweep live 40%").unwrap();
+        assert_eq!(app.live.live_value(target), Some(0.4));
+        let reported = &app.live_state_json()["live_values"][0];
+        assert_eq!(
+            reported["target"],
+            serde_json::json!({ "type": "macro", "index": 0 })
+        );
+        assert!((reported["value"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        app.execute_command("macro 1 release").unwrap();
+        assert_eq!(app.live.live_value(target), None);
+
+        // The demo's contour drives a channel's gain: ride that one too, then drop both.
+        let gain = app.project().modulations[0].target;
+        app.execute_command("macro 1 live 60%").unwrap();
+        app.apply(Action::LiveValue {
+            target: gain,
+            value: Some(0.5),
+        })
+        .unwrap();
+        assert_eq!(app.live.live_values().len(), 2);
+        app.execute_command("mod release").unwrap();
+        assert!(app.live.live_values().is_empty());
+
+        // A parameter that nothing drives has no curve to ride.
+        let error = app
+            .apply(Action::LiveValue {
+                target: ModulationTarget::Macro { index: 5 },
+                value: Some(0.5),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("nothing to ride"), "{error}");
+
+        // The command that sets a macro always writes its value, and says when a curve
+        // plays over what it wrote.
+        let revision = app.revision();
+        app.execute_command("macro 1 50%").unwrap();
+        assert!(app.revision() > revision);
+        assert_eq!(app.project().macro_control(0).unwrap().value, 0.5);
+        assert!(app.live.live_values().is_empty());
+        assert!(app.status.contains("plays over it"), "{}", app.status);
+
+        // The value field on the dial is a hand on the control: it rides.
+        app.press_keys("gk1<Enter>45%<Enter>").unwrap();
+        assert_eq!(app.live.live_value(target), Some(0.45));
+        assert_eq!(app.project().macro_control(0).unwrap().value, 0.5);
+    }
+
+    #[test]
+    fn a_parameter_a_curve_writes_directly_is_ridden_from_its_own_control() {
+        use cadence_core::mixer::{ChannelParam, ChannelRef};
+        use cadence_core::params::ParamAddress;
+        let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
+        let curve = app.project().pattern(7).unwrap().name.clone();
+        let channel = app.project().mixer.channels[0].clone();
+        app.execute_command(&format!("mod Drift channel {} pan {curve}", channel.name))
+            .unwrap();
+        let address = ParamAddress::Channel {
+            channel: ChannelRef::Channel(channel.id),
+            param: ChannelParam::Pan,
+        };
+        let target = app
+            .driven_target(address)
+            .expect("the curve writes the pan");
+        let written = app.channel(channel.id).unwrap().strip.pan;
+        let revision = app.revision();
+        let now = app.driven_now(target).unwrap().value;
+
+        // The nudge that would edit the pan rides it instead, from where the curve has it.
+        app.nudge_param(address, 1, true, false).unwrap();
+        let ridden = app.live.live_value(target).expect("a live value");
+        assert!(
+            (ridden - (now + 0.10).min(1.0)).abs() < 0.006,
+            "{ridden} vs {now}"
+        );
+        assert_eq!(app.channel(channel.id).unwrap().strip.pan, written);
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.evaluate_live_param_at(address, 0.0), Some(ridden));
+        assert!(app
+            .param_driver_pills(address)
+            .contains(&"LIVE".to_string()));
+
+        // Reset releases it; a second reset is the ordinary reset to the default.
+        app.reset_param_default(address).unwrap();
+        assert_eq!(app.live.live_value(target), None);
+        assert_eq!(app.revision(), revision);
+        assert!(!app
+            .param_driver_pills(address)
+            .contains(&"LIVE".to_string()));
+
+        // A channel's gain curve scales its fader, so the fader stays an ordinary edit.
+        let gain = ParamAddress::Channel {
+            channel: ChannelRef::Channel(4),
+            param: ChannelParam::Gain,
+        };
+        assert_eq!(app.driven_target(gain), None);
+    }
+
+    #[test]
+    fn a_live_value_goes_when_its_modulation_is_removed() {
+        let (mut app, target) = app_with_a_driven_macro();
+        app.execute_command("macro 1 live 70%").unwrap();
+        assert_eq!(app.live.live_value(target), Some(0.7));
+        app.execute_command("delete mod Sweep").unwrap();
+        assert_eq!(app.live.live_value(target), None);
+        let frame = app.frame_view(&AudioSnapshot::default(), "test");
+        assert_eq!(frame.chrome.live_values, 0);
+    }
+
+    #[test]
+    fn an_armed_take_records_live_values() {
+        use cadence_core::take::TakeChange;
+        let (mut app, target) = app_with_a_driven_macro();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(8);
+        app.execute_command("macro 1 live 25%").unwrap();
+        app.advance(8);
+        app.execute_command("macro 1 release").unwrap();
+        let take = app.takes.active.as_ref().expect("a take is recording");
+        let ridden: Vec<_> = take
+            .events()
+            .iter()
+            .filter_map(|event| match &event.change {
+                TakeChange::LiveValue { target: t, value } if *t == target => {
+                    Some((event.at, *value))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ridden.len(), 2, "{ridden:?}");
+        assert_eq!(ridden[0].1, Some(0.25));
+        assert_eq!(ridden[1].1, None);
+        assert!(ridden[1].0 > ridden[0].0);
+    }
 }

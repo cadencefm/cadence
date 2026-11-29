@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "EDM Kit",
   "bpm": 120.0,
   "root_midi": 60,
@@ -5305,8 +5305,14 @@
     {
       "id": 900,
       "name": "EDM Kit",
-      "start_step": 0,
       "length_steps": 88
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 900,
+      "start_step": 0
     }
   ],
   "mixer": {

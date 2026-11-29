@@ -12,7 +12,7 @@ use crate::recording::RecordingMode;
 use anyhow::{ensure, Context, Result};
 use cadence_core::macros::{MAX_MACRO_NAME_LEN, MAX_PROJECT_MACROS};
 use cadence_core::material::{
-    Id, LanePart, ModulationTarget, PatternType, PhaseMode, Project, ValueUnit,
+    Id, LanePart, ModulationTarget, PatternType, PhaseMode, Project, SectionInstance, ValueUnit,
     MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS,
     MAX_PLACEMENTS, MAX_SECTIONS,
 };
@@ -68,6 +68,25 @@ pub struct WorkflowContext {
     pub mod_target: Option<ModulationTarget>,
     pub send_target: Option<Id>,
     pub arrange_step: u32,
+}
+
+/// The instance of `section` that its form edits: the one under the Arrange cursor, or
+/// the section's first when the cursor is somewhere else.
+pub(crate) fn edited_instance(
+    project: &Project,
+    section: Id,
+    arrange_step: u32,
+) -> Option<SectionInstance> {
+    project
+        .instance_at(u64::from(arrange_step))
+        .filter(|(_, covering)| covering.id == section)
+        .map(|(instance, _)| instance.clone())
+        .or_else(|| {
+            project
+                .instances_of(section)
+                .first()
+                .map(|first| (*first).clone())
+        })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +201,8 @@ pub enum WorkflowPlan {
     PlacedPart(PlacementSpec),
     Section {
         id: Option<Id>,
+        /// The instance the form moves; a new one is placed when there is none.
+        instance: Option<Id>,
         name: String,
         start_step: u32,
         length_steps: u32,
@@ -636,12 +657,15 @@ impl WorkflowDraft {
             WorkflowKind::PlacedPart => WorkflowPlan::PlacedPart(self.placement_spec(project)?),
             WorkflowKind::Section => WorkflowPlan::Section {
                 id: None,
+                instance: None,
                 name: self.name.trim().into(),
                 start_step: parse_position(&self.start)?,
                 length_steps: parse_duration(&self.duration)?,
             },
             WorkflowKind::EditSection(id) => WorkflowPlan::Section {
                 id: Some(id),
+                instance: edited_instance(project, id, self.context.arrange_step)
+                    .map(|instance| instance.id),
                 name: self.name.trim().into(),
                 start_step: parse_position(&self.start)?,
                 length_steps: parse_duration(&self.duration)?,
@@ -1140,6 +1164,7 @@ impl WorkflowPlan {
                 name,
                 start_step,
                 length_steps,
+                ..
             } => {
                 if let Some(edit_id) = *id {
                     ensure!(
@@ -1629,7 +1654,10 @@ impl WorkflowPlan {
             | Self::SavePreset { .. }
             | Self::Bounce { .. }
             | Self::Record { .. } => 0,
-            Self::Section { id, .. } | Self::Duck { id, .. } => usize::from(id.is_none()),
+            Self::Section { id, instance, .. } => {
+                usize::from(id.is_none()) + usize::from(instance.is_none())
+            }
+            Self::Duck { id, .. } => usize::from(id.is_none()),
             Self::Modulation { id, pattern, .. } => {
                 usize::from(id.is_none())
                     + usize::from(matches!(pattern, ModPatternChoice::NewValues { .. }))

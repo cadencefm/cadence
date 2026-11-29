@@ -48,24 +48,66 @@ impl App {
         })
     }
 
-    /// The focused Part deck's verb keys (`r` rebind/rename, `X` delete with confirm), or `None`.
+    /// The focused Part deck's verb keys, or `None`: `r` rebind, edit a chain row or rename,
+    /// `d` add a transform to the chain, `x` remove the focused transform, `X` delete with confirm.
     pub(super) fn part_verb(
         &mut self,
         id: Id,
         key: KeyEvent,
         _count: usize,
     ) -> Option<Result<Outcome>> {
+        let focused = self.selected_control().map(|c| c.target);
         Some(match key.code {
-            KeyCode::Char('r') => match self.selected_control().map(|c| c.target) {
+            KeyCode::Char('r') => match focused {
                 Some(ControlTarget::Pattern(_)) => self.open_replace_part(id, Replace::Pattern),
                 Some(ControlTarget::Instrument(_)) => {
                     self.open_replace_part(id, Replace::Instrument)
                 }
+                Some(ControlTarget::Chain { pattern, .. }) => {
+                    Draft::edit(self.doc.project(), pattern).and_then(|d| self.begin_authoring(d))
+                }
+                // What the song sets is changed on the song.
+                Some(ControlTarget::SongHarmony(_)) => {
+                    self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
+                    Ok(Outcome::default())
+                }
+                Some(ControlTarget::SongFeel) => {
+                    self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
+                    Ok(Outcome::default())
+                }
                 _ => self.begin_workflow(WorkflowKind::RenamePart(id)),
+            },
+            KeyCode::Char('d') => {
+                let site = match focused {
+                    Some(ControlTarget::Chain { site, .. }) => site,
+                    _ => ChainSite::Part(id),
+                };
+                self.begin_wrap(site)
+            }
+            KeyCode::Char('x') => match focused {
+                Some(ControlTarget::Chain { site, .. }) => self.apply(Action::Unwrap { site }),
+                _ => return None,
             },
             KeyCode::Char('X') => self.request_delete_part(id),
             _ => return None,
         })
+    }
+
+    /// Open the transform form for `site`: choose what to add between it and what it reads.
+    pub(super) fn begin_wrap(&mut self, site: ChainSite) -> Result<Outcome> {
+        let input = match site {
+            ChainSite::Part(id) => self.part(id).context("Part missing")?.pattern,
+            ChainSite::Pattern(id) => self
+                .pattern(id)
+                .and_then(|p| p.kind.main_source())
+                .context("Pattern has no input")?,
+        };
+        let reader = match site {
+            ChainSite::Part(id) => self.part(id).map(|p| p.name.clone()),
+            ChainSite::Pattern(id) => self.pattern(id).map(|p| p.name.clone()),
+        }
+        .unwrap_or_default();
+        self.begin_authoring(Draft::wrap(self.doc.project(), site, input, reader))
     }
 
     fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
@@ -79,10 +121,7 @@ impl App {
         let mut updated = placement.clone();
         updated.exceptions.clear();
         self.commit(
-            vec![Edit::PutPlacement {
-                lane: lane_id,
-                placement: updated,
-            }],
+            vec![self.put_placement(lane_id, updated)?],
             format!(
                 "Cleared {count} local exception{} · u restores",
                 if count == 1 { "" } else { "s" }
@@ -153,12 +192,14 @@ impl App {
         resize: i64,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let (lane, placement) = self.placement(id).context("Placement missing")?;
-        let lane = lane.id;
-        let mut placement = placement.clone();
+        let Block {
+            lane,
+            mut placement,
+            home,
+            ..
+        } = self.block(id).context("Placement missing")?;
         let start = placement.start_step as i64 + shift;
         let length = placement.length_steps as i64 + resize;
-        ensure!(start >= 0, "The placement already starts at bar 1");
         ensure!(
             length >= 4,
             "A placement is at least one beat (4 steps) long"
@@ -167,6 +208,23 @@ impl App {
             placement.exceptions.iter().all(|e| e.step < length as u32),
             "Local exception lies past the shortened end"
         );
+        let within = self.placed_section_of(home);
+        match &within {
+            None => ensure!(start >= 0, "The placement already starts at bar 1"),
+            Some(placed) => {
+                ensure!(
+                    start >= i64::from(placed.start_step),
+                    "The block is at the first step of {}",
+                    placed.name
+                );
+                ensure!(
+                    start + length <= i64::from(placed.end_step()),
+                    "{} ends there · :section {} length BARS makes it longer",
+                    placed.name,
+                    placed.name
+                );
+            }
+        }
         placement.start_step = start as u32;
         placement.length_steps = length as u32;
         let end_step = placement
@@ -183,16 +241,24 @@ impl App {
         if end_bar > self.doc.project().bars {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        edits.push(Edit::PutPlacement { lane, placement });
-        let label = if shift != 0 {
-            format!(
-                "Moved placement → bar {} · step {}",
+        let what = self.block_name(home, placement.part);
+        let label = match (&within, shift != 0) {
+            (None, true) => format!(
+                "Moved {what} → bar {} · step {}",
                 start / 16 + 1,
                 start % 16 + 1
-            )
-        } else {
-            format!("Resized placement → {length} steps")
+            ),
+            (Some(placed), true) => {
+                let local = start - i64::from(placed.start_step);
+                format!(
+                    "Moved {what} → its bar {} · step {}",
+                    local / 16 + 1,
+                    local % 16 + 1
+                )
+            }
+            (_, false) => format!("Resized {what} → {length} steps"),
         };
+        edits.push(self.put_placement_in(home, lane, placement)?);
         let out = self.commit_coalesced(
             edits,
             label,
@@ -229,12 +295,13 @@ impl App {
         }
         let target_lane_id = lanes[next_idx].id;
         let target_lane_name = lanes[next_idx].name.clone();
+        let what = self.block(id).map_or_else(
+            || "placement".to_string(),
+            |block| self.block_name(block.home, block.placement.part),
+        );
         let out = self.commit_coalesced(
-            vec![Edit::PutPlacement {
-                lane: target_lane_id,
-                placement,
-            }],
-            format!("Moved placement → {target_lane_name}"),
+            vec![self.put_placement(target_lane_id, placement)?],
+            format!("Moved {what} → {target_lane_name}"),
             document::CoalesceKey::PlacementShape(id),
             coalesce,
         )?;
@@ -243,12 +310,26 @@ impl App {
         Ok(out)
     }
 
-    fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
-        ensure!(self.placement(id).is_some(), "Placement missing");
+    pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
+        let block = self.block(id).context("Placement missing")?;
+        let status = match (block.home, self.placed_section_of(block.home)) {
+            (Home::Instance(_), Some(placed)) => format!(
+                "Removed this {}'s own {} · the section's plays here again · u restores it",
+                placed.name,
+                self.part_name(block.placement.part)
+            ),
+            (_, Some(placed)) => format!(
+                "Removed {} from every {} · u restores it",
+                self.part_name(block.placement.part),
+                placed.name
+            ),
+            (_, None) => "Deleted the placement · u restores it".into(),
+        };
         let out = self.apply(Action::Edit {
             edit: Edit::RemovePlacement { id },
         })?;
-        self.status = "Deleted the placement · u restores it".into();
+        self.select_at_cursor();
+        self.status = status;
         Ok(out)
     }
 
@@ -258,13 +339,24 @@ impl App {
             self.status = "No placement under cursor · Enter places a part".into();
             return Ok(Outcome::default());
         };
-        let (lane, placement) = self.placement(id).context("Placement missing")?;
-        let lane_id = lane.id;
-        let mut duplicated = placement.clone();
+        let Block {
+            lane: lane_id,
+            placement: mut duplicated,
+            home,
+            ..
+        } = self.block(id).context("Placement missing")?;
         let start_step = duplicated
             .start_step
             .saturating_add(duplicated.length_steps);
         let end_step = start_step.saturating_add(duplicated.length_steps);
+        if let Some(placed) = self.placed_section_of(home) {
+            ensure!(
+                end_step <= placed.end_step(),
+                "No room after it inside {} · :section {} length BARS makes it longer",
+                placed.name,
+                placed.name
+            );
+        }
         let end_bar = (end_step as usize).div_ceil(16).max(1);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
@@ -281,11 +373,11 @@ impl App {
         if end_bar > self.doc.project().bars {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        edits.push(Edit::PutPlacement {
-            lane: lane_id,
-            placement: duplicated,
-        });
-        let label = format!("Duplicated '{part_name}' at bar {}", start_step / 16 + 1);
+        let label = match self.placed_section_of(home) {
+            None => format!("Duplicated '{part_name}' at bar {}", start_step / 16 + 1),
+            Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.part)),
+        };
+        edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
         self.arrange_ui.step = start_step;
         self.selected_lane = Some(lane_id);
@@ -342,7 +434,7 @@ impl App {
             self.status = "Already playing that".into();
             return Ok(Outcome::default());
         }
-        edits.push(Edit::PutPlacement { lane, placement });
+        edits.push(self.put_placement(lane, placement)?);
         self.apply(Action::Transaction { edits })
     }
 
@@ -378,7 +470,7 @@ impl App {
                     name: name.clone(),
                 },
                 Edit::PutPart { part: forked },
-                Edit::PutPlacement { lane, placement },
+                self.put_placement(lane, placement)?,
             ],
         })?;
         self.status = format!("This placement now plays {name}, a fork that keeps its inputs");

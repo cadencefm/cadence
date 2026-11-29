@@ -6,8 +6,8 @@
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
 use crate::material::{
-    Audition, Boundary, Edit, Id, LanePart, LiveFlags, LiveSegment, Override, Project,
-    LIVE_RING_STEPS, STEPS_PER_BAR,
+    Audition, Boundary, Edit, Id, LanePart, LiveFlags, LiveSegment, ModulationTarget, Override,
+    Project, LIVE_RING_STEPS, STEPS_PER_BAR,
 };
 use crate::rack::RackPatch;
 use crate::score::ScoreWindow;
@@ -38,6 +38,12 @@ pub enum Change {
         lane: Id,
     },
     ReleaseAll,
+    /// A live value for a driven parameter, heard in place of its curve, or its release
+    /// back to the curve when `value` is `None`.
+    LiveValue {
+        target: ModulationTarget,
+        value: Option<f32>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +108,8 @@ pub struct PerformanceState {
     pub flags: LiveFlags,
     pub active: Vec<Override>,
     pub timeline: Option<Segment>,
+    /// Live values of driven parameters, each heard in place of its curve.
+    pub live_values: Vec<(ModulationTarget, f32)>,
 }
 
 impl PerformanceState {
@@ -111,6 +119,8 @@ impl PerformanceState {
             Change::Song { project, .. } => {
                 self.project = Arc::clone(project);
                 self.active.retain(|a| self.project.override_valid(a));
+                self.live_values
+                    .retain(|(target, _)| self.project.is_driven(*target));
                 if let Some(seg) = &mut self.timeline {
                     seg.end = self.project.end;
                 }
@@ -121,6 +131,12 @@ impl PerformanceState {
             }
             Change::Release { lane } => self.active.retain(|a| a.lane != *lane),
             Change::ReleaseAll => self.active.clear(),
+            Change::LiveValue { target, value } => {
+                self.live_values.retain(|(other, _)| other != target);
+                if let Some(value) = value {
+                    self.live_values.push((*target, *value));
+                }
+            }
         }
     }
 }
@@ -161,6 +177,7 @@ impl Performance {
                 flags,
                 active: Vec::new(),
                 timeline: Some(initial),
+                live_values: Vec::new(),
             },
             timeline: Timeline::new(initial),
             pending: Vec::new(),
@@ -245,6 +262,9 @@ impl Performance {
         self.state.project = Arc::new(project.clone());
         self.state.flags = flags.clone();
         self.state.active.retain(|a| project.override_valid(a));
+        self.state
+            .live_values
+            .retain(|(target, _)| project.is_driven(*target));
         if let Some(seg) = &mut self.state.timeline {
             seg.end = project.end;
         }
@@ -433,6 +453,38 @@ impl Performance {
         landed
     }
 
+    /// The live value of `target`, if it has one.
+    pub fn live_value(&self, target: ModulationTarget) -> Option<f32> {
+        self.state
+            .live_values
+            .iter()
+            .find(|(other, _)| *other == target)
+            .map(|(_, value)| *value)
+    }
+
+    /// Every live value now heard.
+    pub fn live_values(&self) -> &[(ModulationTarget, f32)] {
+        &self.state.live_values
+    }
+
+    /// Give `target` a live value, or release it with `None`. A live value is heard at
+    /// once rather than on a boundary: it is a hand on a control, not a musical event.
+    pub fn set_live_value(
+        &mut self,
+        target: ModulationTarget,
+        value: Option<f32>,
+        label: String,
+    ) -> Landed {
+        let change = Change::LiveValue { target, value };
+        self.state.apply(self.next_step, &change);
+        self.sequence += 1;
+        Landed {
+            at: self.next_step,
+            change,
+            label,
+        }
+    }
+
     /// Activity a lane will have once every pending change lands.
     pub fn expected(&self) -> Vec<Override> {
         let mut state = self.state.clone();
@@ -495,14 +547,15 @@ impl Performance {
                 active: &state.active,
                 timeline: state.timeline,
                 audition: self.audition,
+                live_values: &state.live_values,
             })
             .collect();
         statics.compile_live_with_audition(current_flags, self.base, &segments, audition_patch)
     }
 }
 
-/// A lane starts a part by value; the newest launch takes the part's instrument
-/// from any other lane playing it.
+/// A lane starts a part by value, replacing what that lane was playing. Other lanes are
+/// left alone, including lanes whose part plays the same instrument.
 pub(crate) fn launch_into(
     project: &Project,
     active: &mut Vec<Override>,
@@ -512,9 +565,6 @@ pub(crate) fn launch_into(
 ) {
     if project.lane(lane).is_none() || project.part(part.part).is_none() {
         return;
-    }
-    if let Some(instrument) = project.part_instrument(part.part) {
-        active.retain(|a| project.part_instrument(a.part.part) != Some(instrument));
     }
     active.retain(|a| a.lane != lane);
     active.push(Override {

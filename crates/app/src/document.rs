@@ -99,6 +99,7 @@ pub(super) enum CoalesceKey {
     },
     SongTempo,
     SongKey,
+    SongFeel,
     SongBars,
     SongTiming,
     PatternStep {
@@ -113,6 +114,7 @@ pub(super) enum CoalesceKey {
     PatternValueSlide {
         pattern: Id,
     },
+    PatternParameter(Id),
     PlacementShape(Id),
     SampleSliceMove {
         instrument: Id,
@@ -835,28 +837,11 @@ impl App {
                 } else {
                     // Straddles `from_step`: head keeps original, tail plays forked part.
                     let head_len = from_step - start;
-                    let tail_len = end - from_step;
-                    let mut head = pl.clone();
-                    head.length_steps = head_len;
-                    head.exceptions.retain(|e| e.step < head_len);
-                    let mut tail = pl.clone();
+                    let mut tail = pl.trimmed(head_len, end - from_step);
                     tail.id = next_id;
                     next_id += 1;
                     tail.part = forked_part;
-                    tail.start_step = from_step;
-                    tail.length_steps = tail_len;
-                    if tail.phase == PhaseMode::Restart {
-                        tail.offset_steps += head_len as i32;
-                    }
-                    tail.exceptions = pl
-                        .exceptions
-                        .iter()
-                        .filter(|e| e.step >= head_len)
-                        .map(|e| cadence_core::material::Exception {
-                            step: e.step - head_len,
-                            value: e.value.clone(),
-                        })
-                        .collect();
+                    let head = pl.trimmed(0, head_len);
                     updated_placements.push(head);
                     updated_placements.push(tail);
                     lane_touched = true;

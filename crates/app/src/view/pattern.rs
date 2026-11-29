@@ -15,7 +15,8 @@ pub struct PatternDeckView {
     pub empty: bool,
     pub pattern_id: Option<Id>,
     pub name: String,
-    pub kind_label: &'static str,
+    /// Kind and scalar parameters, such as `Chance 30%`.
+    pub kind_label: String,
     pub scope_label: String,
     /// True when the pattern's underlying `PatternKind` is a literal editable
     /// `Notes`, `Rhythm`, or `Values` definition (not `Mini`, `Euclidean`,
@@ -82,7 +83,8 @@ pub struct PatternPlayhead {
 pub struct PatternSourceChip {
     pub id: Id,
     pub name: String,
-    pub kind_label: &'static str,
+    /// Kind and scalar parameters, such as `Time scale ×3`.
+    pub kind_label: String,
     pub selected: bool,
 }
 
@@ -195,7 +197,7 @@ impl App {
                 empty: true,
                 pattern_id: None,
                 name: "PATTERN".into(),
-                kind_label: "",
+                kind_label: String::new(),
                 scope_label: String::new(),
                 editable_literal: false,
                 is_placement_scope: false,
@@ -275,9 +277,11 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, id)| {
-                let (name, kind) = self.pattern(id).map_or(("missing".into(), ""), |p| {
-                    (p.name.clone(), kind_label(&p.kind))
-                });
+                let (name, kind) = self
+                    .pattern(id)
+                    .map_or(("missing".into(), String::new()), |p| {
+                        (p.name.clone(), p.kind.summary())
+                    });
                 PatternSourceChip {
                     id,
                     name,
@@ -409,7 +413,7 @@ impl App {
                             Ok(PatternValue::Notes(s)) => s,
                             _ => cadence_core::music::Step::default(),
                         };
-                        let midi = project.pitch_midi(step.degree, step.accidental, 0);
+                        let midi = project.midi_of(step.pitch);
                         let mut chord = Vec::new();
                         let sorted_voices = crate::editing::step_voices_sorted(project, &step);
                         let clamped_voice = if sorted_voices.is_empty() {
@@ -422,7 +426,7 @@ impl App {
                             .enumerate()
                             .map(|(vi, v)| PatternVoiceView {
                                 midi: v.midi,
-                                note_name: note_name(v.midi),
+                                note_name: v.name(),
                                 velocity: v.velocity,
                                 gate: v.gate,
                                 is_root: v.slot == crate::editing::StepVoiceSlot::Root,
@@ -433,7 +437,7 @@ impl App {
                             min_midi = min_midi.min(midi);
                             max_midi = max_midi.max(midi);
                             for tone in &step.chord {
-                                let cmidi = project.pitch_midi(tone.degree, tone.accidental, 0);
+                                let cmidi = project.midi_of(tone.pitch);
                                 min_midi = min_midi.min(cmidi);
                                 max_midi = max_midi.max(cmidi);
                                 chord.push((cmidi, tone.velocity, tone.gate));
@@ -463,11 +467,7 @@ impl App {
                                         has_substep_detail = true;
                                     }
                                     for ev in &ev_buf {
-                                        let emidi = project.pitch_midi(
-                                            ev.step.degree,
-                                            ev.step.accidental,
-                                            0,
-                                        );
+                                        let emidi = project.midi_of(ev.step.pitch);
                                         min_midi = min_midi.min(emidi);
                                         max_midi = max_midi.max(emidi);
                                         sub_notes.push(SubStepNoteView {
@@ -482,8 +482,7 @@ impl App {
                                             selected: step_index == cursor,
                                         });
                                         for tone in &ev.step.chord {
-                                            let cmidi =
-                                                project.pitch_midi(tone.degree, tone.accidental, 0);
+                                            let cmidi = project.midi_of(tone.pitch);
                                             min_midi = min_midi.min(cmidi);
                                             max_midi = max_midi.max(cmidi);
                                             sub_notes.push(SubStepNoteView {
@@ -592,7 +591,7 @@ impl App {
                             let m = match project.evaluate_pattern(src_id, (page_start + i) as i64)
                             {
                                 Ok(PatternValue::Notes(s)) if s.active => {
-                                    let midi = project.pitch_midi(s.degree, s.accidental, 0);
+                                    let midi = project.midi_of(s.pitch);
                                     lo = lo.min(midi);
                                     hi = hi.max(midi);
                                     Some(midi)
@@ -653,7 +652,7 @@ impl App {
             empty: false,
             pattern_id: Some(pattern.id),
             name: pattern.name.clone(),
-            kind_label: kind_label(&pattern.kind),
+            kind_label: pattern.kind.summary(),
             scope_label,
             editable_literal,
             is_placement_scope,
@@ -750,16 +749,18 @@ impl App {
                     .map(|part| part.id)
                     .collect();
 
+                // Where it is heard, on any sheet: the song's placements and the blocks of
+                // sections and their instances.
                 let mut placements: Vec<(Id, u32, u32)> = Vec::new();
                 let mut in_lane_bank = false;
+                let sheets = project.sheets();
                 for lane in &project.lanes {
                     if lane.parts.iter().any(|lp| using_parts.contains(&lp.part)) {
                         in_lane_bank = true;
                     }
-                    for place in &lane.placements {
-                        if using_parts.contains(&place.part) {
-                            let end = place.end_step().unwrap_or(place.start_step);
-                            placements.push((lane.id, place.start_step, end));
+                    for played in sheets.lane(lane.id) {
+                        if using_parts.contains(&played.placement.part) {
+                            placements.push((lane.id, played.from, played.until));
                         }
                     }
                 }

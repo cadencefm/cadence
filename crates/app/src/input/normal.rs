@@ -462,7 +462,7 @@ impl App {
             }
             KeyCode::Char('r') if self.arrange_canvas_focused() => {
                 if let Some(sec) = self.section_at_cursor() {
-                    return self.begin_workflow(WorkflowKind::EditSection(sec.id));
+                    return self.begin_workflow(WorkflowKind::EditSection(sec.section));
                 }
                 if let Some(lane_id) = self.selected_lane {
                     return self.begin_workflow(WorkflowKind::RenameLane(lane_id));
@@ -471,7 +471,7 @@ impl App {
             }
             KeyCode::Char('X') if self.arrange_canvas_focused() => {
                 if let Some(sec) = self.section_at_cursor() {
-                    return self.request_delete_section(sec.id);
+                    return self.request_delete_section(sec.section);
                 }
                 if let Some(lane_id) = self.selected_lane {
                     return self.request_delete_lane(lane_id);
@@ -770,12 +770,7 @@ impl App {
                         }
                     }
                     if let Some(id) = self.selected_placement {
-                        let out = self.apply(Action::Edit {
-                            edit: Edit::RemovePlacement { id },
-                        })?;
-                        self.select_at_cursor();
-                        self.status = "Deleted placement · u restores it".into();
-                        return Ok(out);
+                        return self.delete_placement(id);
                     }
                 }
                 if self.pattern_canvas_focused() {

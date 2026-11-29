@@ -2,7 +2,7 @@
 //! Releasing a lane brings its arrangement back, and Keep writes an override into
 //! the arrangement as one undoable edit.
 use super::*;
-use cadence_core::material::{Exception, LanePart, MAX_BARS};
+use cadence_core::material::{Exception, LanePart, Sheet, MAX_BARS};
 use std::collections::HashMap;
 
 /// An active live override in Song mode that was kept via `Alt+c`/`Alt+C` and
@@ -394,6 +394,8 @@ impl App {
         let mut max_end: u32 = (current_bars * 16) as u32;
         let mut new_growing = Vec::new();
         let mut summary = Vec::new();
+        let mut instances = self.doc.project().instances.clone();
+        let mut lifted = 0usize;
 
         for &lane in lanes {
             let state = *self
@@ -438,6 +440,15 @@ impl App {
                 },
                 &mut next_id,
             );
+            // Where a section plays this lane, what was kept becomes that instance's own.
+            lifted += crate::sections::lift_kept_under_sections(
+                self.doc.project(),
+                lane,
+                &mut placements,
+                &mut instances,
+                (start, end),
+                &mut next_id,
+            );
             edits.push(Edit::PutLane {
                 lane: Lane {
                     placements,
@@ -470,6 +481,10 @@ impl App {
             );
         }
 
+        edits.extend(crate::sections::changed_instances(
+            self.doc.project(),
+            instances,
+        ));
         let out = self.apply(Action::Transaction { edits })?;
         if in_song && self.transport.playing {
             self.takes.growing_keeps = new_growing;
@@ -486,6 +501,10 @@ impl App {
             } else {
                 format!("Kept {part_name} on {lane_name} in bars {b0}–{b1}")
             };
+            if lifted > 0 {
+                self.status
+                    .push_str(" · as this section instance's own, over what its section plays");
+            }
         } else {
             self.status = format!(
                 "Kept {} lane overrides in one edit{}",
@@ -548,6 +567,7 @@ impl App {
         let mut edits = Vec::new();
         let mut max_end = (self.doc.project().bars * 16) as u32;
         let mut updated = Vec::new();
+        let mut instances = self.doc.project().instances.clone();
 
         for keep in &self.takes.growing_keeps {
             if now_end <= keep.end_step {
@@ -574,6 +594,14 @@ impl App {
                 },
                 &mut next_id,
             );
+            crate::sections::lift_kept_under_sections(
+                self.doc.project(),
+                keep.lane,
+                &mut placements,
+                &mut instances,
+                (keep.start_step, now_end),
+                &mut next_id,
+            );
             edits.push(Edit::PutLane {
                 lane: Lane {
                     placements,
@@ -589,6 +617,10 @@ impl App {
         if edits.is_empty() {
             return false;
         }
+        edits.extend(crate::sections::changed_instances(
+            self.doc.project(),
+            instances,
+        ));
         if max_end > (self.doc.project().bars * 16) as u32 {
             edits.insert(
                 0,
@@ -667,6 +699,15 @@ impl App {
         let max_steps = (MAX_BARS * 16) as u32;
         let mut max_end = (base_project.bars * 16) as u32;
         let mut spans_written = 0usize;
+        // What each state of the take played on each lane, sheet over sheet.
+        let state_sheets: Vec<_> = states
+            .iter()
+            .map(|(_, state)| state.project.sheets())
+            .collect();
+        // Spans written from a launched part or moved to another place: where a section
+        // plays the lane there, they become the instance's own.
+        let mut written: Vec<(Id, u32, u32)> = Vec::new();
+        let mut instances = base_project.instances.clone();
 
         for pair in cuts.windows(2) {
             let (t0, t1) = (pair[0], pair[1]);
@@ -732,35 +773,37 @@ impl App {
                             ov.part.offset_steps + elapsed
                         }
                     };
+                    written.push((lane.id, dest_start, dest_start + len));
                     Some((ov.part.part, ov.part.phase, offset, Vec::new()))
                 } else {
-                    lane.placements
-                        .iter()
-                        .find(|p| {
-                            let s = u64::from(p.start_step);
-                            let e = u64::from(p.start_step + p.length_steps);
-                            (s..e).contains(&heard_song_step)
-                        })
-                        .map(|p| {
-                            let skip = (heard_song_step - u64::from(p.start_step)) as u32;
-                            let offset = match p.phase {
-                                PhaseMode::Song => {
-                                    p.offset_steps
-                                        + (heard_song_step as i64 - dest_start as i64) as i32
-                                }
-                                PhaseMode::Restart => p.offset_steps + skip as i32,
-                            };
-                            let exceptions = p
-                                .exceptions
-                                .iter()
-                                .filter(|ex| ex.step >= skip && ex.step < skip + len)
-                                .map(|ex| Exception {
-                                    step: ex.step - skip,
-                                    value: ex.value.clone(),
-                                })
-                                .collect();
-                            (p.part, p.phase, offset, exceptions)
-                        })
+                    let played = state_sheets[st_idx].at(lane.id, heard_song_step);
+                    let in_place = u64::from(dest_start) == heard_song_step;
+                    // What a section or one of its instances played stays where it is.
+                    if in_place && played.is_some_and(|played| played.sheet != Sheet::Song) {
+                        continue;
+                    }
+                    if !in_place && played.is_some() {
+                        written.push((lane.id, dest_start, dest_start + len));
+                    }
+                    played.map(|played| played.placement.as_ref()).map(|p| {
+                        let skip = (heard_song_step - u64::from(p.start_step)) as u32;
+                        let offset = match p.phase {
+                            PhaseMode::Song => {
+                                p.offset_steps + (heard_song_step as i64 - dest_start as i64) as i32
+                            }
+                            PhaseMode::Restart => p.offset_steps + skip as i32,
+                        };
+                        let exceptions = p
+                            .exceptions
+                            .iter()
+                            .filter(|ex| ex.step >= skip && ex.step < skip + len)
+                            .map(|ex| Exception {
+                                step: ex.step - skip,
+                                value: ex.value.clone(),
+                            })
+                            .collect();
+                        (p.part, p.phase, offset, exceptions)
+                    })
                 };
 
                 let Some((orig_part_id, phase, offset_steps, exceptions)) = active_span else {
@@ -799,6 +842,18 @@ impl App {
             }
         }
 
+        for (lane, from, until) in written {
+            if let Some(list) = lane_placements.get_mut(&lane) {
+                crate::sections::lift_kept_under_sections(
+                    &base_project,
+                    lane,
+                    list,
+                    &mut instances,
+                    (from, until),
+                    &mut resolver.next_id,
+                );
+            }
+        }
         let created_patterns = resolver.created_patterns;
         let created_parts = resolver.created_parts;
         ensure!(
@@ -830,6 +885,7 @@ impl App {
                 }
             }
         }
+        edits.extend(crate::sections::changed_instances(&base_project, instances));
         ensure!(
             !edits.is_empty(),
             "Arrangement already matches take bars {start_bar}–{clamped_end}"
@@ -852,7 +908,12 @@ impl App {
 }
 
 /// Remove or split any existing placements overlapping `[start, end)`.
-fn clear_placement_range(placements: &mut Vec<Placement>, start: u32, end: u32, next_id: &mut Id) {
+pub(crate) fn clear_placement_range(
+    placements: &mut Vec<Placement>,
+    start: u32,
+    end: u32,
+    next_id: &mut Id,
+) {
     let existing = std::mem::take(placements);
     for pl in existing {
         let (from, to) = (pl.start_step, pl.start_step + pl.length_steps);
@@ -861,10 +922,10 @@ fn clear_placement_range(placements: &mut Vec<Placement>, start: u32, end: u32, 
             continue;
         }
         if from < start {
-            placements.push(trimmed(&pl, 0, start - from));
+            placements.push(pl.trimmed(0, start - from));
         }
         if to > end {
-            let mut tail = trimmed(&pl, end - from, to - end);
+            let mut tail = pl.trimmed(end - from, to - end);
             if from < start {
                 tail.id = *next_id;
                 *next_id += 1;
@@ -888,7 +949,7 @@ fn apply_placement_span(
     id
 }
 
-fn apply_placement_span_with_id(
+pub(crate) fn apply_placement_span_with_id(
     placements: &mut Vec<Placement>,
     incoming: Placement,
     next_id: &mut Id,
@@ -1044,24 +1105,4 @@ impl<'a> KeepResolver<'a> {
         self.part_fork_cache.insert(key, id);
         Ok(id)
     }
-}
-
-/// The part of a placement from `skip` steps in, `length` steps long.
-fn trimmed(placement: &Placement, skip: u32, length: u32) -> Placement {
-    let mut part = placement.clone();
-    part.start_step += skip;
-    part.length_steps = length;
-    if part.phase == PhaseMode::Restart {
-        part.offset_steps += skip as i32;
-    }
-    part.exceptions = placement
-        .exceptions
-        .iter()
-        .filter(|o| (skip..skip + length).contains(&o.step))
-        .map(|o| Exception {
-            step: o.step - skip,
-            value: o.value.clone(),
-        })
-        .collect();
-    part
 }

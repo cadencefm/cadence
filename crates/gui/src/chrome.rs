@@ -351,6 +351,15 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         draw_status_pill(label, accent, 0.18);
     }
 
+    if chrome.live_values > 0 {
+        let label = if chrome.live_values == 1 {
+            "◆ 1 LIVE VALUE".to_string()
+        } else {
+            format!("◆ {} LIVE VALUES", chrome.live_values)
+        };
+        draw_status_pill(label, theme.accent.warning_key, 0.24);
+    }
+
     if chrome.live_timing_cycle || chrome.live_edits_on_launch {
         let q_label = if chrome.live_edits_on_launch {
             format!("Q: {} · EDITS", chrome.live_timing_label)
@@ -370,8 +379,11 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         format!("{:.1} BPM", chrome.bpm),
         format!("{:03}.{}.{}", chrome.bar, chrome.beat, chrome.substep),
         format!("{} {}", chrome.root_note, chrome.scale_name),
-        chrome.loop_label.clone(),
     ];
+    if let Some(context) = &chrome.song_context {
+        meta.push(crate::display::trim_label(context, 34));
+    }
+    meta.push(chrome.loop_label.clone());
     if !(chrome.live_timing_cycle || chrome.live_edits_on_launch) {
         meta.push(format!("Q: {}", chrome.live_timing_label));
     }

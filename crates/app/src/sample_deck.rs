@@ -1641,12 +1641,11 @@ impl App {
                     .map(|&(s, _)| s)
                     .unwrap_or(pat_len);
                 let gate = (next_step.saturating_sub(step_idx).max(1) as f32).clamp(0.5, 16.0);
+                // A slice is triggered by its own key whatever the song key becomes.
                 let midi = (36usize + slice_i).min(127) as u8;
-                let (degree, accidental) = project.midi_to_degree(midi);
                 steps[step_idx] = Step {
                     active: true,
-                    degree,
-                    accidental,
+                    pitch: cadence_core::music::Pitch::Midi(midi),
                     velocity: 0.9,
                     gate,
                     ..Step::default()

@@ -209,6 +209,7 @@ pub fn pattern_playback_live(
                 PlaybackClock::Audition { .. } => unreachable!(),
             };
             let song_len = project.arrangement_steps() as u64;
+            let sheets = project.sheets();
             for lane in &project.lanes {
                 if !flags.lane_enabled(lane.id) {
                     continue;
@@ -268,9 +269,9 @@ pub fn pattern_playback_live(
                 let Some(time) = song_time else {
                     continue;
                 };
-                for place in &lane.placements {
-                    let end = place.end_step().context("Placement clock overflow")?;
-                    if time < f64::from(place.start_step) || time >= f64::from(end) {
+                for played in sheets.lane(lane.id) {
+                    let place = played.placement.as_ref();
+                    if time < f64::from(played.from) || time >= f64::from(played.until) {
                         continue;
                     }
                     if matches!(request.scope, PlaybackScope::Placement(id) if id != place.id) {

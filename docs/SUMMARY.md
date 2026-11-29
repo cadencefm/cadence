@@ -18,6 +18,7 @@
 
 - [Decks, Keymap & Interaction](spec/decks-and-interaction.md)
 - [Material & Timing](spec/material-and-timing.md)
+  - [Arrangement Space (proposal)](spec/arrangement-space.md)
 - [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
 - [Protocols & Persistence](spec/protocols.md)
 

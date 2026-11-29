@@ -1124,7 +1124,7 @@ impl RbsSong {
                             .iter()
                             .find(|p| p.id == part_id)
                             .map_or(0, |p| p.transpose);
-                        adjusted_step.degree -= part_transpose;
+                        adjusted_step.pitch = adjusted_step.pitch.shifted_degrees(-part_transpose);
                         let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
                         pl.phase = seg.phase;
                         pl.offset_steps = seg.offset_steps;
@@ -1251,7 +1251,7 @@ impl RbsSong {
                 .map(drum_pattern_non_empty)
                 .collect(),
         ];
-        let sections = self.detect_musical_sections(
+        let (sections, instances) = self.detect_musical_sections(
             bars,
             dev_count,
             &all_bar_states,
@@ -1269,11 +1269,14 @@ impl RbsSong {
             root_midi: drum_midi::BD, // C2 (36)
             scale: (0..12).collect(), // Chromatic scale for exact 303 notes & drum pads
             bars,
+            harmony: None,
+            feel: None,
             patterns,
             instruments,
             parts,
             lanes,
             sections,
+            instances,
             mixer: MixerGraph { master, channels },
             ducks: Vec::new(),
             modulations,

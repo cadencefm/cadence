@@ -19,7 +19,7 @@ fn fixture() -> Project {
                 steps: [0, 2, 4, 7, 6]
                     .map(|n| Step {
                         active: true,
-                        degree: n + 1,
+                        pitch: cadence_core::music::Pitch::degree(n + 1),
                         velocity: 0.8,
                         gate: 0.75,
                         ..Step::default()

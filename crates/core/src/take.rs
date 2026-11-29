@@ -7,7 +7,8 @@
 //! take replays exactly and renders offline deterministically.
 use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
-    Edit, Id, LanePart, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS, STEPS_PER_BAR,
+    Edit, Id, LanePart, LiveFlags, LiveSegment, ModulationTarget, Override, Project,
+    LIVE_RING_STEPS, STEPS_PER_BAR,
 };
 use crate::mixer::{ChannelParam, ChannelRef};
 use crate::params::ParamAddress;
@@ -60,6 +61,12 @@ pub enum TakeChange {
     /// Live lane/channel mute and solo flags.
     Flags {
         flags: LiveFlags,
+    },
+    /// A live value for a driven parameter, or its release back to the curve.
+    LiveValue {
+        target: ModulationTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
     },
     /// Song edits applied to the document as it stood.
     Edits {
@@ -542,6 +549,10 @@ impl TakeJournal {
                 Change::Flags { flags } => TakeChange::Flags {
                     flags: flags.clone(),
                 },
+                Change::LiveValue { target, value } => TakeChange::LiveValue {
+                    target: *target,
+                    value: *value,
+                },
                 Change::Timeline { segment } => TakeChange::Segment { segment: *segment },
                 Change::Song {
                     edits: Some(edits), ..
@@ -659,6 +670,14 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             root_midi: after.root_midi,
             scale: after.scale.clone(),
         });
+    }
+    if before.harmony != after.harmony {
+        edits.push(Edit::SetHarmony {
+            pattern: after.harmony,
+        });
+    }
+    if before.feel != after.feel {
+        edits.push(Edit::SetFeel { amount: after.feel });
     }
     if before.bars != after.bars {
         edits.push(Edit::SetBars { bars: after.bars });
@@ -865,6 +884,13 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             });
         }
     }
+    for instance in &after.instances {
+        if before.instances.iter().find(|b| b.id == instance.id) != Some(instance) {
+            edits.push(Edit::PutInstance {
+                instance: instance.clone(),
+            });
+        }
+    }
     for m in &after.modulations {
         if before.modulations.iter().find(|b| b.id == m.id) != Some(m) {
             edits.push(Edit::PutModulation {
@@ -899,6 +925,11 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     for mc in &before.macros {
         if !after.macros.iter().any(|a| a.index == mc.index) {
             edits.push(Edit::RemoveMacro { index: mc.index });
+        }
+    }
+    for instance in &before.instances {
+        if !after.instances.iter().any(|a| a.id == instance.id) {
+            edits.push(Edit::RemoveInstance { id: instance.id });
         }
     }
     for sec in &before.sections {
@@ -1082,6 +1113,7 @@ impl Take {
             flags: self.header.flags.clone(),
             active: self.header.active.clone(),
             timeline: self.header.segment,
+            live_values: Vec::new(),
         };
         let mut states = vec![(0, state.clone())];
         for event in &self.events {
@@ -1105,6 +1137,10 @@ impl Take {
                 TakeChange::ReleaseAll => Change::ReleaseAll,
                 TakeChange::Flags { flags } => Change::Flags {
                     flags: flags.clone(),
+                },
+                TakeChange::LiveValue { target, value } => Change::LiveValue {
+                    target: *target,
+                    value: *value,
                 },
                 TakeChange::Segment { segment } => Change::Timeline { segment: *segment },
                 TakeChange::Edits { edits } => {
@@ -1158,6 +1194,7 @@ impl Take {
                 active: &state.active,
                 timeline: state.timeline,
                 audition: None,
+                live_values: &state.live_values,
             })
             .collect();
         let mut scores = Vec::new();

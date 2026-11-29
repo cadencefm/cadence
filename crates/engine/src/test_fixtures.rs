@@ -68,7 +68,7 @@ fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
 fn hit(degree: i16, velocity: f32, gate: f32) -> Step {
     Step {
         active: true,
-        degree,
+        pitch: cadence_core::music::Pitch::degree(degree),
         velocity,
         gate,
         ..Step::default()
@@ -723,8 +723,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for &s in &[0usize, 4, 8, 12] {
         kit_steps[s] = Step {
             active: true,
-            degree: bd_deg,
-            accidental: bd_acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: bd_deg,
+                accidental: bd_acc,
+            },
             velocity: 0.95,
             gate: 0.5,
             ..Step::default()
@@ -733,8 +735,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for &s in &[2usize, 10] {
         kit_steps[s] = Step {
             active: true,
-            degree: oh_deg,
-            accidental: oh_acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: oh_deg,
+                accidental: oh_acc,
+            },
             velocity: 0.8,
             gate: 0.5,
             ..Step::default()
@@ -743,8 +747,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for &s in &[3usize, 11] {
         kit_steps[s] = Step {
             active: true,
-            degree: ch_deg,
-            accidental: ch_acc,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: ch_deg,
+                accidental: ch_acc,
+            },
             velocity: 0.85,
             gate: 0.25,
             ..Step::default()
@@ -765,14 +771,18 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     let mut chord_hit = hit(8, 0.85, 3.5);
     chord_hit.chord = vec![
         ChordTone {
-            degree: 10,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 10,
+                accidental: 0,
+            },
             velocity: 0.8,
             gate: 3.5,
         },
         ChordTone {
-            degree: 12,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 12,
+                accidental: 0,
+            },
             velocity: 0.78,
             gate: 3.5,
         },

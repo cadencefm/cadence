@@ -1,0 +1,30 @@
+{"id": "step-01", "action": {"op": "command", "line": "title Shared Ground"}}
+{"id": "step-02", "action": {"op": "command", "line": "bpm 122"}}
+{"id": "step-03", "action": {"op": "command", "line": "key D4 minor"}}
+{"id": "step-04", "action": {"op": "command", "line": "bars 16"}}
+{"id": "step-05", "action": {"op": "command", "line": "pattern degrees Progression 128 hold 0:0 32:-2 64:3 96:-1"}}
+{"id": "step-06", "action": {"op": "command", "line": "harmony Progression"}}
+{"id": "step-07", "action": {"op": "command", "line": "feel 16%"}}
+{"id": "step-08", "action": {"op": "command", "line": "part new Kick tr-909-synth C2 . . . C2 . . . C2 . . . C2 . . C2"}}
+{"id": "step-09", "action": {"op": "command", "line": "part new Hats \"@Kick sound\" . . F#2 . . . F#2 . . . F#2 . . . F#2 A#2"}}
+{"id": "step-10", "action": {"op": "command", "line": "part new Clap \"@Kick sound\" . . . . G2 . . . . . . . G2 . . ."}}
+{"id": "step-11", "action": {"op": "command", "line": "part new Bass sub-bass 0 . . 0 . . 0 . 0 . . 0 . 4 . ."}}
+{"id": "step-12", "action": {"op": "command", "line": "part Bass transpose -24"}}
+{"id": "step-13", "action": {"op": "command", "line": "part new Pad warm-pad 0,2,4 . . . . . . . 0,2,4 . . . . . 0,2,4 ."}}
+{"id": "step-14", "action": {"op": "command", "line": "part Pad velocity 55%"}}
+{"id": "step-15", "action": {"op": "command", "line": "part new Lead pulse-lead 0 . 2 4 . 2 . 7 . 4 . 2 0 . . ."}}
+{"id": "step-16", "action": {"op": "command", "line": "part Lead transpose 12"}}
+{"id": "step-17", "action": {"op": "command", "line": "part Lead velocity 70%"}}
+{"id": "step-18", "action": {"op": "command", "line": "wrap Hats chance 85%"}}
+{"id": "step-19", "action": {"op": "command", "line": "pattern notes Answer 7 . 6 4 . 2 . 0 . 2 . 4 7 . . ."}}
+{"id": "step-20", "action": {"op": "command", "line": "wrap Lead every 4 Answer"}}
+{"id": "step-21", "action": {"op": "command", "line": "section Verse 1 8"}}
+{"id": "step-22", "action": {"op": "command", "line": "section Chorus 9 8"}}
+{"id": "step-23", "action": {"op": "command", "line": "section Chorus key F4 major"}}
+{"id": "step-24", "action": {"op": "command", "line": "pattern degrees Lift 128 hold 0:0 32:3 64:4 96:0"}}
+{"id": "step-25", "action": {"op": "command", "line": "section Chorus harmony Lift"}}
+{"id": "step-26", "action": {"op": "command", "line": "section Verse capture"}}
+{"id": "step-27", "action": {"op": "command", "line": "section Chorus capture"}}
+{"id": "step-28", "action": {"op": "command", "line": "section Verse place 17"}}
+{"id": "step-29", "action": {"op": "command", "line": "section Chorus place 25"}}
+{"id": "step-30", "action": {"op": "command", "line": "fx limiter Master"}}

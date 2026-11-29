@@ -789,6 +789,79 @@ fn cli_preserves_corrupt_user_config_and_warns_on_stderr() {
 }
 
 #[test]
+fn the_shared_ground_script_rebuilds_its_checked_in_project() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let temp = tempdir().unwrap();
+    let folder = repo.join("examples/shared-ground");
+    let output = temp.path().join("shared-ground.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_cadence"))
+        .current_dir(&folder)
+        .args(["--empty", "--sample-roots-only", "--preset-dir"])
+        .arg(repo.join("presets"))
+        .args(["--script", "build.jsonl", "--check", "--output"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_success(&result);
+    let rebuilt = load_project(&output).unwrap();
+    let shipped = load_project(&folder.join("project.json")).unwrap();
+    assert_eq!(rebuilt, shipped, "shared-ground script and project drifted");
+
+    // The song is what its README says: context on the song and the chorus, one kit on
+    // three lanes, and nothing followed by hand.
+    assert!(shipped.harmony.is_some() && shipped.feel.is_some());
+    let chorus = shipped
+        .sections
+        .iter()
+        .find(|s| s.name == "Chorus")
+        .unwrap();
+    assert!(chorus.key.is_some() && chorus.harmony.is_some());
+    let kit = shipped
+        .instruments
+        .iter()
+        .find(|i| i.rack.is_kit())
+        .unwrap();
+    assert_eq!(
+        shipped
+            .lanes
+            .iter()
+            .filter(|lane| shipped.lane_plays(lane, kit.id))
+            .count(),
+        3
+    );
+    assert!(shipped.patterns.iter().all(|p| !matches!(
+        p.kind,
+        cadence_core::material::PatternKind::AddDegrees { .. }
+            | cadence_core::material::PatternKind::Swing { .. }
+    )));
+
+    // The verse and the chorus are each defined once and placed twice, and the sections
+    // own all the music: the lanes hold nothing of their own.
+    assert_eq!(
+        shipped
+            .form()
+            .iter()
+            .map(|(instance, section)| (section.name.as_str(), instance.start_step / 16 + 1))
+            .collect::<Vec<_>>(),
+        [("Verse", 1), ("Chorus", 9), ("Verse", 17), ("Chorus", 25)]
+    );
+    assert!(shipped.lanes.iter().all(|lane| lane.placements.is_empty()));
+    assert!(shipped.sections.iter().all(|s| s.items.len() == 6));
+    // So the second half of the song is the first half again, note for note.
+    let score = shipped.compile().unwrap();
+    for step in 0..256u64 {
+        let notes = |at: u64| -> Vec<(u8, u8, u32)> {
+            score
+                .step_events(at)
+                .iter()
+                .map(|e| (e.inst_idx, e.midi, e.offset.to_bits()))
+                .collect()
+        };
+        assert_eq!(notes(step + 256), notes(step), "step {step}");
+    }
+}
+
+#[test]
 fn shipped_key_sessions_rebuild_the_checked_in_authored_documents() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let temp = tempdir().unwrap();

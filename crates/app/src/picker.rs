@@ -201,21 +201,38 @@ impl Picker {
 }
 
 impl App {
-    fn replace_picker_items(&self, what: Replace) -> Vec<(Id, String, String)> {
+    /// Items for a replace picker. Patterns are listed by their relation to `current`:
+    /// the current one, then what derives from it, then what it is made of, then the rest.
+    fn replace_picker_items(&self, what: Replace, current: Id) -> Vec<(Id, String, String)> {
         match what {
-            Replace::Pattern => self
-                .doc
-                .project()
-                .patterns
-                .iter()
-                .filter(|p| {
-                    self.doc
-                        .project()
-                        .pattern_type(p.id)
-                        .is_ok_and(|t| t == PatternType::Notes)
-                })
-                .map(|p| (p.id, p.name.clone(), kind_label(&p.kind).to_string()))
-                .collect(),
+            Replace::Pattern => {
+                let project = self.doc.project();
+                let current_name = project.pattern(current).map_or("", |p| p.name.as_str());
+                let mut ranked: Vec<(u8, (Id, String, String))> = project
+                    .patterns
+                    .iter()
+                    .filter(|p| {
+                        project
+                            .pattern_type(p.id)
+                            .is_ok_and(|t| t == PatternType::Notes)
+                    })
+                    .map(|p| {
+                        let (rank, relation) = if p.id == current {
+                            (0, String::new())
+                        } else if project.derives_from(p.id, current) {
+                            (1, format!(" · from {current_name}"))
+                        } else if project.derives_from(current, p.id) {
+                            (2, " · source".to_string())
+                        } else {
+                            (3, String::new())
+                        };
+                        let detail = format!("{}{relation}", p.kind.summary());
+                        (rank, (p.id, p.name.clone(), detail))
+                    })
+                    .collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                ranked.into_iter().map(|(_, item)| item).collect()
+            }
             Replace::Instrument => self
                 .doc
                 .project()
@@ -244,7 +261,7 @@ impl App {
                 part.instrument,
             ),
         };
-        let items = self.replace_picker_items(what);
+        let items = self.replace_picker_items(what, current);
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current)
@@ -268,7 +285,7 @@ impl App {
             Replace::Pattern => (format!("REBIND PATTERN · {part_name}"), part.pattern),
             Replace::Instrument => (format!("REBIND SOUND · {part_name}"), part.instrument),
         };
-        let items = self.replace_picker_items(what);
+        let items = self.replace_picker_items(what, current);
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current)
@@ -298,9 +315,9 @@ impl App {
         );
         let lane_name = lane_obj.name.clone();
         let existing: HashSet<Id> = lane_obj.parts.iter().map(|e| e.part).collect();
-        let mut items: Vec<(Id, String, String)> = self
-            .doc
-            .project()
+        // Parts that are not placed or launchable anywhere come first and say so.
+        let project = self.doc.project();
+        let mut candidates: Vec<(bool, (Id, String, String))> = project
             .parts
             .iter()
             .filter(|part| !existing.contains(&part.id))
@@ -309,9 +326,18 @@ impl App {
                 let inst = self
                     .instrument(part.instrument)
                     .map_or("?", |i| i.name.as_str());
-                (part.id, part.name.clone(), format!("{pat} → {inst}"))
+                let in_use = project.part_in_use(part.id);
+                let detail = if in_use {
+                    format!("{pat} → {inst}")
+                } else {
+                    format!("{pat} → {inst} · unused")
+                };
+                (in_use, (part.id, part.name.clone(), detail))
             })
             .collect();
+        candidates.sort_by_key(|(in_use, _)| *in_use);
+        let mut items: Vec<(Id, String, String)> =
+            candidates.into_iter().map(|(_, item)| item).collect();
         items.push((
             0,
             "[+] Create new Part…".into(),
@@ -339,11 +365,7 @@ impl App {
                 (
                     p.id,
                     p.name.clone(),
-                    format!(
-                        "{} · {} steps",
-                        kind_label(&p.kind),
-                        self.pattern_period(p.id)
-                    ),
+                    format!("{} · {} steps", p.kind.summary(), self.pattern_period(p.id)),
                 )
             })
             .collect();
@@ -391,12 +413,9 @@ impl App {
             if let Some(pat) = self.pattern(pid) {
                 let period = self.pattern_period(pid);
                 let detail = if period > 64 {
-                    format!(
-                        "{} · {period} steps (64-step window)",
-                        kind_label(&pat.kind)
-                    )
+                    format!("{} · {period} steps (64-step window)", pat.kind.summary())
                 } else {
-                    format!("{} · {period} steps", kind_label(&pat.kind))
+                    format!("{} · {period} steps", pat.kind.summary())
                 };
                 items.push((pid, pat.name.clone(), detail));
             }

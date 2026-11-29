@@ -528,13 +528,26 @@ impl App {
                 ]
             }
             Mode::Normal if self.deck_focused() && matches!(self.detail, Detail::Part(_)) => {
+                let on_chain = matches!(
+                    self.selected_control().map(|c| c.target),
+                    Some(ControlTarget::Chain { .. })
+                );
                 vec![
                     ("j/k", "field"),
                     ("Alt+h/l ,/.", "adjust"),
                     ("Enter", "open/exact"),
+                    if on_chain {
+                        ("d/x", "add/remove transform")
+                    } else {
+                        ("d", "add transform")
+                    },
                     ("a", "add link"),
                     ("e", "links"),
-                    ("r", "rebind/rename"),
+                    if on_chain {
+                        ("r", "edit")
+                    } else {
+                        ("r", "rebind/rename")
+                    },
                     ("X", "delete part"),
                     ("A", "audition"),
                     ("Esc", "back"),
@@ -693,16 +706,25 @@ impl App {
                         .selected_pattern_object()
                         .is_some_and(|p| !p.kind.sources().is_empty()) =>
             {
-                vec![
+                let mut hints = vec![
                     ("h/l", "step"),
                     ("H/L", "bar"),
                     ("j/k", "source"),
                     ("Enter/gs", "open source"),
+                ];
+                if self
+                    .selected_pattern_object()
+                    .is_some_and(|p| p.kind.nudged(1, false).is_some())
+                {
+                    hints.push((",/. </>", "adjust"));
+                }
+                hints.extend([
                     ("r/d", "edit/derive"),
                     ("F/f/I/X", "frz/fork/insp/del"),
                     ("=/-", "zoom"),
                     ("A", "audition"),
-                ]
+                ]);
+                hints
             }
             Mode::Normal
                 if self.pattern_canvas_focused()
@@ -732,15 +754,21 @@ impl App {
                         )
                     }) =>
             {
-                vec![
-                    ("h/l", "step"),
-                    ("H/L", "bar"),
+                let mut hints = vec![("h/l", "step"), ("H/L", "bar")];
+                if self
+                    .selected_pattern_object()
+                    .is_some_and(|p| p.kind.nudged(1, false).is_some())
+                {
+                    hints.push((",/. </>", "adjust"));
+                }
+                hints.extend([
                     ("r/d", "edit/derive"),
                     ("F/f/I/X", "frz/fork/insp/del"),
                     ("=/-", "zoom"),
                     ("y", "yank"),
                     ("A", "audition"),
-                ]
+                ]);
+                hints
             }
             Mode::Normal if self.take_focused() && self.takes.visual_anchor.is_some() => vec![
                 ("h/l", "extend range"),
@@ -760,6 +788,19 @@ impl App {
                 ("tr", if self.takes.armed { "disarm" } else { "arm" }),
                 ("Esc", "back"),
             ],
+            Mode::Normal
+                if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition =>
+            {
+                vec![
+                    ("hjkl", "node"),
+                    ("Enter", "open"),
+                    (",/. </>", "adjust"),
+                    ("d/x", "add/remove transform"),
+                    ("r", "edit"),
+                    ("v", "signal graph"),
+                    ("Esc", "back"),
+                ]
+            }
             Mode::Normal if self.graph_focused() => vec![
                 ("hjkl", "node"),
                 ("Enter", "open"),
@@ -767,6 +808,7 @@ impl App {
                 ("a s/m/d", "add link"),
                 ("e", "edit cable"),
                 ("x/X", "unlink/all"),
+                ("v", "composition"),
                 ("Esc", "back"),
             ],
             Mode::Normal if self.midi_focused() => match self.devices.tab {
@@ -965,15 +1007,21 @@ mod tests {
         // 3. Exceeding 10 sections (11 sections, <= 10 lanes): surfaces `Tab bank` + bank 2 section!
         let mut project_secs = Project::demo();
         let mut next_id = project_secs.max_id() + 1;
+        // One-bar sections placed end to end after the demo's own.
+        let song_end = project_secs.arrangement_steps() as u32;
         while project_secs.sections.len() < 11 {
             let n = project_secs.sections.len() + 1;
-            project_secs.sections.push(Section {
-                id: next_id,
-                name: format!("Sec {n}"),
-                start_step: (n as u32 - 1) * 16,
-                length_steps: 16,
+            project_secs
+                .sections
+                .push(Section::new(next_id, format!("Sec {n}"), 16));
+            project_secs.instances.push(SectionInstance {
+                id: next_id + 1,
+                section: next_id,
+                start_step: song_end + (n as u32 - 3) * 16,
+                overrides: Vec::new(),
             });
-            next_id += 1;
+            project_secs.bars += 1;
+            next_id += 2;
         }
         let mut app_secs = App::new_in_memory(project_secs, path).unwrap();
         app_secs.press_keys("gj").unwrap();

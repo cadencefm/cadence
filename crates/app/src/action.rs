@@ -24,6 +24,24 @@ pub enum SampleEditOp {
     },
 }
 
+/// What a placed part plays: an instrument that exists, shared with every lane that already
+/// plays it, or a new instrument on its own channel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacedSound {
+    Instrument(Id),
+    #[serde(untagged)]
+    New(workflow::SoundChoice),
+}
+
+/// What reads a chain: a part's pattern, or the main input of a derived pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainSite {
+    Part(Id),
+    Pattern(Id),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -84,7 +102,7 @@ pub enum Action {
     },
     PlacedPart {
         name: String,
-        sound: workflow::SoundChoice,
+        sound: PlacedSound,
         notes: Vec<Step>,
         #[serde(default)]
         start_step: u32,
@@ -104,6 +122,20 @@ pub enum Action {
         name: String,
         start: i64,
         length: usize,
+    },
+    /// Add a transform between `site` and what it reads. The main input of `kind` is
+    /// replaced by what `site` reads now; without a `name` one is made from that input
+    /// and the transform.
+    Wrap {
+        site: ChainSite,
+        kind: PatternKind,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Remove the transform `site` reads, so that `site` reads the transform's main input.
+    /// The transform is deleted when nothing else reads it.
+    Unwrap {
+        site: ChainSite,
     },
     SelectPattern {
         pattern: Id,
@@ -254,6 +286,7 @@ pub enum Action {
         target: Id,
         amount: Option<f32>,
     },
+    /// Define a section and place its first instance at `start_step`.
     CreateSection {
         name: String,
         start_step: u32,
@@ -564,6 +597,15 @@ pub enum Action {
         index: u8,
         value: f32,
     },
+    /// Give a driven parameter a live value (`0.0..=1.0`) heard in place of its curve, or
+    /// release it to the curve when `value` is absent. Not an edit: the song is unchanged.
+    LiveValue {
+        target: ModulationTarget,
+        #[serde(default)]
+        value: Option<f32>,
+    },
+    /// Release every live value, returning each parameter to its curve.
+    ReleaseLiveValues,
     /// Rename (or initialize) an assignable Project Macro (`0..8`).
     RenameMacro {
         index: u8,

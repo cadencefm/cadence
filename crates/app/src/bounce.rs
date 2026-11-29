@@ -487,21 +487,18 @@ impl App {
     fn lane_for_part(&self, part_id: Id) -> Option<Id> {
         let project = self.doc.project();
         if let Some(sel) = self.selected_lane {
-            if project.lanes.iter().any(|l| {
-                l.id == sel
-                    && (l.parts.iter().any(|lp| lp.part == part_id)
-                        || l.placements.iter().any(|p| p.part == part_id))
-            }) {
+            if project
+                .lanes
+                .iter()
+                .any(|l| l.id == sel && project.lane_parts(l).any(|part| part == part_id))
+            {
                 return Some(sel);
             }
         }
         project
             .lanes
             .iter()
-            .find(|l| {
-                l.parts.iter().any(|lp| lp.part == part_id)
-                    || l.placements.iter().any(|p| p.part == part_id)
-            })
+            .find(|l| project.lane_parts(l).any(|part| part == part_id))
             .map(|l| l.id)
             .or(self.selected_lane)
     }
@@ -618,6 +615,7 @@ impl App {
                 isolated.bars = (period as usize).div_ceil(16).max(1);
                 isolated.end = EndRule::Stop;
                 isolated.sections.clear();
+                isolated.instances.clear();
                 isolated.lanes = vec![Lane {
                     id: next_id,
                     name: "Bounce".into(),
@@ -710,6 +708,7 @@ impl App {
                 isolated.bars = (period as usize).div_ceil(16).max(1);
                 isolated.end = EndRule::Stop;
                 isolated.sections.clear();
+                isolated.instances.clear();
                 isolated.lanes = vec![Lane {
                     id: lane_id,
                     name: "Bounce".into(),
@@ -1060,12 +1059,11 @@ impl App {
             let part_id = ids[cursor];
             cursor += 1;
             let pat_len = (length_steps as usize).clamp(1, material::MAX_LITERAL_STEPS);
-            let (degree, accidental) = self.doc.project().midi_to_degree(60);
+            // The bounce plays back at its recorded pitch whatever the key becomes.
             let mut steps = vec![Step::default(); pat_len];
             steps[0] = Step {
                 active: true,
-                degree,
-                accidental,
+                pitch: cadence_core::music::Pitch::Midi(60),
                 velocity: 1.0,
                 gate: (length_steps as f32).clamp(1.0, 64.0),
                 ..Step::default()

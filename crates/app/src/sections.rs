@@ -7,8 +7,147 @@
 //! to the next launch boundary; Backspace cancels; Home clears.
 use super::*;
 use cadence_core::live::Change;
-use cadence_core::material::Section;
+use cadence_core::material::{InstanceAt, Section, SectionInstance, SectionItem};
 use cadence_core::timeline::Segment;
+
+/// A section as it lies on the song: one instance with what its definition gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedSection {
+    pub instance: Id,
+    pub section: Id,
+    pub name: String,
+    pub start_step: u32,
+    pub length_steps: u32,
+}
+
+impl PlacedSection {
+    /// The step after the last one this instance covers.
+    pub fn end_step(&self) -> u32 {
+        self.start_step + self.length_steps
+    }
+
+    /// The instance's span as a loop region.
+    pub fn region(&self) -> (u32, u32) {
+        (self.start_step, self.end_step())
+    }
+
+    /// The instance's span in bars, as `bar 3` or `bars 3–6`.
+    pub fn bars_label(&self) -> String {
+        let start_bar = self.start_step / 16 + 1;
+        let end_bar = self.end_step().div_ceil(16).max(start_bar);
+        if start_bar == end_bar {
+            format!("bar {start_bar}")
+        } else {
+            format!("bars {start_bar}–{end_bar}")
+        }
+    }
+}
+
+impl From<(&cadence_core::material::InstanceAt, &Section)> for PlacedSection {
+    fn from((instance, section): (&cadence_core::material::InstanceAt, &Section)) -> Self {
+        Self {
+            instance: instance.id,
+            section: section.id,
+            name: section.name.clone(),
+            start_step: instance.start_step,
+            length_steps: section.length_steps,
+        }
+    }
+}
+
+impl From<(&SectionInstance, &Section)> for PlacedSection {
+    fn from((instance, section): (&SectionInstance, &Section)) -> Self {
+        Self {
+            instance: instance.id,
+            section: section.id,
+            name: section.name.clone(),
+            start_step: instance.start_step,
+            length_steps: section.length_steps,
+        }
+    }
+}
+
+/// Move kept music that lies under a section's block up into the instance it lies in.
+///
+/// A keep writes what was heard onto the song's lane. Where a section, or one of its
+/// instances, already plays that lane, the song is not heard there, so the kept stretch
+/// becomes that instance's own override instead and is taken off the song. `placements`
+/// are the lane's placements after the keep wrote `start..end`; `instances` is the working
+/// copy the caller commits. Returns how many stretches were lifted.
+pub(crate) fn lift_kept_under_sections(
+    project: &Project,
+    lane: Id,
+    placements: &mut Vec<Placement>,
+    instances: &mut [SectionInstance],
+    (start, end): (u32, u32),
+    next_id: &mut Id,
+) -> usize {
+    let mut lifted = 0;
+    for instance in instances.iter_mut() {
+        let Some(section) = project.section(instance.section) else {
+            continue;
+        };
+        let origin = instance.start_step;
+        let (from, until) = (start.max(origin), end.min(origin + section.length_steps));
+        if from >= until {
+            continue;
+        }
+        let covers = |item: &SectionItem| {
+            item.lane == lane
+                && item.start_step < until - origin
+                && item.start_step + item.length_steps > from - origin
+        };
+        if !section.items.iter().any(covers) && !instance.overrides.iter().any(covers) {
+            continue;
+        }
+        let kept: Vec<Placement> = placements
+            .iter()
+            .filter_map(|placement| {
+                let a = placement.start_step.max(from);
+                let b = (placement.start_step + placement.length_steps).min(until);
+                (a < b).then(|| placement.trimmed(a - placement.start_step, b - a))
+            })
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        // The instance's overrides that the kept stretch meets, as they lie on the song,
+        // so that the kept stretch replaces what it lies over.
+        let (met, untouched): (Vec<SectionItem>, Vec<SectionItem>) =
+            std::mem::take(&mut instance.overrides)
+                .into_iter()
+                .partition(|item| covers(item));
+        let mut laid: Vec<Placement> = met.iter().map(|item| item.placed(origin)).collect();
+        for mut piece in kept {
+            piece.id = *next_id;
+            *next_id += 1;
+            crate::overrides::apply_placement_span_with_id(&mut laid, piece, next_id);
+            lifted += 1;
+        }
+        instance.overrides = untouched;
+        instance.overrides.extend(
+            laid.iter()
+                .map(|placement| SectionItem::from_placed(lane, placement, origin)),
+        );
+        crate::overrides::clear_placement_range(placements, from, until, next_id);
+    }
+    lifted
+}
+
+/// The edits that write back every instance that differs from the project's.
+pub(crate) fn changed_instances(project: &Project, instances: Vec<SectionInstance>) -> Vec<Edit> {
+    instances
+        .into_iter()
+        .filter(|instance| {
+            project
+                .instances
+                .iter()
+                .find(|existing| existing.id == instance.id)
+                != Some(instance)
+        })
+        .map(|instance| Edit::PutInstance { instance })
+        .collect()
+}
 
 impl App {
     /// Active Jam/Alt bank index clamped to the project's current bank count.
@@ -64,23 +203,87 @@ impl App {
     }
 
     fn section(&self, id: Id) -> Option<&Section> {
-        self.doc.project().sections.iter().find(|s| s.id == id)
+        self.doc.project().section(id)
     }
 
-    /// The named section spanning the current Arrange cursor, if any.
-    /// When sections overlap, prefers the most specific (latest-starting, then newest) section.
-    pub(super) fn section_at_cursor(&self) -> Option<&Section> {
-        let cursor = self.arrange_ui.step;
+    /// The section placed under `song_step`, if any.
+    pub(crate) fn placed_section_at(&self, song_step: u32) -> Option<PlacedSection> {
         self.doc
             .project()
-            .sections
+            .instance_at(u64::from(song_step))
+            .map(PlacedSection::from)
+    }
+
+    /// The section placed under the Arrange cursor, if any.
+    pub(super) fn section_at_cursor(&self) -> Option<PlacedSection> {
+        self.placed_section_at(self.arrange_ui.step)
+    }
+
+    /// The section an instance of which covers `song_step`.
+    pub(crate) fn section_heard_at(&self, song_step: u64) -> Option<Id> {
+        self.doc
+            .project()
+            .instance_at(song_step)
+            .map(|(_, section)| section.id)
+    }
+
+    /// The section a jump to `song_step` lands on: the one with an instance starting there.
+    pub(crate) fn section_starting_at(&self, song_step: u64) -> Option<Id> {
+        self.doc
+            .project()
+            .instances
             .iter()
-            .filter(|s| (s.start_step..s.start_step + s.length_steps).contains(&cursor))
-            .max_by_key(|s| (s.start_step, s.id))
+            .find(|instance| u64::from(instance.start_step) == song_step)
+            .map(|instance| instance.section)
+    }
+
+    /// Every placed section in the order the song plays them.
+    pub(crate) fn form(&self) -> Vec<PlacedSection> {
+        self.doc
+            .project()
+            .form()
+            .into_iter()
+            .map(PlacedSection::from)
+            .collect()
+    }
+
+    /// The song step being heard while playing, otherwise the Arrange cursor.
+    fn position_for_sections(&self) -> u64 {
+        if self.transport.playing {
+            let song_len = self.doc.project().arrangement_steps().max(1) as u64;
+            self.live
+                .timeline()
+                .song_step(self.transport.next_step, song_len)
+                .unwrap_or(u64::from(self.arrange_ui.step))
+        } else {
+            u64::from(self.arrange_ui.step)
+        }
+    }
+
+    /// Where a jump to section `id` goes: its next instance after the position being
+    /// heard (or the cursor when stopped), wrapping round to its first.
+    pub(crate) fn next_instance_of(&self, id: Id) -> Option<PlacedSection> {
+        let position = self.position_for_sections();
+        let instances: Vec<PlacedSection> = self
+            .form()
+            .into_iter()
+            .filter(|placed| placed.section == id)
+            .collect();
+        instances
+            .iter()
+            .find(|placed| u64::from(placed.start_step) > position)
+            .or_else(|| instances.first())
+            .cloned()
     }
 
     pub(super) fn jump_to_section_id(&mut self, id: Id, key_hint: Option<char>) -> Result<Outcome> {
-        let target = self.section(id).context("Section missing")?.clone();
+        ensure!(self.section(id).is_some(), "Section missing");
+        let target = self.next_instance_of(id).with_context(|| {
+            format!(
+                "Section '{}' is not placed on the song · :section NAME place BAR",
+                self.section(id).map_or("", |section| section.name.as_str())
+            )
+        })?;
         let mut out = Outcome::default();
         if self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
@@ -90,7 +293,7 @@ impl App {
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
         let len = u64::from(target.length_steps);
-        let region = (target.start_step, target.start_step + target.length_steps);
+        let region = target.region();
         if looping {
             self.transport.loop_region = Some(region);
         }
@@ -138,13 +341,9 @@ impl App {
                 .and_then(|cur| {
                     self.doc
                         .project()
-                        .sections
-                        .iter()
-                        .find(|s| {
-                            (u64::from(s.start_step)..u64::from(s.start_step + s.length_steps))
-                                .contains(&cur)
-                        })
-                        .map(|s| now + (u64::from(s.start_step + s.length_steps) - cur))
+                        .instance_at(cur)
+                        .map(PlacedSection::from)
+                        .map(|placed| now + (u64::from(placed.end_step()) - cur))
                 })
                 .filter(|&end| end > now)
                 .unwrap_or(launch_at)
@@ -180,15 +379,11 @@ impl App {
     /// (falling back to ±1 bar when no sections are defined).
     pub(super) fn jump_section(&mut self, forward: bool, count: usize) {
         self.suspend_follow();
-        let mut starts: Vec<(u32, String)> = self
-            .doc
-            .project()
-            .sections
-            .iter()
-            .map(|s| (s.start_step, s.name.clone()))
+        let starts: Vec<(u32, String)> = self
+            .form()
+            .into_iter()
+            .map(|placed| (placed.start_step, placed.name))
             .collect();
-        starts.sort_by_key(|(step, _)| *step);
-        starts.dedup_by_key(|(step, _)| *step);
 
         if starts.is_empty() {
             let max_step = (self.doc.project().bars as u32)
@@ -232,14 +427,15 @@ impl App {
 
     pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
         let sec = self.section(id).context("Section missing")?;
-        let start_bar = sec.start_step / 16 + 1;
-        let end_bar = (sec.start_step + sec.length_steps)
-            .div_ceil(16)
-            .max(start_bar);
-        let range = if start_bar == end_bar {
-            format!("bar {start_bar}")
-        } else {
-            format!("bars {start_bar}–{end_bar}")
+        let placed: Vec<PlacedSection> = self
+            .form()
+            .into_iter()
+            .filter(|placed| placed.section == id)
+            .collect();
+        let range = match placed.as_slice() {
+            [] => "not placed".to_string(),
+            [only] => only.bars_label(),
+            several => format!("placed {} times", several.len()),
         };
         Ok(format!("Delete section '{}' ({range})?", sec.name))
     }
@@ -260,17 +456,266 @@ impl App {
         Ok(out)
     }
 
+    /// The section's block under the Arrange cursor, with the instance it is seen in.
+    pub(crate) fn section_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
+        let block = self.block(self.selected_placement?)?;
+        match block.home {
+            Home::Section(at) => Some((block, at)),
+            Home::Song | Home::Instance(_) => None,
+        }
+    }
+
+    /// Make the section's block under the cursor this instance's own: a copy of it as an
+    /// override, so that the keys change this instance and no other.
+    pub(crate) fn own_block_at_cursor(&mut self) -> Result<Outcome> {
+        let block = self
+            .selected_placement
+            .and_then(|id| self.block(id))
+            .filter(|block| block.home != Home::Song)
+            .context("No section block under the cursor")?;
+        let placed = self
+            .placed_section_of(block.home)
+            .context("Section missing")?;
+        let Home::Section(at) = block.home else {
+            bail!("This block is already this {}'s own", placed.name);
+        };
+        let mut own = block.placement.clone();
+        own.id = self.doc.fresh_ids(1)?[0];
+        let label = format!(
+            "{} is this {}'s own here · the keys change this one only · x gives it the section's again",
+            self.part_name(own.part),
+            placed.name
+        );
+        let edit = self.put_placement_in(Home::Instance(at), block.lane, own)?;
+        let out = self.commit(vec![edit], label)?;
+        self.select_at_cursor();
+        Ok(out)
+    }
+
+    pub(crate) fn part_name(&self, part: Id) -> String {
+        self.part(part)
+            .map_or_else(|| "part".to_string(), |part| part.name.clone())
+    }
+
+    /// The instance a block written to `home` is seen in, with its section.
+    pub(crate) fn placed_section_of(&self, home: Home) -> Option<PlacedSection> {
+        let instance = home.instance()?;
+        Some(PlacedSection::from((
+            &instance,
+            self.section(instance.section)?,
+        )))
+    }
+
+    /// Who a change to the block written to `home` reaches, said when the block is opened.
+    /// Nothing for a placement of the song.
+    pub(crate) fn block_reach(&self, home: Home) -> Option<String> {
+        let name = self.placed_section_of(home)?.name;
+        Some(if matches!(home, Home::Instance(_)) {
+            format!("This block is this {name}'s own · changes stay here · x gives it the section's again")
+        } else {
+            format!("This block is {name}'s · changes reach every {name} · :section {name} own makes it this one's")
+        })
+    }
+
+    /// What a status line calls a block that plays `part` and is written to `home`:
+    /// `placement` on the song, `Lead in every Verse`, `Lead in this Verse`.
+    pub(crate) fn block_name(&self, home: Home, part: Id) -> String {
+        let Some(placed) = self.placed_section_of(home) else {
+            return "placement".into();
+        };
+        let whose = if matches!(home, Home::Instance(_)) {
+            "this"
+        } else {
+            "every"
+        };
+        format!("{} in {whose} {}", self.part_name(part), placed.name)
+    }
+
+    /// The instance of `section` that a command without a bar means: the one under the
+    /// Arrange cursor, otherwise the section's first.
+    fn instance_in_view(&self, section: Id) -> Option<PlacedSection> {
+        self.section_at_cursor()
+            .filter(|placed| placed.section == section)
+            .or_else(|| {
+                self.form()
+                    .into_iter()
+                    .find(|placed| placed.section == section)
+            })
+    }
+
+    /// The instance of `section` that covers `song_step`.
+    fn instance_covering(&self, section: Id, song_step: u32) -> Option<PlacedSection> {
+        self.form().into_iter().find(|placed| {
+            placed.section == section && (placed.start_step..placed.end_step()).contains(&song_step)
+        })
+    }
+
+    /// Make `section` be exactly what is heard in the bars at `at`, and make those bars an
+    /// instance of it.
+    ///
+    /// Under an instance of the section, the song's placements that show through it are
+    /// taken into the section. Anywhere else, the section's items become what the song
+    /// plays there and the section is placed there. Either way the bars sound as they did,
+    /// and every other instance now plays the same.
+    pub(crate) fn capture_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+        let project = self.doc.project();
+        let definition = project.section(section).context("Section missing")?.clone();
+        let existing = match at {
+            Some(step) => self.instance_covering(section, step),
+            None => self.instance_in_view(section),
+        };
+        let start = match (&existing, at) {
+            (Some(placed), _) => placed.start_step,
+            (None, Some(step)) => step,
+            (None, None) => bail!(
+                "'{}' is not placed · :section {} capture BAR says which bars it becomes",
+                definition.name,
+                definition.name
+            ),
+        };
+        let end = start + definition.length_steps;
+        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut items = if existing.is_some() {
+            definition.items.clone()
+        } else {
+            Vec::new()
+        };
+        let mut edits = self.grow_song_to(end);
+        let sheets = project.sheets();
+        let (mut taken, mut lanes_taken) = (0usize, 0usize);
+        for lane in &project.lanes {
+            let mut placements = lane.placements.clone();
+            let before = taken;
+            for played in sheets.lane(lane.id) {
+                let (from, until) = (played.from.max(start), played.until.min(end));
+                if played.instance.is_some() || from >= until {
+                    continue;
+                }
+                let whole = played.placement.as_ref();
+                let mut piece = whole.trimmed(from - whole.start_step, until - from);
+                piece.id = next_id;
+                next_id += 1;
+                items.push(SectionItem::from_placed(lane.id, &piece, start));
+                crate::overrides::clear_placement_range(&mut placements, from, until, &mut next_id);
+                taken += 1;
+            }
+            if taken > before {
+                lanes_taken += 1;
+                edits.push(Edit::PutLane {
+                    lane: Lane {
+                        placements,
+                        ..lane.clone()
+                    },
+                });
+            }
+        }
+        if taken == 0 && existing.is_some() {
+            self.status = format!(
+                "{} already owns everything heard in {}",
+                definition.name,
+                existing.map_or_else(String::new, |placed| placed.bars_label())
+            );
+            return Ok(Outcome::default());
+        }
+        let name = definition.name.clone();
+        let instances = project.instances_of(section).len() + usize::from(existing.is_none());
+        edits.push(Edit::PutSection {
+            section: Section {
+                items,
+                ..definition
+            },
+        });
+        if existing.is_none() {
+            edits.push(Edit::PutInstance {
+                instance: SectionInstance {
+                    id: next_id,
+                    section,
+                    start_step: start,
+                    overrides: Vec::new(),
+                },
+            });
+        }
+        let out = self.apply(Action::Transaction { edits })?;
+        self.status = format!(
+            "{name} now plays what was at bar {} on {lanes_taken} lane{} · placed {instances} time{}",
+            start / 16 + 1,
+            if lanes_taken == 1 { "" } else { "s" },
+            if instances == 1 { "" } else { "s" },
+        );
+        Ok(out)
+    }
+
+    /// Write one instance of `section` back to the song as ordinary placements and take
+    /// the instance off. The bars sound as they did; the section keeps its other instances.
+    pub(crate) fn detach_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+        let project = self.doc.project();
+        let definition = project.section(section).context("Section missing")?.clone();
+        let placed = match at {
+            Some(step) => self.instance_covering(section, step),
+            None => self.instance_in_view(section),
+        }
+        .with_context(|| format!("'{}' is not placed there", definition.name))?;
+        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut edits = Vec::new();
+        let sheets = project.sheets();
+        for lane in &project.lanes {
+            let mut placements = lane.placements.clone();
+            let mut written = false;
+            // Every stretch this instance plays on the lane, the section's blocks and the
+            // instance's own alike, exactly as it is heard.
+            for played in sheets
+                .lane(lane.id)
+                .iter()
+                .filter(|played| played.instance.is_some_and(|at| at.id == placed.instance))
+            {
+                let whole = played.placement.as_ref();
+                let mut placement =
+                    whole.trimmed(played.from - whole.start_step, played.until - played.from);
+                placement.id = next_id;
+                next_id += 1;
+                // What the song had under it was not heard; this takes its place.
+                crate::overrides::apply_placement_span_with_id(
+                    &mut placements,
+                    placement,
+                    &mut next_id,
+                );
+                written = true;
+            }
+            if written {
+                edits.push(Edit::PutLane {
+                    lane: Lane {
+                        placements,
+                        ..lane.clone()
+                    },
+                });
+            }
+        }
+        edits.push(Edit::RemoveInstance {
+            id: placed.instance,
+        });
+        let left = project.instances_of(section).len() - 1;
+        let out = self.apply(Action::Transaction { edits })?;
+        self.status = format!(
+            "{} are the song's own again · {} is placed {left} time{}",
+            {
+                let mut bars = placed.bars_label();
+                if let Some(first) = bars.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                bars
+            },
+            definition.name,
+            if left == 1 { "" } else { "s" },
+        );
+        Ok(out)
+    }
+
     /// `tl`: loop the section under the Arrange cursor.
     pub(super) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
         let section = self
             .section_at_cursor()
-            .cloned()
             .context("No section under the cursor · press nt to add one")?;
-        let region = (
-            section.start_step,
-            section.start_step + section.length_steps,
-        );
-        let out = self.activate_loop(region)?;
+        let out = self.activate_loop(section.region())?;
         if self.live.pending_timeline().is_none() {
             self.status = format!("Looping {}", section.name);
         }
@@ -298,11 +743,13 @@ mod tests {
             });
         }
         for i in 0..section_count {
-            proj.sections.push(Section {
-                id: 200 + i as Id,
-                name: format!("Sec {}", i + 1),
+            proj.sections
+                .push(Section::new(200 + i as Id, format!("Sec {}", i + 1), 32));
+            proj.instances.push(SectionInstance {
+                id: 400 + i as Id,
+                section: 200 + i as Id,
                 start_step: (i as u32) * 32,
-                length_steps: 32,
+                overrides: Vec::new(),
             });
         }
         let io = std::sync::Arc::new(crate::MemoryHostIo::new("/workspace"));

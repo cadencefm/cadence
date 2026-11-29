@@ -133,7 +133,7 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
 }
 
 #[test]
-fn the_newest_launch_takes_a_shared_instrument_from_another_lane() {
+fn a_launch_on_another_lane_keeps_a_lane_that_shares_its_instrument_playing() {
     let mut app = app();
     app.execute_command("lane Bass add Intro").unwrap();
     playing_live(&mut app);
@@ -156,9 +156,10 @@ fn the_newest_launch_takes_a_shared_instrument_from_another_lane() {
     })
     .unwrap();
     advance(&mut app, 16);
-    assert!(
-        app.live.lane_state(lead_lane).is_none(),
-        "Intro and Moving share the Saw"
+    assert_eq!(
+        app.live.lane_state(lead_lane).unwrap().part,
+        moving,
+        "Intro and Moving share the Saw, and both lanes keep playing"
     );
     assert_eq!(app.live.lane_state(bass_lane).unwrap().part, bass_intro);
 }

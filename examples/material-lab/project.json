@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "title": "Signal Garden",
   "bpm": 136.0,
   "root_midi": 62,
@@ -1972,20 +1972,34 @@
     {
       "id": 40,
       "name": "Seed",
-      "start_step": 0,
-      "length_steps": 64
-    },
-    {
-      "id": 41,
-      "name": "Bloom",
-      "start_step": 64,
       "length_steps": 64
     },
     {
       "id": 42,
+      "name": "Bloom",
+      "length_steps": 64
+    },
+    {
+      "id": 44,
       "name": "Tail",
-      "start_step": 128,
       "length_steps": 32
+    }
+  ],
+  "instances": [
+    {
+      "id": 41,
+      "section": 40,
+      "start_step": 0
+    },
+    {
+      "id": 43,
+      "section": 42,
+      "start_step": 64
+    },
+    {
+      "id": 45,
+      "section": 44,
+      "start_step": 128
     }
   ],
   "mixer": {

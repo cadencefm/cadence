@@ -7,6 +7,8 @@ mod arrange_pattern_bank_workflows;
 mod arrangement_workflow;
 #[path = "app_integration/authoring_draft.rs"]
 mod authoring_draft;
+#[path = "app_integration/chain_workflow.rs"]
+mod chain_workflow;
 #[path = "app_integration/common.rs"]
 mod common;
 #[path = "app_integration/deck_workflow.rs"]

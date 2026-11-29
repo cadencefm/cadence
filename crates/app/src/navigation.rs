@@ -260,12 +260,10 @@ impl App {
                 }
             }
             Some(layout::DeckKind::Graph) => {
-                let cols = self.graph_target_columns();
-                let max_col = cols.len().saturating_sub(1);
-                let len = cols
-                    .get(self.view_state.graph_col.min(max_col))
-                    .map_or(0, Vec::len);
-                self.view_state.graph_row = if end { len.saturating_sub(1) } else { 0 };
+                let lengths = self.graph_column_lengths();
+                let (col, row) = self.graph_cursor();
+                let len = lengths.get(*col).copied().unwrap_or(0);
+                *row = if end { len.saturating_sub(1) } else { 0 };
             }
             Some(layout::DeckKind::Take) => {
                 let total_bars = self
@@ -363,19 +361,14 @@ impl App {
                 self.move_selection(signed(6));
             }
             Some(layout::DeckKind::Graph) => {
-                let cols = self.graph_target_columns();
-                let max_col = cols.len().saturating_sub(1);
-                let len = cols
-                    .get(self.view_state.graph_col.min(max_col))
-                    .map_or(0, Vec::len);
+                let lengths = self.graph_column_lengths();
                 let stride = 6usize.saturating_mul(step_count);
-                self.view_state.graph_row = if forward {
-                    self.view_state
-                        .graph_row
-                        .saturating_add(stride)
-                        .min(len.saturating_sub(1))
+                let (col, row) = self.graph_cursor();
+                let len = lengths.get(*col).copied().unwrap_or(0);
+                *row = if forward {
+                    row.saturating_add(stride).min(len.saturating_sub(1))
                 } else {
-                    self.view_state.graph_row.saturating_sub(stride)
+                    row.saturating_sub(stride)
                 };
             }
             Some(layout::DeckKind::Take) => {
@@ -606,18 +599,19 @@ impl App {
         }
         self.follow_deck();
     }
-    pub(super) fn select_at_cursor(&mut self) {
+    /// Select what plays under the Arrange cursor on the selected lane. Anything that
+    /// moves the cursor calls this, so the selection is always the block the cursor is on.
+    pub fn select_at_cursor(&mut self) {
         self.arrange_ui.event = None;
-        let selected = self
-            .selected_lane
-            .and_then(|id| self.lane(id))
-            .and_then(|l| {
-                l.placements.iter().find(|p| {
-                    p.start_step <= self.arrange_ui.step
-                        && self.arrange_ui.step < p.start_step + p.length_steps
-                })
-            })
-            .map(|p| p.id);
+        // What plays under the cursor, whichever sheet it is on: a placement of the song,
+        // a section's block, or an instance's own.
+        let selected = self.selected_lane.and_then(|lane| {
+            self.doc
+                .project()
+                .sheets()
+                .at(lane, u64::from(self.arrange_ui.step))
+                .map(|played| played.placement.id)
+        });
         self.selected_placement = selected;
         if selected.is_none() {
             self.selected_part = None;
@@ -678,6 +672,8 @@ impl App {
             };
             match control.target {
                 ControlTarget::Pattern(id)
+                | ControlTarget::SongHarmony(id)
+                | ControlTarget::Chain { pattern: id, .. }
                 | ControlTarget::ModulationLink { pattern: id, .. }
                 | ControlTarget::PartParamLink { pattern: id, .. } => self.select_pattern(id)?,
                 ControlTarget::Macro(index) => {
@@ -790,6 +786,9 @@ impl App {
             Some(layout::DeckKind::Arrange) => {
                 if let Some(id) = self.selected_placement {
                     self.select_placement(id)?;
+                    if let Some(reach) = self.block(id).and_then(|b| self.block_reach(b.home)) {
+                        self.status = reach;
+                    }
                 } else {
                     return self.begin_workflow(WorkflowKind::Place);
                 }

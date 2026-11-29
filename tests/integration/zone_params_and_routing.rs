@@ -83,7 +83,7 @@ fn synthetic_sample_data(frames: usize, sample_rate: u32, freq_hz: f32) -> Arc<S
 fn note_step(degree: i16, velocity: f32, gate: f32) -> Step {
     Step {
         active: true,
-        degree,
+        pitch: cadence_core::music::Pitch::degree(degree),
         velocity,
         gate,
         ..Step::default()

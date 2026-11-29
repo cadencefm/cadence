@@ -202,22 +202,35 @@ impl App {
                 let lane = self.selected_lane.context("Select a lane")?;
                 let under = self
                     .selected_placement
-                    .and_then(|id| self.placement(id))
-                    .filter(|(l, _)| l.id == lane)
-                    .map(|(_, p)| p.start_step + p.length_steps);
-                placement.start_step = match (after, under) {
-                    (true, Some(end)) => end,
+                    .and_then(|id| self.block(id))
+                    .filter(|block| block.lane == lane);
+                placement.start_step = match (after, &under) {
+                    (true, Some(block)) => {
+                        block.placement.start_step + block.placement.length_steps
+                    }
                     _ => self.arrange_ui.step / 16 * 16,
                 };
                 placement.id = self.doc.fresh_ids(1)?[0];
                 let start = placement.start_step;
+                // It is written where the block under the cursor is, so that it is heard
+                // there: under a section's block a placement of the song would not be.
+                let home = under.map_or(Home::Song, |block| block.home);
+                if let Some(placed) = self.placed_section_of(home) {
+                    ensure!(
+                        start >= placed.start_step
+                            && start + placement.length_steps <= placed.end_step(),
+                        "No room there inside {} · :section {} length BARS makes it longer",
+                        placed.name,
+                        placed.name
+                    );
+                }
                 // Pasting past the end lengthens the song in the same edit.
                 let end_bar = (start + placement.length_steps).div_ceil(16) as usize;
                 let mut edits = Vec::new();
                 if end_bar > self.doc.project().bars {
                     edits.push(Edit::SetBars { bars: end_bar });
                 }
-                edits.push(Edit::PutPlacement { lane, placement });
+                edits.push(self.put_placement_in(home, lane, placement)?);
                 let out = self.apply(Action::Transaction { edits })?;
                 self.arrange_ui.step = start;
                 self.select_at_cursor();

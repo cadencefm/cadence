@@ -459,3 +459,242 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys("<Esc>").unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Composition Graph (`v` on the Graph deck)
+// ---------------------------------------------------------------------------
+
+fn composition_view(app: &mut App) -> cadence_app::view::CompositionDeckView {
+    let frame = app.frame_view(&AudioSnapshot::default(), "ready");
+    frame
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Composition(view) => Some(view.clone()),
+            _ => None,
+        })
+        .expect("the Graph deck shows the Composition Graph")
+}
+
+/// Put the Composition Graph's cursor on the node called `name`.
+fn select_composition_node(app: &mut App, name: &str) {
+    let view = composition_view(app);
+    for (col, column) in view.columns.iter().enumerate() {
+        if let Some(row) = column.nodes.iter().position(|n| n.name == name) {
+            app.view_state.composition_col = col;
+            app.view_state.composition_row = row;
+            return;
+        }
+    }
+    panic!("no node named {name}");
+}
+
+fn composition_song() -> App {
+    let mut app = App::new_in_memory(Project::empty(), "composition.json".into()).unwrap();
+    app.execute_command("pattern degrees Harmony 32 hold 0:0 16:3")
+        .unwrap();
+    app.execute_command("part new Lead synth 0 . 2 . 4 . 2 .")
+        .unwrap();
+    app.execute_command("part new Bass synth 0 . . . 0 . . .")
+        .unwrap();
+    app.execute_command("wrap Lead add Harmony").unwrap();
+    app.execute_command("wrap Lead swing 18%").unwrap();
+    app.execute_command("wrap Bass add Harmony").unwrap();
+    app.execute_command("pattern notes Spare 0 . . .").unwrap();
+    app.press_keys("gGv").unwrap();
+    app
+}
+
+#[test]
+fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
+    use cadence_app::view::CompositionEdgeKind;
+    let mut app = composition_song();
+    assert_eq!(
+        app.view_state.graph_mode,
+        cadence_app::GraphMode::Composition
+    );
+    let view = composition_view(&mut app);
+    let titles: Vec<_> = view.columns.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "SOURCES",
+            "STAGE 1",
+            "STAGE 2",
+            "PARTS",
+            "LANES",
+            "INSTRUMENTS"
+        ]
+    );
+    let names = |col: usize| -> Vec<&str> {
+        view.columns[col]
+            .nodes
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect()
+    };
+    // Rows follow lane order, each chain main input first; unused material comes last.
+    assert_eq!(names(0), ["Lead motif", "Harmony", "Bass motif", "Spare"]);
+    assert_eq!(names(1), ["Lead motif degree add", "Bass motif degree add"]);
+    assert_eq!(names(2), ["Lead motif swing"]);
+    assert_eq!(names(3), ["Lead", "Bass"]);
+    assert_eq!(names(4), ["Lead", "Bass"]);
+
+    let node = |name: &str| {
+        view.columns
+            .iter()
+            .flat_map(|c| &c.nodes)
+            .find(|n| n.name == name)
+            .unwrap()
+    };
+    assert_eq!(node("Harmony").detail, "32 steps · 2 readers");
+    assert_eq!(node("Lead motif swing").badge, "SWING");
+    assert_eq!(node("Lead motif swing").detail, "18%");
+    assert!(node("Spare").unused && node("Spare").detail.ends_with("unused"));
+    assert!(!node("Harmony").unused);
+
+    // The harmony reaches both follows as a side input; the motif is the main input.
+    let edge_kind = |from: &str, to: &str| {
+        let find = |name: &str| {
+            view.columns.iter().enumerate().find_map(|(col, c)| {
+                c.nodes
+                    .iter()
+                    .position(|n| n.name == name)
+                    .map(|row| (col, row))
+            })
+        };
+        let (from, to) = (find(from).unwrap(), find(to).unwrap());
+        view.edges
+            .iter()
+            .find(|e| (e.from_col, e.from_row) == from && (e.to_col, e.to_row) == to)
+            .map(|e| e.kind)
+    };
+    assert_eq!(
+        edge_kind("Harmony", "Lead motif degree add"),
+        Some(CompositionEdgeKind::Side)
+    );
+    assert_eq!(
+        edge_kind("Harmony", "Bass motif degree add"),
+        Some(CompositionEdgeKind::Side)
+    );
+    assert_eq!(
+        edge_kind("Lead motif", "Lead motif degree add"),
+        Some(CompositionEdgeKind::Main)
+    );
+    assert_eq!(
+        edge_kind("Lead motif swing", "Lead"),
+        Some(CompositionEdgeKind::Main)
+    );
+}
+
+#[test]
+fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place() {
+    let mut app = composition_song();
+    select_composition_node(&mut app, "Harmony");
+    let view = composition_view(&mut app);
+    let in_path = |name: &str| {
+        view.columns
+            .iter()
+            .flat_map(|c| &c.nodes)
+            .find(|n| n.name == name)
+            .unwrap()
+            .in_path
+    };
+    assert!(in_path("Lead motif swing") && in_path("Bass motif degree add"));
+    assert!(!in_path("Lead motif") && !in_path("Spare"));
+    assert!(view.edges.iter().any(|e| e.highlighted));
+
+    // `,`/`.` move the transform under the cursor.
+    select_composition_node(&mut app, "Lead motif swing");
+    app.press_keys("..").unwrap();
+    let swing = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "Lead motif swing")
+        .unwrap();
+    assert_eq!(swing.kind.summary(), "Swing 20%");
+
+    // `d` on a part adds a transform on top of its chain; `x` on that transform removes it.
+    select_composition_node(&mut app, "Bass");
+    app.press_keys("d").unwrap();
+    assert!(app
+        .authoring_view()
+        .is_some_and(|form| form.title.starts_with("ADD TRANSFORM · Bass")));
+    app.press_keys("c40%<Enter><Enter>").unwrap();
+    assert!(app
+        .project()
+        .patterns
+        .iter()
+        .any(|p| p.name == "Bass motif chance"));
+    assert_eq!(composition_view(&mut app).columns[2].nodes.len(), 2);
+    select_composition_node(&mut app, "Bass motif chance");
+    app.press_keys("x").unwrap();
+    assert!(!app
+        .project()
+        .patterns
+        .iter()
+        .any(|p| p.name == "Bass motif chance"));
+
+    // A pattern read by two things has no single place to add a transform.
+    select_composition_node(&mut app, "Harmony");
+    let before = app.project().clone();
+    app.press_keys("d").unwrap();
+    assert!(app.authoring_view().is_none());
+    assert!(
+        app.status.contains("Harmony is only a side input"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.project(), &before);
+
+    // `Enter` opens what the node is, and `v` returns to the Signal Graph.
+    select_composition_node(&mut app, "Lead");
+    let lane_col = composition_view(&mut app)
+        .columns
+        .iter()
+        .position(|c| c.title == "LANES")
+        .unwrap();
+    app.view_state.composition_col = lane_col;
+    app.view_state.composition_row = 1;
+    app.press_keys("<Enter>").unwrap();
+    assert_eq!(app.workspace(), cadence_app::Workspace::Arrange);
+    let bass_lane = app.project().lanes[1].id;
+    assert_eq!(app.selected_lane, Some(bass_lane));
+    app.press_keys("gGv").unwrap();
+    assert_eq!(app.view_state.graph_mode, cadence_app::GraphMode::Signal);
+}
+
+#[test]
+fn the_composition_graph_marks_what_is_sounding_while_playing() {
+    let mut app = composition_song();
+    let sounding = |app: &mut App| -> Vec<String> {
+        composition_view(app)
+            .columns
+            .iter()
+            .flat_map(|c| c.nodes.clone())
+            .filter(|n| n.sounding)
+            .map(|n| n.name)
+            .collect()
+    };
+    assert!(
+        sounding(&mut app).is_empty(),
+        "nothing sounds while stopped"
+    );
+    app.press_keys(" ").unwrap();
+    let playing = sounding(&mut app);
+    for name in [
+        "Harmony",
+        "Lead motif",
+        "Lead motif swing",
+        "Lead",
+        "Bass",
+        "Bass sound",
+    ] {
+        assert!(
+            playing.iter().any(|n| n == name),
+            "{name} is sounding: {playing:?}"
+        );
+    }
+    assert!(!playing.iter().any(|n| n == "Spare"));
+}

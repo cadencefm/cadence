@@ -26,14 +26,14 @@ use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
     write_document_json, ArpMode, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
     MixerGraph, Modulation, ModulationTarget, ParameterLink, Part, Pattern, PatternKind, PhaseMode,
-    Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    Placement, Project, Section, SectionInstance, ValuePoint, ValueUnit, VERSION,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch, CompressorPatch,
     DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectParam,
     EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{midi_to_degree, pitch_midi, ChordTone, EndRule, Step};
+use cadence_core::music::{ChordTone, EndRule, Pitch, Step};
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
@@ -89,8 +89,7 @@ impl IdGen {
 fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
     Step {
         active: true,
-        degree,
-        accidental: 0,
+        pitch: Pitch::degree(degree),
         velocity,
         gate,
         ..Step::default()
@@ -102,8 +101,10 @@ fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
     s.chord = degrees[1..]
         .iter()
         .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
+            pitch: Pitch::Degree {
+                degree: d,
+                accidental: 0,
+            },
             velocity,
             gate,
         })
@@ -112,12 +113,9 @@ fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
 }
 
 fn drum_step(midi: u8, velocity: f32, gate: f32) -> Step {
-    let (degree, accidental) = midi_to_degree(ROOT_MIDI, &F_MINOR, midi, 0);
-    debug_assert_eq!(pitch_midi(ROOT_MIDI, &F_MINOR, degree, accidental, 0), midi);
     Step {
         active: true,
-        degree,
-        accidental,
+        pitch: Pitch::Midi(midi),
         velocity,
         gate,
         ..Step::default()
@@ -128,15 +126,10 @@ fn drum_chord(midis: &[u8], velocity: f32, gate: f32) -> Step {
     let mut s = drum_step(midis[0], velocity, gate);
     s.chord = midis[1..]
         .iter()
-        .map(|&m| {
-            let (degree, accidental) = midi_to_degree(ROOT_MIDI, &F_MINOR, m, 0);
-            debug_assert_eq!(pitch_midi(ROOT_MIDI, &F_MINOR, degree, accidental, 0), m);
-            ChordTone {
-                degree,
-                accidental,
-                velocity,
-                gate,
-            }
+        .map(|&m| ChordTone {
+            pitch: Pitch::Midi(m),
+            velocity,
+            gate,
         })
         .collect();
     s
@@ -3503,56 +3496,28 @@ fn build_afterglow() -> Result<Project> {
     ];
 
     // ─── 7. Sections, 6 Project Macros (M1..M6), Modulations & Sidechain Ducks ───
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Intro".into(),
-            start_step: 0,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Hook Tease".into(),
-            start_step: 128,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Build 1".into(),
-            start_step: 256,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Drop 1".into(),
-            start_step: 384,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Breakdown".into(),
-            start_step: 512,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Build 2".into(),
-            start_step: 640,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Climax".into(),
-            start_step: 768,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Outro".into(),
-            start_step: 896,
-            length_steps: 128,
-        },
+    // Each section with the step it is placed at.
+    let placed: Vec<(Section, u32)> = vec![
+        (Section::new(ids.next(), "Intro", 128), 0),
+        (Section::new(ids.next(), "Hook Tease", 128), 128),
+        (Section::new(ids.next(), "Build 1", 128), 256),
+        (Section::new(ids.next(), "Drop 1", 128), 384),
+        (Section::new(ids.next(), "Breakdown", 128), 512),
+        (Section::new(ids.next(), "Build 2", 128), 640),
+        (Section::new(ids.next(), "Climax", 128), 768),
+        (Section::new(ids.next(), "Outro", 128), 896),
     ];
+    let instances: Vec<SectionInstance> = placed
+        .iter()
+        .enumerate()
+        .map(|(index, (section, start_step))| SectionInstance {
+            id: index as u64 + 1,
+            section: section.id,
+            start_step: *start_step,
+            overrides: Vec::new(),
+        })
+        .collect();
+    let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
     let macros = vec![
         // M1: Filter Lift (AUTOMATED across full 64-bar arc!)
@@ -3918,11 +3883,14 @@ fn build_afterglow() -> Result<Project> {
         root_midi: ROOT_MIDI,
         scale: F_MINOR.to_vec(),
         bars: 64,
+        harmony: None,
+        feel: None,
         patterns,
         instruments,
         parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks,
         modulations,

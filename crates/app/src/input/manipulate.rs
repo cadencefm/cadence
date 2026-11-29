@@ -200,10 +200,7 @@ impl App {
             }
             if self.can_edit_current_pattern_notes() {
                 return match axis {
-                    Axis::Vert => {
-                        let deg = i16::from(dir) * if coarse { 7 } else { 1 };
-                        self.edit_selected_voice_pitch(deg, repeat)
-                    }
+                    Axis::Vert => self.edit_selected_voice_pitch(i16::from(dir), coarse, repeat),
                     Axis::Horiz => {
                         let gate = f32::from(dir) * if coarse { 1.0 } else { 0.25 };
                         self.edit_selected_voice_gate(gate, repeat)
@@ -226,6 +223,17 @@ impl App {
     ) -> Result<Outcome> {
         if self.macros_focused() {
             return self.nudge_macro_focused(direction, coarse, repeat);
+        }
+        if self.graph_focused() {
+            // On the Composition Graph a transform's parameter moves where it sits.
+            if self.view_state.graph_mode == GraphMode::Composition {
+                if let Some(crate::view::CompositionTarget::Pattern(pattern)) =
+                    self.selected_composition_target()
+                {
+                    return self.nudge_pattern_parameter(pattern, direction, coarse, repeat);
+                }
+            }
+            return Ok(Outcome::default());
         }
         if self.sample_deck_focused() {
             return self.nudge_sample_deck(direction, coarse, repeat);
@@ -253,11 +261,11 @@ impl App {
             return self.nudge_mixer_slot(direction, coarse, repeat);
         }
         if self.arrange_canvas_focused() && self.arrange_ui.view == ArrangeView::Placements {
+            let resize = i64::from(direction) * if coarse { 16 } else { 4 };
             let Some(id) = self.selected_placement else {
                 self.status = "No placement under cursor · Enter places a part".into();
                 return Ok(Outcome::default());
             };
-            let resize = i64::from(direction) * if coarse { 16 } else { 4 };
             return self.reshape_placement(id, 0, resize, repeat);
         }
         if self.pattern_canvas_focused() {
@@ -267,6 +275,11 @@ impl App {
             if self.can_edit_current_pattern_notes() {
                 let delta = f32::from(direction) * if coarse { 0.15 } else { 0.05 };
                 return self.edit_selected_voice_velocity(delta, repeat);
+            }
+            if self.scope == EditScope::Definition {
+                if let Some(pattern) = self.selected_pattern {
+                    return self.nudge_pattern_parameter(pattern, direction, coarse, repeat);
+                }
             }
         }
         Ok(Outcome::default())

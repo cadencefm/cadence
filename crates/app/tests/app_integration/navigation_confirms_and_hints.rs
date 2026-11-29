@@ -211,8 +211,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         .position(|r| r.selected)
         .unwrap();
     assert_eq!(
-        sp_end, 8,
-        "last Song Properties row is Late Tolerance (index 8)"
+        sp_end, 10,
+        "last Song Properties row is Late Tolerance (index 10)"
     );
     // Enter on Late Tolerance opens ValueInput, commits 3, and returns cleanly to Song Properties!
     app.press_keys("<Enter>3<Enter>").unwrap();
@@ -328,7 +328,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section enters Mode::Confirm with section name & bar range.
     app.press_keys("ga0").unwrap();
     let sec = app.project().sections[0].clone();
-    app.arrange_ui.step = sec.start_step;
+    app.arrange_ui.step = app.project().instances_of(sec.id)[0].start_step;
     app.press_keys("X").unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let prompt = app.confirm_detail().unwrap();

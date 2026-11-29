@@ -67,7 +67,9 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
     let initial = app.project().clone();
     let result = app.apply(Action::PlacedPart {
         name: "Oops".into(),
-        sound: cadence_app::workflow::SoundChoice::Template(RackTemplate::Synth),
+        sound: cadence_app::PlacedSound::New(cadence_app::workflow::SoundChoice::Template(
+            RackTemplate::Synth,
+        )),
         notes: vec![Default::default()],
         start_step: u32::MAX,
         length_steps: None,
@@ -127,7 +129,10 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.scope, EditScope::Placement(placement));
     let before = app.current_value(0).unwrap();
     cmd(&mut app, "note 1 9 70% 2");
-    assert_eq!(note(&app, source, 0).degree, 1);
+    assert_eq!(
+        note(&app, source, 0).pitch,
+        cadence_core::music::Pitch::degree(1)
+    );
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
@@ -135,7 +140,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     let PatternValue::Notes(n) = app.current_value(0).unwrap() else {
         panic!()
     };
-    assert_eq!(n.degree, 10);
+    assert_eq!(n.pitch, cadence_core::music::Pitch::degree(10));
     assert!((n.velocity - 0.75).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.current_value(0).unwrap(), local);
@@ -143,7 +148,10 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert!(app.placement(placement).unwrap().1.exceptions.is_empty());
     cmd(&mut app, "open Motif");
     cmd(&mut app, "note 1 5");
-    assert_eq!(note(&app, derived, 0).degree, 6);
+    assert_eq!(
+        note(&app, derived, 0).pitch,
+        cadence_core::music::Pitch::degree(6)
+    );
     assert!(matches!(
         app.pattern(derived).unwrap().kind,
         PatternKind::AddDegrees { .. }
@@ -463,13 +471,17 @@ fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
     };
     app.press_keys("..").unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].value;
-    assert_eq!(raw.degree, before.degree);
+    assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
     let heard = app.project().resolve_placement(placement, 0).unwrap().value;
     assert!((heard.velocity - raw.velocity * 0.5).abs() < 1e-6);
     assert_eq!(
-        app.project().pitch_midi(heard.degree, heard.accidental, 0),
-        app.project().pitch_midi(raw.degree, raw.accidental, 5)
+        app.project().midi_of(heard.pitch),
+        app.project().midi_of(raw.pitch.transposed(
+            5,
+            app.project().root_midi,
+            &app.project().scale
+        ))
     );
 }
 #[test]
@@ -555,7 +567,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let local = &app.placement(placement).unwrap().1.exceptions[0].value;
     assert_eq!(local.condition, cadence_core::music::StepCondition::ALWAYS);
     assert!(local.active);
-    assert_eq!(local.degree, source.degree + 1);
+    assert_eq!(local.pitch, source.pitch.shifted_degrees(1));
     assert_eq!(
         app.pattern(pattern).unwrap().kind,
         PatternKind::Notes {
@@ -578,8 +590,8 @@ fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
     let second = note(&app, id, 1);
     let project = app.project();
     assert_eq!(
-        project.pitch_midi(second.degree, second.accidental, 0),
-        project.pitch_midi(first.degree, first.accidental, 0) + 12,
+        project.midi_of(second.pitch),
+        project.midi_of(first.pitch) + 12,
         "> moved the octave up"
     );
     assert_eq!(first.velocity, before);
@@ -613,5 +625,5 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let first = note(&app, pattern, 0);
     app.press_keys("yp").unwrap();
     assert_eq!(app.cursor, 1);
-    assert_eq!(note(&app, pattern, 1).degree, first.degree);
+    assert_eq!(note(&app, pattern, 1).pitch, first.pitch);
 }

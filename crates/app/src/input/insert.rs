@@ -2,6 +2,7 @@
 use super::keyboard::{midi_note, note_key, octave_step, shift_octave, ACCENT_VELOCITY};
 use super::*;
 use crate::editing::{step_voices_sorted, StepVoiceSlot};
+use cadence_core::music::Pitch;
 
 impl App {
     pub(crate) fn handle_insert(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -23,7 +24,7 @@ impl App {
                 0
             }
             KeyCode::Char(c @ '1'..='8') => {
-                let deg = i16::from(c as u8 - b'0');
+                let pitch = Pitch::degree(i16::from(c as u8 - b'0'));
                 if value.active && !value.chord.is_empty() {
                     let voices = step_voices_sorted(self.doc.project(), &value);
                     let slot = voices
@@ -31,33 +32,31 @@ impl App {
                         .map_or(StepVoiceSlot::Root, |v| v.slot);
                     match slot {
                         StepVoiceSlot::Root => {
-                            value.degree = deg;
-                            value.accidental = 0;
+                            value.pitch = pitch;
                             audition_vel = value.velocity;
                         }
                         StepVoiceSlot::Chord(idx) if idx < value.chord.len() => {
-                            value.chord[idx].degree = deg;
-                            value.chord[idx].accidental = 0;
+                            value.chord[idx].pitch = pitch;
                             audition_vel = value.chord[idx].velocity;
                         }
                         _ => {}
                     }
                 } else {
                     value.active = true;
-                    value.degree = deg;
-                    value.accidental = 0;
+                    value.pitch = pitch;
                     value.chord.clear();
                     audition_vel = value.velocity;
                 }
                 audition = true;
-                self.doc.project().pitch_midi(deg, 0, 0)
+                self.doc.project().midi_of(pitch)
             }
             KeyCode::Char(c) => {
                 let Some((semitone, accent)) = note_key(c) else {
                     return Ok(Outcome::default());
                 };
                 let midi = midi_note(self.input.octave, semitone);
-                let (degree, accidental) = self.doc.project().midi_to_degree(midi);
+                // A piano key writes the note it sounds: fixed for a kit, a degree otherwise.
+                let pitch = self.pitch_for_midi(midi);
                 if value.active && !value.chord.is_empty() {
                     let voices = step_voices_sorted(self.doc.project(), &value);
                     let slot = voices
@@ -65,16 +64,14 @@ impl App {
                         .map_or(StepVoiceSlot::Root, |v| v.slot);
                     match slot {
                         StepVoiceSlot::Root => {
-                            value.degree = degree;
-                            value.accidental = accidental;
+                            value.pitch = pitch;
                             if accent {
                                 value.velocity = ACCENT_VELOCITY;
                             }
                             audition_vel = value.velocity;
                         }
                         StepVoiceSlot::Chord(idx) if idx < value.chord.len() => {
-                            value.chord[idx].degree = degree;
-                            value.chord[idx].accidental = accidental;
+                            value.chord[idx].pitch = pitch;
                             if accent {
                                 value.chord[idx].velocity = ACCENT_VELOCITY;
                             }
@@ -87,8 +84,7 @@ impl App {
                         value.velocity = ACCENT_VELOCITY;
                     }
                     value.active = true;
-                    value.degree = degree;
-                    value.accidental = accidental;
+                    value.pitch = pitch;
                     value.chord.clear();
                     audition_vel = value.velocity;
                 }

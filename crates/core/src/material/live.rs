@@ -56,6 +56,9 @@ pub struct LiveSegment<'a> {
     pub timeline: Option<Segment>,
     /// Transient pattern audition active during this segment, if any.
     pub audition: Option<Audition>,
+    /// Live values of driven parameters during this segment, each heard in place of
+    /// its curve.
+    pub live_values: &'a [(super::ModulationTarget, f32)],
 }
 
 impl Override {
@@ -124,12 +127,12 @@ fn window_stop_at(segments: &[LiveSegment<'_>], base: u64, end: u64) -> Option<u
 
 struct ArrangementStepCtx<'a> {
     out: &'a mut super::ScoreBuilder,
+    /// What each lane of the segment's song plays.
+    sheets: &'a super::Sheets<'a>,
     segment: Segment,
     step: u64,
     at: usize,
     skip_instrument: Option<Id>,
-    overridden_instruments: &'a [Id],
-    eval_buf: &'a mut Vec<crate::evaluate::EvaluatedEvent>,
 }
 
 impl Project {
@@ -174,35 +177,46 @@ impl Project {
         else {
             return Ok(());
         };
-        let Some(place) = lane.placements.iter().find(|p| {
-            (u64::from(p.start_step)..u64::from(p.start_step + p.length_steps)).contains(&song_step)
-        }) else {
+        let Some(played) = ctx.sheets.at(lane.id, song_step) else {
             return Ok(());
         };
+        let place = played.placement.as_ref();
         let Some(part) = self.part(place.part) else {
             return Ok(());
         };
         if ctx.skip_instrument == Some(part.instrument)
-            || ctx.overridden_instruments.contains(&part.instrument)
             || ctx.out.instrument_index(part.instrument).is_none()
         {
             return Ok(());
         }
         let local = (song_step - u64::from(place.start_step)) as u32;
-        let pattern_time = place.pattern_time(song_step as u32);
-        if let Some(ex) = place.exceptions.iter().find(|o| o.step == local) {
-            if !ex.value.active {
-                return Ok(());
-            }
-            let mut val = ex.value.clone();
-            self.interpret(part, &mut val);
+        let source = |local_step: u32| super::compile::StepSource {
+            time: place.pattern_time(place.start_step + local_step),
+            song_step: Some(u64::from(place.start_step + local_step)),
+            exception: place
+                .exceptions
+                .iter()
+                .find(|o| o.step == local_step)
+                .map(|o| &o.value),
+        };
+        let mut sounding = Vec::with_capacity(4);
+        self.sounding_events(
+            part,
+            self.inheritance(part.pattern),
+            song_step % 2 == 1,
+            source(local),
+            (song_step > u64::from(played.from)).then(|| source(local - 1)),
+            &mut sounding,
+        )?;
+        for event in sounding {
             ctx.out.write_event(
                 self,
                 super::compile::EventWrite {
                     at: ctx.at,
-                    offset: 0.0,
+                    offset: event.offset,
+                    ctx: event.ctx,
                     part,
-                    step: val,
+                    step: event.step,
                     origin: EventOrigin {
                         song_step: u32::try_from(ctx.step).unwrap_or(u32::MAX),
                         lane: lane.id,
@@ -210,36 +224,8 @@ impl Project {
                         part: part.id,
                         pattern: part.pattern,
                         instrument: part.instrument,
-                        pattern_time,
-                        local_exception: true,
-                    },
-                },
-            )?;
-            return Ok(());
-        }
-        ctx.eval_buf.clear();
-        crate::evaluate::evaluate_notes_into(self, part.pattern, pattern_time, ctx.eval_buf)?;
-        for mut ev in ctx.eval_buf.drain(..) {
-            if !ev.step.active {
-                continue;
-            }
-            self.interpret(part, &mut ev.step);
-            ctx.out.write_event(
-                self,
-                super::compile::EventWrite {
-                    at: ctx.at,
-                    offset: ev.offset,
-                    part,
-                    step: ev.step,
-                    origin: EventOrigin {
-                        song_step: u32::try_from(ctx.step).unwrap_or(u32::MAX),
-                        lane: lane.id,
-                        placement: place.id,
-                        part: part.id,
-                        pattern: part.pattern,
-                        instrument: part.instrument,
-                        pattern_time,
-                        local_exception: false,
+                        pattern_time: event.pattern_time,
+                        local_exception: event.local_exception,
                     },
                 },
             )?;
@@ -332,9 +318,16 @@ impl Project {
             stop_at,
         });
         let mut eval_buf = Vec::with_capacity(4);
-        let mut overridden_instruments = Vec::with_capacity(super::MAX_LANES);
+        // What each segment's song plays on each lane, resolved once.
+        let sheets: Vec<super::Sheets<'_>> = segments
+            .iter()
+            .map(|segment| segment.song.sheets())
+            .collect();
         for step in base..end {
-            let segment = segment_at(segments, step);
+            let segment_index = segments
+                .partition_point(|s| s.from <= step)
+                .saturating_sub(1);
+            let segment = &segments[segment_index];
             let song = segment.song;
             let seg_flags = segment.flags;
             let at = (step % ring) as usize;
@@ -343,9 +336,8 @@ impl Project {
             let skip_instrument = active_audition.map(|aud| aud.instrument);
 
             if !solo_audition {
-                // Pass 1: active live Overrides always claim priority over underlying
-                // arrangement placements sharing the same instrument (including across rests).
-                overridden_instruments.clear();
+                // A live Override replaces what its own lane plays. Other lanes keep playing,
+                // including lanes that play the same instrument.
                 for lane in &song.lanes {
                     if !seg_flags.lane_enabled(lane.id) {
                         continue;
@@ -361,35 +353,40 @@ impl Project {
                     {
                         continue;
                     }
-                    let Some(pattern_time) = active.pattern_time(
-                        step,
-                        segment.timeline,
-                        song.arrangement_steps() as u64,
-                    ) else {
+                    // A launched part reads its context by time: the key, harmony and
+                    // swing grid of the song step it sounds over.
+                    let song_length = song.arrangement_steps() as u64;
+                    let source = |at_step: u64| {
+                        let time = active.pattern_time(at_step, segment.timeline, song_length)?;
+                        Some(super::compile::StepSource {
+                            time,
+                            song_step: segment
+                                .timeline
+                                .and_then(|tl| tl.song_step(at_step, song_length)),
+                            exception: None,
+                        })
+                    };
+                    let Some(now) = source(step) else {
                         continue;
                     };
-                    if !overridden_instruments.contains(&part.instrument) {
-                        overridden_instruments.push(part.instrument);
-                    }
-                    eval_buf.clear();
-                    crate::evaluate::evaluate_notes_into(
-                        song,
-                        part.pattern,
-                        pattern_time,
-                        &mut eval_buf,
+                    let mut sounding = Vec::with_capacity(4);
+                    song.sounding_events(
+                        part,
+                        song.inheritance(part.pattern),
+                        now.song_step.unwrap_or(step) % 2 == 1,
+                        now,
+                        step.checked_sub(1).and_then(source),
+                        &mut sounding,
                     )?;
-                    for mut ev in eval_buf.drain(..) {
-                        if !ev.step.active {
-                            continue;
-                        }
-                        song.interpret(part, &mut ev.step);
+                    for event in sounding {
                         out.write_event(
                             song,
                             super::compile::EventWrite {
                                 at,
-                                offset: ev.offset,
+                                offset: event.offset,
+                                ctx: event.ctx,
                                 part,
-                                step: ev.step,
+                                step: event.step,
                                 origin: EventOrigin {
                                     song_step: u32::try_from(step).unwrap_or(u32::MAX),
                                     lane: lane.id,
@@ -397,23 +394,22 @@ impl Project {
                                     part: part.id,
                                     pattern: part.pattern,
                                     instrument: part.instrument,
-                                    pattern_time,
+                                    pattern_time: event.pattern_time,
                                     local_exception: false,
                                 },
                             },
                         )?;
                     }
                 }
-                // Pass 2: underlying arrangement placements on lanes without an active Override.
+                // Arrangement placements on lanes without an active Override.
                 if let Some(tl) = segment.timeline {
                     let mut ctx = ArrangementStepCtx {
                         out: &mut out,
+                        sheets: &sheets[segment_index],
                         segment: tl,
                         step,
                         at,
                         skip_instrument,
-                        overridden_instruments: &overridden_instruments,
-                        eval_buf: &mut eval_buf,
                     };
                     for lane in &song.lanes {
                         if !seg_flags.lane_enabled(lane.id)
@@ -454,6 +450,7 @@ impl Project {
                                     super::compile::EventWrite {
                                         at,
                                         offset: ev.offset,
+                                        ctx: source.definition_context(),
                                         part: &part,
                                         step: ev.step,
                                         origin: EventOrigin {
@@ -475,9 +472,18 @@ impl Project {
             }
         }
         if !solo_audition_any {
-            out.write_modulations(&statics, |pattern, at| {
+            out.write_modulations(&statics, |modulation, at| {
+                let pattern = modulation.pattern;
                 let step = ring_step_at(base, ring, at);
                 let segment = segment_at(segments, step);
+                // A live value is heard in place of the curve.
+                if let Some((_, value)) = segment
+                    .live_values
+                    .iter()
+                    .find(|(target, _)| *target == modulation.target)
+                {
+                    return Ok(*value);
+                }
                 let song = segment.song;
                 let source = if song.pattern(pattern).is_some() {
                     song

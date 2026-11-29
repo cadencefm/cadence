@@ -1,6 +1,6 @@
 //! Headless Metal/wgpu GPU documentation screenshot generator (1440×860).
 //!
-//! Renders all 18 flagship documentation screenshots from the real MIT showcase
+//! Renders all 19 flagship documentation screenshots from the real MIT showcase
 //! projects (`examples/demo/project.json` — Afterglow,
 //! `examples/iron-circuit/project.json` — Iron Circuit, and
 //! `examples/fivefold-live/project.json` + `takes/set.take.jsonl` — Fivefold Live),
@@ -12,9 +12,9 @@
 //! oscilloscope traces).
 //!
 //! Usage:
-//! - Write all 18 PNGs to `docs/screenshots/`:
+//! - Write all 19 PNGs to `docs/screenshots/`:
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots`
-//! - Verify all 18 scenes render cleanly without modifying `docs/screenshots/`:
+//! - Verify all 19 scenes render cleanly without modifying `docs/screenshots/`:
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots -- --check`
 use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, InstrumentVisualView,
@@ -364,7 +364,7 @@ fn main() {
     let dark = Theme::cadence_dark();
     let light = Theme::studio_light();
     let neon = Theme::from_id(ThemeId::MidnightNeon);
-    let mut rendered: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(18);
+    let mut rendered: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(19);
 
     // -------------------------------------------------------------------------
     // 1. 01-arrange.png — Afterglow (Dark): Arrange + Bank + 32-bit Float Output (Drop 1)
@@ -375,6 +375,7 @@ fn main() {
         app.arrange_ui.zoom = 1.0;
         let step = 404; // Bar 26.2.1 — heart of Drop 1
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -823,6 +824,7 @@ fn main() {
         app.view_state.bank_mode = BankMode::Parts;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
 
         // Launch a live override on Bell (`Mini Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
@@ -884,6 +886,7 @@ fn main() {
         app.view_state.bank_mode = BankMode::Parts;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead are centered
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -1329,6 +1332,7 @@ fn main() {
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap();
         app.observe_transport(step, step + 1, false, false);
         app.press_keys("gt").unwrap();
@@ -1363,6 +1367,7 @@ fn main() {
         app.view_state.bank_mode = BankMode::Parts;
         let step = 404;
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.press_keys(":filter").unwrap();
@@ -1391,6 +1396,7 @@ fn main() {
         app.view_state.bank_mode = BankMode::Parts;
         let step = 404;
         app.arrange_ui.step = step as u32;
+        app.select_at_cursor();
         app.press_keys("tf").unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.press_keys("g,").unwrap();
@@ -1502,8 +1508,71 @@ fn main() {
         rendered.push(("18-sample-deck.png", px));
     }
 
-    // Confirm all 18 rendered screenshots are unique frames.
-    assert_eq!(rendered.len(), 18);
+    // -------------------------------------------------------------------------
+    // 19. 19-composition-graph.png — Afterglow (Dark): Zoomed Composition Graph (gG, v, zz)
+    // -------------------------------------------------------------------------
+    {
+        let mut app = load_mit_project_app("examples/demo/project.json");
+        let step = 404; // Bar 26.2.1 — heart of Drop 1
+        app.observe_transport(step, step + 1, true, false);
+        let snap = snapshot_from_telemetry(
+            &afterglow_telemetry,
+            app.project(),
+            step,
+            0.35,
+            &afterglow_scopes,
+        );
+        app.press_keys("gGvzz").unwrap();
+
+        // Select the harmony so every chain that follows it lights up across the lanes.
+        let view = |app: &App| {
+            app.frame_view(&snap, AUDIO_STATUS)
+                .decks
+                .iter()
+                .find_map(|d| match &d.view {
+                    DeckView::Composition(view) => Some(view.clone()),
+                    _ => None,
+                })
+                .expect("the Graph deck shows the Composition Graph")
+        };
+        let graph = view(&app);
+        let (col, row) = graph
+            .columns
+            .iter()
+            .enumerate()
+            .find_map(|(col, column)| {
+                column
+                    .nodes
+                    .iter()
+                    .position(|node| node.name == "Harmony")
+                    .map(|row| (col, row))
+            })
+            .expect("Afterglow has a Harmony pattern");
+        app.view_state.composition_col = col;
+        app.view_state.composition_row = row;
+        let lit = view(&app);
+        assert!(
+            lit.columns
+                .iter()
+                .find(|column| column.title == "LANES")
+                .is_some_and(|lanes| lanes.nodes.iter().filter(|node| node.in_path).count() >= 3),
+            "the harmony reaches at least three lanes"
+        );
+        assert!(
+            lit.columns
+                .iter()
+                .flat_map(|column| &column.nodes)
+                .any(|node| node.sounding),
+            "what plays in Drop 1 is lit"
+        );
+
+        let fv = app.frame_view(&snap, AUDIO_STATUS);
+        let px = render_and_verify(&mut gpu, "19-composition-graph.png", &fv, &dark, write_pngs);
+        rendered.push(("19-composition-graph.png", px));
+    }
+
+    // Confirm all 19 rendered screenshots are unique frames.
+    assert_eq!(rendered.len(), 19);
     for (i, (name_a, px_a)) in rendered.iter().enumerate() {
         for (name_b, px_b) in &rendered[i + 1..] {
             assert_ne!(

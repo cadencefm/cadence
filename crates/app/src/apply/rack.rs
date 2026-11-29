@@ -42,12 +42,9 @@ impl App {
             .filter(|p| p.instrument == id)
             .map(|p| p.id)
             .collect();
-        let placement_count: usize = project
-            .lanes
-            .iter()
-            .flat_map(|l| &l.placements)
-            .filter(|pl| part_ids.contains(&pl.part))
-            .count();
+        let placement_count = project
+            .placements_playing(|part| part_ids.contains(&part))
+            .len();
         let duck_count = project
             .ducks
             .iter()
@@ -139,12 +136,8 @@ impl App {
             .map(|p| p.id)
             .collect();
         let mut edits = Vec::new();
-        for lane in &project.lanes {
-            for pl in &lane.placements {
-                if part_ids.contains(&pl.part) {
-                    edits.push(Edit::RemovePlacement { id: pl.id });
-                }
-            }
+        for id in project.placements_playing(|part| part_ids.contains(&part)) {
+            edits.push(Edit::RemovePlacement { id });
         }
         for duck in &project.ducks {
             if part_ids.contains(&duck.source_part) {

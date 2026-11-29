@@ -644,8 +644,21 @@ impl App {
             Detail::Placement(id) => self.placement(id).map_or_else(
                 || format!("PLACEMENT {id}"),
                 |(lane, pl)| {
+                    let whose = self
+                        .block(id)
+                        .and_then(|block| {
+                            let placed = self.placed_section_of(block.home)?;
+                            Some(
+                                if matches!(block.home, cadence_core::material::Home::Instance(_)) {
+                                    format!(" · this {}'s own", placed.name)
+                                } else {
+                                    format!(" · every {}", placed.name)
+                                },
+                            )
+                        })
+                        .unwrap_or_default();
                     format!(
-                        "PLACEMENT {} · {} · B{:02}",
+                        "PLACEMENT {} · {} · B{:02}{whose}",
                         self.part(pl.part).map_or("?", |p| p.name.as_str()),
                         lane.name,
                         pl.start_step / 16 + 1

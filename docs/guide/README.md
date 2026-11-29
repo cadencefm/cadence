@@ -74,6 +74,7 @@ Press **`g<letter>`** or unshifted **`Ctrl+<letter>`** to jump straight to any o
 - [**Glass Cathedral**](https://github.com/cadencefm/cadence/blob/main/examples/glass-cathedral/README.md) (`examples/glass-cathedral/project.json`) — 32-bar generative ambient/IDM showcase with polymetric clocks, `Cathedral Bells` `:mini`, automated Send swells, and 4 Ambient Macros.
 - [**Fivefold Live**](https://github.com/cadencefm/cadence/blob/main/examples/fivefold-live/README.md) (`examples/fivefold-live/project.json`) — 60-bar performance set with a replayable `.keys.jsonl` script and deterministic `.take.jsonl` recording.
 - [**Signal Garden**](https://github.com/cadencefm/cadence/blob/main/examples/material-lab/README.md) (`examples/material-lab/project.json`) — Compact 10-bar retained-material authoring lab accompanied by modular `.keys.jsonl` scripts.
+- [**Shared Ground**](https://github.com/cadencefm/cadence/blob/main/examples/shared-ground/README.md) (`examples/shared-ground/project.json`) — 16-bar verse and chorus built by 26 commands: one harmony and one swing set on the song, a kit played by three lanes, and a chorus with its own key and harmony.
 - [**Agent Session**](https://github.com/cadencefm/cadence/blob/main/examples/agent-session/README.md) (`examples/agent-session/session.jsonl`) — Typed JSONL `Request`/`Action` scripting session for headless and `--stdio` co-production.
 
 ### Architecture & Implementation Specs

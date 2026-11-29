@@ -97,6 +97,11 @@ impl App {
     ) -> Result<(Outcome, String, String)> {
         let (native, short_name, value_str) =
             self.resolve_param_normalized_display(address, norm)?;
+        // A knob on a parameter that a curve drives rides it by hand.
+        if let Some(target) = self.driven_target(address) {
+            let out = self.ride(target, &short_name, norm.clamp(0.0, 1.0))?;
+            return Ok((out, short_name, value_str));
+        }
         let label = self.describe_param(address, native);
         let out = self.commit_param(address, native, label, true)?;
         Ok((out, short_name, value_str))
@@ -221,7 +226,13 @@ impl App {
         let Some(address) = self.resolve_target_param(mapping.target) else {
             return Ok((Outcome::default(), "no target".into()));
         };
-        let current = self.read_param_normalized(address).unwrap_or(0.5);
+        // A knob picks up from where the parameter is heard, which a curve may have moved.
+        let current = self
+            .driven_target(address)
+            .and_then(|target| self.driven_now(target))
+            .map(|driven| driven.value)
+            .or_else(|| self.read_param_normalized(address))
+            .unwrap_or(0.5);
         let next_norm = match self.resolve_midi_continuous_value(
             mapping,
             raw_u8,
@@ -278,11 +289,7 @@ impl App {
         raw_u8: u8,
         macro_idx: u8,
     ) -> Result<(Outcome, String)> {
-        let current = self
-            .doc
-            .project()
-            .macro_control(macro_idx)
-            .map_or(0.0, |m| m.value);
+        let current = self.macro_position(macro_idx);
         let macro_name = self.doc.project().macro_control(macro_idx).map_or_else(
             || cadence_core::macros::MacroControl::default_name(macro_idx),
             |m| m.name.clone(),

@@ -319,7 +319,15 @@ impl App {
         let note = &inspection.note;
         let part = self.part(note.part)?;
         let instrument = self.instrument(note.instrument)?;
-        let (lane, placement) = self.placement(note.key.placement)?;
+        // The placement that made the note, on whichever sheet it lies: the song's own, a
+        // section's block or an instance's.
+        let lane = self.lane(note.lane)?;
+        let sheets = self.doc.project().sheets();
+        let placement = sheets
+            .at(note.lane, u64::from(note.key.song_step))
+            .filter(|played| played.placement.id == note.key.placement)?
+            .placement
+            .as_ref();
         let sources: Vec<_> = inspection
             .sources
             .into_iter()
@@ -352,8 +360,15 @@ impl App {
                     value: match source.value {
                         PatternValue::Notes(step) if !step.active => "rest".into(),
                         PatternValue::Notes(step) => format!(
-                            "degree {} · {:.0}% · gate {:.2}{}",
-                            step.degree - 1,
+                            "{} · {:.0}% · gate {:.2}{}",
+                            match step.pitch {
+                                cadence_core::music::Pitch::Degree { degree, .. } => {
+                                    format!("degree {}", degree - 1)
+                                }
+                                cadence_core::music::Pitch::Midi(midi) => {
+                                    format!("fixed {}", cadence_core::music::note_name(midi))
+                                }
+                            },
                             step.velocity * 100.0,
                             step.gate,
                             if step.chord.is_empty() {
@@ -385,10 +400,17 @@ impl App {
                 note.key.song_step,
                 lane.name
             ),
-            format!(
-                "Placement #{} · local offset {} · {:?} phase {:+} steps",
-                placement.id, note.local_step, placement.phase, placement.offset_steps
-            ),
+            {
+                // The clock as written: a section's block names the section's clock.
+                let (phase, offset_steps) = self.block(placement.id).map_or(
+                    (format!("{:?}", placement.phase), placement.offset_steps),
+                    |block| (block.phase.label().to_string(), block.offset_steps),
+                );
+                format!(
+                    "Placement #{} · local offset {} · {phase} phase {offset_steps:+} steps",
+                    placement.id, note.local_step
+                )
+            },
             format!(
                 "{} → {} → {} · part {:+} st / {:.0}%",
                 part.name,
