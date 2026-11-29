@@ -638,7 +638,7 @@ mod tests {
         let mut app = App::new_with_library(Project::demo(), proj_path.clone(), lib).unwrap();
 
         // 1. `gf` opens File Hub on Quick Open tab; `F` emits native OpenProject dialog request!
-        app.press_keys("gf").unwrap();
+        app.press_keys(["g", "f"]).unwrap();
         assert_eq!(app.input.mode, Mode::FileHub);
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Quick);
         let dlg_out = app
@@ -647,17 +647,17 @@ mod tests {
         assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
 
         // 2. Switch to Export Audio tab with `5`, toggle Master+Stems, cycle rate to 96k, render!
-        app.press_keys("5").unwrap();
+        app.press_keys(["5"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Export);
-        app.press_keys("<m-l>").unwrap(); // Toggle Master+Stems on row 0 via Tier 3
+        app.press_keys(["Alt+l"]).unwrap(); // Toggle Master+Stems on row 0 via Tier 3
         assert_eq!(
             app.modal.file_hub().unwrap().export_mode,
             ExportMode::MasterAndStems
         );
-        app.press_keys("jj").unwrap(); // Move to Sample Rate (row 2)
-        app.press_keys(".").unwrap(); // 48_000 -> 96_000 via Tier 4
+        app.press_keys(["j", "j"]).unwrap(); // Move to Sample Rate (row 2)
+        app.press_keys(["."]).unwrap(); // 48_000 -> 96_000 via Tier 4
         assert_eq!(app.modal.file_hub().unwrap().export_sample_rate, 96_000);
-        app.press_keys("jj").unwrap(); // Move to Render Now (row 4)
+        app.press_keys(["j", "j"]).unwrap(); // Move to Render Now (row 4)
         let exp_out = app
             .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
@@ -707,7 +707,7 @@ mod tests {
             .unwrap();
 
         // `Ctrl+Shift+s` opens File Hub Save tab; `jjj` focuses row 3 (Save Active Instrument Preset).
-        app.press_keys("<c-s-s>jjj").unwrap();
+        app.press_keys(["Ctrl+Shift+S", "j", "j", "j"]).unwrap();
         let expected_path = app
             .doc
             .asset_base()
@@ -736,7 +736,7 @@ mod tests {
         // Close File Hub and open `P` Preset Browser: the newly saved preset is immediately discoverable.
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
-        app.press_keys("P").unwrap();
+        app.press_keys(["P"]).unwrap();
         let pb = app
             .preset_browser_view()
             .expect("PresetBrowserView must open on P");
@@ -943,7 +943,7 @@ mod tests {
         app.config.recent_projects = recent_paths;
 
         // 1. `gf` opens Quick Open: zero directory clutter, capped at 8 RECENT entries.
-        app.press_keys("gf").unwrap();
+        app.press_keys(["g", "f"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.tab, FileHubTab::Quick);
@@ -960,7 +960,11 @@ mod tests {
         }
 
         // 2. `/` search on Quick matches older recents (>8) AND current-folder files/dirs!
-        app.press_keys("/song-10<Enter>").unwrap();
+        app.press_keys([
+            crate::KeyStep::text("/song-10"),
+            crate::KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
         assert!(app
             .modal
             .file_hub()
@@ -968,9 +972,13 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.section == "RECENT" && e.label == "song-10.json"));
-        app.press_keys("<Esc>").unwrap(); // clears filter, stays in FileHub
+        app.press_keys(["Esc"]).unwrap(); // clears filter, stays in FileHub
         assert_eq!(app.input.mode, Mode::FileHub);
-        app.press_keys("/gamma<Enter>").unwrap();
+        app.press_keys([
+            crate::KeyStep::text("/gamma"),
+            crate::KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
         assert!(app
             .modal
             .file_hub()
@@ -978,10 +986,10 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.section == "CURRENT FOLDER" && e.label == "gamma.json"));
-        app.press_keys("<Esc>").unwrap();
+        app.press_keys(["Esc"]).unwrap();
 
         // 3. `2` switches to dedicated Browse tab; cursor lands on first child (`alpha/`), NOT `..`.
-        app.press_keys("2").unwrap();
+        app.press_keys(["2"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.tab, FileHubTab::Browse);
@@ -991,14 +999,14 @@ mod tests {
         }
 
         // 4. Move to `beta/`, Enter -> lands on `deep/` (index 1); Enter -> lands on `nested.json` (index 1).
-        app.press_keys("j<Enter>").unwrap();
+        app.press_keys(["j", "Enter"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta"));
             assert_eq!(hub.cursor, 1);
             assert_eq!(hub.entries[hub.cursor].label, "deep/");
         }
-        app.press_keys("<Enter>").unwrap();
+        app.press_keys(["Enter"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta/deep"));
@@ -1007,7 +1015,7 @@ mod tests {
         }
 
         // 5. Backspace restores focus onto `deep/`; Enter on `..` restores focus onto `beta/`!
-        app.press_keys("<Backspace>").unwrap();
+        app.press_keys(["Backspace"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta"));
@@ -1016,7 +1024,7 @@ mod tests {
                 "Backspace must restore cursor onto exited folder"
             );
         }
-        app.press_keys("0<Enter>").unwrap(); // index 0 = `.. (Parent Directory)`
+        app.press_keys(["0", "Enter"]).unwrap(); // index 0 = `.. (Parent Directory)`
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio"));
@@ -1027,27 +1035,27 @@ mod tests {
         }
 
         // 6. Entering an empty folder lands cleanly on `..` (index 0); Backspace restores onto `empty/`.
-        app.press_keys("j<Enter>").unwrap(); // `empty/` is right after `beta/`
+        app.press_keys(["j", "Enter"]).unwrap(); // `empty/` is right after `beta/`
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/empty"));
             assert_eq!(hub.cursor, 0);
             assert_eq!(hub.entries[0].kind, FileEntryKind::ParentDir);
         }
-        app.press_keys("<Backspace>").unwrap();
+        app.press_keys(["Backspace"]).unwrap();
         assert_eq!(
             app.modal.file_hub().unwrap().entries[app.modal.file_hub().unwrap().cursor].label,
             "empty/"
         );
 
         // 7. `~` jumps to Home directory and `.` jumps back to project directory.
-        app.press_keys("~").unwrap();
+        app.press_keys(["~"]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/home"));
             assert_eq!(hub.entries[hub.cursor].label, "home-sketch.json");
         }
-        app.press_keys(".").unwrap();
+        app.press_keys(["."]).unwrap();
         {
             let hub = app.modal.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio"));
@@ -1055,13 +1063,13 @@ mod tests {
         }
 
         // 8. Numeric tab shortcuts `1`..=`5` switch cleanly across all 5 tabs.
-        app.press_keys("3").unwrap();
+        app.press_keys(["3"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Save);
-        app.press_keys("4").unwrap();
+        app.press_keys(["4"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Import);
-        app.press_keys("5").unwrap();
+        app.press_keys(["5"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Export);
-        app.press_keys("1").unwrap();
+        app.press_keys(["1"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Quick);
     }
 
@@ -1128,7 +1136,7 @@ mod tests {
         assert_eq!(gb.total_count, 2);
 
         // 2. Pressing `o` inside GrooveBrowser closes it cleanly and opens File Hub Import focused on GROOVE bank.
-        app.press_keys("o").unwrap();
+        app.press_keys(["o"]).unwrap();
         assert_eq!(app.input.mode, Mode::FileHub);
         {
             let hub = app.modal.file_hub().expect("FileHub open after o");
@@ -1146,7 +1154,7 @@ mod tests {
                 "expected groove bank preview, got '{preview}'"
             );
         }
-        app.press_keys("<Esc>").unwrap();
+        app.press_keys(["Esc"]).unwrap();
 
         // 3. `:groove-bank reload` restores the search-root `presets/filter_grooves.json` bank.
         app.execute_command("groove-bank reload").unwrap();
@@ -1156,7 +1164,7 @@ mod tests {
         // 4. Bare `:groove-bank` opens File Hub picker; navigating Browse -> banks/acid_house.grooves.json auto-closes.
         app.execute_command("groove-bank").unwrap();
         assert_eq!(app.input.mode, Mode::FileHub);
-        app.press_keys("2").unwrap(); // Browse tab
+        app.press_keys(["2"]).unwrap(); // Browse tab
         let banks_idx = app
             .modal
             .file_hub()
@@ -1166,12 +1174,12 @@ mod tests {
             .position(|e| e.label == "banks/")
             .expect("banks/ folder listed");
         app.modal.file_hub_mut().unwrap().cursor = banks_idx;
-        app.press_keys("<Enter>").unwrap(); // enters banks/, lands on acid_house.grooves.json
+        app.press_keys(["Enter"]).unwrap(); // enters banks/, lands on acid_house.grooves.json
         assert_eq!(
             app.modal.file_hub().unwrap().entries[app.modal.file_hub().unwrap().cursor].kind,
             FileEntryKind::FilterGrooveBank
         );
-        app.press_keys("<Enter>").unwrap(); // loads & auto-closes
+        app.press_keys(["Enter"]).unwrap(); // loads & auto-closes
         assert_eq!(app.input.mode, Mode::Normal);
         assert!(app.modal.file_hub().is_none());
         assert_eq!(app.assets.filter_grooves.len(), 2);

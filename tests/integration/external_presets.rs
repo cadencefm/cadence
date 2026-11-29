@@ -811,7 +811,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .expect("EnvPattern control");
     app.control_cursor = pat_ctrl_idx;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     let fp_after_step = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
@@ -824,13 +824,17 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 2. Open Filter Groove Browser via `Enter` on `env_pattern`: live preview + `/` search + `Esc` zero-undo restore!
     let rev_before = app.revision();
     let dirty_before = app.dirty();
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(
         app.groove_browser_view().is_some(),
         "Enter on env_pattern must open Filter Groove Browser"
     );
     // Search for "velvet" -> matches "12 Velvet Arch", previews live!
-    app.press_keys("/velvet<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/velvet"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let gb_view = app.groove_browser_view().unwrap();
     assert_eq!(gb_view.items.len(), 1);
     assert_eq!(gb_view.items[0].id, 12);
@@ -844,7 +848,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     assert_eq!(app.revision(), rev_before);
 
     // Esc #1 clears search filter; Esc #2 cancels browser and restores slot 23 with ZERO undo trace!
-    app.press_keys("<Esc><Esc>").unwrap();
+    app.press_keys(["Esc", "Esc"]).unwrap();
     assert!(app.groove_browser_view().is_none());
     assert_eq!(app.revision(), rev_before);
     assert_eq!(app.dirty(), dirty_before);
@@ -855,7 +859,12 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     assert_eq!(restored_fp.env_pattern, 23);
 
     // 3. Reopen via `P`, search for 32nd-note groove "shutter" (slot 16), press Enter -> single undoable commit!
-    app.press_keys("P/shutter<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("P/shutter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app.groove_browser_view().is_none());
     assert_eq!(app.revision(), rev_before + 1);
     let committed_fp = match app.effect(filter_id).unwrap().1.kind {
@@ -887,7 +896,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Pattern!
     //    Verify single atomic undo step AND bit-identical compile_filter_pattern round-trip!
     let rev_before_fork = app.revision();
-    app.press_keys("f").unwrap();
+    app.press_keys(["f"]).unwrap();
     assert_eq!(app.revision(), rev_before_fork + 1);
     let forked_fp = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
@@ -916,8 +925,14 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     // 5. Save Filter Groove to Bank via Palette (`Save Filter Groove to Bank`) -> unified ValueInput -> atomic MemoryHostIo write ->
     //    preserves all 24 factory grooves + adds slot 24 -> reloads catalog & refreshes RT audio snapshot!
-    app.press_keys(":save filter groove<Enter><C-u>Neon Shutter<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":save filter groove"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Ctrl+u"),
+        cadence_app::KeyStep::text("Neon Shutter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let saved_bytes = mem_io
         .read_file("/virtual/presets/filter_grooves.json")
         .expect("filter_grooves.json written atomically via HostIo");
@@ -1003,7 +1018,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .unwrap();
     disk_app.control_cursor = pat_idx;
-    disk_app.press_keys("<m-l><m-l>").unwrap();
+    disk_app.press_keys(["Alt+l", "Alt+l"]).unwrap();
     let stepped_55 = match disk_app.effect(disk_flt).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
@@ -1023,27 +1038,37 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     // 7. Action Palette discovers and launches Browse / Fork / Save Filter Groove from any deck!
     disk_app
-        .press_keys("<Esc>:Browse Filter Grooves<Enter>")
+        .press_keys([
+            cadence_app::KeyStep::stroke("Esc"),
+            cadence_app::KeyStep::text(":Browse Filter Grooves"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
         .unwrap();
     assert!(
         disk_app.groove_browser_view().is_some(),
         "Action Palette 'Browse Filter Grooves' must open Groove Browser"
     );
-    disk_app.press_keys("<Esc>").unwrap();
+    disk_app.press_keys(["Esc"]).unwrap();
     assert!(disk_app.groove_browser_view().is_none());
 
     disk_app
-        .press_keys(":Fork Filter Groove to Pattern<Enter>")
+        .press_keys([
+            cadence_app::KeyStep::text(":Fork Filter Groove to Pattern"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
         .unwrap();
     assert_eq!(disk_app.project().patterns.len(), 1);
     disk_app
-        .press_keys(":Save Filter Groove to Bank<Enter>")
+        .press_keys([
+            cadence_app::KeyStep::text(":Save Filter Groove to Bank"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
         .unwrap();
     assert!(
         disk_app.value_input_view().is_some(),
         "Action Palette 'Save Filter Groove to Bank' must open unified ValueInput prompt"
     );
-    disk_app.press_keys("<Esc>").unwrap();
+    disk_app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -1081,7 +1106,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     assert!(!app.dirty(), "fresh project must start clean");
 
     // 1. Live preview on a clean document must NOT mark App::dirty() (no false `[+]` badge).
-    app.press_keys("Pj").unwrap();
+    app.press_keys(["P", "j"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     let preview_slot = match app.audio_project().mixer.master.inserts[0].kind {
         EffectKind::Filter(fp) => fp.env_pattern,
@@ -1118,7 +1143,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     // 3. Exit Jam, make a real post-Jam edit, and trigger request_quit(): because groove_browser
     //    was cleanly cleared on Alt-j, request_quit() must NEVER overwrite the new edit with
     //    a stale pre-Jam snapshot!
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert!(!app.is_jam());
     app.execute_command("param env_pattern 15").unwrap();
     assert!(app.dirty());
@@ -1132,11 +1157,11 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
         after_quit_req, 15,
         "post-Jam edit must survive request_quit() without stale groove_browser rollback"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 4. Alt-k (Keep) during Groove Browser preview must also cancel preview cleanly so an
     //    uncommitted preview slot cannot leak into the document.
-    app.press_keys("Pj").unwrap();
+    app.press_keys(["P", "j"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     assert_eq!(
         match app.audio_project().mixer.master.inserts[0].kind {
@@ -1262,31 +1287,31 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     app.execute_command("instrument UnloadedKit kit").unwrap();
     let unloaded_kit = app.selected_instrument.unwrap();
     app.detail = Detail::Instrument(unloaded_kit);
-    app.press_keys("gj").unwrap();
+    app.press_keys(["g", "j"]).unwrap();
     assert!(app.is_jam(), "gj must enter Jam mode");
     let unassigned_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
     assert!(
         unassigned_err.is_err(),
         "Jam must reject Rack with unassigned Sampler module instead of playing silence"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     app.execute_command("zone sample ./missing_hit.wav")
         .unwrap();
-    app.press_keys("gj").unwrap();
+    app.press_keys(["g", "j"]).unwrap();
     assert!(app.is_jam(), "gj must enter Jam mode");
     let jam_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
     assert!(
         jam_err.is_err(),
         "Jam must reject Rack with unavailable sample path"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // Load a synthetic WAV into Zone 1 -> Jam now succeeds.
     let hit_wav = dir.path().join("hit.wav");
     common::write_sine_wav(&hit_wav, 1, 44_100, 400, 440.0, 0.43);
     app.execute_command("zone sample ./hit.wav").unwrap();
-    app.press_keys("gj").unwrap();
+    app.press_keys(["g", "j"]).unwrap();
     let jam_ok = app
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();

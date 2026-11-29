@@ -21,7 +21,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut app = App::new_with_library(project.clone(), demo_path.clone(), lib)
             .expect("init Afterglow app");
-        app.press_keys("vozz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("vozz")])
+            .unwrap();
         app.arrange_ui.zoom = 0.25;
         let px_over_25 = render_checked(
             gpu,
@@ -96,7 +97,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         roll_app.selected_lane = Some(lane_id);
         roll_app.arrange_ui.view = ArrangeView::Roll;
         roll_app.arrange_ui.zoom = 4.0;
-        roll_app.press_keys("zz").unwrap();
+        roll_app.press_keys(["z", "z"]).unwrap();
         roll_app.observe_transport(32, 33, true, false);
         roll_app
             .apply(Action::Launch {
@@ -123,9 +124,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         // 3. Arrange user cursor scrolloff (split vs playhead overlap) across Dark, Neon, Light
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut cur_app = App::new_with_library(project.clone(), demo_path.clone(), lib).unwrap();
-        cur_app.press_keys("ga").unwrap();
+        cur_app.press_keys(["g", "a"]).unwrap();
         for _ in 0..14 {
-            cur_app.press_keys("l").unwrap();
+            cur_app.press_keys(["l"]).unwrap();
         }
         let snap_split = AudioSnapshot {
             playing: true,
@@ -221,7 +222,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         }
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut graph_app = App::new_with_library(graph_project, demo_path, lib).unwrap();
-        graph_app.press_keys("gGzz").unwrap();
+        graph_app
+            .press_keys([cadence_app::KeyStep::text("gGzz")])
+            .unwrap();
         let (inst_col, parts_col, parts_count) = {
             let fv_init = graph_app.frame_view(&snap, STATUS);
             let gv = fv_init
@@ -321,7 +324,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .unwrap();
 
         let fx_snap = build_snapshot(fx_app.project(), 8);
-        fx_app.press_keys("gGzz").unwrap();
+        fx_app
+            .press_keys([cadence_app::KeyStep::text("gGzz")])
+            .unwrap();
         let (ch_pos, macro_col) = {
             let probe = fx_app.frame_view(&fx_snap, STATUS);
             let g = probe
@@ -387,7 +392,7 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
         app.execute_command("part new Ghost \"@Acid sound\" . 9 . . . . . 9")
             .unwrap();
         let snap = build_snapshot(app.project(), 4);
-        app.press_keys("ga").unwrap();
+        app.press_keys(["g", "a"]).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let lanes: Vec<_> = frame
             .decks
@@ -457,7 +462,8 @@ fn gpu_renders_the_composition_graph_with_stages_and_a_lit_path() {
         app.execute_command("wrap Bass add Harmony").unwrap();
         app.execute_command("wrap Answer chance 60%").unwrap();
         let snap = build_snapshot(app.project(), 4);
-        app.press_keys("gGvzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gGvzz")])
+            .unwrap();
 
         let view = |app: &mut App| {
             let frame = app.frame_view(&snap, STATUS);
@@ -537,10 +543,10 @@ fn gpu_renders_the_composition_graph_with_stages_and_a_lit_path() {
         );
 
         // Moving to a transform and nudging it changes its card in place.
-        app.press_keys("ll").unwrap();
+        app.press_keys(["l", "l"]).unwrap();
         let before = view(&mut app);
         assert_eq!(before.columns[2].nodes[0].detail, "18%");
-        app.press_keys(".").unwrap();
+        app.press_keys(["."]).unwrap();
         assert_eq!(view(&mut app).columns[2].nodes[0].detail, "19%");
         let px_moved = render_checked(
             gpu,
@@ -555,7 +561,8 @@ fn gpu_renders_the_composition_graph_with_stages_and_a_lit_path() {
         let (project, demo_path) = load_demo_project();
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut song = App::new_with_library(project.clone(), demo_path, lib).unwrap();
-        song.press_keys("gGvzz").unwrap();
+        song.press_keys([cadence_app::KeyStep::text("gGvzz")])
+            .unwrap();
         let song_snap = build_snapshot(&project, 324);
         render_checked(
             gpu,
@@ -577,7 +584,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_and_counts_it_in_the_bank() {
         app.execute_command("section Motion place 13").unwrap();
         app.execute_command("section Motion key F4 major").unwrap();
         let snap = build_snapshot(app.project(), 9 * 16 + 2);
-        app.press_keys("ga").unwrap();
+        app.press_keys(["g", "a"]).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let arrange = frame
             .decks
@@ -668,7 +675,8 @@ fn gpu_renders_the_shared_ground_example_in_arrange_and_the_composition_graph() 
         // Arrange, zoomed out to the whole form: the kit's three lanes are bracketed, each
         // chorus band names its context, and the block under the cursor is selected whole
         // with its twin in the other verse linked to it.
-        app.press_keys("gazz-").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gazz-")])
+            .unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let arrange = frame
             .decks
@@ -727,7 +735,8 @@ fn gpu_renders_the_shared_ground_example_in_arrange_and_the_composition_graph() 
 
         // Composition Graph: the progression reaches every pitched part, three lanes meet at
         // the kit.
-        app.press_keys("zzgGvzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("zzgGvzz")])
+            .unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let graph = frame
             .decks

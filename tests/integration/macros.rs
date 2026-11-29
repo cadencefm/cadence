@@ -414,7 +414,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     );
 
     // 2. When explicitly focused inside an Instrument deck, FocusedMacro 0 targets the Instrument instead!
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert!(app.deck_focused());
     let prev_m1 = app.project().macro_control(0).unwrap().value;
     app.handle_midi(MidiMessage::Control {
@@ -429,20 +429,20 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     );
 
     // 3. Open Macros Deck (`gk`), test keyboard controls (`1..8`, `h/l`, `j/k`, `H/L`, `M` MIDI Learn, `R` Record)!
-    app.press_keys("gk").unwrap();
+    app.press_keys(["g", "k"]).unwrap();
     assert!(app.macros_focused());
-    app.press_keys("2").unwrap();
+    app.press_keys(["2"]).unwrap();
     assert_eq!(
         app.view_state.macro_cursor, 1,
         "pressing '2' in Macros deck selects M2"
     );
-    app.press_keys("<m-L>").unwrap(); // coarse nudge up +10% directly in NORMAL
+    app.press_keys(["Alt+L"]).unwrap(); // coarse nudge up +10% directly in NORMAL
     assert!(
         (app.project().macro_control(1).unwrap().value - 0.10).abs() < 1e-4,
         "pressing 'Alt+L' in Macros deck should coarsely nudge M2 up"
     );
     // 1-key MIDI Learn (`M`) directly onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
-    app.press_keys("M").unwrap();
+    app.press_keys(["M"]).unwrap();
     assert_eq!(app.midi.learn, Some(MidiTarget::ProjectMacro { slot: 1 }));
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -467,7 +467,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
 
     // 4. Arm MIDI Record (`R`) during playback and twist MiniLab 3 CC 86 (M1) across steps 0, 4, 8!
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     assert!(app.midi.record);
 
     app.handle_midi(MidiMessage::Control {
@@ -556,7 +556,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     app.execute_command("mod WashAuto macro 1 Energy").unwrap();
 
     // Open Signal Graph (`gG`) and inspect Macro nodes + fan-out cables!
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     let snap = AudioSnapshot::default();
     let fv = app.frame_view(&snap, "CoreAudio");
     assert_eq!(fv.chrome.active_macro_count, 1);
@@ -641,7 +641,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     // Pressing Enter on a Macro node in Signal Graph opens the Macros deck on that macro!
     app.view_state.graph_col = macro_col_idx;
     app.view_state.graph_row = 0;
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(app.deck_visible_kind(DeckKind::Macros));
     assert!(app.macros_focused());
     assert_eq!(app.view_state.macro_cursor, 0);
@@ -964,7 +964,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     );
 
     // 2. Keyboard repeat nudges on Macros deck coalesce cleanly without resyncing SampleBank.
-    app.press_keys("gk1").unwrap();
+    app.press_keys(["g", "k", "1"]).unwrap();
     let out_press = app
         .handle_key(KeyEvent::new_with_kind(
             KeyCode::Char('l'),
@@ -1023,7 +1023,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .id;
 
     // 1. Open Macros deck (`gk`), select unassigned M5 (`5`), rename via `r` (materializes slot).
-    app.press_keys("gk5").unwrap();
+    app.press_keys(["g", "k", "5"]).unwrap();
     assert!(app.macros_focused());
     assert!(app.project().macro_control(4).is_none());
     // Alt+Backspace on unassigned slot must be a clean no-op (no ghost macro).
@@ -1031,7 +1031,11 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .unwrap();
     assert!(app.project().macro_control(4).is_none());
 
-    app.press_keys("rAcid Sweep<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rAcid Sweep"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().macro_control(4).unwrap().name, "Acid Sweep");
     app.apply(Action::Undo).unwrap();
     assert!(app.project().macro_control(4).is_none());
@@ -1039,7 +1043,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert_eq!(app.project().macro_control(4).unwrap().name, "Acid Sweep");
 
     // 2. Press `a` -> fuzzy target/param picker covers all 7 MacroTargetKind badges!
-    app.press_keys("a").unwrap();
+    app.press_keys(["a"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker_items: Vec<String> = {
         let fv = app.frame_view(&AudioSnapshot::default(), "test");
@@ -1059,31 +1063,50 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
 
     // Bind 3 distinct target kinds via multi-token fuzzy search: Module (Saw Filter Cutoff),
     // Channel (Lead Pan), and Effect (Delay Mix), plus a Cable target.
-    app.press_keys("/mod saw filter cutoff<Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/mod saw filter cutoff"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 1);
     assert_eq!(app.view_state.macro_binding_cursor, Some(0));
 
-    app.press_keys("a/ch lead pan<Enter><Enter>").unwrap();
-    app.press_keys("a/fx delay mix<Enter><Enter>").unwrap();
-    app.press_keys("a/cable saw<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("a/ch lead pan"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("a/fx delay mix"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("a/cable saw"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 4);
     assert_eq!(app.view_state.macro_binding_cursor, Some(3));
 
     // 3. Test `v` invert, `,`/`.` min adjust, `<`/`>` max adjust, `Alt+Backspace` reset, and `Alt+j`/`k` reorder.
     app.view_state.macro_binding_cursor = Some(0);
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(b0.is_inverted());
     assert!((b0.min - 1.0).abs() < 1e-4 && b0.max.abs() < 1e-4);
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(!b0.is_inverted());
 
-    app.press_keys(".").unwrap(); // fine +2% on binding min
+    app.press_keys(["."]).unwrap(); // fine +2% on binding min
     assert!((app.project().macro_control(4).unwrap().bindings[0].min - 0.02).abs() < 1e-4);
-    app.press_keys("<").unwrap(); // coarse -2% on binding max
+    app.press_keys(["<"]).unwrap(); // coarse -2% on binding max
     assert!((app.project().macro_control(4).unwrap().bindings[0].max - 0.98).abs() < 1e-4);
     app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
         .unwrap();
@@ -1113,22 +1136,22 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     );
 
     // 4. Dial header direct manipulation (`,`/`.`, `<`/`>`, `Alt+Backspace`, and `Enter` ValueInput).
-    app.press_keys("k").unwrap(); // back to Dial header
+    app.press_keys(["k"]).unwrap(); // back to Dial header
     assert_eq!(app.view_state.macro_binding_cursor, None);
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.02).abs() < 1e-4);
-    app.press_keys(">").unwrap();
+    app.press_keys([">"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.12).abs() < 1e-4);
     app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
         .unwrap();
     assert!(app.project().macro_control(4).unwrap().value.abs() < 1e-4);
-    app.press_keys("<Enter>65%<Enter>").unwrap();
+    app.press_keys(["Enter", "6", "5", "%", "Enter"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.65).abs() < 1e-4);
 
     // 5. `Enter` on binding rows jumps directly to bound target parameter's deck & control!
     // Binding 0: Saw Filter Cutoff -> Detail::Instrument(saw_id), RackTab::Panel, exact control.
     app.view_state.macro_binding_cursor = Some(0);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(saw_id));
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
     assert!(matches!(
@@ -1137,9 +1160,9 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     ));
 
     // Binding 1: Lead Pan -> Detail::Channel(Lead), exact Pan control.
-    app.press_keys("gk5").unwrap();
+    app.press_keys(["g", "k", "5"]).unwrap();
     app.view_state.macro_binding_cursor = Some(1);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Channel(ChannelRef::Channel(lead_ch)));
     assert!(matches!(
         selected_target(&app),
@@ -1147,10 +1170,10 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     ));
 
     // Binding 2: Delay Mix -> Detail::Effect(delay_id), exact Mix control.
-    app.press_keys("gk5").unwrap();
+    app.press_keys(["g", "k", "5"]).unwrap();
     let fx_target = app.project().macro_control(4).unwrap().bindings[2].target;
     app.view_state.macro_binding_cursor = Some(2);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Effect(delay_id));
     assert!(matches!(
         selected_target(&app),
@@ -1158,29 +1181,29 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     ));
 
     // Binding 3: Saw Cable -> Detail::Instrument(saw_id), RackTab::Patchbay, exact cable selected.
-    app.press_keys("gk5").unwrap();
+    app.press_keys(["g", "k", "5"]).unwrap();
     let ParamAddress::Cable { cable: cab_id, .. } =
         app.project().macro_control(4).unwrap().bindings[3].target
     else {
         panic!("expected Cable target at binding 3");
     };
     app.view_state.macro_binding_cursor = Some(3);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(saw_id));
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
     assert_eq!(app.rack_ui.patchbay_cable_id, Some(cab_id));
 
     // 6. `e` on Macro Dial header attaches driving Modulation, jumps to its pattern,
     // and `X` on automated Macro atomically unlinks modulation + clears slot in one Undo step!
-    app.press_keys("gk5").unwrap();
+    app.press_keys(["g", "k", "5"]).unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, None);
-    app.press_keys("e").unwrap();
+    app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     // Single action when unautomated: "Attach driving Modulation…".
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     // Accept prefilled Values pattern, M5 target (skips ModParam for Macro), default name.
-    app.press_keys("<Enter><Enter><Enter>").unwrap();
+    app.press_keys(["Enter", "Enter", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app
         .project()
@@ -1189,7 +1212,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .any(|m| m.target == ModulationTarget::Macro { index: 4 }));
 
     // Now `e` on automated M5 opens Jump/Edit/Unlink menu; top choice jumps to driving Values pattern!
-    app.press_keys("e<Enter>").unwrap();
+    app.press_keys(["e", "Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     let fv_pat = app.frame_view(&AudioSnapshot::default(), "test");
     let pat_view = fv_pat
@@ -1210,7 +1233,8 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     );
 
     // Return to `gk5` and press `X`: must atomically remove driving Modulation AND clear M5!
-    app.press_keys("gk5X").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gk5X")])
+        .unwrap();
     assert!(app.project().macro_control(4).is_none());
     assert!(app
         .project()

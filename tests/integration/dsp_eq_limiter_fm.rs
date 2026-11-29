@@ -617,7 +617,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     }
 
     // Focusing VCO A module pill (slot 1) shows ModuleVisualView::Vco with `fm_active == true`!
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     let fv_vco = app.frame_view(&AudioSnapshot::default(), "silent");
     let iv_vco = fv_vco
         .decks

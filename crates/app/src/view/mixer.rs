@@ -501,7 +501,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.press_keys(["g", "m"]).unwrap();
 
         let snap_mid = AudioSnapshot {
             playing: true,
@@ -593,7 +593,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "headroom.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.press_keys(["g", "m"]).unwrap();
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 2,
@@ -686,7 +686,7 @@ mod tests {
         }
 
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.press_keys(["g", "m"]).unwrap();
         app.view_state.mixer_page_size = 5;
         app.view_state.mixer_detail_rows = 3;
         app.selected_channel = ChannelRef::Channel(ch0_id);
@@ -705,11 +705,11 @@ mod tests {
 
         // Step down into channel 0 detail slots past 3 visible rows -> detail_scroll advances cleanly.
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.press_keys("jjjjjj").unwrap(); // Fader -> Pan -> FX0 -> FX1 -> FX2 -> FX3 -> OUT (row 4)
+        app.press_keys([crate::KeyStep::text("jjjjjj")]).unwrap(); // Fader -> Pan -> FX0 -> FX1 -> FX2 -> FX3 -> OUT (row 4)
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Jump straight to Master with `$`: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.press_keys("$").unwrap();
+        app.press_keys(["$"]).unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
             m_master.channels[m_master.selected_index].role,
@@ -719,14 +719,14 @@ mod tests {
         assert_eq!(m_master.detail_scroll, 0);
 
         // Press `h` from Master: lands on last non-Master strip and slides bank to the right end!
-        app.press_keys("h").unwrap();
+        app.press_keys(["h"]).unwrap();
         let m_end = get_mixer(&app);
         let bank_len = m_end.channels.len() - 1;
         assert_eq!(m_end.selected_index, bank_len - 1);
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Jump back to start (`0`) -> bank_scroll returns cleanly to 0.
-        app.press_keys("0").unwrap();
+        app.press_keys(["0"]).unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);
         assert_eq!(m_start.bank_scroll, 0);

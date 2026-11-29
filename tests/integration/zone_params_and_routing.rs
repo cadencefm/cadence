@@ -559,7 +559,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // Verify Signal Graph renders Macro + Modulation edges targeting parent Rack instrument!
     let snap = AudioSnapshot::default();
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     let fv_graph = app.frame_view(&snap, "test");
     let graph_view = fv_graph
         .decks
@@ -593,7 +593,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // 4. MIDI Learn + Live MIDI CC Recording on a ParamAddress::Module control in the Rack Panel!
     app.execute_command("instrument KIT").unwrap();
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     app.execute_command("zone select BD").unwrap();
     app.execute_command("tab panel").unwrap();
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
@@ -631,7 +631,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // Arm MIDI Learn (`M`) on BD Cutoff, send CC 74, verify mapping + live CC dispatch + Live CC Recording!
-    app.press_keys("M").unwrap();
+    app.press_keys(["M"]).unwrap();
     app.handle_midi_event(MidiMessage::Control {
         channel: 0,
         controller: 74,
@@ -770,19 +770,19 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         App::new_with_host_io(project, PathBuf::from("/virtual/project.json"), io).unwrap();
 
     app.execute_command("instrument KIT").unwrap();
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
 
     // Cycle 3 Eurorack tabs cleanly with zero-pinky `L` / `H`: Panel -> Patchbay -> Zones -> Panel!
-    app.press_keys("L").unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-    app.press_keys("L").unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
-    app.press_keys("L").unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
-    app.press_keys("ll").unwrap();
+    app.press_keys(["l", "l"]).unwrap();
     let drive_addr = ParamAddress::Module {
         instrument: 10,
         zone: 1,
@@ -825,7 +825,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     }
     let nudged_drive = read_drive(&app);
     assert!(nudged_drive > base_drive + 0.02);
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     let undone_drive = read_drive(&app);
     assert!(
         (undone_drive - base_drive).abs() < 1e-5,
@@ -833,9 +833,9 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     );
 
     // Switch to Zones tab (`H`), move to SMP zone (`l`), switch to Panel (`L`) on SMP zone!
-    app.press_keys("H").unwrap();
+    app.press_keys(["H"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
-    app.press_keys("lL").unwrap();
+    app.press_keys(["l", "L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
     assert_eq!(app.rack_ui.zone_cursor, 1);
 
@@ -874,7 +874,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     }
 
     // `H` cycles cleanly back from Panel -> Zones.
-    app.press_keys("H").unwrap();
+    app.press_keys(["H"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
 }
 
@@ -945,7 +945,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // UI ChannelOutput cycler on MasterBus excludes SubBus (would form cycle!) and MasterBus itself.
     app.execute_command("channel MasterBus").unwrap();
-    app.press_keys("gd").unwrap();
+    app.press_keys(["g", "d"]).unwrap();
     let out_idx = app
         .control_descriptors_for(Detail::Channel(ChannelRef::Channel(master_bus_id)))
         .iter()
@@ -960,7 +960,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Signal Graph renders SubBus -> MasterBus and MasterBus -> Master routing cables!
     let snap = AudioSnapshot::default();
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     let fv = app.frame_view(&snap, "test");
     let gv = fv
         .decks
@@ -1079,7 +1079,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     assert!((compiled.resolve_mixer_param(target, 8.0) - 0.9).abs() < 1e-4);
 
     // 3. Projects to MixerDeckView, Detail::Channel controls, and GraphDeckView.
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     let mview = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1102,7 +1102,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         "MixerDeckView must project live modulated Send amount"
     );
 
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     let graph = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1141,10 +1141,10 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Channel");
     app.control_cursor = send_row;
-    app.press_keys("i<Enter>").unwrap();
+    app.press_keys(["i", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.value_input_view().unwrap().subtitle.contains("SEND"));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     app.execute_command(&format!("param send:{ret_ch} 45%"))
         .unwrap();
     let send_val = app
@@ -1204,7 +1204,7 @@ fn unified_param_ops_aliases_pan_sends_effect_by_name_and_gate_ceiling() {
 
     // 1. Channel gain/level/trim aliases work identically in `:param`.
     app.execute_command(&format!("channel {ch_name}")).unwrap();
-    app.press_keys("gm<Enter>").unwrap();
+    app.press_keys(["g", "m", "Enter"]).unwrap();
     app.execute_command("param gain 0.42").unwrap();
     assert!((app.channel(ch_id).unwrap().strip.gain - 0.42).abs() < 1e-3);
     app.execute_command("param level 55%").unwrap();
@@ -1239,7 +1239,7 @@ fn unified_param_ops_aliases_pan_sends_effect_by_name_and_gate_ceiling() {
         .unwrap()
         .id;
     app.execute_command(&format!("channel {ch_name}")).unwrap();
-    app.press_keys("gm<Enter>").unwrap();
+    app.press_keys(["g", "m", "Enter"]).unwrap();
     app.execute_command("param send:Verb 40%").unwrap();
     let s1 = app
         .channel(ch_id)
@@ -1290,9 +1290,9 @@ fn unified_param_ops_aliases_pan_sends_effect_by_name_and_gate_ceiling() {
     // 5. Step.gate reaches the 64.0-step ceiling.
     app.execute_command("pattern notes LongGate 0 . . .")
         .unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     for _ in 0..70 {
-        app.press_keys("<m-L>").unwrap();
+        app.press_keys(["Alt+L"]).unwrap();
     }
     let pat = app
         .project()

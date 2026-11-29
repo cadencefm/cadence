@@ -933,7 +933,7 @@ mod tests {
 
     fn open_pattern_view(app: &mut App, name: &str) -> PatternDeckView {
         app.execute_command(&format!("open {name}")).unwrap();
-        app.press_keys("gp").unwrap();
+        app.press_keys(["g", "p"]).unwrap();
         let snap = AudioSnapshot::default();
         let frame = app.frame_view(&snap, "");
         frame

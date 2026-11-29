@@ -2,7 +2,7 @@
 //! parity, Smart Macro banks, MIDI pad LEDs/config persistence, and stereo pan automation.
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
-use cadence_app::{parse_key_sequence, Action, App, ControlTarget};
+use cadence_app::{Action, App, ControlTarget, KeyStep};
 use cadence_core::live::{Change, StagedChange};
 use cadence_core::material::{
     Boundary, Id, Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint,
@@ -31,10 +31,12 @@ fn lane_id(app: &App, name: &str) -> Id {
         .id
 }
 
-fn keys(app: &mut App, seq: &str) {
-    for key in parse_key_sequence(seq) {
-        app.handle_script_key(key).unwrap();
-    }
+fn keys<I, S>(app: &mut App, seq: I)
+where
+    I: IntoIterator<Item = S>,
+    S: Into<KeyStep>,
+{
+    app.press_keys(seq).unwrap();
 }
 
 fn frame(app: &App) -> cadence_app::view::FrameView {
@@ -77,9 +79,9 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         .id;
 
     // 1. First `S` enters staging; second `S` with 0 changes exits cleanly with "Exited staging".
-    keys(&mut app, "S");
+    keys(&mut app, ["S"]);
     assert_eq!(app.staging().map(<[_]>::len), Some(0));
-    keys(&mut app, "S");
+    keys(&mut app, ["S"]);
     assert!(app.staging().is_none());
     assert_eq!(app.status, "Exited staging");
 
@@ -99,7 +101,12 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     // 2. Enter staging via `S`, queue Launch (Lead part 2), Release (Drums), Mute (Bass),
     // Solo (Lead), and Section jump (Alt-2 -> Motion).
     let rev_before = app.revision();
-    keys(&mut app, "S<m-q>2<m-e><m-x><m-w><m-m><m-q><m-s><m-2>");
+    keys(
+        &mut app,
+        [
+            "S", "Alt+q", "2", "Alt+e", "Alt+x", "Alt+w", "Alt+m", "Alt+q", "Alt+s", "Alt+2",
+        ],
+    );
     assert_eq!(app.revision(), rev_before, "staging never alters song rev");
     assert!(
         app.live.pending.is_empty(),
@@ -111,13 +118,13 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert_eq!(app.staged_section(), Some(motion_id));
 
     // 3. `u` pops the most recent staged change (JumpSection) instead of undoing song edits!
-    keys(&mut app, "u");
+    keys(&mut app, ["u"]);
     assert_eq!(app.revision(), rev_before);
     assert_eq!(app.staging().unwrap().len(), 4);
     assert_eq!(app.staged_section(), None);
 
     // Re-stage section 2 and inspect semantic view projections in Chrome, Arrange, and Bank!
-    keys(&mut app, "<m-2>");
+    keys(&mut app, ["Alt+2"]);
     assert_eq!(app.staging().unwrap().len(), 5);
     assert_eq!(app.staged_section(), Some(motion_id));
 
@@ -159,7 +166,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(b_drums.parts[0].staged_release);
 
     // 4. Second `S` fires ALL 5 staged changes atomically on bar 2 (step 16)!
-    keys(&mut app, "S");
+    keys(&mut app, ["S"]);
     assert!(app.staging().is_none());
     assert!(
         !app.live.pending.is_empty(),
@@ -203,15 +210,15 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     app.apply(Action::Advance { steps: 4 }).unwrap();
 
     // 1. Normal mode `Esc` discards staged changes without leaving Arrange or applying them.
-    keys(&mut app, "S<m-w><m-m><m-2>");
+    keys(&mut app, ["S", "Alt+w", "Alt+m", "Alt+2"]);
     assert_eq!(app.staging().unwrap().len(), 2);
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert!(app.staging().is_none());
     assert!(!app.flags().lane_muted(bass));
     assert!(app.live.pending.is_empty());
 
     // 2. `:unstage` discards staged changes as alias for `:stage discard`.
-    keys(&mut app, "S<m-q>1");
+    keys(&mut app, ["S", "Alt+q", "1"]);
     assert_eq!(app.staging().unwrap().len(), 1);
     app.execute_command("unstage").unwrap();
     assert!(app.staging().is_none());
@@ -219,7 +226,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
 
     // 3. In Jam mode, `S` plays accented C# (never shadowing NOTE_KEYS!), while `Alt-Enter`
     // enters staging, collects section jump `2` + lane launch `q1`, and `Enter` fires!
-    keys(&mut app, "gj");
+    keys(&mut app, ["g", "j"]);
     assert!(app.is_jam());
     let accented_cs = app
         .handle_key(cadence_app::KeyEvent::new(
@@ -235,7 +242,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     assert_eq!(accented_cs.live_notes_on[0].midi % 12, 1); // C#
     assert!((accented_cs.live_notes_on[0].velocity - 1.0).abs() < 1e-6);
 
-    keys(&mut app, "<m-Enter>2q1");
+    keys(&mut app, ["Alt+Enter", "2", "q", "1"]);
     assert!(app.is_jam());
     assert_eq!(
         app.staging().unwrap(),
@@ -249,12 +256,12 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
             },
         ]
     );
-    keys(&mut app, "<Enter>");
+    keys(&mut app, ["Enter"]);
     assert!(app.is_jam());
     assert!(app.staging().is_none());
     assert!(app.live.pending.iter().all(|p| p.at == 16));
     assert_eq!(app.live.pending.len(), 2);
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
 }
 
@@ -361,7 +368,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     ];
 
     // Arm MIDI Record (`R`) while STOPPED: CC adjusts live param without creating a modulation lane.
-    keys(&mut app, "R");
+    keys(&mut app, ["R"]);
     assert!(app.midi.record);
     let mods_initial = app.project().modulations.len();
     app.handle_midi(MidiMessage::Control {
@@ -542,7 +549,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!(points[1].value > 0.99);
 
     // Chrome and MIDI Deck expose REC + last recorded CC target ("Lead Pan")!
-    keys(&mut app, "gd");
+    keys(&mut app, ["g", "d"]);
     let fv = frame(&app);
     assert!(fv.chrome.midi_recording);
     assert_eq!(fv.chrome.midi_cc_last_recorded.as_deref(), Some("Lead Pan"));
@@ -642,7 +649,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
 
     // 4. MixerDeckView projects live effective_pan + pan_modulators, and GraphDeckView wires the edge!
     let mut app = App::new_in_memory(project, PathBuf::from("pan_test.json")).unwrap();
-    keys(&mut app, "gm");
+    keys(&mut app, ["g", "m"]);
     let snap_left = AudioSnapshot {
         playing: true,
         absolute_step: 4,
@@ -689,7 +696,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
     assert!(ch_r.effective_pan.unwrap() > 0.95);
 
     // Graph deck (`gG`) connects Lead Pan Sweep pattern -> Lead Channel via Modulation edge!
-    keys(&mut app, "gG");
+    keys(&mut app, ["g", "G"]);
     let fv_g = app.frame_view(&snap_right, "test");
     let graph = fv_g
         .decks
@@ -734,7 +741,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
         .execute_command("instrument SampMacro sampler")
         .unwrap();
     let samp_only_id = samp_app.selected_instrument.unwrap();
-    samp_app.press_keys("ga").unwrap();
+    samp_app.press_keys(["g", "a"]).unwrap();
     let targets = samp_app.focused_macro_targets();
     let expected = [
         (2u16, ModuleParam::Cutoff),
@@ -762,7 +769,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
 
     // 2. MIDI Learn rejects non-automatable controls on Instrument Deck (e.g. Sampler LoopMode).
     app.execute_command("instrument SampMacro").unwrap();
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     let loop_row = app
         .control_descriptors()
         .iter()
@@ -783,7 +790,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     );
 
     // Step back to Quick pins pill (slot 0) where Cutoff lives.
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     let cutoff_row = app
         .control_descriptors()
         .iter()
@@ -819,7 +826,7 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
     assert!(app.live.lane_state(lead_lane).is_some());
 
     // Enter staging (`S`) -> `Action::ReleaseAll` stages a Release instead of releasing immediately.
-    app.press_keys("S").unwrap();
+    app.press_keys(["S"]).unwrap();
     assert!(app.staging().is_some());
     app.apply(Action::ReleaseAll { at: None }).unwrap();
     assert!(
@@ -836,9 +843,9 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
     );
 
     // Alt-Enter aligns with `S`: entering empty staging then pressing Alt-Enter exits cleanly.
-    app.press_keys("<m-Enter>").unwrap();
+    app.press_keys(["Alt+Enter"]).unwrap();
     assert!(app.staging().is_some());
-    app.press_keys("<m-Enter>").unwrap();
+    app.press_keys(["Alt+Enter"]).unwrap();
     assert!(
         app.staging().is_none(),
         "Second Alt-Enter with empty staging exits cleanly just like S"
@@ -893,7 +900,7 @@ fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
         pickup: false,
     });
     overdub_app.apply(Action::Play { playing: true }).unwrap();
-    overdub_app.press_keys("R").unwrap();
+    overdub_app.press_keys(["R"]).unwrap();
     let _ = overdub_app.handle_midi_event(MidiMessage::Control {
         channel: 0,
         controller: 74,
@@ -918,7 +925,7 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     // 1. MIDI pad Mutes LEDs reflect staged mute state.
     app.config.midi_pad_mode = MidiPadMode::Mutes;
     app.config.midi_profile = "arturia_minilab3".into();
-    app.press_keys("S").unwrap();
+    app.press_keys(["S"]).unwrap();
     let lane0 = app.project().lanes[0].id;
     app.apply(Action::SetLaneMuted {
         lane: lane0,
@@ -970,7 +977,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     app.midi.out_ports = vec!["MiniLab 3 MIDI".into()];
 
     // Push Arrange onto trail then open Devices · MIDI Deck (`gd`).
-    keys(&mut app, "gagd");
+    keys(&mut app, [cadence_app::KeyStep::text("gagd")]);
     assert!(app.midi_focused());
 
     // 1. DEVICE & PROFILE vertical group (rows 0..5) above MAPPINGS (5..):
@@ -996,44 +1003,44 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     // Bare `h`/`l` is strictly a no-op on MIDI Deck.
     let pad_before = app.config.midi_pad_mode;
     let pickup_before = app.config.midi_pickup;
-    keys(&mut app, "hl");
+    keys(&mut app, ["h", "l"]);
     assert_eq!(app.midi.cursor, 0);
     assert_eq!(app.config.midi_pad_mode, pad_before);
     assert_eq!(app.config.midi_pickup, pickup_before);
 
     // `j` steps through all 5 DEVICE & PROFILE rows and directly into MAPPINGS row 5.
-    keys(&mut app, "jjjjj");
+    keys(&mut app, [cadence_app::KeyStep::text("jjjjj")]);
     assert_eq!(app.midi.cursor, 5);
     // `b` jumps back to DEVICE & PROFILE (row 0); `w` jumps forward to MAPPINGS (row 5).
-    keys(&mut app, "b");
+    keys(&mut app, ["b"]);
     assert_eq!(app.midi.cursor, 0);
-    keys(&mut app, "w");
+    keys(&mut app, ["w"]);
     assert_eq!(app.midi.cursor, 5);
-    keys(&mut app, "0");
+    keys(&mut app, ["0"]);
     assert_eq!(app.midi.cursor, 0);
-    keys(&mut app, "G");
+    keys(&mut app, ["G"]);
     assert!(app.midi.cursor >= 5);
-    keys(&mut app, "0");
+    keys(&mut app, ["0"]);
 
     // 2. Restored global `t` (Transport prefix), `i` (does not open IN port), and `Backspace` (back trail).
     let in_before = app.config.midi_in_port.clone();
-    keys(&mut app, "i");
+    keys(&mut app, ["i"]);
     assert_eq!(
         app.config.midi_in_port, in_before,
         "`i` must not hijack MIDI IN port on gd"
     );
-    keys(&mut app, "t");
+    keys(&mut app, ["t"]);
     assert_eq!(
         app.mode_name(),
         "TRANSPORT",
         "`t` must open global Transport prefix on gd"
     );
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert!(app.midi_focused());
     // `Backspace` invokes global back (unzooms `zz`) instead of cycling Pads or deleting mappings.
-    keys(&mut app, "zz");
+    keys(&mut app, ["z", "z"]);
     assert!(app.view_state.zoomed);
-    keys(&mut app, "<BS>");
+    keys(&mut app, ["Backspace"]);
     assert!(
         !app.view_state.zoomed,
         "`Backspace` must restore global back navigation (unzoom) on gd"
@@ -1042,14 +1049,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert!(app.midi_focused());
 
     // 3. `Alt+h/l` & `,/.` cycle values on DEVICE & PROFILE; `Enter` opens pickers / toggles Pickup.
-    keys(&mut app, "0<Enter>");
+    keys(&mut app, ["0", "Enter"]);
     assert_eq!(app.mode_name(), "PICK");
-    keys(&mut app, "j<Enter>"); // Choose "MiniLab 3 MIDI"
+    keys(&mut app, ["j", "Enter"]); // Choose "MiniLab 3 MIDI"
     assert_eq!(app.config.midi_in_port.as_deref(), Some("MiniLab 3 MIDI"));
     // Row 3 (Pads): `.` cycles pad mode; Row 4 (Pickup): `Enter` toggles pickup.
-    keys(&mut app, "jjj.");
+    keys(&mut app, [cadence_app::KeyStep::text("jjj.")]);
     assert_ne!(app.config.midi_pad_mode, pad_before);
-    keys(&mut app, "j<Enter>");
+    keys(&mut app, ["j", "Enter"]);
     assert_ne!(app.config.midi_pickup, pickup_before);
     // `r` rescans MIDI ports cleanly.
     let rescan_out = app
@@ -1062,7 +1069,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 4. `a` "Add MIDI Mapping..." picker covers Transport / Sections / Lanes / Smart & Project Macros
     //    and arms MIDI Learn so the next incoming CC creates a user mapping!
-    keys(&mut app, "a");
+    keys(&mut app, ["a"]);
     assert_eq!(app.mode_name(), "PICK");
     let picker_labels: Vec<String> = match frame(&app).overlay {
         Some(cadence_app::view::OverlayView::Picker(pv)) => {
@@ -1075,7 +1082,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert!(picker_labels.iter().any(|l| l.contains("Lane")));
     assert!(picker_labels.iter().any(|l| l.contains("Smart Macro 1")));
     assert!(picker_labels.iter().any(|l| l.contains("Project Macro M1")));
-    keys(&mut app, "<Enter>"); // Arm Learn on first target (Transport: Play / Pause)
+    keys(&mut app, ["Enter"]); // Arm Learn on first target (Transport: Play / Pause)
     assert!(app.midi.learn.is_some());
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -1091,7 +1098,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     //    then verify Profile switch Confirm guard!
     app.midi.cursor = 5;
     assert!(!app.config.midi_mappings[0].invert);
-    keys(&mut app, "v");
+    keys(&mut app, ["v"]);
     assert!(
         app.config
             .midi_mappings
@@ -1104,13 +1111,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // Switching built-in Profile while user mappings exist triggers `Mode::Confirm`!
     app.midi.cursor = 2; // Profile row
-    keys(&mut app, ".");
+    keys(&mut app, ["."]);
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
         "Switching built-in Profile with user mappings must open Mode::Confirm"
     );
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(
         app.config.midi_mappings.len(),
@@ -1162,9 +1169,9 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     );
 
     // 7. `X` opens Mode::Confirm to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
-    keys(&mut app, "X");
+    keys(&mut app, ["X"]);
     assert_eq!(app.mode_name(), "CONFIRM");
-    keys(&mut app, "y");
+    keys(&mut app, ["y"]);
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.config.midi_mappings.is_empty());
 
@@ -1184,7 +1191,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         },
     ));
     app.midi.cursor = 5;
-    keys(&mut app, "x");
+    keys(&mut app, ["x"]);
     assert!(
         app.config.midi_mappings.is_empty(),
         "`x` must delete the focused user mapping"

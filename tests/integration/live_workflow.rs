@@ -1,5 +1,5 @@
 //! Performing over the arrangement through the real application session.
-use cadence_app::{parse_key_sequence, Action, App};
+use cadence_app::{Action, App, KeyStep};
 use cadence_core::{
     material::{Boundary, Edit, Id, LanePart, PhaseMode, Project},
     take::Take,
@@ -47,10 +47,12 @@ fn advance(app: &mut App, steps: u64) {
     app.apply(Action::Advance { steps }).unwrap();
 }
 
-fn keys(app: &mut App, sequence: &str) {
-    for key in parse_key_sequence(sequence) {
-        app.handle_script_key(key).unwrap();
-    }
+fn keys<I, S>(app: &mut App, sequence: I)
+where
+    I: IntoIterator<Item = S>,
+    S: Into<KeyStep>,
+{
+    app.press_keys(sequence).unwrap();
 }
 
 #[test]
@@ -281,14 +283,14 @@ fn jam_keys_launch_parts_and_toggle_lanes_over_the_arrangement() {
     let mut app = app();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
-    keys(&mut app, "gj");
+    keys(&mut app, ["g", "j"]);
     assert!(app.is_jam());
     advance(&mut app, 4);
-    keys(&mut app, "w1");
+    keys(&mut app, ["w", "1"]);
     assert_eq!(app.live.pending.len(), 1);
     advance(&mut app, 16);
     assert!(app.live.lane_state(lane(&app, "Bass")).is_some());
-    keys(&mut app, "ww");
+    keys(&mut app, ["w", "w"]);
     assert_eq!(
         app.live.pending.len(),
         1,
@@ -296,19 +298,19 @@ fn jam_keys_launch_parts_and_toggle_lanes_over_the_arrangement() {
     );
     advance(&mut app, 16);
     assert!(app.live.lane_state(lane(&app, "Bass")).is_none());
-    keys(&mut app, "ww");
+    keys(&mut app, ["w", "w"]);
     advance(&mut app, 16);
     assert!(
         app.live.lane_state(lane(&app, "Bass")).is_some(),
         "toggling again relaunches its last part"
     );
-    keys(&mut app, "e1q2");
+    keys(&mut app, [cadence_app::KeyStep::text("e1q2")]);
     advance(&mut app, 16);
     assert_eq!(app.live.active().len(), 3);
-    keys(&mut app, "<m-X>");
+    keys(&mut app, ["Alt+X"]);
     advance(&mut app, 16);
     assert!(app.live.active().is_empty(), "Alt-X releases every lane");
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
 }
 
@@ -402,18 +404,18 @@ fn staging_collects_gestures_previews_them_and_fires_them_together() {
     playing_live(&mut app);
     advance(&mut app, 4);
     // Alt-Enter starts staging; launches and mutes collect instead of landing.
-    keys(&mut app, "<m-Enter><m-q>1<m-w><m-m>");
+    keys(&mut app, ["Alt+Enter", "Alt+q", "1", "Alt+w", "Alt+m"]);
     assert!(app.live.pending.is_empty(), "staged gestures do not land");
     assert!(!app.flags().lane_muted(lane(&app, "Bass")));
     assert_eq!(app.staging().unwrap().len(), 2);
-    keys(&mut app, "<m-Enter><Enter>");
+    keys(&mut app, ["Alt+Enter", "Enter"]);
     assert!(app.staging().is_none());
     assert!(app.live.pending.iter().all(|p| p.at == 16));
     advance(&mut app, 16);
     assert!(app.live.lane_state(lane(&app, "Lead")).is_some());
     assert!(app.flags().lane_muted(lane(&app, "Bass")));
     // Discarding leaves the staged change unapplied.
-    keys(&mut app, "<m-Enter><m-w><m-m>");
+    keys(&mut app, ["Alt+Enter", "Alt+w", "Alt+m"]);
     app.execute_command("stage discard").unwrap();
     assert!(app.staging().is_none());
     assert!(
@@ -436,11 +438,16 @@ fn fivefold_live_rebuilds_its_parts_and_its_performance_lands_on_the_planned_bar
     let script = std::fs::read_to_string(folder.join("perform.keys.jsonl")).unwrap();
     for line in script.lines().filter(|l| !l.trim().is_empty()) {
         let step: serde_json::Value = serde_json::from_str(line).unwrap();
-        let sequence = step["keys"].as_str().unwrap().replace(
-            "examples/fivefold-live/takes/set.take.jsonl",
-            take_path.to_str().unwrap(),
-        );
-        keys(&mut app, &sequence);
+        let mut steps: Vec<KeyStep> = serde_json::from_value(step["keys"].clone()).unwrap();
+        for item in &mut steps {
+            if let KeyStep::Text { text } = item {
+                *text = text.replace(
+                    "examples/fivefold-live/takes/set.take.jsonl",
+                    take_path.to_str().unwrap(),
+                );
+            }
+        }
+        keys(&mut app, steps);
         if let Some(advance) = step["advance"].as_str() {
             let steps = cadence_app::parse_duration(advance).unwrap();
             app.apply(Action::Advance { steps }).unwrap();
@@ -478,11 +485,18 @@ fn press(app: &mut App, c: char) -> cadence_app::Outcome {
 #[test]
 fn the_alt_layer_launches_parts_from_insert_without_leaving_it() {
     let mut app = app();
-    keys(&mut app, " gp");
-    keys(&mut app, ":open Motif<Enter>i");
+    keys(&mut app, [cadence_app::KeyStep::text(" gp")]);
+    keys(
+        &mut app,
+        [
+            cadence_app::KeyStep::text(":open Motif"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("i"),
+        ],
+    );
     assert_eq!(app.mode_name(), "STEP INSERT");
     let cursor = app.cursor;
-    keys(&mut app, "<m-w>1");
+    keys(&mut app, ["Alt+w", "1"]);
     assert_eq!(
         app.live.pending.len(),
         1,
@@ -495,10 +509,10 @@ fn the_alt_layer_launches_parts_from_insert_without_leaving_it() {
 #[test]
 fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     let mut app = app();
-    keys(&mut app, "gj");
+    keys(&mut app, ["g", "j"]);
     assert!(app.is_jam());
     let selected = app.selected_lane;
-    keys(&mut app, "w");
+    keys(&mut app, ["w"]);
     let out = press(&mut app, 'z');
     let bass = app
         .project()
@@ -513,7 +527,7 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     );
     assert_eq!(app.focused_lane(), Some(lane(&app, "Bass")));
     // With Caps Lock on, lane keys still name lanes and notes are accented.
-    keys(&mut app, "E");
+    keys(&mut app, ["E"]);
     assert_eq!(app.lane_layer(), Some(lane(&app, "Drums")));
     let out = press(&mut app, 'Z');
     assert_eq!(out.live_notes_on[0].velocity, 1.0);
@@ -523,7 +537,7 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
             .part(lane_part(&app, "Drums", 0).part)
             .map(|p| p.instrument)
     );
-    keys(&mut app, "<c-s-j>");
+    keys(&mut app, ["Ctrl+Shift+J"]);
     assert!(!app.is_jam());
 }
 
@@ -531,18 +545,18 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
 fn alt_chords_mute_named_lanes_and_alt_shift_acts_on_every_lane() {
     let mut app = app();
     let revision = app.revision();
-    keys(&mut app, "<m-q><m-m><m-w><m-m>");
+    keys(&mut app, ["Alt+q", "Alt+m", "Alt+w", "Alt+m"]);
     assert!(app.flags().lane_muted(lane(&app, "Lead")));
     assert!(app.flags().lane_muted(lane(&app, "Bass")));
-    keys(&mut app, "<m-M>");
+    keys(&mut app, ["Alt+M"]);
     assert!(app
         .project()
         .lanes
         .iter()
         .all(|l| !app.flags().lane_muted(l.id)));
-    keys(&mut app, "<m-e><m-s>");
+    keys(&mut app, ["Alt+e", "Alt+s"]);
     assert!(app.flags().lane_solo(lane(&app, "Drums")));
-    keys(&mut app, "<m-S>");
+    keys(&mut app, ["Alt+S"]);
     assert!(app
         .project()
         .lanes
@@ -560,7 +574,7 @@ fn a_part_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
     let intro_part = intro.part;
     app.apply(Action::Play { playing: true }).unwrap();
     app.observe_transport(69, 70, true, false);
-    keys(&mut app, "<m-q>1");
+    keys(&mut app, ["Alt+q", "1"]);
     assert_eq!(app.live.pending.len(), 1, "the launch waits for its bar");
     advance(&mut app, 16);
     assert!(
@@ -583,17 +597,17 @@ fn a_part_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
         "lanes without an override keep playing the arrangement"
     );
     // Release: Lead's arrangement plays again from the next bar.
-    keys(&mut app, "<m-x>");
+    keys(&mut app, ["Alt+x"]);
     advance(&mut app, 16);
     assert!(app.live.lane_state(lead).is_none());
     let moving = app.project().lane(lead).unwrap().placements[1].part;
     let after = origins(&app, lead, 112);
     assert!(!after.is_empty() && after.iter().all(|b| *b == moving));
     // Keep: the override becomes a placement, splitting what it covers.
-    keys(&mut app, "<m-q>1");
+    keys(&mut app, ["Alt+q", "1"]);
     advance(&mut app, 48);
     let revision = app.revision();
-    keys(&mut app, "<m-c>");
+    keys(&mut app, ["Alt+c"]);
     assert_eq!(app.revision(), revision + 1, "keep is one undoable edit");
     let placements = &app.project().lane(lead).unwrap().placements;
     let kept = placements
@@ -606,7 +620,7 @@ fn a_part_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
             && kept.start_step < other.start_step + other.length_steps;
         assert!(!overlaps, "kept parts never overlap the arrangement");
     }
-    keys(&mut app, "<Home>");
+    keys(&mut app, ["Home"]);
     assert!(!app.overriding(), "Home returns to the song");
 }
 
@@ -627,7 +641,7 @@ fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
     advance(&mut app, 4);
-    keys(&mut app, "<m-w>1");
+    keys(&mut app, ["Alt+w", "1"]);
     let waiting = frame(&app);
     assert_eq!(waiting.chrome.pending_count, 1);
     let arr_wait = waiting
@@ -683,7 +697,7 @@ fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
         "the Bank marks the override"
     );
 
-    keys(&mut app, "<m-w><m-x>");
+    keys(&mut app, ["Alt+w", "Alt+x"]);
     let rel = frame(&app);
     let arr_rel = rel
         .decks
@@ -704,7 +718,7 @@ fn arrange_marks_staged_gestures_and_song_edits_waiting_for_their_bar() {
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
     advance(&mut app, 4);
-    keys(&mut app, "<m-Enter><m-w>1");
+    keys(&mut app, ["Alt+Enter", "Alt+w", "1"]);
     let staged = frame(&app);
     let arr = staged
         .decks
@@ -749,7 +763,7 @@ fn arrange_marks_staged_gestures_and_song_edits_waiting_for_their_bar() {
 fn an_edit_typed_from_jam_keeps_the_view_following_the_performance() {
     use cadence_core::follow::FollowMode;
     let mut app = app();
-    keys(&mut app, "tf");
+    keys(&mut app, ["t", "f"]);
     assert_eq!(app.follow_mode(), FollowMode::Active);
     playing_live(&mut app);
     let harmony = app
@@ -761,13 +775,21 @@ fn an_edit_typed_from_jam_keeps_the_view_following_the_performance() {
         .name
         .clone();
     let revision = app.revision();
-    keys(&mut app, &format!("gj:value \"{harmony}\" 1 3<Enter>"));
+    keys(
+        &mut app,
+        [
+            "g".into(),
+            "j".into(),
+            KeyStep::text(format!(":value \"{harmony}\" 1 3")),
+            "Enter".into(),
+        ],
+    );
     assert!(app.revision() > revision, "the edit changed the material");
     assert!(app.is_jam(), "the command line returns to Jam");
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    keys(&mut app, "<Esc>");
+    keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
-    keys(&mut app, "l");
+    keys(&mut app, ["l"]);
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
@@ -829,7 +851,7 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     advance(&mut app, 32);
     let rev = app.revision();
     assert!(
-        app.press_keys("<m-C>").is_err(),
+        app.press_keys(["Alt+C"]).is_err(),
         "Keep must never include an audition"
     );
     assert_eq!(app.revision(), rev);
@@ -907,7 +929,7 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     })
     .unwrap();
     advance(&mut a, 8); // mid bar 2
-    a.press_keys("<m-q><m-c>").unwrap(); // keep Lead from bar 2 (growing!)
+    a.press_keys(["Alt+q", "Alt+c"]).unwrap(); // keep Lead from bar 2 (growing!)
     let pl_bar2 = a
         .lane(lead_lane)
         .unwrap()
@@ -959,7 +981,7 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     })
     .unwrap();
     advance(&mut a, 16);
-    a.press_keys("<m-C>").unwrap();
+    a.press_keys(["Alt+C"]).unwrap();
     a.apply(Action::Undo).unwrap();
     assert_eq!(
         a.project(),
@@ -1021,7 +1043,7 @@ fn growing_keep_preserves_pending_live_changes() {
 
     // Start a Growing Keep (`Alt-c`) on Lead.
     a.selected_lane = Some(lead_lane);
-    a.press_keys("<m-c>").unwrap();
+    a.press_keys(["Alt+c"]).unwrap();
 
     // Queue a pending Bass launch on a 4-bar boundary (step 64) before Growing Keep extends at step 32.
     a.apply(Action::Launch {

@@ -85,7 +85,8 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             .unwrap();
         assert!(app.ready());
 
-        app.press_keys("gw0ww").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gw0ww")])
+            .unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
         let snap = AudioSnapshot {
@@ -114,7 +115,8 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         render_checked(gpu, "sample-01-split-dark.png", &fv_split, &dark, 0.20);
 
         // 2. Zoomed deck + horizontal zoom + cropped end (Dark & Light)
-        app.press_keys("zz==$h]0ww").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("zz==$h]0ww")])
+            .unwrap();
         let fv_zoomed = app.frame_view(&snap, STATUS);
         let sv_z = fv_zoomed
             .decks
@@ -132,7 +134,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 
         // 3. Empty Sampler state
         app.execute_command("sampler BlankSlot blank").unwrap();
-        app.press_keys("gw").unwrap();
+        app.press_keys(["g", "w"]).unwrap();
         let fv_empty = app.frame_view(&snap, STATUS);
         let sv_empty = fv_empty
             .decks
@@ -161,7 +163,8 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         app.config.audio_input_monitor = InputMonitorMode::Auto;
         app.execute_command("sampler BreakLoop samples/funk_break_120.wav")
             .unwrap();
-        app.press_keys("gwzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gwzz")])
+            .unwrap();
 
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
@@ -171,7 +174,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             sample_rate: 48_000,
             ..AudioSnapshot::default()
         };
-        app.press_keys("e").unwrap();
+        app.press_keys(["e"]).unwrap();
         let fv_picker = app.frame_view(&base_snap, STATUS);
         assert!(fv_picker.overlay.is_some());
         render_checked(
@@ -181,10 +184,10 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             &dark,
             0.20,
         );
-        app.press_keys("<Esc>").unwrap();
+        app.press_keys(["Esc"]).unwrap();
 
         // 2. Armed Live Recording Monitor (oscilloscope + L/R meters)
-        app.press_keys("ta").unwrap();
+        app.press_keys(["t", "a"]).unwrap();
         let live_scope: Vec<f32> = (0..256)
             .map(|i| {
                 let t = i as f32 / 256.0;

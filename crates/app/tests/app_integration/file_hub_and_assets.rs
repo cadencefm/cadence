@@ -5,8 +5,8 @@ use crate::common;
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{FileHubView, FrameView, OverlayView};
 use cadence_app::{
-    parse_key_sequence, Action, App, Detail, FileDialogRequest, FileHubTab, KeyCode, KeyEvent,
-    KeyModifiers,
+    Action, App, Detail, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
+    KeySequence, KeyStep,
 };
 use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
@@ -35,11 +35,11 @@ fn move_file_hub_cursor(app: &mut App, target_idx: usize) {
     let cur = file_hub_view(app).cursor;
     if target_idx > cur {
         for _ in cur..target_idx {
-            app.press_keys("j").unwrap();
+            app.press_keys(["j"]).unwrap();
         }
     } else if target_idx < cur {
         for _ in target_idx..cur {
-            app.press_keys("k").unwrap();
+            app.press_keys(["k"]).unwrap();
         }
     }
     assert_eq!(file_hub_view(app).cursor, target_idx);
@@ -119,7 +119,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     app.open_file_hub(FileHubTab::Export);
     let fh_exp = file_hub_view(&app);
     assert!(fh_exp.preview.contains("32-bit float mix"));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Load a Take via Action::LoadTake (purely over MemoryHostIo) and Save a Take via FileHub Save tab.
     let mut journal =
@@ -145,17 +145,21 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .position(|r| r.badge == "TAKE")
         .expect("FileHub Save tab must include Save Take row");
     move_file_hub_cursor(&mut app, save_take_row);
-    app.press_keys("e").unwrap();
+    app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
-    app.press_keys("/virtual/studio/jam-session.take.jsonl<Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/virtual/studio/jam-session.take.jsonl"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(
         io.read_file("/virtual/studio/jam-session.take.jsonl")
             .is_some(),
         "FileHub Save Take must persist .take.jsonl through HostIo"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 3. Quick Open lists `.take.jsonl` cleanly without `FILES` clutter; Browse tab lists
     //    both `.take.jsonl`, `MyBundle` Portable Bundle directory, and local `.json` files.
@@ -194,7 +198,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     // Selecting a preset `.json` in Browse tab loads it onto the active instrument.
     let orig_title = app.project().title.clone();
     move_file_hub_cursor(&mut app, preset_json_idx);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.project().title,
         orig_title,
@@ -214,7 +218,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     // Selecting `.take.jsonl` in Browse tab loads it into the Take deck (`gt`) via HostIo.
     app.open_file_hub(FileHubTab::Browse);
     move_file_hub_cursor(&mut app, take_idx);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(
         app.take_focused(),
         "Loading a take from FileHub opens Take deck"
@@ -231,7 +235,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .position(|r| r.badge == "BUNDLE" && r.label.contains("MyBundle"))
         .unwrap();
     move_file_hub_cursor(&mut app, bundle_idx);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.project().title, "Portable Bundle Song");
     assert_eq!(app.project().bpm, 134.0);
 
@@ -260,7 +264,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     io.set_presets(PresetCatalog::from_roots(&[tmp_presets
         .path()
         .to_path_buf()]));
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     assert!(
         file_hub_view(&app)
             .rows
@@ -275,7 +279,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .position(|r| r.section == "PRESET LIBRARY" && r.label == "Ext Kit")
         .unwrap();
     move_file_hub_cursor(&mut app, kit_idx);
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     let loaded_kit = &app.instrument(kit_inst_id).unwrap().rack;
     assert!(loaded_kit.zones.iter().any(|z| z.name == "ExtKick"));
 
@@ -313,7 +317,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     app.config.preset_dirs.clear();
     app.settings_ui.config_dirty = false;
 
-    app.press_keys("g,").unwrap();
+    app.press_keys(["g", ","]).unwrap();
     let sample_add_row = app
         .frame_view(&AudioSnapshot::default(), "mem")
         .overlay
@@ -326,7 +330,8 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         })
         .expect("Sample Directories row");
     app.settings_ui.cursor = sample_add_row;
-    app.press_keys("agarbage").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("agarbage")])
+        .unwrap();
     let fv_edit = app.frame_view(&AudioSnapshot::default(), "mem");
     let Some(OverlayView::Settings(sv_edit)) = fv_edit.overlay else {
         panic!("expected Settings overlay");
@@ -347,7 +352,8 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     );
 
     let sample_dir_str = sample_dir.display().to_string();
-    app.press_keys(&format!("{sample_dir_str}<Enter>")).unwrap();
+    app.press_keys([KeyStep::text(&sample_dir_str), "Enter".into()])
+        .unwrap();
     assert_eq!(app.config.sample_dirs, vec![sample_dir_str.clone()]);
     assert!(app.settings_ui.config_dirty);
 
@@ -364,12 +370,12 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         .expect("Preset Directories row");
     app.settings_ui.cursor = preset_add_row;
     let preset_dir_str = preset_dir.display().to_string();
-    app.press_keys(&format!("a{preset_dir_str}<Enter>"))
+    app.press_keys(["a".into(), KeyStep::text(&preset_dir_str), "Enter".into()])
         .unwrap();
     assert_eq!(app.config.preset_dirs, vec![preset_dir_str.clone()]);
 
     // Press `s` to save config via `HostIo`.
-    app.press_keys("s").unwrap();
+    app.press_keys(["s"]).unwrap();
     let saved = io
         .saved_config()
         .expect("Settings save must write UserConfig via HostIo");
@@ -387,7 +393,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         })
         .expect("configured sample_dir entry row");
     app.settings_ui.cursor = sample_entry_row;
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(app.config.sample_dirs.is_empty());
     assert!(app.settings_ui.config_dirty);
 
@@ -452,7 +458,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     // 1. FileHub Quick Open `/` search matches local `.preset.json` and auto-closes cleanly.
     app.open_file_hub(FileHubTab::Quick);
     assert_eq!(app.mode_name(), "FILES");
-    app.press_keys("/bright-lead.preset<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/bright-lead.preset"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.mode_name(),
         "NORMAL",
@@ -479,7 +490,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     // 2. FileHub Import tab (PRESET LIBRARY entry)
     app.open_file_hub(FileHubTab::Import);
     assert_eq!(app.mode_name(), "FILES");
-    app.press_keys("/Bright Lead<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/Bright Lead"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.mode_name(),
         "NORMAL",
@@ -568,7 +584,11 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     let mut app = App::new_with_library(Project::demo(), valid_proj.clone(), lib).unwrap();
     // 1. Bounded preview handles oversized files safely.
     app.open_file_hub(FileHubTab::Browse);
-    app.press_keys("/huge.json<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/huge.json"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     match fv.overlay {
         Some(OverlayView::FileHub(hub)) => {
@@ -592,10 +612,16 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
 
     // 2. Preserve FileHub tab & cursor on error (trying to Save As onto a directory path fails).
     app.open_file_hub(FileHubTab::Save);
-    app.press_keys("je").unwrap();
-    let edit_seq = format!("<c-u>{}<Enter><Enter>", dir_as_file.display());
+    app.press_keys(["j", "e"]).unwrap();
+    let edit_seq = KeySequence::from_steps([
+        KeyStep::stroke("Ctrl+u"),
+        KeyStep::text(dir_as_file.display().to_string()),
+        KeyStep::stroke("Enter"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let mut saw_err = false;
-    for key in parse_key_sequence(&edit_seq) {
+    for key in edit_seq.events() {
         if app.handle_key(key).is_err() {
             saw_err = true;
         }
@@ -612,7 +638,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
         }
         other => panic!("FileHub must stay open on error, got {other:?}"),
     }
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 3. Dirty guard on destructive native FileDialogRequest::OpenProject.
     app.execute_command("bpm 144").unwrap();
@@ -630,11 +656,11 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
         "Dirty project must remain intact until confirmed"
     );
 
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.project().bpm, 144.0);
     app.apply_file_dialog_result(FileDialogRequest::OpenProject, valid_proj)
         .unwrap();
-    app.press_keys("y").unwrap();
+    app.press_keys(["y"]).unwrap();
     assert_eq!(app.project().bpm, 136.0);
     assert!(!app.dirty());
 }
@@ -647,7 +673,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
 
     app.open_file_hub(FileHubTab::Save);
-    app.press_keys("jjj").unwrap(); // row 3: Save Active Instrument Preset
+    app.press_keys(["j", "j", "j"]).unwrap(); // row 3: Save Active Instrument Preset
     let dlg3 = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -655,7 +681,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         dlg3.file_dialog,
         Some(FileDialogRequest::SaveInstrumentPreset { .. })
     ));
-    app.press_keys("j").unwrap(); // row 4: Save Active MIDI Profile
+    app.press_keys(["j"]).unwrap(); // row 4: Save Active MIDI Profile
     let dlg4 = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -686,12 +712,12 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         dlg_imp_top.file_dialog,
         Some(FileDialogRequest::ImportAsset)
     );
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     let dlg_imp = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert_eq!(dlg_imp.file_dialog, Some(FileDialogRequest::ImportAsset));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -709,7 +735,7 @@ fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
         "dirty `:import-rbs` must prompt with Confirm overlay, got {:?}",
         fv.overlay
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert!(app.frame_view(&snap, "ok").overlay.is_none());
 
     // `:import-rbs!` bypasses Confirm and attempts immediate import (failing on missing file or disabled feature).
@@ -741,7 +767,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.apply_config(cadence_core::config::UserConfig::default());
 
     // 1. Theme selection from Action Palette persists UserConfig via HostIo.
-    app.press_keys(":Theme: Studio Light<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":Theme: Studio Light"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.config.theme, cadence_core::config::ThemeId::StudioLight);
     let saved_after_palette = io
         .saved_config()
@@ -756,8 +786,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         !snap_view(&app).chrome.hints.is_empty(),
         "Contextual Key Hints start visible by default"
     );
-    app.press_keys(":Toggle Contextual Key Hints<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":Toggle Contextual Key Hints"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(!app.config.show_key_hints);
     assert!(
         snap_view(&app).chrome.hints.is_empty(),
@@ -767,7 +800,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
 
     // 3. Open Settings (`g,`), verify BPM clamp (20..300), root clamp (24..84),
     //    exact ValueInput on Enter, Default Scale row, and accurate `Ctrl+s` reset hint!
-    app.press_keys("g,").unwrap();
+    app.press_keys(["g", ","]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
 
     // Helper to locate a Settings row by label cleanly without hardcoded row indices.
@@ -784,46 +817,46 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
 
     // Contextual Key Hints toggle back on via Enter.
     app.settings_ui.cursor = find_settings_row(&app, "Contextual Key Hints");
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(app.config.show_key_hints);
     assert!(!snap_view(&app).chrome.hints.is_empty());
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
     app.settings_ui.cursor = find_settings_row(&app, "Default Tempo");
-    app.press_keys("<Enter>20<Enter>").unwrap();
+    app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
-    app.press_keys("<").unwrap(); // coarse down at lower bound must stay at 20.0
+    app.press_keys(["<"]).unwrap(); // coarse down at lower bound must stay at 20.0
     assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
-    app.press_keys("<Enter>300<Enter>").unwrap();
+    app.press_keys(["Enter", "3", "0", "0", "Enter"]).unwrap();
     assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
-    app.press_keys(">").unwrap(); // coarse up at upper bound must stay at 300.0
+    app.press_keys([">"]).unwrap(); // coarse up at upper bound must stay at 300.0
     assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
     assert!(app.config.validate().is_ok());
 
     // Default Key Root clamps strictly to 24..84 (C1..C6).
     app.settings_ui.cursor = find_settings_row(&app, "Default Key");
-    app.press_keys("<Enter>24<Enter>").unwrap();
+    app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config.default_root_midi, 24);
-    app.press_keys("<").unwrap();
+    app.press_keys(["<"]).unwrap();
     assert_eq!(app.config.default_root_midi, 24);
-    app.press_keys("<Enter>84<Enter>").unwrap();
+    app.press_keys(["Enter", "8", "4", "Enter"]).unwrap();
     assert_eq!(app.config.default_root_midi, 84);
-    app.press_keys(">").unwrap();
+    app.press_keys([">"]).unwrap();
     assert_eq!(app.config.default_root_midi, 84);
     assert!(app.config.validate().is_ok());
 
     // Default Scale cycles cleanly and applies to `Project::empty_with_config`.
     app.settings_ui.cursor = find_settings_row(&app, "Default Scale");
     let orig_scale = app.config.default_scale.clone();
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert_ne!(app.config.default_scale, orig_scale);
     let new_proj = Project::empty_with_config(&app.config);
     let expected_scale = cadence_core::music::named_scale(&app.config.default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
     // `r` resets Settings to defaults with accurate `Ctrl+s` status hint (no `press Enter or s` lie).
-    app.press_keys("r").unwrap();
+    app.press_keys(["r"]).unwrap();
     assert!(
         app.status.contains("Ctrl+s"),
         "reset_config status must advertise Ctrl+s: {}",
@@ -838,14 +871,14 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!app.settings_ui.config_dirty);
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 4. `WorkflowOutcome::BrowseFolder` emits `FileDialogRequest::PickWorkflowSampleFolder`
     //    and round-trips through `App::apply_file_dialog_result`!
     let sample_folder = dir.path().join("kit-hits");
     std::fs::create_dir_all(&sample_folder).unwrap();
     // Open New Instrument workflow (`ni`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`), press `F`!
-    app.press_keys("ni<Enter>df").unwrap();
+    app.press_keys(["n", "i", "Enter", "d", "f"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let browse_out = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
@@ -871,5 +904,5 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         other => panic!("expected Authoring/Workflow overlay after applying folder, got {other:?}"),
     };
     assert_eq!(wf_text, sample_folder.display().to_string());
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 }

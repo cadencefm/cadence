@@ -44,8 +44,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         app.execute_command("pattern notes ChordVisual 0 . 2 . 4 . 7 . 0 . 3 . 5 . 7 .")
             .unwrap();
         app.execute_command("open ChordVisual").unwrap();
-        app.press_keys("gp").unwrap();
-        app.press_keys("ooj<m-L><m-L>").unwrap();
+        app.press_keys(["g", "p"]).unwrap();
+        app.press_keys(["o", "o", "j", "Alt+L", "Alt+L"]).unwrap();
         let fv_pat = app.frame_view(&snap, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
         let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
@@ -67,7 +67,7 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         let px_pat_dark = render_checked(gpu, "pat-01-chords-dark.png", &fv_pat, &dark, 0.20);
         render_checked(gpu, "pat-02-chords-light.png", &fv_pat, &light, 0.20);
 
-        app.press_keys("i").unwrap();
+        app.press_keys(["i"]).unwrap();
         let px_ins = render_checked(
             gpu,
             "pat-03-step-insert-dark.png",
@@ -82,7 +82,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         app.execute_command("pattern values SweepCurve 16 ramp 0:0.15 8:0.85 12:0.45")
             .unwrap();
         app.execute_command("open SweepCurve").unwrap();
-        app.press_keys("gpzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gpzz")])
+            .unwrap();
         let fv_val_lit = app.frame_view(&snap, STATUS);
         assert!(fv_val_lit.decks.iter().any(|d| matches!(
             &d.view,
@@ -102,10 +103,10 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         )));
         let px_val_drv = render_checked(gpu, "pat-05-values-derived.png", &fv_val_drv, &dark, 0.20);
         assert!(frame_diff_ratio(&px_val_lit, &px_val_drv) > 0.002);
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
 
         // 3. JAM mode electric violet HUD (`gj`, Dark & Light)
-        app.press_keys("gj").unwrap();
+        app.press_keys(["g", "j"]).unwrap();
         let fv_jam = app.frame_view(&snap, STATUS);
         assert_eq!(fv_jam.chrome.mode_kind, UiModeKind::Jam);
         let px_jam_dark = render_checked(gpu, "pat-06-jam-violet-dark.png", &fv_jam, &dark, 0.20);
@@ -115,7 +116,7 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         send_key(&mut app, KeyCode::Esc);
 
         // 4. Song Properties modal (`gP`): normal vs direct Scale cycle (Dark & Light)
-        app.press_keys("gP").unwrap();
+        app.press_keys(["g", "P"]).unwrap();
         assert!(matches!(
             app.frame_view(&snap, STATUS).overlay,
             Some(OverlayView::SongProperties(_))
@@ -127,7 +128,7 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
             &dark,
             0.15,
         );
-        app.press_keys("jjj<m-l>").unwrap();
+        app.press_keys(["j", "j", "j", "Alt+l"]).unwrap();
         let fv_sp_edit = app.frame_view(&snap, STATUS);
         let px_sp_dark = render_checked(
             gpu,
@@ -151,7 +152,7 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
 
         // 5. Mini-Notation Editor (`Mode::MiniEditor`): Valid (Dark & Light) vs Syntax Error
         app.execute_command("open AcidRiff").unwrap();
-        app.press_keys("gp<Enter>").unwrap();
+        app.press_keys(["g", "p", "Enter"]).unwrap();
         let fv_mini_ok = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_mini_ok.overlay,
@@ -173,7 +174,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
             &light,
             0.15,
         );
-        app.press_keys(" [c5").unwrap();
+        app.press_keys([cadence_app::KeyStep::text(" [c5")])
+            .unwrap();
         let fv_mini_err = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_mini_err.overlay,
@@ -202,7 +204,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
             &dark,
             0.15,
         );
-        app.press_keys("song key").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("song key")])
+            .unwrap();
         let fv_pal_fuzzy = app.frame_view(&snap, STATUS);
         let px_pal_fuzzy = render_checked(
             gpu,
@@ -220,7 +223,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         );
         app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
             .unwrap();
-        app.press_keys("bpm 136").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("bpm 136")])
+            .unwrap();
         let px_pal_cmd = render_checked(
             gpu,
             "ov-10-palette-cmd.png",
@@ -250,7 +254,11 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
             })
             .expect("Cutoff control");
         app.control_cursor = cutoff_idx;
-        app.press_keys("<Enter>1.75khz").unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("1.75khz"),
+        ])
+        .unwrap();
         let fv_vi = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_vi.overlay,
@@ -263,7 +271,8 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
 
         // 8. Picker active searching vs committed filter + LiveTiming::Cycle Chrome pill
         let pat_id = app.project().patterns[0].id;
-        app.press_keys("tQ/bar").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("tQ/bar")])
+            .unwrap();
         let fv_pick_search = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_pick_search.overlay,
@@ -293,14 +302,19 @@ fn gpu_renders_modeless_patterns_jam_and_editing_overlays() {
         send_key(&mut app, KeyCode::Esc);
         send_key(&mut app, KeyCode::Esc);
 
-        app.press_keys("tQ<Enter>tE").unwrap();
+        app.press_keys(["t", "Q", "Enter", "t", "E"]).unwrap();
         assert_eq!(
             app.project().timing.launch,
             Boundary::Cycle { pattern: pat_id }
         );
 
         // 9. Pattern Derive 16-ops overlay (with Cycle pill active in Chrome)
-        app.press_keys("gpdDeriveTest<Enter>jjjjjj").unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::text("gpdDeriveTest"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("jjjjjj"),
+        ])
+        .unwrap();
         render_checked(
             gpu,
             "ov-15-derive-16-ops.png",
@@ -327,7 +341,9 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         let lib = SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
         let mut take_app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
 
-        take_app.press_keys("trgt").unwrap();
+        take_app
+            .press_keys([cadence_app::KeyStep::text("trgt")])
+            .unwrap();
         render_checked(
             gpu,
             "ov-16-take-arm-empty.png",
@@ -342,11 +358,15 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.15,
         );
 
-        take_app.press_keys(" ").unwrap();
+        take_app
+            .press_keys([cadence_app::KeyStep::text(" ")])
+            .unwrap();
         take_app.apply(Action::Advance { steps: 16 }).unwrap();
         take_app.execute_command("bpm 142").unwrap();
         take_app.apply(Action::Advance { steps: 64 }).unwrap();
-        take_app.press_keys("gtlvll").unwrap();
+        take_app
+            .press_keys([cadence_app::KeyStep::text("gtlvll")])
+            .unwrap();
         render_checked(
             gpu,
             "ov-17-take-rec-visual-mark.png",
@@ -366,11 +386,17 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.15,
         );
 
-        take_app.press_keys("tr<Home>").unwrap();
+        take_app.press_keys(["t", "r", "Home"]).unwrap();
         take_app.execute_command("sampler DrumBox").unwrap();
-        take_app.press_keys("gil").unwrap();
+        take_app.press_keys(["g", "i", "l"]).unwrap();
         take_app.control_cursor = 0;
-        take_app.press_keys("<Enter>/beta<Enter>").unwrap();
+        take_app
+            .press_keys([
+                cadence_app::KeyStep::stroke("Enter"),
+                cadence_app::KeyStep::text("/beta"),
+                cadence_app::KeyStep::stroke("Enter"),
+            ])
+            .unwrap();
         render_checked(
             gpu,
             "ov-18-sample-browser-search.png",
@@ -423,16 +449,16 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.press_keys("2").unwrap();
+        app.press_keys(["2"]).unwrap();
         if let Some(OverlayView::FileHub(fh)) = app.frame_view(&snap, STATUS).overlay {
             if let Some(songs_idx) = fh.rows.iter().position(|r| r.label == "songs/") {
                 let cur = fh.cursor;
                 if songs_idx > cur {
-                    app.press_keys(&"j".repeat(songs_idx - cur)).unwrap();
+                    app.type_text(&"j".repeat(songs_idx - cur)).unwrap();
                 } else if cur > songs_idx {
-                    app.press_keys(&"k".repeat(cur - songs_idx)).unwrap();
+                    app.type_text(&"k".repeat(cur - songs_idx)).unwrap();
                 }
-                app.press_keys("<Enter><Backspace>").unwrap();
+                app.press_keys(["Enter", "Backspace"]).unwrap();
             }
         }
         let fv_browse = app.frame_view(&snap, STATUS);
@@ -451,7 +477,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.press_keys("/songs<Enter>").unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::text("/songs"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
         render_checked(
             gpu,
             "ov-22-filehub-search.png",
@@ -459,7 +489,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.15,
         );
-        app.press_keys("<Esc><Esc>").unwrap();
+        app.press_keys(["Esc", "Esc"]).unwrap();
 
         app.open_file_hub(FileHubTab::Import);
         render_checked(
@@ -470,7 +500,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.press_keys("5<m-l>").unwrap();
+        app.press_keys(["5", "Alt+l"]).unwrap();
         app.record_export_summary(ExportSummary {
             target: "afterglow-stems/".into(),
             files_written: 11,
@@ -488,12 +518,12 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.20,
         );
-        app.press_keys("<Esc>").unwrap();
+        app.press_keys(["Esc"]).unwrap();
 
         // 3. Settings (`g,`): Key Hints / Monitoring (Dark & Light), Live Timing, Asset Directories editor
         app.config.sample_dirs = vec!["/Users/studio/Samples/Drums".into()];
         app.config.preset_dirs = vec!["/Users/studio/Presets/Analog".into()];
-        app.press_keys("g,").unwrap();
+        app.press_keys(["g", ","]).unwrap();
         app.settings_ui.cursor = 2;
         let fv_set = app.frame_view(&snap, STATUS);
         assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
@@ -501,7 +531,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         render_checked(gpu, "ov-26-settings-light.png", &fv_set, &light, 0.20);
 
         app.settings_ui.cursor = 15;
-        app.press_keys("a/Users/studio/Samples/Pads").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("a/Users/studio/Samples/Pads")])
+            .unwrap();
         render_checked(
             gpu,
             "ov-27-settings-asset-dirs.png",
@@ -509,12 +540,14 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.20,
         );
-        app.press_keys("<Esc><Esc>").unwrap();
+        app.press_keys(["Esc", "Esc"]).unwrap();
 
         // 4. Compact `1440×460` Authoring draft exercising left field-list scroll + `▲/▼`
         gpu.resize(1440, 460);
-        app.press_keys("np<Enter><Enter><Enter><Enter><Enter><Enter><Enter>")
-            .unwrap();
+        app.press_keys([
+            "n", "p", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter",
+        ])
+        .unwrap();
         render_checked(
             gpu,
             "ov-28-authoring-left-scroll-1440x460.png",
@@ -522,11 +555,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.20,
         );
-        app.press_keys("<Esc>").unwrap();
+        app.press_keys(["Esc"]).unwrap();
 
         // 5. Wrapped `:assets` Inspect overlay on a narrow `1024×680` viewport
         gpu.resize(1024, 680);
-        take_app.press_keys("<Esc><Esc>").unwrap();
+        take_app.press_keys(["Esc", "Esc"]).unwrap();
         take_app.execute_command("assets").unwrap();
         let fv_inspect = take_app.frame_view(&snap, STATUS);
         assert!(matches!(
@@ -543,7 +576,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
 
         // 6. `?` Help overlay: zero-ellipsis & zero-missing-glyph across ALL tabs at 1440×860 & 1100×720
         gpu.resize(DEFAULT_W, DEFAULT_H);
-        app.press_keys("?").unwrap();
+        app.press_keys(["?"]).unwrap();
         for tab_idx in 0..HelpTab::ALL.len() {
             let fv = app.frame_view(&snap, STATUS);
             assert!(
@@ -565,7 +598,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
                     );
                 }
             }
-            app.press_keys("l").unwrap();
+            app.press_keys(["l"]).unwrap();
         }
 
         // Scroll `All` tab to confirm variable-height scroll window changes frame
@@ -576,7 +609,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.25,
         );
-        app.press_keys("jjjjjjjjjjjjjjjjjjjjjjjjjjjjjj").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("jjjjjjjjjjjjjjjjjjjjjjjjjjjjjj")])
+            .unwrap();
         let px_all_scrolled = render_checked(
             gpu,
             "ov-31-help-all-scrolled.png",
@@ -587,7 +621,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_all_top, px_all_scrolled);
 
         // `Navigate` tab (Dark & Light)
-        app.press_keys("l").unwrap();
+        app.press_keys(["l"]).unwrap();
         let fv_nav = app.frame_view(&snap, STATUS);
         let px_nav_dark = render_checked(gpu, "ov-32-help-navigate-dark.png", &fv_nav, &dark, 0.25);
         let px_nav_light =
@@ -595,7 +629,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_nav_dark, px_nav_light);
 
         // `Sound & FX` tab at `1100×720` (Dark & Light via HeadlessGpu::resize)
-        app.press_keys("lll").unwrap();
+        app.press_keys(["l", "l", "l"]).unwrap();
         gpu.resize(1100, 720);
         let fv_sfx = app.frame_view(&snap, STATUS);
         let px_sfx_dark = render_checked(
@@ -634,7 +668,14 @@ fn gpu_renders_part_chain_rows_and_the_add_transform_form() {
         let snap = build_snapshot(app.project(), 4);
 
         // 1. Part deck: the chain under the part, source first, with the cursor on a transform.
-        app.press_keys("ga<Enter><Enter>jjjjjj").unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::stroke("g"),
+            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("jjjjjj"),
+        ])
+        .unwrap();
         let fv_chain = app.frame_view(&snap, STATUS);
         let rows: Vec<_> = app
             .control_descriptors()
@@ -651,7 +692,7 @@ fn gpu_renders_part_chain_rows_and_the_add_transform_form() {
         render_checked(gpu, "part-02-chain-light.png", &fv_chain, &light, 0.10);
 
         // 2. `d` opens the transform form with no name and no main input to fill in.
-        app.press_keys("d").unwrap();
+        app.press_keys(["d"]).unwrap();
         let fv_form = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_form.overlay,

@@ -49,7 +49,7 @@ fn pinned_placement_with_focused_derived_pattern_ignores_x() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let placements_before: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     // Open a placement and pin its Placement deck
-    app.press_keys("ga<Enter>zp").unwrap();
+    app.press_keys(["g", "a", "Enter", "z", "p"]).unwrap();
     // Open a derived pattern (Moving = id 4 in demo) and select its second source with `j`
     let derived = app
         .project()
@@ -60,9 +60,9 @@ fn pinned_placement_with_focused_derived_pattern_ignores_x() {
         .id;
     app.apply(Action::SelectPattern { pattern: derived })
         .unwrap();
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     // Pressing `x` on the derived pattern must NOT delete the pinned Placement
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     let placements_after: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     assert_eq!(placements_before, placements_after);
 }
@@ -106,7 +106,7 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
     assert!(!out.quit);
 
     // Help from Jam returns to Jam, and `qq` never quits
-    app.press_keys("gj?<Esc>").unwrap();
+    app.press_keys(["g", "j", "?", "Esc"]).unwrap();
     assert!(app.is_jam());
     for _ in 0..2 {
         if let Ok(out) = app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) {
@@ -317,7 +317,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
     app.apply(Action::SelectPattern { pattern: val_pat })
         .unwrap();
     for _ in 0..150 {
-        let _ = app.press_keys("=");
+        let _ = app.press_keys(["="]);
     }
     assert!(app.project().validate().is_ok());
 }
@@ -383,7 +383,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         instrument: inst_id,
     })
     .unwrap();
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     let initial_rack = app.project().instrument(inst_id).unwrap().rack.clone();
     // Move to Cutoff on Quick Panel (index 1: Wave, Cutoff, Res, ...)
     app.execute_command("tab panel").unwrap();
@@ -420,16 +420,22 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
     let total_placements =
         |app: &App| -> usize { app.project().lanes.iter().map(|l| l.placements.len()).sum() };
 
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     assert!(app.selected_placement.is_some());
     let initial_placements = total_placements(&app);
     let initial_rev = app.revision();
     let initial_flags = app.flags().clone();
 
     // 1. Signal Graph (`gG`): unhandled keys must not delete an Arrange placement.
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     assert!(app.graph_focused());
-    app.press_keys("x=HL[]'m<Esc>s<Esc>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("x=HL[]'m"),
+        cadence_app::KeyStep::stroke("Esc"),
+        cadence_app::KeyStep::stroke("s"),
+        cadence_app::KeyStep::stroke("Esc"),
+    ])
+    .unwrap();
     assert_eq!(
         total_placements(&app),
         initial_placements,
@@ -439,25 +445,28 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
     assert_eq!(app.flags(), &initial_flags);
 
     // 2. Take Deck (`gt`): `x` clears marks only, never Arrange placements.
-    app.press_keys("gt").unwrap();
+    app.press_keys(["g", "t"]).unwrap();
     assert!(app.take_focused());
-    app.press_keys("xm=HL").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("xm=HL")])
+        .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
 
     // 3. Devices · MIDI Deck (`gd`): unhandled keys never mutate Arrange/Pattern/Mixer.
-    app.press_keys("gd").unwrap();
+    app.press_keys(["g", "d"]).unwrap();
     assert!(app.midi_focused());
-    app.press_keys("xms=HL").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("xms=HL")])
+        .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
 
     // 4. Macros Deck (`gk`): unhandled keys on unconfigured slot never mutate Arrange.
-    app.press_keys("gk").unwrap();
+    app.press_keys(["g", "k"]).unwrap();
     assert!(app.macros_focused());
-    app.press_keys("xms[]").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("xms[]")])
+        .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
@@ -475,7 +484,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.execute_command("bpm 140").unwrap();
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bpm, 136.0);
-    app.press_keys(":").unwrap();
+    app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
@@ -483,9 +492,9 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         136.0,
         "Ctrl-r must not fire Redo while in Palette/Command mode"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
-    app.press_keys("?").unwrap();
+    app.press_keys(["?"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
@@ -493,7 +502,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         136.0,
         "Ctrl-r must not fire Redo while in Help mode"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Coalesced undo for PartTranspose, PartVelocity, and ModuleParam::LoopMode.
     let part_id = app.project().parts[0].id;
@@ -555,7 +564,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
 
     app.execute_command("instrument LoopSamp sampler").unwrap();
     let samp_id = app.selected_instrument.unwrap();
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     let loop_row = app
         .control_descriptors()
         .iter()

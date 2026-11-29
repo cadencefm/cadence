@@ -31,7 +31,7 @@ pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
     non_bg as f32 / total as f32
 }
 
-/// Save an RGBA8 framebuffer `(width * height * 4)` to a PNG file, creating parent directories.
+/// Save an RGBA8 framebuffer `(width * height * 4)` to a PNG file atomically, creating parent directories.
 pub fn save_rgba8_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -39,8 +39,18 @@ pub fn save_rgba8_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u
     }
     let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .with_context(|| format!("RGBA8 buffer size mismatch for {width}x{height}"))?;
-    img.save(path)
-        .with_context(|| format!("saving PNG {}", path.display()))
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("screenshot.png");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    img.save_with_format(&tmp_path, image::ImageFormat::Png)
+        .with_context(|| format!("saving temporary PNG {}", tmp_path.display()))?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("renaming PNG into {}", path.display()));
+    }
+    Ok(())
 }
 
 pub struct HeadlessGpu {
@@ -116,6 +126,26 @@ impl HeadlessGpu {
         self.height = height;
     }
 
+    /// Render `frame` into RGBA8 `(width * height * 4)` without test-only glyph assertions.
+    pub fn render_frame_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
+        populate_display_list(
+            &mut self.display_list,
+            frame,
+            self.width as f32,
+            self.height as f32,
+            1.0,
+            theme,
+        );
+        self.renderer.render(
+            &self.device,
+            &self.queue,
+            &self.target_view,
+            &self.display_list,
+            theme,
+        )?;
+        self.readback_rgba8()
+    }
+
     /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip`, non-empty base
     /// layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
     pub fn render_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
@@ -175,63 +205,88 @@ impl HeadlessGpu {
     }
 
     fn readback_rgba8(&self) -> Result<Vec<u8>> {
-        let bytes_per_row = align_up(self.width * 4, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cadence.headless_readback"),
-            size: u64::from(bytes_per_row * self.height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cadence.headless_copy"),
-            });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.target_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(self.height),
-                },
-            },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().context("Waiting for GPU readback")??;
-
-        let data = slice
-            .get_mapped_range()
-            .context("Mapping GPU readback range")?;
-        let mut pixels = Vec::with_capacity((self.width * self.height * 4) as usize);
-        for row in 0..self.height as usize {
-            let start = row * bytes_per_row as usize;
-            let end = start + (self.width * 4) as usize;
-            pixels.extend_from_slice(&data[start..end]);
-        }
-        drop(data);
-        readback.unmap();
-        Ok(pixels)
+        readback_texture_rgba8(
+            &self.device,
+            &self.queue,
+            &self.target_tex,
+            self.width,
+            self.height,
+            OFFSCREEN_FORMAT,
+        )
     }
+}
+
+pub(crate) fn readback_texture_rgba8(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> Result<Vec<u8>> {
+    let bytes_per_row = align_up(width * 4, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("cadence.offscreen_readback"),
+        size: u64::from(bytes_per_row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("cadence.offscreen_copy"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+
+    let slice = readback.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().context("Waiting for GPU readback")??;
+
+    let data = slice
+        .get_mapped_range()
+        .context("Mapping GPU readback range")?;
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height as usize {
+        let start = row * bytes_per_row as usize;
+        let end = start + (width * 4) as usize;
+        pixels.extend_from_slice(&data[start..end]);
+    }
+    drop(data);
+    readback.unmap();
+
+    if matches!(
+        format,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+    ) {
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+    }
+    Ok(pixels)
 }
 
 fn create_offscreen_target(
@@ -239,8 +294,17 @@ fn create_offscreen_target(
     width: u32,
     height: u32,
 ) -> (wgpu::Texture, wgpu::TextureView) {
+    create_offscreen_target_with_format(device, width, height, OFFSCREEN_FORMAT)
+}
+
+pub(crate) fn create_offscreen_target_with_format(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let target_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cadence.headless_target"),
+        label: Some("cadence.offscreen_target"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -249,7 +313,7 @@ fn create_offscreen_target(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: OFFSCREEN_FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });

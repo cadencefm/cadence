@@ -43,7 +43,7 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
             a.scope
         )
     );
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Off);
     a.apply(Action::ToggleFollow).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
@@ -64,17 +64,25 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
 
 #[test]
 fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
-    for keys in ["l", "<PageDown>", "ge", "gg", "G", "$", "0"] {
+    for keys in [
+        vec!["l"],
+        vec!["PageDown"],
+        vec!["g", "e"],
+        vec!["g", "g"],
+        vec!["G"],
+        vec!["$"],
+        vec!["0"],
+    ] {
         let mut a = app(4);
         a.cursor = 2;
         follow(&mut a);
         a.observe_transport(83, 83 + 1, true, false);
-        a.press_keys(keys).unwrap();
-        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{keys}");
+        a.press_keys(keys.clone()).unwrap();
+        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{keys:?}");
         let page = a.pattern_view_page(83).unwrap();
-        assert_eq!(page.origin, PageOrigin::Editing, "{keys}");
-        assert_eq!(page.start, a.cursor / 16 * 16, "{keys}");
-        a.press_keys("tf").unwrap();
+        assert_eq!(page.origin, PageOrigin::Editing, "{keys:?}");
+        assert_eq!(page.start, a.cursor / 16 * 16, "{keys:?}");
+        a.press_keys(["t", "f"]).unwrap();
         assert_eq!(a.pattern_view_page(83).unwrap().start, 80);
         assert_eq!(a.revision(), 0);
     }
@@ -82,18 +90,18 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
         let mut a = app(2);
         a.cursor = 32;
         follow(&mut a);
-        a.press_keys(keys).unwrap();
+        a.press_key(keys).unwrap();
         assert_eq!(a.follow_mode(), FollowMode::Suspended, "{keys}");
         assert_eq!(a.pattern_view_page(83).unwrap().origin, PageOrigin::Editing);
     }
     let mut a = app(4);
-    a.press_keys("ga").unwrap();
+    a.press_keys(["g", "a"]).unwrap();
     a.arrange_ui.step = 16;
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
     // Playhead-seeded handoff: pressing `l` in Arrange Placements seeds from bar 13 (step 192)
     // and advances 1 bar to bar 14 (step 208) instead of snapping back to parked step 16!
-    a.press_keys("l").unwrap();
+    a.press_keys(["l"]).unwrap();
     assert_eq!(a.arrange_ui.step, 208);
     assert_eq!(a.arrange_view_page(200, 4).start, 192);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
@@ -111,40 +119,40 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
 fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 1. Arrange Placements: h/l/j/k seed to current heard bar before moving.
     let mut a = app(4);
-    a.press_keys("ga").unwrap();
+    a.press_keys(["g", "a"]).unwrap();
     a.arrange_ui.step = 0;
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(135, 136, true, false); // bar 9 (bar start = 128)
-    a.press_keys("h").unwrap();
+    a.press_keys(["h"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.arrange_ui.step, 112, "bar 9 (128) minus 1 bar = 112");
 
     // Resume with `tf`, advance playhead to bar 11 (step 165 -> bar start 160), press `j` (lane move).
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(165, 166, true, false);
-    a.press_keys("j").unwrap();
+    a.press_keys(["j"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.arrange_ui.step, 160, "lane switch keeps playhead bar 11");
 
     // 2. Arrange Overview & Lane Roll: exact heard step seeding + w/b event jump around playhead.
-    a.press_keys("vo").unwrap();
+    a.press_keys(["v", "o"]).unwrap();
     a.arrange_ui.step = 0;
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     a.observe_transport(98, 99, true, false);
-    a.press_keys("l").unwrap();
+    a.press_keys(["l"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(
         a.arrange_ui.step, 99,
         "overview `l` steps +1 from playhead 98"
     );
 
-    a.press_keys("vr").unwrap();
+    a.press_keys(["v", "r"]).unwrap();
     a.arrange_ui.step = 0;
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     a.observe_transport(100, 101, true, false);
-    a.press_keys("w").unwrap();
+    a.press_keys(["w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert!(
         a.arrange_ui.step >= 100,
@@ -155,17 +163,17 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 3. Pattern canvas: seeds `cursor` to active playback step inside pattern's period!
     let mut p = app(4);
     p.cursor = 2;
-    p.press_keys("tf").unwrap();
+    p.press_keys(["t", "f"]).unwrap();
     p.observe_transport(83, 84, true, false);
-    p.press_keys("l").unwrap();
+    p.press_keys(["l"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Suspended);
     assert_eq!(
         p.cursor, 84,
         "pattern `l` stepped from playhead step 83 -> 84"
     );
-    p.press_keys("tf").unwrap();
+    p.press_keys(["t", "f"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Active);
-    p.press_keys("h").unwrap();
+    p.press_keys(["h"]).unwrap();
     assert_eq!(
         p.cursor, 82,
         "pattern `h` stepped from playhead step 83 -> 82"
@@ -173,13 +181,13 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
 
     // 4. Jam mode MUST NOT suspend follow or overwrite parked arrange_step.
     let mut j = app(4);
-    j.press_keys("ga").unwrap();
+    j.press_keys(["g", "a"]).unwrap();
     j.arrange_ui.step = 16;
-    j.press_keys("tf").unwrap();
+    j.press_keys(["t", "f"]).unwrap();
     j.observe_transport(144, 145, true, false);
-    j.press_keys("gj").unwrap();
+    j.press_keys(["g", "j"]).unwrap();
     assert!(j.is_jam());
-    j.press_keys("l").unwrap();
+    j.press_keys(["l"]).unwrap();
     assert_eq!(j.follow_mode(), FollowMode::Active);
     assert_eq!(j.arrange_ui.step, 16);
 }
@@ -191,10 +199,10 @@ fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
     follow(&mut a);
     a.observe_transport(83, 83 + 1, true, false);
     assert_eq!(a.pattern_view_page(83).unwrap().start, 16);
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.pattern_view_page(83).unwrap().start, 32);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.revision(), 0);
     follow(&mut a);
     assert!(a
@@ -241,7 +249,8 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     let mut a = app(4);
     follow(&mut a);
     a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
-    a.press_keys("jklgegg").unwrap();
+    a.press_keys([cadence_app::KeyStep::text("jklgegg")])
+        .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     let cutoff_param =
         InstrumentParam::parse_for_rack("cutoff", &a.project().instrument(1).unwrap().rack, false)
@@ -254,9 +263,16 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.press_keys("gm").unwrap();
+    a.press_keys(["g", "m"]).unwrap();
     a.selected_channel = ChannelRef::Channel(1);
-    a.press_keys("jkhl<PageDown><PageUp>ms").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("jkhl"),
+        cadence_app::KeyStep::stroke("PageDown"),
+        cadence_app::KeyStep::stroke("PageUp"),
+        cadence_app::KeyStep::stroke("m"),
+        cadence_app::KeyStep::stroke("s"),
+    ])
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::SetLaneMuted {
         lane: 1,
@@ -282,18 +298,18 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.execute_command("follow resume").unwrap();
     assert_eq!(a.pattern_view_page(83).unwrap().anchor, Some(19));
-    a.press_keys("gs").unwrap();
+    a.press_keys(["g", "s"]).unwrap();
     assert_eq!(a.scope, EditScope::Definition);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.press_keys("<Backspace>").unwrap();
+    a.press_keys(["Backspace"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(2));
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.execute_command("follow resume").unwrap();
     a.apply(Action::SelectPattern { pattern: 2 }).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.execute_command("follow resume").unwrap();
-    a.press_keys("gbv").unwrap();
-    a.press_keys("j").unwrap();
+    a.press_keys(["g", "b", "v"]).unwrap();
+    a.press_keys(["j"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
 }
 
@@ -321,7 +337,7 @@ fn cached_song_gaps_and_preview_clocks_remain_separate() {
     assert_eq!(a.arrange_view_page(200, 4).start, 0);
     a.apply(Action::StopAudition).unwrap();
     assert_eq!(a.pattern_view_page(20).unwrap(), held);
-    a.press_keys("<Home>").unwrap();
+    a.press_keys(["Home"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     assert_eq!(a.transport_step(), 0);
     assert_eq!(a.pattern_view_page(0).unwrap().origin, PageOrigin::Editing);
@@ -337,14 +353,14 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
             follow(&mut a);
         }
         if hidden == "mixer" {
-            a.press_keys("gm").unwrap();
+            a.press_keys(["g", "m"]).unwrap();
         }
         if hidden == "deck" {
             a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
-            a.press_keys("zz").unwrap();
+            a.press_keys(["z", "z"]).unwrap();
         }
         a.observe_transport(83, 83 + 1, true, false);
-        a.press_keys("gp").unwrap();
+        a.press_keys(["g", "p"]).unwrap();
         follow(&mut a);
         assert_eq!(
             a.pattern_view_page(20).unwrap().origin,

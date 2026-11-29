@@ -584,22 +584,23 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
     let dir = tempdir().unwrap();
     let sock_path = dir.path().join("ctl.sock");
     let ear_path = dir.path().join("ear.wav");
+    let eye_path = dir.path().join("eye.png");
 
     // 1. Refuse to overwrite a non-socket regular file.
     let regular_file = dir.path().join("not_a_socket");
     fs::write(&regular_file, b"keep me").unwrap();
     assert!(
-        CtlServer::bind(regular_file.clone(), ear_path.clone()).is_err(),
+        CtlServer::bind(regular_file.clone(), ear_path.clone(), eye_path.clone()).is_err(),
         "CtlServer must refuse to overwrite a non-socket file"
     );
     assert_eq!(fs::read(&regular_file).unwrap(), b"keep me");
 
     // 2. Bind live CtlServer and verify 0o600 permissions + live collision guard.
-    let server = CtlServer::bind(sock_path.clone(), ear_path.clone()).unwrap();
+    let server = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).unwrap();
     let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "control socket must enforce 0600 permissions");
     assert!(
-        CtlServer::bind(sock_path.clone(), ear_path.clone()).is_err(),
+        CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).is_err(),
         "binding a second server on an active live socket must fail"
     );
 
@@ -633,7 +634,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
                 .unwrap();
         let mut hooks = HeadlessOutcomeHooks;
         while !host_stop.load(Ordering::Acquire) {
-            let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks);
+            let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks, None);
             if summary.handled > 0 {
                 host_handled.fetch_add(summary.handled, Ordering::Release);
             }
@@ -919,7 +920,179 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         .samples::<i16>()
         .any(|s| s.unwrap().unsigned_abs() > 1000));
 
-    // 9. Shutdown server & verify BOTH `ctl.sock` and auto-cleaned `ear.wav` are removed on drop!
+    // 8b. `cadence ctl keys` drives the live keyboard router with zero-delimiter strokes and `--text`,
+    //     plus revision guard and explicit sustained `KeyStep::Event` press/release.
+    let state_before_keys = run_ctl(&["state", "--compact"]).1;
+    let rev_before_keys = state_before_keys["revision"].as_u64().unwrap();
+    let bpm_before_keys = state_before_keys["bpm"].as_f64().unwrap();
+    let (ok, keys_resp) = run_ctl(&["keys", "g", "G", "v"]);
+    assert!(ok, "ctl keys g G v failed: {keys_resp}");
+    assert_eq!(keys_resp["keys_sent"], 3);
+    assert_eq!(keys_resp["focused_deck"], "graph");
+    assert_eq!(keys_resp["mode"], "NORMAL");
+
+    let (ok, text_keys_resp) = run_ctl(&["keys", "--text", ":bpm 130", "Enter"]);
+    assert!(ok, "ctl keys --text failed: {text_keys_resp}");
+    assert_eq!(text_keys_resp["bpm"], 130.0);
+    assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
+
+    // Undo via bare `u` keystroke and verify revision conflict fails cleanly without mutating.
+    let (ok, undo_key_resp) = run_ctl(&["keys", "u"]);
+    assert!(ok, "ctl keys u failed: {undo_key_resp}");
+    assert_eq!(undo_key_resp["bpm"], bpm_before_keys);
+    let (conflict_ok, conflict_keys_resp) =
+        run_ctl(&["keys", "g", "a", "--expected-revision", "999"]);
+    assert!(!conflict_ok);
+    assert!(conflict_keys_resp["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Revision conflict"));
+
+    // Explicit `KeyStep::Event` press/release round-trips over the socket without sticking.
+    let sustained_resp = cadence::host::ctl::send_ctl_request(
+        &sock_path,
+        &cadence::host::HostRequest {
+            compact: true,
+            keys: Some(
+                serde_json::from_value(serde_json::json!([
+                    "g",
+                    "j",
+                    { "key": "z", "kind": "press" },
+                    { "key": "z", "kind": "release" },
+                    "Esc"
+                ]))
+                .unwrap(),
+            ),
+            ..cadence::host::HostRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sustained_resp["ok"], true);
+    assert_eq!(sustained_resp["keys_sent"], 5);
+    assert_eq!(sustained_resp["mode"], "NORMAL");
+
+    // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
+    //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG base64) to `--ctl`.
+    #[cfg(feature = "gui")]
+    {
+        let (ok, shot_default) = run_ctl(&["screenshot"]);
+        assert!(ok, "ctl screenshot default failed: {shot_default}");
+        assert_eq!(
+            shot_default["screenshot"]["path"].as_str().unwrap(),
+            eye_path.to_str().unwrap()
+        );
+        let default_png = fs::read(&eye_path).expect("default eye.png written");
+        assert_eq!(
+            &default_png[..8],
+            b"\x89PNG\r\n\x1a\n",
+            "default screenshot must be a valid PNG"
+        );
+        assert!(default_png.len() > 2_048);
+
+        let custom_png_path = dir.path().join("custom-shot.png");
+        let (ok, shot_custom) = run_ctl(&[
+            "screenshot",
+            "--out",
+            custom_png_path.to_str().unwrap(),
+            "--width",
+            "960",
+            "--height",
+            "600",
+        ]);
+        assert!(ok, "ctl screenshot custom failed: {shot_custom}");
+        assert_eq!(shot_custom["screenshot"]["width"], 960);
+        assert_eq!(shot_custom["screenshot"]["height"], 600);
+        let custom_png = fs::read(&custom_png_path).expect("custom screenshot written");
+        assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
+
+        // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
+        let mcp_png_path = dir.path().join("mcp-shot.png");
+        let mcp_wav_path = dir.path().join("mcp-listen.wav");
+        let mcp_input = format!(
+            concat!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"g\",\"a\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n"
+            ),
+            serde_json::to_string(mcp_png_path.to_str().unwrap()).unwrap(),
+            serde_json::to_string(mcp_wav_path.to_str().unwrap()).unwrap(),
+        );
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
+            .current_dir(dir.path())
+            .args(["mcp", "--sock"])
+            .arg(&sock_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(mcp_input.as_bytes()).unwrap();
+        }
+        let mcp_out = child.wait_with_output().unwrap();
+        assert!(
+            mcp_out.status.success(),
+            "cadence mcp failed: stderr={}",
+            String::from_utf8_lossy(&mcp_out.stderr)
+        );
+        let responses: Vec<serde_json::Value> = String::from_utf8(mcp_out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 6);
+        assert_eq!(responses[0]["id"], 1);
+        assert_eq!(responses[0]["result"]["serverInfo"]["name"], "cadence");
+        assert_eq!(responses[1]["id"], 2);
+        assert!(responses[1]["result"]["tools"].as_array().unwrap().len() >= 7);
+        assert_eq!(responses[2]["id"], 3);
+        assert_eq!(responses[2]["result"]["isError"], false);
+        let keys_payload: serde_json::Value = serde_json::from_str(
+            responses[2]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(keys_payload["workspace"], "arrange");
+        assert_eq!(responses[3]["id"], 4);
+        assert_eq!(responses[3]["result"]["isError"], false);
+        let content = responses[3]["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        let b64 = content[1]["data"].as_str().unwrap();
+        assert!(
+            b64.starts_with("iVBORw0KGgo"),
+            "base64 PNG must start with PNG magic header, got {}",
+            &b64[..b64.len().min(20)]
+        );
+        assert!(mcp_png_path.is_file());
+        // `cadence_listen` returns metadata plus an inline `audio/wav` base64 block (`RIFF` = `UklGR`).
+        assert_eq!(responses[4]["id"], 5);
+        assert_eq!(responses[4]["result"]["isError"], false);
+        let audio_content = responses[4]["result"]["content"].as_array().unwrap();
+        assert_eq!(audio_content.len(), 2);
+        assert_eq!(audio_content[1]["type"], "audio");
+        assert_eq!(audio_content[1]["mimeType"], "audio/wav");
+        let audio_b64 = audio_content[1]["data"].as_str().unwrap();
+        assert!(
+            audio_b64.starts_with("UklGR"),
+            "base64 WAV must start with RIFF header, got {}",
+            &audio_b64[..audio_b64.len().min(20)]
+        );
+        assert!(mcp_wav_path.is_file());
+        // Invalid stroke returns clean MCP tool error without crashing the server.
+        assert_eq!(responses[5]["id"], 6);
+        assert_eq!(responses[5]["result"]["isError"], true);
+    }
+
+    // 9. Shutdown server & verify `ctl.sock`, `ear.wav`, and `eye.png` are removed on drop!
     stop.store(true, Ordering::Release);
     {
         let (lock, cvar) = &*wake_pair;
@@ -934,6 +1107,10 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         !ear_path.exists(),
         "CtlServer drop must auto-clean default ear.wav"
     );
+    assert!(
+        !eye_path.exists(),
+        "CtlServer drop must auto-clean default eye.png"
+    );
 
     // 10. Simulate a stale socket left by a dead process: new CtlServer::bind must recover cleanly!
     {
@@ -941,7 +1118,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         drop(listener); // leaves stale socket file on disk with no active listener!
         assert!(sock_path.exists());
     }
-    let recovered = CtlServer::bind(sock_path.clone(), ear_path.clone())
+    let recovered = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone())
         .expect("CtlServer::bind must cleanly replace a stale Unix socket");
     drop(recovered);
     assert!(!sock_path.exists());

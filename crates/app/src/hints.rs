@@ -945,7 +945,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), path.clone()).unwrap();
         assert!(app.project().lanes.len() <= LANE_KEYS.len());
         assert!(app.project().sections.len() <= SECTION_KEYS.len());
-        app.press_keys("gj").unwrap();
+        app.press_keys(["g", "j"]).unwrap();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
@@ -974,7 +974,7 @@ mod tests {
             next_id += 1;
         }
         let mut app_lanes = App::new_in_memory(project_lanes, path.clone()).unwrap();
-        app_lanes.press_keys("gj").unwrap();
+        app_lanes.press_keys(["g", "j"]).unwrap();
         assert!(
             app_lanes
                 .hints()
@@ -1024,7 +1024,7 @@ mod tests {
             next_id += 2;
         }
         let mut app_secs = App::new_in_memory(project_secs, path).unwrap();
-        app_secs.press_keys("gj").unwrap();
+        app_secs.press_keys(["g", "j"]).unwrap();
         assert!(
             app_secs
                 .hints()

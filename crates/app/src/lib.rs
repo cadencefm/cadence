@@ -95,8 +95,8 @@ pub use file_hub::{
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use hints::TUTORIAL;
 pub use host_io::{CoreHostIo, DirEntryInfo, HostIo, MemoryHostIo};
-pub use input::{normalize_shifted_key, parse_key_sequence};
-pub use keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
+pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use mini_editor::MiniEditorView;
 pub use palette::{PaletteItemView, PaletteView};

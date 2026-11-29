@@ -1,14 +1,14 @@
 # Automation Protocols, Remote `--ctl` Socket, Takes, Presets & ReBirth `.rbs` Import
 
-This specification defines Cadence's external interfaces and on-disk contracts: the unified JSONL host protocol (`--script`, `--stdio`, `--ctl`), the GUI Unix remote-control socket, key-script replay, crash-safe performance takes, external presets and `--render-kit`, and the clean-room ReBirth RB-338 `.rbs` importer.
+This specification defines Cadence's external interfaces and on-disk contracts: the unified JSONL host protocol (`--script`, `--stdio`, `--ctl`), the GUI Unix remote-control socket and stdio MCP bridge (`cadence mcp`), zero-delimiter key-script replay, crash-safe performance takes, external presets and `--render-kit`, and the clean-room ReBirth RB-338 `.rbs` importer.
 
 > **Related specifications:** [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Decks & Interaction](decks-and-interaction.md) · [CLI & Scripting Guide](../guide/08-cli-scripting-and-live-ctl.md)
 
 ---
 
-## 1. Unified JSONL Host Protocol (`--script`, `--stdio`, `--ctl`)
+## 1. Unified JSONL Host Protocol (`--script`, `--stdio`, `--ctl`, `cadence mcp`)
 
-All three machine-control surfaces share one request envelope (`HostRequest`) and one dispatch function (`execute_host_request`) in `src/host/protocol.rs`:
+All four machine-control surfaces share one request envelope (`HostRequest`) and one dispatch function (`execute_host_request`) in `src/host/protocol.rs`:
 
 - **Line framing:** Newline-delimited UTF-8 JSON; blank lines are ignored. Maximum line length is `MAX_REQUEST_BYTES = 65_536` (64 KiB). Oversized lines return `{"ok": false, "error": "JSONL request exceeds 64 KiB"}` without dropping the connection.
 - **Request envelope (`#[serde(deny_unknown_fields)]`):**
@@ -23,8 +23,10 @@ All three machine-control surfaces share one request envelope (`HostRequest`) an
   Exactly **one** operation field must be present per request:
   - **`action`** — a typed `cadence_app::Action` (`#[serde(tag = "op", rename_all = "snake_case")]`), including `get_state`, `edit`, `transaction` (atomic up to `16_384` `Edit`s), `create_*` (`create_instrument` taking unified `SoundChoice::{template, preset, sampler, folder}`; `placed_part` taking a `PlacedSound`, which is either one of those for a new instrument or `{"instrument": ID}` to put the new lane on an instrument that exists), `wrap` / `unwrap` (add or remove a transform at a `ChainSite`, `{"part": ID}` or `{"pattern": ID}`; `wrap` replaces the main input of its `kind` with what the site reads and names the pattern when `name` is omitted), `set_param` (`ParamAddress::{rack, zone, module, cable, channel, send, effect}`), notes written as `Step` objects whose pitch is either `"degree"` with an optional `"accidental"` or a fixed `"midi"` note, `set_rack`, `rack_add_module`/`rack_remove_module`/`rack_rename_module`, `rack_connect_cable`/`rack_disconnect_cable`/`rack_set_cable_amount`, `rack_pin_control`/`rack_unpin_control`, `load_preset`, `set_macro`/`rename_macro`/`bind_macro`/`unbind_macro`/`clear_macro`, `live_value` (`{"target": ModulationTarget, "value": 0.0..=1.0}` rides a parameter that a curve drives, heard at once in place of the curve without editing the song; omit `value` to release it; `set_macro` and `set_param` always write the value in the song) and `release_live_values` (the `live` object of a full response lists them under `live_values`), `zone_*`, `launch`/`release`/`toggle_lane`/`stage`/`finish_staging`/`advance`, `bounce` (`BounceTarget::{new_sampler, rack_zone}`), `save`/`load`/`export` (plus `import_rbs` when built with `--features rbs`), and `command`.
   - **`cmd`** — a Cadence Ex command string (dispatched identically to `Action::Command { line }`, pushing onto the interactive `u` undo stack).
+  - **`keys`** — a zero-delimiter `cadence_app::KeySequence` array of `KeyStep` items dispatched live through `App` and `apply_outcome_with_hooks` (see §3). Responses include `keys_sent`, `quit`, `mode`, `workspace`, and `focused_deck`.
   - **`meters: true`** — returns real-time playback status, channel meters (`input_peak`, `input_peak_hold`, `output_peak`, `output_peak_hold`, `hot`, `clipped`), and Compressor/Limiter `effect_meters` (`device_id`, `gain_reduction_db`, `gr_hold_db`).
   - **`listen`** — structured audio capture (`ListenRequest::Bars` or `ListenRequest::Live`; see §2).
+  - **`screenshot`** — renders the live `FrameView` to PNG offscreen (`ScreenshotRequest { out_path?, width?, height? }`) without touching the OS swapchain or requiring window-capture permissions; returns `{ screenshot: { path, width, height, scale, mode, workspace, focused_deck, status } }`.
 - **Optimistic concurrency (`expected_revision`):** If supplied and `expected_revision != app.revision()`, the request is rejected without side effects (`ok: false`, `"Revision conflict: expected X, current Y"`). Entity IDs (`Id = u64`) are monotonically allocated and never recycled across undo/redo.
 - **Full vs. compact responses:**
   - `compact: false` (default): returns `{ id, ok, revision, message, status, dirty, bpm, project, flags, selection, inspection, ready, sample_issues, required_sample_issues, audition, follow, live, transport?, export? }`.
@@ -43,7 +45,7 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 
 - **Default socket & `SUN_LEN` short-path fallback (`SessionDir::ctl_socket_path` in `crates/core/src/store.rs`):** Defaults to `<session_dir>/ctl.sock`. On Unix, if the path exceeds `MAX_UNIX_SOCKET_PATH_BYTES = 96` bytes (safely below macOS's 104-byte `sun_path` limit), it hashes the session root with FNV-1a 64-bit to `<temp_dir>/cadence-ctl-<hash16>.sock` (falling back to `/tmp/cadence-ctl-<hash16>.sock`).
 - **Owner-only permissions & liveness checks:** Refuses to overwrite non-socket files; probes existing sockets with `UnixStream::connect` to reject a second active server before unlinking any stale socket; binds with `0o600` mode bits.
-- **Non-blocking GUI integration:** Accepts connections on `cadence-ctl-accept` and enqueues parsed requests over a bounded `CTL_QUEUE_CAPACITY = 32` `sync_channel` (`CLIENT_IO_TIMEOUT = 40 s`), invoking `set_wake` (`EventLoopProxy`) so requests execute immediately even when the window is idle or occluded. Dropping `CtlServer` stops the listener and deletes both the socket and any auto-generated `ear.wav`.
+- **Non-blocking GUI integration:** Accepts connections on `cadence-ctl-accept` and enqueues parsed requests over a bounded `CTL_QUEUE_CAPACITY = 32` `sync_channel` (`CLIENT_IO_TIMEOUT = 40 s`), invoking `set_wake` (`EventLoopProxy`) so requests execute immediately even when the window is idle or occluded. Dropping `CtlServer` stops the listener and deletes the socket plus any auto-generated `ear.wav` and `eye.png`.
 - **Client discovery (`resolve_ctl_socket`):** Checks in priority order: (1) `--sock PATH`, (2) `--session-dir DIR`, (3) `CADENCE_CTL_SOCK` environment variable, (4) newest active socket under `<platform_state_dir>/sessions/*/ctl.sock`.
 
 ### `cadence ctl` CLI Subcommands (`src/main.rs`)
@@ -52,22 +54,37 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 | --- | --- | --- |
 | `cadence ctl state [--compact]` | `action: GetState` | Full or lightweight telemetry snapshot |
 | `cadence ctl meters` | `meters: true` | Real-time channel peaks/holds/`hot`/`clipped` + Comp/Limiter GR |
+| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | `keys: KeySequence` | Dispatches discrete zero-delimiter strokes/chords/literal text through the live GUI controller and returns compact UI state (`mode`, `workspace`, `focused_deck`, `keys_sent`) |
+| `cadence ctl screenshot [--out PATH] [--width W] [--height H]` | `screenshot: { ... }` | Renders the live `FrameView` offscreen via `WindowGpu` (or `HeadlessGpu` when headless) to PNG (`<session_dir>/eye.png` by default); works even when the window is unfocused or occluded |
 | `cadence ctl cmd <LINE> [--expected-revision N] [--compact]` | `cmd: LINE` | Runs any Ex command on the running GUI (undoable via `u`) |
 | `cadence ctl action <JSON> [--expected-revision N] [--compact]` | `action: JSON` | Runs any typed `Action` JSON object |
 | `cadence ctl listen --bars A..B [--solo ...] [--sr HZ] [--out PATH]` | `listen: { mode: "bars", ... }` | Offline deterministic render of 1-based half-open `A..B` or inclusive `A..=B` (up to `MAX_LISTEN_BARS = 256`, default `24_000 Hz`, range `8_000..=192_000 Hz`) from current in-memory state; `--solo` accepts channel/lane/instrument names or IDs temporarily without mutating GUI flags; returns per-bar & overall peak/RMS/clip/channel/effect metrics |
 | `cadence ctl listen --live SECONDS [--sr HZ] [--out PATH]` | `listen: { mode: "live", ... }` | Captures `0.25..=30.0 s` of real-time speaker output from `AudioRuntime`'s lock-free SPSC stereo tap ring (`AUDIO_TAP_CAPACITY = 262_144` frames) on a background `cadence-live-listen` thread (`LiveListenJob`, guarded by atomic `live_tap_busy` + RAII `TapBusyGuard`), resamples via `dsp::resample_stereo`, writes 16-bit WAV atomically, and returns `{ path, sample_rate, source_sample_rate, frames, duration_sec, peak_db, rms_db, clipped, full_scale_samples, dropped_frames }` |
 
+### Stdio MCP Bridge (`cadence mcp [--sock PATH | --session-dir DIR]`, `src/host/mcp.rs`)
+
+`cadence mcp` exposes the `--ctl` protocol over standard newline-delimited JSON-RPC 2.0 stdio (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) with zero additional runtime dependencies, resolving the active `--ctl` socket dynamically per tool call:
+
+- `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returns structured JSON metadata plus an inline `image/png` base64 content block), `cadence_action`, `cadence_listen` (returns structured JSON telemetry plus an inline `audio/wav` base64 content block when `include_audio` is true, up to `16 MiB`), and `cadence_cmd`.
+
 ---
 
-## 3. Headless Key-Script Replay (`--key-script`)
+## 3. Zero-Delimiter Key Protocol & Headless Key-Script Replay (`--key-script`)
+
+`cadence_app::KeySequence` (`crates/app/src/keys.rs`, `crates/app/src/input/parse.rs`) is the single key representation shared by `--key-script`, `--ctl keys`, `HostRequest.keys`, and `cadence mcp`. Because steps are discrete JSON array items rather than delimited substrings, no ASCII character (`<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`) is ever reserved:
+
+- **1-character string** (`"g"`, `"<"`, `"("`, `" "`): literal `KeyCode::Char` press.
+- **Multi-character string** (`"Enter"`, `"Esc"`, `"Tab"`, `"Shift+Tab"`, `"BackTab"`, `"Backspace"`, `"Space"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"Home"`, `"End"`, `"PageUp"`/`"PageDown"`, and `+`-separated chords such as `"Alt+l"`, `"Ctrl+Shift+p"`, `"Alt+Backspace"`, `"Ctrl++"`): validated strictly at decode time; unknown modifiers or key names fail loudly.
+- **`{"text": "..."}`**: literal run of printable characters pressed in order with zero escaping.
+- **`{"key": "...", "kind": "press" | "repeat" | "release"}`**: explicit event kind sustaining held Jam notes until `release`.
 
 `--key-script FILE` (`src/host/script.rs`) replays deterministic keyboard sessions directly through `cadence-app`'s input router. Lines are JSON objects (blank lines and `#` comment lines are skipped):
 
 ```json
-{"label": "Enter Jam and advance 2 bars", "keys": "gj ", "advance": "2 bars", "expect": {"mode": "JAM", "playing": true, "/bpm": 136.0}}
+{"label": "Enter Jam and advance 2 bars", "keys": ["g", "j", "Space"], "advance": "2 bars", "expect": {"mode": "JAM", "playing": true, "/bpm": 136.0}}
 ```
 
-- **`keys`** — parsed by `cadence_app::parse_key_sequence`, supporting chord tokens (`<c-s-j>`, `<c-s-p>`, `<m-enter>`, `<m-h>`, `<c-a>`, `<c-r>`, `<esc>`, `<enter>`, `<tab>`, `<s-tab>`, `<space>`, `<home>`, etc.). Note that `:` opens the Fuzzy Action Palette (`Mode::Palette`) whose top `▶ Run command:` passthrough slot executes recognized Ex command lines on `Enter`.
+- **`keys`** — deserialized directly as `cadence_app::KeySequence`. Note that `:` opens the Fuzzy Action Palette (`Mode::Palette`) whose top `▶ Run command:` passthrough slot executes recognized Ex command lines on `Enter`.
 - **`advance`** *(optional)* — duration string parsed by `cadence_app::parse_duration` (e.g., `"2 bars"`, `"4 beats"`, `"16 steps"`) to advance the headless transport clock.
 - **`expect`** *(optional)* — map of assertions checked after `keys` and `advance`:
   - Plain keys match controller summary fields (`title`, `patterns`, `instruments`, `parts`, `lanes`, `placements`, `channels`, `sections`, `ducks`, `revision`, `dirty`, `ready`, `mode`, `draft_open`, `value_entry_open`, `step`, `playing`, `active`, `pending`, `lane_parts`, `workspace`).

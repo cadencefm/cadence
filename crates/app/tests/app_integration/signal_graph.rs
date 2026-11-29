@@ -73,7 +73,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     let fx_id = app.channel(lead_ch).unwrap().inserts.last().unwrap().id;
 
     // Open Signal Graph (`gG`).
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     assert!(app.graph_focused());
 
     // 1. Verify GraphTarget::Effect(fx_id) exists in MIXER / FX column and Enter opens Detail::Effect(fx_id).
@@ -86,28 +86,33 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         .expect("Insert FX must appear as a first-class GraphTarget::Effect node");
     assert!(fx_node.is_effect);
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
     // Return to Signal Graph and verify GraphTarget::Channel(lead_ch) Enter opens Detail::Channel.
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Channel(ChannelRef::Channel(lead_ch)));
 
     // Also Master channel opens Detail::Channel(Master).
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Master));
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Channel(ChannelRef::Master));
 
     // 2. Route Channel output (`o`) from gG -> MusicGrp, then Undo restores original output.
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     let orig_lead_output = app.channel(lead_ch).unwrap().output;
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    app.press_keys("/MusicGrp<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/MusicGrp"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.channel(lead_ch).unwrap().output,
         ChannelRef::Channel(grp_id)
@@ -127,10 +132,14 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         .id;
     let alt_name = app.channel(alt_audio).unwrap().name.clone();
     select_graph_target(&mut app, GraphTarget::Instrument(lead_inst));
-    app.press_keys("r").unwrap();
+    app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    app.press_keys(&format!("/{alt_name}<Enter><Enter>"))
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(format!("/{alt_name}")),
+        "Enter".into(),
+        "Enter".into(),
+    ])
+    .unwrap();
     assert_eq!(app.instrument(lead_inst).unwrap().channel, alt_audio);
     assert!(
         app.graph_focused(),
@@ -141,11 +150,16 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
 
     // 4. Create a Return Send (`s`) directly from gG on Lead channel -> VerbRet.
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys("s").unwrap();
+    app.press_keys(["s"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Enter>").unwrap(); // accept prefilled Lead source
-    app.press_keys("/VerbRet<Enter><Enter>").unwrap(); // lock filter -> accept VerbRet -> advance to Amount
-    app.press_keys("45%<Enter>").unwrap(); // amount 45% -> commit
+    app.press_keys(["Enter"]).unwrap(); // accept prefilled Lead source
+    app.press_keys([
+        cadence_app::KeyStep::text("/VerbRet"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap(); // lock filter -> accept VerbRet -> advance to Amount
+    app.press_keys(["4", "5", "%", "Enter"]).unwrap(); // amount 45% -> commit
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.graph_focused(), "Send workflow from gG stays in gG");
     let send_amt = app
@@ -161,10 +175,11 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     // 5. Create a Modulation cable (`m`) targeting the Filter FX node (`GraphTarget::Effect(fx_id)`).
     let mods_before = app.project().modulations.len();
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
-    app.press_keys("m").unwrap();
+    app.press_keys(["m"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     // 4 fields: ModPattern -> ModTarget (prefilled Effect) -> ModParam -> Name -> commit
-    app.press_keys("<Enter><Enter><Enter><Enter>").unwrap();
+    app.press_keys(["Enter", "Enter", "Enter", "Enter"])
+        .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(
         app.graph_focused(),
@@ -193,12 +208,12 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     }));
 
     // Press `e` on FX node -> edits that modulation in-place.
-    app.press_keys("e").unwrap();
+    app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // Press `x` on FX node -> unlinks the modulation; parent channel's VerbRet send stays untouched.
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(app.project().modulations.iter().all(|m| m.id != mod_id));
     assert!(
         app.channel(lead_ch)
@@ -214,9 +229,9 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     // 6. Create a Sidechain Duck (`d`) targeting Lead channel from gG.
     let ducks_before = app.project().ducks.len();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Enter><Enter><Enter><Enter><Enter>")
+    app.press_keys(["Enter", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.graph_focused(), "Duck workflow from gG stays in gG");
@@ -232,7 +247,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         "expected EDIT / UNLINK indicators on channel, got: {}",
         g_ch.selected_cables
     );
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert!(app.project().ducks.iter().all(|d| d.id != duck_id));
     assert!(app
         .channel(lead_ch)
@@ -286,7 +301,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Filter insert row on Master channel");
     app.control_cursor = fx_row;
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
     let src_row = app
@@ -317,7 +332,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
 
     // Set Filter env source to Pulse and verify Signal Graph renders a Modulation cable directly to the Filter FX node.
     app.execute_command("param source Pulse").unwrap();
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     let g = graph_view(&app);
     assert!(
         g.edges.iter().any(|e| {
@@ -330,7 +345,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
 
     // Pressing `e` on Filter FX node edits the FilterEnv cable cleanly (opens Detail::Effect on FilterEnvSource).
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
-    app.press_keys("e").unwrap();
+    app.press_keys(["e"]).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
     assert!(matches!(
         app.control_descriptors()
@@ -369,7 +384,7 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     app.execute_command("macro 1 bind channel Lead pan 0.2 0.8")
         .unwrap();
 
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     let g_mac = graph_view(&app);
     assert!(
@@ -379,28 +394,38 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     );
 
     // Press `e` on M1 -> picker lists both Macro bindings; choosing Lead Pan jumps straight to `gk` binding #1!
-    app.press_keys("e/Lead<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("e/Lead"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app.macros_focused());
     assert_eq!(app.view_state.macro_cursor, 0);
     assert_eq!(app.view_state.macro_binding_cursor, Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
-    app.press_keys("x/Lead<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("x/Lead"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 1);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 2);
 
     select_graph_target(&mut app, GraphTarget::Macro(0));
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert!(app.project().macro_control(0).unwrap().bindings.is_empty());
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 2);
 
     // 2. Part `ParamLink` is editable via `e` in Signal Graph -> jumps directly to Detail::Part link row.
     select_graph_target(&mut app, GraphTarget::Part(part_with_link));
-    app.press_keys("e").unwrap();
+    app.press_keys(["e"]).unwrap();
     assert_eq!(app.detail, Detail::Part(part_with_link));
     assert!(matches!(
         app.control_descriptors()
@@ -410,12 +435,17 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     ));
 
     // 3. Non-Master `BusRoute` on Lead (-> Music) is editable via `e` -> opens bus route picker!
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     // Lead has BusRoute (Lead -> Music) and MacroBinding (M1 -> Lead Pan).
-    app.press_keys("e/ROUTE<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("e/ROUTE"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 4. Zeroed explicit Send (`amount == 0.0`) still appears in Graph edges, node detail, and `e`/`x` pickers!
     let mut sends = app.channel(lead_ch).unwrap().sends.clone();
@@ -455,9 +485,14 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
         "zeroed explicit send must still render a Routing edge in Signal Graph"
     );
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys("e/SEND<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("e/SEND"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -501,7 +536,7 @@ fn composition_song() -> App {
     app.execute_command("wrap Lead swing 18%").unwrap();
     app.execute_command("wrap Bass add Harmony").unwrap();
     app.execute_command("pattern notes Spare 0 . . .").unwrap();
-    app.press_keys("gGv").unwrap();
+    app.press_keys(["g", "G", "v"]).unwrap();
     app
 }
 
@@ -606,7 +641,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
 
     // `,`/`.` move the transform under the cursor.
     select_composition_node(&mut app, "Lead motif swing");
-    app.press_keys("..").unwrap();
+    app.press_keys([".", "."]).unwrap();
     let swing = app
         .project()
         .patterns
@@ -617,11 +652,16 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
 
     // `d` on a part adds a transform on top of its chain; `x` on that transform removes it.
     select_composition_node(&mut app, "Bass");
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     assert!(app
         .authoring_view()
         .is_some_and(|form| form.title.starts_with("ADD TRANSFORM · Bass")));
-    app.press_keys("c40%<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("c40%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app
         .project()
         .patterns
@@ -629,7 +669,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .any(|p| p.name == "Bass motif chance"));
     assert_eq!(composition_view(&mut app).columns[2].nodes.len(), 2);
     select_composition_node(&mut app, "Bass motif chance");
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(!app
         .project()
         .patterns
@@ -639,7 +679,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     // A pattern read by two things has no single place to add a transform.
     select_composition_node(&mut app, "Harmony");
     let before = app.project().clone();
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     assert!(app.authoring_view().is_none());
     assert!(
         app.status.contains("Harmony is only a side input"),
@@ -657,11 +697,11 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .unwrap();
     app.view_state.composition_col = lane_col;
     app.view_state.composition_row = 1;
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.workspace(), cadence_app::Workspace::Arrange);
     let bass_lane = app.project().lanes[1].id;
     assert_eq!(app.selected_lane, Some(bass_lane));
-    app.press_keys("gGv").unwrap();
+    app.press_keys(["g", "G", "v"]).unwrap();
     assert_eq!(app.view_state.graph_mode, cadence_app::GraphMode::Signal);
 }
 
@@ -681,7 +721,7 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
         sounding(&mut app).is_empty(),
         "nothing sounds while stopped"
     );
-    app.press_keys(" ").unwrap();
+    app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
     let playing = sounding(&mut app);
     for name in [
         "Harmony",

@@ -22,7 +22,7 @@ fn finish(app: &mut App) {
             view.field_label,
             view.error
         );
-        app.press_keys("<Enter>").unwrap();
+        app.press_keys(["Enter"]).unwrap();
     }
     panic!("workflow did not finish: {:?}", app.authoring_view());
 }
@@ -33,7 +33,7 @@ fn reach(app: &mut App, field: DraftField) {
         if view.field == field {
             return;
         }
-        app.press_keys("<Enter>").unwrap();
+        app.press_keys(["Enter"]).unwrap();
     }
     panic!("field not reached");
 }
@@ -78,24 +78,80 @@ fn library_app(root: &Path, roots: &[PathBuf]) -> App {
 fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
     let mut a = app();
     a.execute_command("bars 4").unwrap();
-    a.press_keys("gpnnMotif<Enter>5<Enter>i13587<Esc>ndHarmony<Enter>64<Enter>24l<Enter>-2<Enter>8l<Enter>2<Enter>24l<Enter>-1<Enter>dMoving<Enter>a<Enter><Enter>").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("gpnnMotif"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("i13587"),
+        cadence_app::KeyStep::stroke("Esc"),
+        cadence_app::KeyStep::text("ndHarmony"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("l"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("-"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("l"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("l"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("-"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("dMoving"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let moving = a.selected_pattern.unwrap();
     let sources = a.project().patterns.clone();
     let revision = a.revision();
-    a.press_keys("niLead<Enter>s/init<Enter>").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("niLead"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("s/init"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(a.project().instruments.len(), 0);
     assert_eq!(a.revision(), revision);
     finish(&mut a);
     assert_eq!(a.project().instruments.len(), 1);
     assert_eq!(a.project().mixer.channels.len(), 1);
     assert_eq!(a.revision(), revision + 1);
-    a.press_keys("nbLeadPart<Enter><Enter><Enter><Enter><Enter>")
-        .unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("nbLeadPart"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let part = a.project().parts[0].id;
     assert_eq!(a.project().parts[0].pattern, moving);
-    a.press_keys("nlMain<Enter>").unwrap();
-    a.press_keys("no<Enter><Enter>2<Enter>2<Enter>r-3<Enter>")
-        .unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("nlMain"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    a.press_keys([
+        "n", "o", "Enter", "Enter", "2", "Enter", "2", "Enter", "r", "-", "3", "Enter",
+    ])
+    .unwrap();
     let placement = &a.project().lanes[0].placements[0];
     assert_eq!(placement.part, part);
     assert_eq!(placement.start_step, 16);
@@ -110,9 +166,13 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
 fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     let mut a = app();
     let original = a.project().clone();
-    a.press_keys("npNeon<Enter>").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("npNeon"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     for _ in 0..3 {
-        a.press_keys("<Enter>").unwrap();
+        a.press_keys(["Enter"]).unwrap();
         assert_eq!(a.project(), &original);
         assert_eq!(a.revision(), 0);
     }
@@ -133,9 +193,9 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     assert!(
         matches!(&a.project().patterns[0].kind,PatternKind::Notes{steps} if steps.len()==16&&steps.iter().all(|s|!s.active))
     );
-    a.press_keys("<Esc>u").unwrap();
+    a.press_keys(["Esc", "u"]).unwrap();
     assert_eq!(a.project(), &original);
-    a.press_keys("U").unwrap();
+    a.press_keys(["U"]).unwrap();
     assert_eq!(a.project().instruments.len(), 1);
 }
 
@@ -148,19 +208,25 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     a.cursor = 7;
     let before = a.project().clone();
     let revision = a.revision();
-    a.press_keys("npOther<Enter><Enter>n").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("npOther"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("n"),
+    ])
+    .unwrap();
     assert!(a.is_authoring());
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     assert_eq!(a.cursor, 7);
     a.execute_command("place").unwrap();
     reach(&mut a, DraftField::Offset);
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     assert!(a.authoring_view().unwrap().error.is_some());
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.cursor, 7);
 }
 
@@ -170,35 +236,53 @@ fn nil_argument_commands_open_flows_and_new_menu_works_in_every_workspace() {
         let mut a = app();
         a.execute_command(command).unwrap();
         assert!(a.is_authoring());
-        a.press_keys("<Esc>").unwrap();
+        a.press_keys(["Esc"]).unwrap();
         assert_eq!(a.revision(), 0);
     }
     let mut a = app();
-    for workspace in ["ga", "gp", "gm"] {
-        a.press_keys(&format!("{workspace}n")).unwrap();
+    for workspace in [["g", "a"], ["g", "p"], ["g", "m"]] {
+        a.press_keys([workspace[0], workspace[1], "n"]).unwrap();
         let view = a.authoring_view().unwrap();
         assert!(view.candidates.iter().any(|c| c.key == Some('i')));
         assert!(view.candidates.iter().any(|c| c.key == Some('d')));
-        a.press_keys("<Esc>").unwrap();
+        a.press_keys(["Esc"]).unwrap();
     }
-    a.press_keys("ga<Enter>").unwrap();
+    a.press_keys(["g", "a", "Enter"]).unwrap();
     assert!(a.is_authoring());
 }
 
 #[test]
 fn accepted_workflow_stops_audition_but_cancel_does_not() {
     let mut a = app();
-    a.press_keys("gpnnCell<Enter>5<Enter>i13587<Esc>:audition 5<Enter>")
-        .unwrap();
-    a.press_keys("niDraft<Enter><Esc>").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("gpnnCell"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("i13587"),
+        cadence_app::KeyStep::stroke("Esc"),
+        cadence_app::KeyStep::text(":audition 5"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("niDraft"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Esc"),
+    ])
+    .unwrap();
     assert!(a.is_auditioning());
-    a.press_keys("niLead<Enter>").unwrap();
+    a.press_keys([
+        cadence_app::KeyStep::text("niLead"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let mut last = None;
     for _ in 0..24 {
         if !a.is_authoring() {
             break;
         }
-        last = a.press_keys("<Enter>").unwrap().pop();
+        last = a.press_keys(["Enter"]).unwrap().pop();
     }
     let out = last.unwrap();
     assert!(out.changed);
@@ -227,19 +311,19 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     let before = a.project().clone();
     let revision = a.revision();
     assert!(!a.ready());
-    a.press_keys("Bj").unwrap();
+    a.press_keys(["B", "j"]).unwrap();
     assert!(a.browser_view().unwrap().sample.is_none());
     wait_browser(&mut a);
     let view = a.browser_view().unwrap();
     assert_eq!(view.sample.unwrap().frames, 1600);
-    let audition = a.press_keys("A").unwrap().pop().unwrap();
+    let audition = a.press_keys(["A"]).unwrap().pop().unwrap();
     assert_eq!(audition.preview_sample.unwrap().sample.frames, 1600);
     assert_eq!(a.project(), &before);
-    let cancel = a.press_keys("<Esc>").unwrap().pop().unwrap();
+    let cancel = a.press_keys(["Esc"]).unwrap().pop().unwrap();
     assert!(cancel.stop_audition);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    a.press_keys("B<Enter>").unwrap();
+    a.press_keys(["B", "Enter"]).unwrap();
     wait_browser(&mut a);
     assert!(!a.is_sample_browser());
     assert_eq!(a.project().instruments[0].id, id);
@@ -263,15 +347,15 @@ fn browser_decode_and_home_never_publish_late_auditions_or_stale_selections() {
     wav(&folder.path().join("b.wav"), 1600);
     let mut a = library_app(folder.path(), &[folder.path().to_path_buf()]);
     let before = a.project().clone();
-    a.press_keys("Bp<Home>j").unwrap();
+    a.press_keys(["B", "p", "Home", "j"]).unwrap();
     for out in wait_browser(&mut a) {
         assert!(out.preview_sample.is_none());
     }
     assert_eq!(a.browser_view().unwrap().sample.unwrap().frames, 1600);
     assert_eq!(a.project(), &before);
-    let out = a.press_keys("A").unwrap().pop().unwrap();
+    let out = a.press_keys(["A"]).unwrap().pop().unwrap();
     assert_eq!(out.preview_sample.unwrap().sample.frames, 1600);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     for _ in 0..3 {
         assert!(a.poll_browser_updates().unwrap().preview_sample.is_none());
     }
@@ -284,14 +368,14 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
     let folder = tempfile::tempdir().unwrap();
     wav(&folder.path().join("tone.wav"), 800);
     let mut a = library_app(folder.path(), &[folder.path().to_path_buf()]);
-    a.press_keys("B<Enter>").unwrap();
+    a.press_keys(["B", "Enter"]).unwrap();
     assert_eq!(a.project().instruments.len(), 0);
     wait_browser(&mut a);
     assert!(a.is_authoring());
     assert!(a.project().instruments.is_empty());
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.revision(), 0);
-    a.press_keys("B<Enter>").unwrap();
+    a.press_keys(["B", "Enter"]).unwrap();
     wait_browser(&mut a);
     finish(&mut a);
     assert_eq!(a.project().instruments.len(), 1);
@@ -299,16 +383,16 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
     assert!(a.project().instruments[0].rack.has_samplers());
     let before = a.project().clone();
     std::fs::write(folder.path().join("tone.wav"), b"broken sample").unwrap();
-    a.press_keys("Br").unwrap();
+    a.press_keys(["B", "r"]).unwrap();
     wait_browser(&mut a);
     assert!(a.browser_view().unwrap().error.is_some());
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     assert!(a.is_sample_browser());
     assert_eq!(a.project(), &before);
     wav(&folder.path().join("tone.wav"), 1200);
-    a.press_keys("r").unwrap();
+    a.press_keys(["r"]).unwrap();
     wait_browser(&mut a);
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     let (_, _, _, p) = a.project().instruments[0]
         .rack
         .sampler_modules()
@@ -331,18 +415,18 @@ fn browser_handles_symlink_identity_and_rejects_a_retargeted_selection() {
     let link = root.join("linked.wav");
     symlink(&source, &link).unwrap();
     let mut a = library_app(folder.path(), &[root]);
-    a.press_keys("B").unwrap();
+    a.press_keys(["B"]).unwrap();
     wait_browser(&mut a);
     assert_eq!(a.browser_view().unwrap().sample.unwrap().frames, 800);
     std::fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     assert!(a.is_sample_browser());
     assert!(a.browser_view().unwrap().error.is_some());
     assert!(a.project().instruments.is_empty());
-    a.press_keys("r").unwrap();
+    a.press_keys(["r"]).unwrap();
     wait_browser(&mut a);
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     finish(&mut a);
     let (_, _, _, p) = a.project().instruments[0]
         .rack
@@ -359,7 +443,7 @@ fn accepting_reloaded_equal_metadata_publishes_new_bytes_without_an_undo_entry()
     let file = folder.path().join("tone.wav");
     wav(&file, 800);
     let mut a = library_app(folder.path(), &[folder.path().to_path_buf()]);
-    a.press_keys("B<Enter>").unwrap();
+    a.press_keys(["B", "Enter"]).unwrap();
     wait_browser(&mut a);
     finish(&mut a);
     let id = a.project().instruments[0].id;
@@ -381,9 +465,9 @@ fn accepting_reloaded_equal_metadata_publishes_new_bytes_without_an_undo_entry()
         writer.write_sample(1234_i16).unwrap();
     }
     writer.finalize().unwrap();
-    a.press_keys("Br").unwrap();
+    a.press_keys(["B", "r"]).unwrap();
     wait_browser(&mut a);
-    let out = a.press_keys("<Enter>").unwrap().pop().unwrap();
+    let out = a.press_keys(["Enter"]).unwrap().pop().unwrap();
     assert!(!out.changed && out.samples_changed);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
@@ -397,12 +481,12 @@ fn rescan_discovers_new_assets_without_mutating_the_project() {
     let folder = tempfile::tempdir().unwrap();
     wav(&folder.path().join("a.wav"), 800);
     let mut a = library_app(folder.path(), &[folder.path().to_path_buf()]);
-    a.press_keys("B").unwrap();
+    a.press_keys(["B"]).unwrap();
     wait_browser(&mut a);
     assert_eq!(a.browser_view().unwrap().total, 1);
     let before = a.project().clone();
     wav(&folder.path().join("b.wav"), 1600);
-    a.press_keys("R").unwrap();
+    a.press_keys(["R"]).unwrap();
     wait_browser(&mut a);
     assert_eq!(a.browser_view().unwrap().total, 2);
     assert_eq!(a.project(), &before);
@@ -557,23 +641,23 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     // 4. Picker `A` auditions candidate sounds on `Replace::Instrument` (via `r` on Instrument row).
     let mut demo = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    demo.press_keys("ga<Enter>").unwrap();
+    demo.press_keys(["g", "a", "Enter"]).unwrap();
     let inst_row = demo
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, cadence_app::ControlTarget::Instrument(_)))
         .expect("Instrument control row in Detail::Placement");
     demo.control_cursor = inst_row;
-    demo.press_keys("r").unwrap();
+    demo.press_keys(["r"]).unwrap();
     assert!(
         demo.picker_view().is_some_and(|pv| pv.audition),
         "Replace::Instrument picker must enable audition"
     );
-    demo.press_keys("A").unwrap();
+    demo.press_keys(["A"]).unwrap();
     assert!(
         demo.is_auditioning(),
         "Pressing 'A' in Replace::Instrument picker must start auditioning candidate sound"
     );
-    demo.press_keys("<Esc>").unwrap();
+    demo.press_keys(["Esc"]).unwrap();
     assert!(!demo.is_auditioning());
 }

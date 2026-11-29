@@ -95,7 +95,10 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
 fn key_and_typed_creation_paths_produce_identical_music() {
     let mut keyed = empty();
     keyed
-        .press_keys(":pattern notes Motif 0 2 4 7 6<Enter>")
+        .press_keys([
+            cadence_app::KeyStep::text(":pattern notes Motif 0 2 4 7 6"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
         .unwrap();
     let mut typed = empty();
     typed
@@ -136,7 +139,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     let PatternValue::Notes(n) = app.current_value(0).unwrap() else {
         panic!()
     };
@@ -166,9 +169,9 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     cmd(&mut app, "derive Lift add Motif Chords");
     let derived = app.selected_pattern.unwrap();
     // j selects the second source directly in the derived Pattern deck; Enter opens it.
-    app.press_keys("j<Enter>").unwrap();
+    app.press_keys(["j", "Enter"]).unwrap();
     assert_eq!(app.selected_pattern, Some(degrees));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.selected_pattern, Some(derived));
     cmd(&mut app, "fork Branch");
     assert!(matches!(
@@ -271,21 +274,21 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
 fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     let mut app = empty();
     cmd(&mut app, "part new Lead Init 0 2 4");
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let lane = app.selected_lane.unwrap();
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
     alt(&mut app, 'm', KeyEventKind::Release);
     assert!(app.flags().lane_muted(lane));
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     cmd(&mut app, "note 1 2");
     assert!(app.flags().lane_muted(lane));
-    app.press_keys("gmh").unwrap();
+    app.press_keys(["g", "m", "h"]).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
     let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
     assert!(app.flags().channel_solo(ch));
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     assert!(app.flags().channel_solo(ch));
 }
 #[test]
@@ -293,7 +296,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     let mut app = empty();
     cmd(&mut app, "instrument First Init");
     let first = app.selected_instrument.unwrap();
-    app.press_keys("gj").unwrap();
+    app.press_keys(["g", "j"]).unwrap();
     let on = key(&mut app, 'z', KeyEventKind::Press);
     assert_eq!(on.live_notes_on[0].instrument_id, first);
     assert!(on.live_notes_on[0].sustain);
@@ -316,25 +319,30 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     let mut app = empty();
     cmd(&mut app, "part new Lead Init 0 2 4");
     let lead = app.project().instruments[0].id;
-    app.press_keys("gizzgm").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gizzgm")])
+        .unwrap();
     assert_eq!(app.workspace(), Workspace::Mixer);
     assert!(!app.deck_focused());
     assert!(!app.view_state.deck_zoomed);
     assert_eq!(app.focus(), Focus::Canvas);
     // The sound's deck is one step back along the trail, still zoomed.
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(lead));
     assert!(app.deck_focused() && app.view_state.deck_zoomed);
-    app.press_keys("<Tab>").unwrap();
+    app.press_keys(["Tab"]).unwrap();
     assert!(
         !app.view_state.zoomed && !app.view_state.deck_zoomed,
         "moving focus ends a zoom"
     );
     cmd(&mut app, "tips off");
     assert!(!app.view_state.tips);
-    app.press_keys(":").unwrap();
+    app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     assert!(!app.hints().is_empty());
-    app.press_keys("<Esc>gpgi").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("Esc"),
+        cadence_app::KeyStep::text("gpgi"),
+    ])
+    .unwrap();
     assert!(matches!(app.detail, Detail::Instrument(_)));
 }
 #[test]
@@ -342,7 +350,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     let mut app = empty();
     cmd(&mut app, "instrument Lead Init");
     cmd(&mut app, "tab panel");
-    app.press_keys("l").unwrap(); // focus VCO 1 module panel
+    app.press_keys(["l"]).unwrap(); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
         c.target,
         ControlTarget::Param(cadence_core::params::ParamAddress::Module {
@@ -469,7 +477,7 @@ fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
     let PatternValue::Notes(before) = app.current_value(0).unwrap() else {
         panic!()
     };
-    app.press_keys("..").unwrap();
+    app.press_keys([".", "."]).unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].value;
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
@@ -489,10 +497,17 @@ fn command_clear_and_search_keep_hidden_focus_reachable() {
     let mut app = empty();
     cmd(&mut app, "part new Lead Init 0 2");
     let before = app.project().clone();
-    app.press_keys(":bpm 999<C-u>title Cleared<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":bpm 999"),
+        cadence_app::KeyStep::stroke("Ctrl+u"),
+        cadence_app::KeyStep::text("title Cleared"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().bpm, before.bpm);
     assert_eq!(app.project().title, "Cleared");
-    app.press_keys("gpZ/").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gpZ/")])
+        .unwrap();
     assert!(!app.view_state.zoomed);
     assert_eq!(app.focus(), Focus::Library);
     assert!(app.search_line().is_some());
@@ -507,7 +522,7 @@ fn binding_inspector_can_edit_performance_and_rebind_without_copying_material() 
     cmd(&mut app, "part Lead velocity 80%");
     cmd(&mut app, "part Lead");
     app.control_cursor = 2;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(app.project().parts[0].transpose, 6);
     assert_eq!(app.project().parts[0].velocity_scale, 0.8);
     assert_eq!(app.project().patterns[0], source);
@@ -542,7 +557,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     assert_eq!(app.current_length(), 5);
     assert_eq!(app.current_value(0).unwrap(), PatternValue::Notes(step));
     assert!(!note(&app, id, 0).active);
-    app.press_keys("$k").unwrap();
+    app.press_keys(["$", "k"]).unwrap();
     assert_eq!(app.cursor, 4);
 }
 
@@ -563,7 +578,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     })
     .unwrap();
     cmd(&mut app, "local");
-    app.press_keys(".<m-k>").unwrap();
+    app.press_keys([".", "Alt+k"]).unwrap();
     let local = &app.placement(placement).unwrap().1.exceptions[0].value;
     assert_eq!(local.condition, cadence_core::music::StepCondition::ALWAYS);
     assert!(local.active);
@@ -581,11 +596,12 @@ fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
     let mut app = empty();
     cmd(&mut app, "part new Lead Init 0 0 0 0");
     let id = app.selected_pattern.unwrap();
-    app.press_keys("gpi").unwrap();
+    app.press_keys(["g", "p", "i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
     let before = note(&app, id, 0).velocity;
     // Unmapped keys (`9` and `q`) write nothing and keep the cursor in place.
-    app.press_keys("z9q>Z.").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("z9q>Z.")])
+        .unwrap();
     let first = note(&app, id, 0);
     let second = note(&app, id, 1);
     let project = app.project();
@@ -603,10 +619,10 @@ fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
 fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty();
     cmd(&mut app, "part new Lead Init 0 2 4");
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let lane = app.selected_lane.unwrap();
     let original = app.lane(lane).unwrap().placements[0].clone();
-    app.press_keys("yp").unwrap();
+    app.press_keys(["y", "p"]).unwrap();
     let placements = &app.lane(lane).unwrap().placements;
     assert_eq!(placements.len(), 2);
     let copy = placements.iter().find(|p| p.id != original.id).unwrap();
@@ -617,13 +633,13 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
         Some(copy.id),
         "the cursor moves onto the copy"
     );
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
     let pattern = app.project().parts[0].pattern;
     cmd(&mut app, "open \"Lead motif\"");
     assert_eq!(app.selected_pattern, Some(pattern));
     let first = note(&app, pattern, 0);
-    app.press_keys("yp").unwrap();
+    app.press_keys(["y", "p"]).unwrap();
     assert_eq!(app.cursor, 1);
     assert_eq!(note(&app, pattern, 1).pitch, first.pitch);
 }

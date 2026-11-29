@@ -16,7 +16,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     };
 
     // 1. Arm MIDI Learn with `M`, send CC 74 on ch 0 -> binds immediately!
-    app.press_keys("M").unwrap();
+    app.press_keys(["M"]).unwrap();
     assert_eq!(
         app.midi.learn,
         Some(MidiTarget::Param {
@@ -77,7 +77,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     assert!((app.read_param_normalized(target_addr).unwrap() - before).abs() > 0.05);
 
     // 4. Arm `M` then press `x` -> unlearns!
-    app.press_keys("Mx").unwrap();
+    app.press_keys(["M", "x"]).unwrap();
     assert!(app.config.midi_mappings.is_empty());
 }
 
@@ -165,7 +165,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     app.cursor = 0;
 
     // Enable MIDI record via `R`.
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     assert!(app.midi.record);
 
     // Stopped: step entry writes step 0 and advances cursor to 1!
@@ -257,7 +257,7 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
 
     // 3. Armed & playing live CC recording resets strip.gain = 1.0, records 0..1 scale, and displays %.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     let out_rec = app
         .handle_midi(MidiMessage::Control {
             channel: 0,
@@ -319,7 +319,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // Recording the knob writes the curve, so the live value steps aside to let it be heard.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     app.handle_midi(knob(64)).unwrap();
     assert_eq!(app.live.live_value(target), None);
     assert!(app.revision() > revision);

@@ -298,9 +298,9 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     write_script(
         &script,
         &[
-            json!({"keys":":pattern notes Motif 0 2 4 7 6<Enter>","expect":{"patterns":1,"instruments":0}}),
-            json!({"keys":":pattern degrees Harmony 64 0:0 24:-2 32:2 56:-1<Enter>:derive Moving add Motif Harmony<Enter>","expect":{"patterns":3}}),
-            json!({"keys":":instrument Lead reese<Enter>:part Part Moving Lead<Enter>:lane Sequence<Enter>:place Part Sequence 1 4 song<Enter>","expect":{"parts":1,"placements":1,"ready":true}}),
+            json!({"keys":[{"text":":pattern notes Motif 0 2 4 7 6"},"Enter"],"expect":{"patterns":1,"instruments":0}}),
+            json!({"keys":[{"text":":pattern degrees Harmony 64 0:0 24:-2 32:2 56:-1"},"Enter",{"text":":derive Moving add Motif Harmony"},"Enter"],"expect":{"patterns":3}}),
+            json!({"keys":[{"text":":instrument Lead reese"},"Enter",{"text":":part Part Moving Lead"},"Enter",{"text":":lane Sequence"},"Enter",{"text":":place Part Sequence 1 4 song"},"Enter"],"expect":{"parts":1,"placements":1,"ready":true}}),
         ],
     );
     let output = cadence(directory.path())
@@ -318,7 +318,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     assert_eq!(project.compile().unwrap().bars() * 16, project.bars * 16);
     write_script(
         &script,
-        &[json!({"keys":":pattern notes A 0<Enter>","expect":{"patterns":99}})],
+        &[json!({"keys":[{"text":":pattern notes A 0"},"Enter"],"expect":{"patterns":99}})],
     );
     let output = cadence(directory.path())
         .arg("--empty")
@@ -403,7 +403,9 @@ fn empty_project_resolves_relative_samples_at_its_save_origin() {
     let script = directory.path().join("relative.jsonl");
     write_script(
         &script,
-        &[json!({"keys":":sampler Hat ./samples/local.wav<Enter>","expect":{"ready":true}})],
+        &[
+            json!({"keys":[{"text":":sampler Hat ./samples/local.wav"},"Enter"],"expect":{"ready":true}}),
+        ],
     );
     let result = cadence(directory.path())
         .args(["--empty", "--sample-roots-only", "--key-script"])

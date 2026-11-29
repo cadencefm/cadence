@@ -16,7 +16,7 @@ fn app() -> App {
 }
 fn hold_note(a: &mut App) {
     if !a.is_jam() {
-        a.press_keys("gj").unwrap();
+        a.press_keys(["g", "j"]).unwrap();
     }
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))

@@ -146,22 +146,22 @@ fn tier1_and_tier2_navigation_never_mutate_across_every_deck_and_overlay() {
 
     // Pattern: Notes, Values, Rhythm
     app.execute_command("open Motif").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Pattern(Notes)");
 
     app.execute_command("open Sweep").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Pattern(Values)");
 
     app.execute_command("open HatRhy").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Pattern(Rhythm)");
 
     // Mixer + Channel + Effect
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Mixer");
 
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     // Verify bare h/l is strictly a no-op on 1-axis inspector Detail::Channel.
     let cc_before = app.control_cursor;
     send_key(&mut app, KeyCode::Char('l'));
@@ -204,25 +204,25 @@ fn tier1_and_tier2_navigation_never_mutate_across_every_deck_and_overlay() {
     app.execute_command(&format!("part {part_name}")).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Detail::Part");
 
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Arrange");
     send_key(&mut app, KeyCode::Enter);
     assert_tier1_tier2_never_mutate(&mut app, "Detail::Placement");
 
-    app.press_keys("gk").unwrap();
+    app.press_keys(["g", "k"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Macros");
 
-    app.press_keys("gb").unwrap();
+    app.press_keys(["g", "b"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Bank");
 
-    app.press_keys("gG").unwrap();
+    app.press_keys(["g", "G"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "SignalGraph");
 
-    app.press_keys("gd").unwrap();
+    app.press_keys(["g", "d"]).unwrap();
     assert_tier1_tier2_never_mutate(&mut app, "Midi");
 
     // Settings overlay: h/j/k/l/H/L never mutate config.
-    app.press_keys("g,").unwrap();
+    app.press_keys(["g", ","]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     let cfg_before = serde_json::to_string(&app.config).unwrap();
     for code in [
@@ -245,7 +245,7 @@ fn tier1_and_tier2_navigation_never_mutate_across_every_deck_and_overlay() {
     send_key(&mut app, KeyCode::Esc);
 
     // Song Properties overlay: h/j/k/l never mutate project.
-    app.press_keys("gP").unwrap();
+    app.press_keys(["g", "P"]).unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
     let proj_before = serde_json::to_string(app.project()).unwrap();
     for code in [
@@ -298,7 +298,7 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     app.execute_command("pattern notes ChordLab 0 . . . . . . .")
         .unwrap();
     app.execute_command("open ChordLab").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 
     let pat_id = app
@@ -314,7 +314,7 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     };
 
     // `o` stacks a chord tone (+2 degrees -> 3rd) and STAYS in NORMAL!
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
     assert_eq!(read_step(&app, 0).chord.len(), 1);
@@ -324,12 +324,12 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     );
 
     // Stack a 3rd voice (`o` -> 5th) and transpose it down 1 octave (`Alt+J`) below root.
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(
         read_step(&app, 0).chord[1].pitch,
         cadence_core::music::Pitch::degree(5)
     );
-    app.press_keys("<m-J>").unwrap();
+    app.press_keys(["Alt+J"]).unwrap();
     assert_eq!(
         read_step(&app, 0).chord[1].pitch,
         cadence_core::music::Pitch::degree(-2)
@@ -348,11 +348,11 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
             .unwrap_or_default()
     };
     assert!(get_readout(&app).starts_with("Voice 1/3"));
-    app.press_keys("k").unwrap();
+    app.press_keys(["k"]).unwrap();
     assert!(get_readout(&app).starts_with("Voice 2/3"));
-    app.press_keys("k").unwrap();
+    app.press_keys(["k"]).unwrap();
     assert!(get_readout(&app).starts_with("Voice 3/3"));
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     assert!(get_readout(&app).starts_with("Voice 2/3"));
 
     // Sculpt ONLY the selected root voice directly in NORMAL:
@@ -363,7 +363,8 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     let vel_before = read_step(&app, 0).velocity;
     assert!(read_step(&app, 0).condition.is_always());
 
-    app.press_keys("<m-k>]<m-l><m-L>.c").unwrap();
+    app.press_keys(["Alt+k", "]", "Alt+l", "Alt+L", ".", "c"])
+        .unwrap();
     let after = read_step(&app, 0);
     assert_eq!(
         after.pitch,
@@ -379,7 +380,7 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     assert_eq!(after.chord[0], high_before, "high voice untouched");
 
     // `[` flattens accidental back to 0; `C` cycles condition backwards to Always.
-    app.press_keys("[C").unwrap();
+    app.press_keys(["[", "C"]).unwrap();
     assert_eq!(
         read_step(&app, 0).pitch,
         cadence_core::music::Pitch::degree(2)
@@ -387,17 +388,17 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     assert!(read_step(&app, 0).condition.is_always());
 
     // `m` mutes/rests the step preserving pitch & chord, and `m` again restores it!
-    app.press_keys("m").unwrap();
+    app.press_keys(["m"]).unwrap();
     assert!(!read_step(&app, 0).active);
     assert_eq!(read_step(&app, 0).chord.len(), 2);
-    app.press_keys("m").unwrap();
+    app.press_keys(["m"]).unwrap();
     assert!(read_step(&app, 0).active);
 
     // Select root voice (Voice 2/3) then `i` enters STEP INSERT directly (preserving sibling chord voices!).
-    app.press_keys("k").unwrap();
-    app.press_keys("i").unwrap();
+    app.press_keys(["k"]).unwrap();
+    app.press_keys(["i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
-    app.press_keys("3").unwrap(); // sets selected voice (root) to degree 3, advances to step 1
+    app.press_keys(["3"]).unwrap(); // sets selected voice (root) to degree 3, advances to step 1
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(
@@ -413,14 +414,14 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     // `;` repeats last edit on step 1!
     assert_eq!(app.cursor, 1);
     assert!(!read_step(&app, 1).active);
-    app.press_keys(";").unwrap();
+    app.press_keys([";"]).unwrap();
     assert!(
         read_step(&app, 1).active,
         "`;` must repeat last pattern step edit"
     );
 
     // `x` on step 0 deletes ONLY root and promotes chord[0]; `X` clears whole step.
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     let pv_check = snap_view(&app)
         .decks
         .into_iter()
@@ -434,15 +435,15 @@ fn modeless_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     };
     let root_visual_idx = steps[0].voices.iter().position(|v| v.is_root).unwrap();
     while app.note_voice < root_visual_idx {
-        app.press_keys("k").unwrap();
+        app.press_keys(["k"]).unwrap();
     }
     while app.note_voice > root_visual_idx {
-        app.press_keys("j").unwrap();
+        app.press_keys(["j"]).unwrap();
     }
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(read_step(&app, 0).active);
     assert_eq!(read_step(&app, 0).chord.len(), 1);
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert!(!read_step(&app, 0).active);
     assert!(read_step(&app, 0).chord.is_empty());
 }
@@ -456,7 +457,7 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
     let (_dir, mut app) = hermetic_app(Project::demo(), "coalesce_undo.json");
 
     // 1. Instrument parameter (Cutoff) via Alt+l Press + 5 Repeats -> ONE `u` restores!
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     let inst_id = app.project().instruments[0].id;
     let read_cutoff = |app: &App| {
         app.project().instrument(inst_id).unwrap().rack.zones[0]
@@ -498,7 +499,7 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
     app.execute_command("pattern notes CoalesceMel 0 . . .")
         .unwrap();
     app.execute_command("open CoalesceMel").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     let pat_id = app
         .project()
         .patterns
@@ -524,7 +525,7 @@ fn key_repeat_coalesces_into_single_undo_and_respects_from_here_fork() {
     );
 
     // 3. `'` From-Here arms a non-coalesced fork on a coalesced edit!
-    app.press_keys("'").unwrap();
+    app.press_keys(["'"]).unwrap();
     assert!(app.from_here);
     send_mod(&mut app, KeyCode::Char('k'), KeyModifiers::ALT);
     assert!(!app.from_here, "From-Here consumes on first coalesced edit");
@@ -572,7 +573,7 @@ fn mixer_direct_manipulation_reorder_reset_and_step_alignment() {
     app.execute_command(&format!("duck Pump {part_id} {audio_id} 0.40 160ms"))
         .unwrap();
 
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     let target_idx = app
         .channels()
         .iter()
@@ -584,7 +585,7 @@ fn mixer_direct_manipulation_reorder_reset_and_step_alignment() {
         .position(|c| *c == app.selected_channel)
         != Some(target_idx)
     {
-        app.press_keys("l").unwrap();
+        app.press_keys(["l"]).unwrap();
     }
 
     let get_slot = |app: &App| {
@@ -601,15 +602,15 @@ fn mixer_direct_manipulation_reorder_reset_and_step_alignment() {
     // Fader: Alt+k / Alt+j / . / , adjust gain; Alt+Backspace resets to unity (1.0).
     assert_eq!(get_slot(&app), MixerSlot::Fader);
     let g0 = channel_strip(&app, audio_id).strip.gain;
-    app.press_keys("<m-k>").unwrap();
+    app.press_keys(["Alt+k"]).unwrap();
     let g1 = channel_strip(&app, audio_id).strip.gain;
     assert!(g1 > g0, "Mixer Fader Alt+k raises gain");
-    app.press_keys("<m-J>").unwrap();
+    app.press_keys(["Alt+J"]).unwrap();
     assert!(
         channel_strip(&app, audio_id).strip.gain < g0,
         "Mixer Fader Alt+J lowers gain coarsely"
     );
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert!(
         (channel_strip(&app, audio_id).strip.gain - 1.0).abs() < 1e-3,
         "Alt+Backspace resets Fader to 0 dB (1.0)"
@@ -620,42 +621,42 @@ fn mixer_direct_manipulation_reorder_reset_and_step_alignment() {
     send_key(&mut app, KeyCode::Esc);
 
     // Pan: Alt+l, Alt+L, Alt+Backspace reset to center.
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Pan);
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert!(channel_strip(&app, audio_id).strip.pan > 0.0);
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert!(channel_strip(&app, audio_id).strip.pan.abs() < 1e-4);
 
     // Insert(1): Alt+k reorders upward to Insert(0) and `b` bypasses directly in NORMAL!
-    app.press_keys("jj").unwrap();
+    app.press_keys(["j", "j"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Insert(1));
     let second_fx = channel_strip(&app, audio_id).inserts[1].id;
-    app.press_keys("<m-k>").unwrap();
+    app.press_keys(["Alt+k"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Insert(0));
     assert_eq!(channel_strip(&app, audio_id).inserts[0].id, second_fx);
-    app.press_keys("b").unwrap();
+    app.press_keys(["b"]).unwrap();
     assert!(channel_strip(&app, audio_id).inserts[0].bypassed);
 
     // Send(0): `.` / `>` raise amount; Alt+Backspace resets to 0.0.
     while get_slot(&app) != MixerSlot::Send(0) {
-        app.press_keys("j").unwrap();
+        app.press_keys(["j"]).unwrap();
     }
     let s0 = channel_strip(&app, audio_id).sends[0].amount;
-    app.press_keys(">").unwrap();
+    app.press_keys([">"]).unwrap();
     assert!(channel_strip(&app, audio_id).sends[0].amount > s0);
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert!(channel_strip(&app, audio_id).sends[0].amount.abs() < 1e-4);
 
     // Output: Alt+l cycles bus target.
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Output);
     let out0 = channel_strip(&app, audio_id).output;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_ne!(channel_strip(&app, audio_id).output, out0);
 
     // Duck(0): `,` / `.` adjust duck depth.
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     assert_eq!(get_slot(&app), MixerSlot::Duck(0));
     let duck0 = app
         .project()
@@ -664,7 +665,7 @@ fn mixer_direct_manipulation_reorder_reset_and_step_alignment() {
         .find(|d| d.target == ChannelRef::Channel(audio_id))
         .unwrap()
         .depth;
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     let duck1 = app
         .project()
         .ducks
@@ -685,12 +686,12 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
 
     // --- Rack Panel: H/L tabs, Alt+h/l & ,/. adjust, Alt+Backspace reset, Enter ValueInput,
     //     `S` frees global Stage, `d` does NOT delete module, `x` removes module ---
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
 
     // `S` on Rack triggers global Stage (NOT Save Preset!).
     assert!(app.staging().is_none());
-    app.press_keys("S").unwrap();
+    app.press_keys(["S"]).unwrap();
     assert!(
         app.staging().is_some(),
         "`S` on Rack must trigger global Stage"
@@ -723,12 +724,12 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         send_key(&mut app, KeyCode::Char('j'));
     }
     let c0 = read_cutoff(&app);
-    app.press_keys("<m-L>").unwrap();
+    app.press_keys(["Alt+L"]).unwrap();
     let c1 = read_cutoff(&app);
     assert!(c1 > c0);
-    app.press_keys(",").unwrap();
+    app.press_keys([","]).unwrap();
     assert!(read_cutoff(&app) < c1);
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert_ne!(
         (read_cutoff(&app) - c1).abs(),
         0.0,
@@ -742,8 +743,8 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
     let mods_before = app.project().instrument(inst_id).unwrap().rack.zones[0]
         .modules
         .len();
-    app.press_keys("l").unwrap(); // move off Quick pill to first module
-    app.press_keys("d").unwrap();
+    app.press_keys(["l"]).unwrap(); // move off Quick pill to first module
+    app.press_keys(["d"]).unwrap();
     assert_eq!(
         app.project().instrument(inst_id).unwrap().rack.zones[0]
             .modules
@@ -754,9 +755,9 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
 
     // --- Rack Patchbay: w/b select cable, Alt+h/l & ,/. adjust amount, `p` pins cleanly without paste leak,
     //     `0`/`$`/`G` stay in Patchbay, Enter on module jumps to Panel ---
-    app.press_keys("L").unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
-    app.press_keys("w").unwrap();
+    app.press_keys(["w"]).unwrap();
     let cid = app
         .rack_ui
         .patchbay_cable_id
@@ -765,14 +766,14 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         .cable(cid)
         .unwrap()
         .amount;
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     let amt1 = app.project().instrument(inst_id).unwrap().rack.zones[0]
         .cable(cid)
         .unwrap()
         .amount;
     assert_ne!(amt1, amt0, "Patchbay `.` adjusts selected cable amount");
     // `p` pins cable without paste error!
-    app.press_keys("p").unwrap();
+    app.press_keys(["p"]).unwrap();
     assert!(
         !app.status.to_ascii_lowercase().contains("nothing yanked"),
         "Patchbay `p` must pin, never leak paste error: {}",
@@ -780,8 +781,8 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
     );
     // `0` / `G` navigate Patchbay rows without leaking to hidden control_cursor.
     let cc_saved = app.control_cursor;
-    app.press_keys("G").unwrap();
-    app.press_keys("0").unwrap();
+    app.press_keys(["G"]).unwrap();
+    app.press_keys(["0"]).unwrap();
     assert_eq!(app.control_cursor, cc_saved);
     // Deselect cable (`Esc`), then `Enter` on module jumps straight to `Panel`!
     send_key(&mut app, KeyCode::Esc);
@@ -794,7 +795,7 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
     app.execute_command("instrument Kit kit").unwrap();
     app.execute_command("zone add Snare").unwrap();
     app.execute_command("instrument Kit").unwrap();
-    app.press_keys("H").unwrap(); // Panel -> Zones
+    app.press_keys(["H"]).unwrap(); // Panel -> Zones
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
     let kit_id = app
         .project()
@@ -804,15 +805,15 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         .unwrap()
         .id;
     let z0 = app.rack_ui.zone_cursor;
-    app.press_keys("j").unwrap(); // step vertical control
-    app.press_keys("h").unwrap(); // switch zone horizontally
+    app.press_keys(["j"]).unwrap(); // step vertical control
+    app.press_keys(["h"]).unwrap(); // switch zone horizontally
     assert_ne!(app.rack_ui.zone_cursor, z0, "Zones `h` switches zone");
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     assert_eq!(app.rack_ui.zone_cursor, z0, "Zones `l` switches zone back");
 
     // `d` duplicates zone; `Alt+k` reorders zone!
     let zcount = app.project().instrument(kit_id).unwrap().rack.zones.len();
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     assert_eq!(
         app.project().instrument(kit_id).unwrap().rack.zones.len(),
         zcount + 1,
@@ -822,7 +823,7 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         app.project().instrument(kit_id).unwrap().rack.zones[app.rack_ui.zone_cursor].id;
     let pos_before = app.rack_ui.zone_cursor;
     if pos_before > 0 {
-        app.press_keys("<m-k>").unwrap();
+        app.press_keys(["Alt+k"]).unwrap();
         assert_eq!(app.rack_ui.zone_cursor, pos_before - 1);
         assert_eq!(
             app.project().instrument(kit_id).unwrap().rack.zones[pos_before - 1].id,
@@ -831,7 +832,7 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         );
     }
     // `x` deletes the duplicated zone cleanly.
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert_eq!(
         app.project().instrument(kit_id).unwrap().rack.zones.len(),
         zcount
@@ -839,7 +840,7 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
 
     // `A` auditions focused zone cleanly.
     app.execute_command("zone preset init").unwrap();
-    let outcomes = app.press_keys("A").unwrap();
+    let outcomes = app.press_keys(["A"]).unwrap();
     assert!(outcomes
         .iter()
         .any(|o| o.audition_instrument.is_some() || !o.live_notes_on.is_empty()));
@@ -855,29 +856,29 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         "macro 1 bind instrument {synth_name} resonance 0.1 0.6"
     ))
     .unwrap();
-    app.press_keys("gk").unwrap();
-    app.press_keys("<m-L>").unwrap(); // dial +10%
+    app.press_keys(["g", "k"]).unwrap();
+    app.press_keys(["Alt+L"]).unwrap(); // dial +10%
     assert!(app.project().macros[0].value > 0.05);
-    app.press_keys("<m-bs>").unwrap(); // reset dial -> 0%
+    app.press_keys(["Alt+Backspace"]).unwrap(); // reset dial -> 0%
     assert!(app.project().macros[0].value.abs() < 1e-4);
     send_key(&mut app, KeyCode::Enter);
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     send_key(&mut app, KeyCode::Esc);
 
     // Binding row 0: `.` raises min, `>` raises max, `v` inverts, `Alt+j` reorders below row 1!
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     let b0_target = app.project().macros[0].bindings[0].target;
     let min0 = app.project().macros[0].bindings[0].min;
     let max0 = app.project().macros[0].bindings[0].max;
-    app.press_keys(".>").unwrap();
+    app.press_keys([".", ">"]).unwrap();
     assert!(app.project().macros[0].bindings[0].min > min0);
     assert!(app.project().macros[0].bindings[0].max > max0);
     let min_inv = app.project().macros[0].bindings[0].min;
     let max_inv = app.project().macros[0].bindings[0].max;
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     assert!((app.project().macros[0].bindings[0].min - max_inv).abs() < 1e-4);
     assert!((app.project().macros[0].bindings[0].max - min_inv).abs() < 1e-4);
-    app.press_keys("<m-j>").unwrap();
+    app.press_keys(["Alt+j"]).unwrap();
     assert_eq!(app.project().macros[0].bindings[1].target, b0_target);
 
     // --- Arrange Placements: Alt+h/l move start ±4, `,/.` resize ±4, Alt+j/k move across lanes! ---
@@ -901,25 +902,25 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         .unwrap()
         .id;
     let pl_id = app.project().lane(lane_a).unwrap().placements[0].id;
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     app.selected_lane = Some(lane_a);
     app.selected_placement = Some(pl_id);
     let st0 = app.project().placement(pl_id).unwrap().1.start_step;
     let len0 = app.project().placement(pl_id).unwrap().1.length_steps;
 
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(
         app.project().placement(pl_id).unwrap().1.start_step,
         st0 + 4
     );
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert_eq!(
         app.project().placement(pl_id).unwrap().1.length_steps,
         len0 + 4
     );
-    app.press_keys(",").unwrap();
+    app.press_keys([","]).unwrap();
     assert_eq!(app.project().placement(pl_id).unwrap().1.length_steps, len0);
-    app.press_keys("<m-j>").unwrap();
+    app.press_keys(["Alt+j"]).unwrap();
     assert_eq!(
         app.project().placement(pl_id).unwrap().0.id,
         lane_b,
@@ -928,22 +929,22 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
 
     // Detail::Placement: `R` triggers global MIDI Record (NOT shadowed by Replace Instrument!).
     send_key(&mut app, KeyCode::Enter);
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     assert!(
         !app.status.to_ascii_lowercase().contains("replace"),
         "`R` on Detail::Placement must NOT shadow global MIDI Record: {}",
         app.status
     );
     if app.midi.record {
-        app.press_keys("R").unwrap();
+        app.press_keys(["R"]).unwrap();
     }
 
     // --- Pattern Values: Alt+k / `.` raise value, Alt+l slides breakpoint ---
     app.execute_command("pattern values EnvVal 16 0:0.25 8:0.75")
         .unwrap();
     app.execute_command("open EnvVal").unwrap();
-    app.press_keys("gp").unwrap();
-    app.press_keys("<m-K>").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
+    app.press_keys(["Alt+K"]).unwrap();
     let v_after = match &app
         .project()
         .patterns
@@ -956,29 +957,29 @@ fn modeless_rack_macros_arrange_values_and_overlays() {
         _ => panic!("expected Values"),
     };
     assert!(v_after > 0.25);
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(app.cursor, 1, "Values Alt+l slides breakpoint +1 step");
 
     // --- Settings & Song Properties: Alt+l / `.` adjust, Alt+Backspace resets ---
-    app.press_keys("gP").unwrap();
+    app.press_keys(["g", "P"]).unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
-    app.press_keys("j").unwrap(); // Tempo row (row 1)
+    app.press_keys(["j"]).unwrap(); // Tempo row (row 1)
     let bpm0 = app.project().bpm;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert!((app.project().bpm - (bpm0 + 1.0)).abs() < 1e-3);
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert!(
         (app.project().bpm - Project::default().bpm).abs() < 1e-3,
         "Song Props Alt+Backspace resets BPM to Project::default()"
     );
     send_key(&mut app, KeyCode::Esc);
 
-    app.press_keys("g,").unwrap();
+    app.press_keys(["g", ","]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     let theme0 = app.config.theme;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_ne!(app.config.theme, theme0);
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert_eq!(
         app.config.theme,
         cadence_core::config::UserConfig::default().theme
@@ -1071,7 +1072,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_and_bank_isolation() {
     assert_eq!(app.mode_name(), "NORMAL", "Ctrl+? toggles Help closed");
 
     // Jam mode: `gj` enters, `Ctrl+Shift+p` opens Palette from Jam (Esc returns to Jam!), `Ctrl+Shift+j` toggles Jam off!
-    app.press_keys("gj").unwrap();
+    app.press_keys(["g", "j"]).unwrap();
     assert_eq!(app.mode_name(), "JAM");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Jam);
     send_mod(&mut app, KeyCode::Char('P'), cs);
@@ -1094,8 +1095,8 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_and_bank_isolation() {
     send_mod(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
     assert!(app.bank_focused());
     let pat_before = app.selected_pattern;
-    app.press_keys("G").unwrap();
-    app.press_keys("0").unwrap();
+    app.press_keys(["G"]).unwrap();
+    app.press_keys(["0"]).unwrap();
     assert_eq!(app.selected_pattern, pat_before);
     send_mod(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
     let lane0 = app.project().lanes[0].id;
@@ -1105,7 +1106,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_and_bank_isolation() {
     );
 
     // `Alt+c` keeps live override cleanly (moved from `Alt+k`).
-    app.press_keys("<m-c>").unwrap();
+    app.press_keys(["Alt+c"]).unwrap();
     assert!(
         !app.status.is_empty(),
         "Alt+c must execute Keep Override cleanly"
@@ -1123,8 +1124,8 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
     //    while re-opening the SAME instrument preserves them.
     app.apply(cadence_app::Action::SelectInstrument { instrument: inst0 })
         .unwrap();
-    app.press_keys("l").unwrap();
-    app.press_keys("jj").unwrap();
+    app.press_keys(["l"]).unwrap();
+    app.press_keys(["j", "j"]).unwrap();
     let slot_on_inst0 = app.rack_ui.panel_slot;
     let cursor_on_inst0 = app.control_cursor;
     assert!(slot_on_inst0 > 0 || cursor_on_inst0 > 0);
@@ -1144,9 +1145,9 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
     );
 
     // 2. Signal Graph `a` opens the Add Graph Connection picker (Send / Modulation / Duck).
-    app.press_keys("gGa").unwrap();
+    app.press_keys(["g", "G", "a"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 3. Zero `:cmd` leaks across hints() on every deck/mode and `inspect_assets()`.
     let has_colon_cmd = |s: &str| {
@@ -1163,14 +1164,26 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
         "inspect_assets repair must not leak raw Ex commands: {repair:?}"
     );
     for seq in [
-        "ga", "gp", "gb", "gm", "gi", "gk", "gt", "gG", "gd", "g,", "gP", "gf", "?",
+        vec!["g", "a"],
+        vec!["g", "p"],
+        vec!["g", "b"],
+        vec!["g", "m"],
+        vec!["g", "i"],
+        vec!["g", "k"],
+        vec!["g", "t"],
+        vec!["g", "G"],
+        vec!["g", "d"],
+        vec!["g", ","],
+        vec!["g", "P"],
+        vec!["g", "f"],
+        vec!["?"],
     ] {
-        app.press_keys("<Esc><Esc>").unwrap();
-        app.press_keys(seq).unwrap();
+        app.press_keys(["Esc", "Esc"]).unwrap();
+        app.press_keys(seq.clone()).unwrap();
         for (k, d) in app.hints() {
             assert!(
                 !has_colon_cmd(&k) && !has_colon_cmd(&d),
-                "Hints for `{seq}` leaked raw Ex command: ({k:?}, {d:?})"
+                "Hints for `{seq:?}` leaked raw Ex command: ({k:?}, {d:?})"
             );
         }
     }

@@ -39,7 +39,11 @@ fn synthetic_stereo_sine(frames: usize, sample_rate: u32, freq_hz: f64, amp: f32
         .collect()
 }
 
-fn press_merged(app: &mut App, keys: &str) -> Outcome {
+fn press_merged<I, S>(app: &mut App, keys: I) -> Outcome
+where
+    I: IntoIterator<Item = S>,
+    S: Into<cadence_app::KeyStep>,
+{
     let mut merged = Outcome::default();
     for out in app.press_keys(keys).unwrap() {
         merged.merge(out);
@@ -98,7 +102,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let mut hooks = RecordingTestHooks::default();
 
     // 1. Pressing `t a` before selecting an audio input device gives actionable guidance.
-    let no_input_out = press_merged(&mut app, "ta");
+    let no_input_out = press_merged(&mut app, ["t", "a"]);
     assert!(no_input_out.recording_command.is_none());
     assert!(
         app.status.contains("Select an Audio Input") || app.status.contains("Ctrl+d"),
@@ -121,7 +125,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(app.config.audio_input_mode, AudioInputMode::Stereo);
 
     // `t i` cycles Off -> Auto -> On -> Off without disturbing output.
-    let out = press_merged(&mut app, "ti");
+    let out = press_merged(&mut app, ["t", "i"]);
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
@@ -218,7 +222,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     );
 
     // 6. Verify single-transaction Undo (`u`) and Redo (`U`).
-    let undo_out = press_merged(&mut app, "u");
+    let undo_out = press_merged(&mut app, ["u"]);
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
         app.project()
@@ -227,7 +231,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
             .all(|i| i.name != "LeadTake"),
         "Undo must cleanly remove recorded LeadTake instrument"
     );
-    let redo_out = press_merged(&mut app, "U");
+    let redo_out = press_merged(&mut app, ["U"]);
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
         app.project()
@@ -241,7 +245,9 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let mut ctx = HostRequestContext {
         audio: Some(&mut engine),
         default_ear_path: dir.path().join("ear.wav"),
+        default_eye_path: dir.path().join("eye.png"),
         live_tap_busy: None,
+        capture_screenshot: None,
     };
     let meters_val =
         match execute_host_request_bytes(&mut app, br#"{"meters":true}"#, &mut ctx, &mut hooks) {
@@ -315,7 +321,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             dispatch(&mut app, &mut engine, &mut hooks, o);
         }
     }
-    let stop_out = press_merged(&mut app, "ta");
+    let stop_out = press_merged(&mut app, ["t", "a"]);
     assert!(matches!(
         stop_out.recording_command,
         Some(RecordingHostCommand::Stop)
@@ -370,7 +376,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             .any(|i| i.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
-    let stop_transport = press_merged(&mut app, "<Space>");
+    let stop_transport = press_merged(&mut app, ["Space"]);
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 3. Target RackZone recording (`:rec zone FreeClip z1`) replaces the existing zone sample in place.
@@ -400,14 +406,14 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         inst_count_before,
         "recording into an existing RackZone must update in place without spawning a new instrument"
     );
-    let stop_transport = press_merged(&mut app, "<Space>");
+    let stop_transport = press_merged(&mut app, ["Space"]);
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 4. `t A` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
-    let dlg_out = press_merged(&mut app, "tA");
+    let dlg_out = press_merged(&mut app, ["t", "A"]);
     assert!(dlg_out.recording_command.is_none());
     assert_eq!(app.mode_name(), "WORKFLOW");
-    let commit_out = press_merged(&mut app, "<Enter>");
+    let commit_out = press_merged(&mut app, ["Enter"]);
     assert!(matches!(
         commit_out.recording_command,
         Some(RecordingHostCommand::Arm { .. })
@@ -444,12 +450,12 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
 
     // 1. Set and activate a 1-bar loop on bar 2 ([16, 32)) via Arrange `[` / `]` + `\` while stopped,
     //    then arm quantized recording (`t a`).
-    let loop_out = press_merged(&mut app, "gaL[]\\");
+    let loop_out = press_merged(&mut app, [cadence_app::KeyStep::text("gaL[]\\")]);
     dispatch(&mut app, &mut engine, &mut hooks, loop_out);
     assert_eq!(app.playing_loop(), Some((16, 32)));
     assert!(!app.playing());
 
-    let arm_out = press_merged(&mut app, "ta");
+    let arm_out = press_merged(&mut app, ["t", "a"]);
     let req = match &arm_out.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
@@ -485,7 +491,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     assert_eq!(landed_placement.start_step, 16);
 
     // Stop transport cleanly before testing 1-bar count-in on bar 2.
-    let stop_out = press_merged(&mut app, "<Space>");
+    let stop_out = press_merged(&mut app, ["Space"]);
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
     assert!(!app.playing());
     assert_eq!(app.playing_loop(), Some((16, 32)));
@@ -510,12 +516,12 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     );
     let cancel_out = app.execute_command("rec cancel").unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = press_merged(&mut app, "<Space>");
+    let stop_out = press_merged(&mut app, ["Space"]);
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 3. Count-in recording on bar 1–2 loop ([0, 32)) cues bar 2 (step 16) so the 1-bar count-in
     //    wraps directly onto bar 1 (step 0) while preserving loop [0, 32).
-    let loop_bar1 = press_merged(&mut app, "ga0[L]");
+    let loop_bar1 = press_merged(&mut app, [cadence_app::KeyStep::text("ga0[L]")]);
     dispatch(&mut app, &mut engine, &mut hooks, loop_bar1);
     assert_eq!(app.playing_loop(), Some((0, 32)));
     assert!(!app.playing());
@@ -538,7 +544,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     );
     let cancel_out = app.execute_command("rec cancel").unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = press_merged(&mut app, "<Space>");
+    let stop_out = press_merged(&mut app, ["Space"]);
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 4. All-zero capture surfaces an actionable OS Microphone permission warning,
@@ -566,7 +572,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         app.status
     );
     // `B` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
-    let _ = press_merged(&mut app, "B");
+    let _ = press_merged(&mut app, ["B"]);
     let bv = app.browser_view().expect("Sample Browser must open");
     let selected_label = bv
         .entries

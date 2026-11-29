@@ -1,0 +1,724 @@
+//! Stdio Model Context Protocol (MCP) JSON-RPC 2.0 server bridging directly onto
+//! Cadence's live `--ctl` Unix domain socket (`HostRequest` SPOT).
+//!
+//! Zero external runtime dependencies: reads newline-delimited JSON-RPC 2.0 frames
+//! on stdin, dispatches each tool call through [`send_ctl_request`], and returns
+//! typed MCP content blocks — including inline `image/png` blocks for live GUI
+//! screenshots.
+use super::ctl::{resolve_ctl_socket, send_ctl_request};
+use super::protocol::{
+    read_bounded_line, HostRequest, ListenRequest, RequestLine, ScreenshotRequest,
+    DEFAULT_LISTEN_SAMPLE_RATE,
+};
+use anyhow::{bail, Context, Result};
+use cadence_app::{Action, KeySequence};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const MAX_MCP_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_INLINE_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Run the stdio MCP server loop on `stdin`/`stdout` targeting a live `--ctl` socket.
+pub fn run_mcp_stdio(
+    explicit_sock: Option<&Path>,
+    explicit_session_dir: Option<&Path>,
+) -> Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    serve_mcp_io(
+        explicit_sock,
+        explicit_session_dir,
+        stdin.lock(),
+        stdout.lock(),
+    )
+}
+
+/// Generic stdio MCP JSON-RPC 2.0 loop over arbitrary `BufRead`/`Write` streams.
+pub fn serve_mcp_io<R: BufRead, W: Write>(
+    explicit_sock: Option<&Path>,
+    explicit_session_dir: Option<&Path>,
+    mut reader: R,
+    mut writer: W,
+) -> Result<()> {
+    let mut line = Vec::with_capacity(4096);
+    loop {
+        match read_bounded_line(&mut reader, &mut line, MAX_MCP_REQUEST_BYTES, true)
+            .context("Reading MCP JSON-RPC message")?
+        {
+            RequestLine::Eof => break,
+            RequestLine::Oversized => {
+                let err = jsonrpc_error(
+                    Value::Null,
+                    -32600,
+                    "MCP JSON-RPC message exceeds 1 MiB limit",
+                );
+                write_json_line(&mut writer, &err)?;
+            }
+            RequestLine::Complete => {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                let msg: Value = match serde_json::from_slice(&line) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let resp =
+                            jsonrpc_error(Value::Null, -32700, &format!("Parse error: {err}"));
+                        write_json_line(&mut writer, &resp)?;
+                        continue;
+                    }
+                };
+                if let Some(resp) = handle_jsonrpc_message(explicit_sock, explicit_session_dir, msg)
+                {
+                    write_json_line(&mut writer, &resp)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    })
+}
+
+fn handle_jsonrpc_message(
+    explicit_sock: Option<&Path>,
+    explicit_session_dir: Option<&Path>,
+    msg: Value,
+) -> Option<Value> {
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(Value::as_str);
+
+    // JSON-RPC notifications omit `id` and expect no response.
+    let req_id = id?;
+    let Some(method_name) = method else {
+        return Some(jsonrpc_error(
+            req_id,
+            -32600,
+            "Invalid Request: missing string 'method'",
+        ));
+    };
+
+    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    match method_name {
+        "initialize" => {
+            let negotiated_version = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
+                .unwrap_or(MCP_PROTOCOL_VERSION);
+            Some(jsonrpc_ok(
+                req_id,
+                json!({
+                    "protocolVersion": negotiated_version,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "cadence",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                    "instructions": "Controls a live Cadence GUI session started with `--ctl`. Use `cadence_keys` to drive the keyboard UI with zero-delimiter strokes/text/events, `cadence_screenshot` to inspect the live rendered frame inline, `cadence_action` for typed mutations, `cadence_listen` to render/tap stereo audio with telemetry, and `cadence_state`/`cadence_meters` to inspect state and levels."
+                }),
+            ))
+        }
+        "ping" => Some(jsonrpc_ok(req_id, json!({}))),
+        "tools/list" => Some(jsonrpc_ok(req_id, json!({ "tools": tool_definitions() }))),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(
+                    req_id,
+                    -32602,
+                    "Invalid params: tools/call requires string 'name'",
+                ));
+            };
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let result = execute_tool_call(explicit_sock, explicit_session_dir, name, args);
+            Some(jsonrpc_ok(req_id, result))
+        }
+        other => Some(jsonrpc_error(
+            req_id,
+            -32601,
+            &format!("Method not found: {other}"),
+        )),
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "cadence_state",
+            "description": "Inspect the live Cadence session state and revision.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "compact": {
+                        "type": "boolean",
+                        "description": "Return compact summary instead of the full project JSON dump (default true).",
+                        "default": true
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_meters",
+            "description": "Fetch live mixer channel peaks, headroom/clip flags, Compressor/Limiter gain reduction, transport, and audio health.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_keys",
+            "description": "Send zero-delimiter keyboard strokes, chords, literal text runs, or sustained press/repeat/release events to the live GUI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "keys": {
+                        "type": "array",
+                        "description": "Ordered key steps: 1-char string (\"g\", \"<\", \"(\"), named/chord string (\"Enter\", \"Esc\", \"Alt+l\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
+                        "items": {
+                            "oneOf": [
+                                { "type": "string" },
+                                {
+                                    "type": "object",
+                                    "properties": { "text": { "type": "string" } },
+                                    "required": ["text"],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": { "type": "string" },
+                                        "kind": { "type": "string", "enum": ["press", "repeat", "release"] }
+                                    },
+                                    "required": ["key"],
+                                    "additionalProperties": false
+                                }
+                            ]
+                        }
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional optimistic revision guard."
+                    },
+                    "full": {
+                        "type": "boolean",
+                        "description": "Return full project JSON instead of compact UI state (default false).",
+                        "default": false
+                    }
+                },
+                "required": ["keys"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_screenshot",
+            "description": "Render the live Cadence GUI frame to PNG offscreen (works even when unfocused or occluded) and return metadata plus an inline PNG image.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "out_path": {
+                        "type": "string",
+                        "description": "Optional destination PNG path (defaults to the session's auto-cleaned eye.png)."
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 7680,
+                        "description": "Optional pixel width override (defaults to live window width)."
+                    },
+                    "height": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 4320,
+                        "description": "Optional pixel height override (defaults to live window height)."
+                    },
+                    "include_image": {
+                        "type": "boolean",
+                        "description": "Include an inline base64 image/png content block in the tool response (default true).",
+                        "default": true
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_action",
+            "description": "Execute a typed cadence_app::Action JSON object on the live GUI session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "object",
+                        "description": "Typed Action payload (e.g. {\"op\":\"play\",\"playing\":true})."
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional optimistic revision guard."
+                    },
+                    "compact": {
+                        "type": "boolean",
+                        "description": "Return compact telemetry instead of full project JSON (default true).",
+                        "default": true
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_listen",
+            "description": "Capture 16-bit stereo WAV audio (deterministic offline bar window or live speaker tap) with peak/RMS/clip telemetry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["bars", "live"],
+                        "description": "'bars' renders an exact 1-based [start_bar..end_bar) window offline; 'live' taps real-time speaker output."
+                    },
+                    "start_bar": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based inclusive start bar (required for mode='bars')."
+                    },
+                    "end_bar": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "1-based exclusive end bar (required for mode='bars')."
+                    },
+                    "solo": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional temporary solo channels/lanes for mode='bars' (never mutates GUI flags)."
+                    },
+                    "seconds": {
+                        "type": "number",
+                        "minimum": 0.25,
+                        "maximum": 30.0,
+                        "description": "Capture duration in seconds (required for mode='live')."
+                    },
+                    "sample_rate": {
+                        "type": "integer",
+                        "minimum": 8000,
+                        "maximum": 192000,
+                        "default": DEFAULT_LISTEN_SAMPLE_RATE,
+                        "description": "Output WAV sample rate in Hz (default 24000)."
+                    },
+                    "out_path": {
+                        "type": "string",
+                        "description": "Optional destination WAV path (defaults to session ear.wav)."
+                    },
+                    "include_audio": {
+                        "type": "boolean",
+                        "description": "Include an inline base64 audio/wav content block in the tool response when within 16 MiB (default true).",
+                        "default": true
+                    }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "cadence_cmd",
+            "description": "Execute a Cadence Ex command line on the live GUI session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cmd": {
+                        "type": "string",
+                        "description": "Ex command line (e.g. \"bpm 128\")."
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional optimistic revision guard."
+                    },
+                    "compact": {
+                        "type": "boolean",
+                        "description": "Return compact telemetry instead of full project JSON (default true).",
+                        "default": true
+                    }
+                },
+                "required": ["cmd"],
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+fn tool_error(msg: String) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": msg }],
+        "isError": true,
+    })
+}
+
+fn tool_text_ok(payload: &Value) -> Value {
+    let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false,
+    })
+}
+
+fn execute_tool_call(
+    explicit_sock: Option<&Path>,
+    explicit_session_dir: Option<&Path>,
+    name: &str,
+    args: Value,
+) -> Value {
+    let result = (|| -> Result<Value> {
+        let sock = resolve_ctl_socket(explicit_sock, explicit_session_dir)?;
+        let mut include_screenshot_image = false;
+        let mut include_listen_audio = false;
+
+        let request = match name {
+            "cadence_state" => {
+                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
+                HostRequest {
+                    compact,
+                    action: Some(Action::GetState),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_meters" => HostRequest {
+                meters: true,
+                ..HostRequest::default()
+            },
+            "cadence_keys" => {
+                let raw_keys = args
+                    .get("keys")
+                    .cloned()
+                    .context("cadence_keys requires 'keys' array")?;
+                let keys: KeySequence = serde_json::from_value(raw_keys)
+                    .context("Decoding cadence_keys 'keys' array")?;
+                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
+                let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
+                HostRequest {
+                    expected_revision,
+                    compact: !full,
+                    keys: Some(keys),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_screenshot" => {
+                let out_path = args
+                    .get("out_path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let width = args
+                    .get("width")
+                    .and_then(Value::as_u64)
+                    .map(|v| u32::try_from(v).context("width exceeds u32"))
+                    .transpose()?;
+                let height = args
+                    .get("height")
+                    .and_then(Value::as_u64)
+                    .map(|v| u32::try_from(v).context("height exceeds u32"))
+                    .transpose()?;
+                include_screenshot_image = args
+                    .get("include_image")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                HostRequest {
+                    screenshot: Some(ScreenshotRequest {
+                        out_path,
+                        width,
+                        height,
+                    }),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_action" => {
+                let raw_action = args
+                    .get("action")
+                    .cloned()
+                    .context("cadence_action requires 'action' object")?;
+                let action: Action = serde_json::from_value(raw_action)
+                    .context("Decoding cadence_action 'action'")?;
+                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
+                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
+                HostRequest {
+                    expected_revision,
+                    compact,
+                    action: Some(action),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_listen" => {
+                let mode = args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .context("cadence_listen requires 'mode' ('bars' or 'live')")?;
+                let sample_rate = args
+                    .get("sample_rate")
+                    .and_then(Value::as_u64)
+                    .map(|v| u32::try_from(v).context("sample_rate exceeds u32"))
+                    .transpose()?
+                    .unwrap_or(DEFAULT_LISTEN_SAMPLE_RATE);
+                let out_path = args
+                    .get("out_path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                include_listen_audio = args
+                    .get("include_audio")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let listen = match mode {
+                    "bars" => {
+                        let start_bar = args
+                            .get("start_bar")
+                            .and_then(Value::as_u64)
+                            .context("cadence_listen mode='bars' requires 'start_bar'")?;
+                        let end_bar = args
+                            .get("end_bar")
+                            .and_then(Value::as_u64)
+                            .context("cadence_listen mode='bars' requires 'end_bar'")?;
+                        let solo: Vec<String> = args
+                            .get("solo")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        ListenRequest::Bars {
+                            start_bar: u32::try_from(start_bar).context("start_bar exceeds u32")?,
+                            end_bar: u32::try_from(end_bar).context("end_bar exceeds u32")?,
+                            solo,
+                            sample_rate,
+                            out_path,
+                        }
+                    }
+                    "live" => {
+                        let seconds = args
+                            .get("seconds")
+                            .and_then(Value::as_f64)
+                            .context("cadence_listen mode='live' requires 'seconds'")?;
+                        ListenRequest::Live {
+                            seconds,
+                            sample_rate,
+                            out_path,
+                        }
+                    }
+                    other => {
+                        bail!("Unknown cadence_listen mode '{other}' (expected 'bars' or 'live')")
+                    }
+                };
+                HostRequest {
+                    listen: Some(listen),
+                    ..HostRequest::default()
+                }
+            }
+            "cadence_cmd" => {
+                let cmd = args
+                    .get("cmd")
+                    .and_then(Value::as_str)
+                    .context("cadence_cmd requires string 'cmd'")?
+                    .to_owned();
+                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
+                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
+                HostRequest {
+                    expected_revision,
+                    compact,
+                    cmd: Some(cmd),
+                    ..HostRequest::default()
+                }
+            }
+            other => bail!("Unknown MCP tool '{other}'"),
+        };
+
+        let response = send_ctl_request(&sock, &request)?;
+        if response["ok"] != true {
+            let err_msg = response["error"]
+                .as_str()
+                .or_else(|| response["audio_error"].as_str())
+                .unwrap_or("Cadence control request failed");
+            return Ok(tool_error(err_msg.to_owned()));
+        }
+
+        if include_screenshot_image {
+            if let Some(path_str) = response
+                .get("screenshot")
+                .and_then(|s| s.get("path"))
+                .and_then(Value::as_str)
+            {
+                let bytes =
+                    cadence_core::store::read_bounded(Path::new(path_str), MAX_INLINE_MEDIA_BYTES)
+                        .with_context(|| format!("Reading captured PNG {path_str}"))?;
+                let encoded = encode_base64(&bytes);
+                let meta_text = serde_json::to_string_pretty(&response)
+                    .unwrap_or_else(|_| response.to_string());
+                return Ok(json!({
+                    "content": [
+                        { "type": "text", "text": meta_text },
+                        { "type": "image", "data": encoded, "mimeType": "image/png" }
+                    ],
+                    "isError": false,
+                }));
+            }
+        }
+
+        if include_listen_audio {
+            if let Some(path_str) = response
+                .get("listen")
+                .and_then(|l| l.get("path"))
+                .and_then(Value::as_str)
+            {
+                let bytes =
+                    cadence_core::store::read_bounded(Path::new(path_str), MAX_INLINE_MEDIA_BYTES)
+                        .with_context(|| format!("Reading captured WAV {path_str}"))?;
+                let encoded = encode_base64(&bytes);
+                let meta_text = serde_json::to_string_pretty(&response)
+                    .unwrap_or_else(|_| response.to_string());
+                return Ok(json!({
+                    "content": [
+                        { "type": "text", "text": meta_text },
+                        { "type": "audio", "data": encoded, "mimeType": "audio/wav" }
+                    ],
+                    "isError": false,
+                }));
+            }
+        }
+
+        Ok(tool_text_ok(&response))
+    })();
+
+    match result {
+        Ok(val) => val,
+        Err(err) => tool_error(format!("{err:#}")),
+    }
+}
+
+/// Minimal RFC 4648 base64 encoder with zero external dependencies.
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(n & 0x3F) as usize] as char);
+    }
+    match remainder {
+        [a] => {
+            let n = u32::from(*a) << 16;
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn mcp_handshake_tools_list_and_notifications_follow_jsonrpc() {
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"unknown/method"}"#,
+            "\n"
+        );
+        let mut out = Vec::new();
+        serve_mcp_io(None, None, input.as_bytes(), &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Notification produces zero output lines, so exactly 4 responses.
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "cadence");
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["result"], json!({}));
+        assert_eq!(lines[2]["id"], 3);
+        let tool_names: Vec<&str> = lines[2]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "cadence_state",
+                "cadence_meters",
+                "cadence_keys",
+                "cadence_screenshot",
+                "cadence_action",
+                "cadence_listen",
+                "cadence_cmd",
+            ]
+        );
+        assert_eq!(lines[3]["id"], 4);
+        assert_eq!(lines[3]["error"]["code"], -32601);
+    }
+}

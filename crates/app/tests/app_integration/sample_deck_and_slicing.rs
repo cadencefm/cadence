@@ -105,7 +105,7 @@ fn riff_cue_slices_import_into_sampler_and_tier1_nav_never_mutates() {
     let (_dir, mut app) = app_with_temp_sampler("break_cues.wav", true);
 
     // Open Sample Deck via `gw`
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
     let sv = find_sample_view(&app);
@@ -124,15 +124,16 @@ fn riff_cue_slices_import_into_sampler_and_tier1_nav_never_mutates() {
     // Tier 1 navigation (`h/j/k/l`, `H/L`, `w/b`, `0/$`, `=/-`, `z0`) MUST NEVER mutate project!
     let before = app.project().clone();
     let rev = app.revision();
-    app.press_keys("llhhHLwwbb0$jjkk==--z0").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("llhhHLwwbb0$jjkk==--z0")])
+        .unwrap();
     assert_eq!(app.project(), &before);
     assert_eq!(app.revision(), rev);
 
     // Jump to slice 3 (`Snare`) using `w` and audition active slice (`A`)!
-    app.press_keys("0ww").unwrap();
+    app.press_keys(["0", "w", "w"]).unwrap();
     let sv2 = find_sample_view(&app);
     assert_eq!(sv2.active_slice_idx, Some(2));
-    let audition = app.press_keys("A").unwrap().pop().unwrap();
+    let audition = app.press_keys(["A"]).unwrap().pop().unwrap();
     let preview = audition
         .preview_sample
         .expect("A on Sample deck must emit SamplePreview");
@@ -140,9 +141,9 @@ fn riff_cue_slices_import_into_sampler_and_tier1_nav_never_mutates() {
     assert_eq!(preview.sample_end, sv2.slices[2].end_frame);
 
     // Also verify `W` shortcut from Instrument Rack deck jumps straight into Sample Deck!
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
-    app.press_keys("W").unwrap();
+    app.press_keys(["W"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 }
 
@@ -153,12 +154,12 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     let before_loaded = load_sample_file(&wav_path, None).unwrap();
     assert!(before_loaded.meta.slices.is_empty());
 
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     let sv0 = find_sample_view(&app);
     assert!(sv0.slices.is_empty());
 
     // 1. Transient auto-slice (`d`) detects the 4 hits on the synthetic percussive break!
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     let sv_auto = find_sample_view(&app);
     assert!(
         sv_auto.slices.len() >= 3 && sv_auto.slices.len() <= 8,
@@ -171,19 +172,24 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     );
 
     // 2. Grid slice (`D`, default 8 divisions) and clear (`X`) + manual split (`s`)
-    app.press_keys("D").unwrap();
+    app.press_keys(["D"]).unwrap();
     assert_eq!(find_sample_view(&app).slices.len(), 8);
 
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert!(find_sample_view(&app).slices.is_empty());
 
     // Scrub into middle and press `s` — creates 2 regions ([start..cursor] and [cursor..end])
-    app.press_keys("0LLLLs").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("0LLLLs")])
+        .unwrap();
     let sv_split = find_sample_view(&app);
     assert_eq!(sv_split.slices.len(), 2);
 
     // Rename active slice via `r` -> ValueInput
-    app.press_keys("r<Ctrl+u>Drop<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rDrop"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         find_sample_view(&app).slices[1].label.as_deref(),
         Some("Drop")
@@ -191,31 +197,31 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
 
     // Nudge slice marker with `,`/`.` and verify Undo coalescing/reversibility
     let before_frame = find_sample_view(&app).slices[1].frame;
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     let after_frame = find_sample_view(&app).slices[1].frame;
     assert!(after_frame > before_frame, "`.` must nudge slice right");
 
     // Set crop `[` / `]` and loop `{` / `}` (auto-enables Forward loop!) + cycle loop mode `m`
-    app.press_keys("0L[").unwrap();
+    app.press_keys(["0", "L", "["]).unwrap();
     assert!(find_sample_view(&app).sample_start > 0);
-    app.press_keys("L{").unwrap();
+    app.press_keys(["L", "{"]).unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::Forward);
-    app.press_keys("m").unwrap();
+    app.press_keys(["m"]).unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::PingPong);
 
     // Toolbar parameter navigation + snap toggle (`v`) + reset (`Alt+Backspace`)
     assert!(app.sample_ui.snap_zero);
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     assert!(!app.sample_ui.snap_zero);
-    app.press_keys("j").unwrap();
+    app.press_keys(["j"]).unwrap();
     assert_eq!(app.sample_ui.toolbar_field, SampleToolbarField::Sensitivity);
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-4);
 
     // 3. Explicit lossless RIFF WAV write-back (`W`)!
     let pre_write_view = find_sample_view(&app);
     assert!(pre_write_view.riff_sync_dirty);
-    app.press_keys("W").unwrap();
+    app.press_keys(["W"]).unwrap();
 
     let post_write_view = find_sample_view(&app);
     assert!(
@@ -243,7 +249,8 @@ fn slice_to_rack_kit_creates_chromatic_kit_pattern_and_undoes_atomically() {
     let snapshot_before = app.project().clone();
 
     // Open Sample Deck -> `K` opens Slice-to-Kit picker -> `1` creates New Kit + Slice Pattern!
-    app.press_keys("gwK1").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gwK1")])
+        .unwrap();
 
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
@@ -284,7 +291,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_pattern_and_undoes_atomically() {
     assert_eq!(app.project(), &snapshot_before);
 
     // Test `:slice kit replace nopattern` Ex command too!
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     app.execute_command("slice grid 4").unwrap();
     app.execute_command("slice rename 1 Boom").unwrap();
     app.execute_command("slice kit replace nopattern").unwrap();
@@ -344,7 +351,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
     .unwrap();
     app.execute_command("sampler EditTrack samples/source.wav")
         .unwrap();
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
     let before_proj = app.project().clone();
 
@@ -362,7 +369,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
     };
 
     // 1. Normalize via `N` shortcut writes new portable WAV at -0.5 dBFS and undoes cleanly!
-    app.press_keys("N").unwrap();
+    app.press_keys(["N"]).unwrap();
     let norm_smp = sampler_of(&app);
     let norm_rel = norm_smp.path.as_deref().unwrap();
     assert!(norm_rel.starts_with("samples/source-norm"));
@@ -384,7 +391,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
     assert_eq!(app.project(), &before_proj);
 
     // 2. Reverse via `e` Offline Edit picker -> `3` reverses audio AND labeled slice regions!
-    app.press_keys("e3").unwrap();
+    app.press_keys(["e", "3"]).unwrap();
     let rev_smp = sampler_of(&app);
     let rev_rel = rev_smp.path.as_deref().unwrap();
     assert!(rev_rel.starts_with("samples/source-rev"));
@@ -416,7 +423,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         loop_xfade_ms: None,
     })
     .unwrap();
-    app.press_keys("T").unwrap();
+    app.press_keys(["T"]).unwrap();
     let trim_smp = sampler_of(&app);
     assert!(trim_smp
         .path
@@ -497,7 +504,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     .unwrap();
     app.config.audio_input_device = Some("Studio Interface".into());
     app.execute_command("sampler VocalSlot blank").unwrap();
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
     let vocal_id = app
         .project()
@@ -539,7 +546,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
 
     // 2. Pressing `ta` on Sample Deck targets THIS Sampler's zone and switches to Armed/Recording monitor!
     let rec_cmd = app
-        .press_keys("ta")
+        .press_keys(["t", "a"])
         .unwrap()
         .into_iter()
         .find_map(|o| o.recording_command);
@@ -646,7 +653,7 @@ fn sample_deck_param_command_targets_focused_sampler_and_rack_fallback() {
     //    module parameters AND Rack-level fallback parameters cleanly.
     app.execute_command("sampler LeadSmp samples/pad_a.wav")
         .unwrap();
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     assert!(app.sample_deck_focused());
     let single_id = app
         .project()
@@ -688,7 +695,7 @@ fn sample_deck_param_command_targets_focused_sampler_and_rack_fallback() {
     app.execute_command("zone add Rim 38 sample samples/pad_b.wav")
         .unwrap();
     app.execute_command("zone select Rim").unwrap();
-    app.press_keys("gw").unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     assert!(app.sample_deck_focused());
 
     app.execute_command("param sample_start 2048").unwrap();

@@ -89,13 +89,15 @@ Each Audio channel in the source project is rendered, trimmed cleanly, measured 
 Replay real keyboard sessions directly through the pure `cadence-app` controller, advance the headless performance clock, and assert exact project/mode invariants (including JSON Pointer assertions like `"/bpm": 132.0`):
 
 ```json
-{"label": "Enter Jam and play", "keys": "gj ", "expect": {"mode": "JAM", "playing": true}}
-{"label": "Jump to section 2 after 4 bars", "keys": "2", "advance": "4 bars", "expect": {"step": 64}}
+{"label": "Enter Jam and play", "keys": ["g", "j", "Space"], "expect": {"mode": "JAM", "playing": true}}
+{"label": "Jump to section 2 after 4 bars", "keys": ["2"], "advance": "4 bars", "expect": {"step": 64}}
+{"label": "Type a literal command", "keys": [{"text": ":bpm 132"}, "Enter"], "expect": {"/bpm": 132.0}}
 ```
 
-Note that `:` (and `Ctrl+Shift+p`) opens the **Fuzzy Action Palette (`PALETTE`)**, which automatically surfaces any recognized Ex command line as its top `▶ Run command:` passthrough slot—so `:bpm 132<Enter>` or `:derive ...<Enter>` key scripts execute deterministically alongside interactive deck workflows (`NORMAL`, `STEP INSERT`, `JAM`, `PRESETS`, `SONG PROPS`, `MINI EDITOR`, `VALUE ENTRY`).
-
-Supported special key tokens include `<Tab>`, `<s-tab>`, `<Enter>`, `<Esc>`, `<Home>`, `<End>`, `<Space>`, `<bs>`, `<up>`/`<down>`/`<left>`/`<right>`, `<pgup>`/`<pgdn>`, `<lt>`/`<gt>`, `<c-x>` (`Ctrl+x`), `<c-s-x>` (`Ctrl+Shift+x`), `<m-x>` / `<m-X>` (`Alt+x` / `Alt+Shift+x`), and `<m-enter>`.
+`keys` is a zero-delimiter array of discrete steps, leaving every ASCII bracket (`<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`) free for bindings:
+- Single characters (`"g"`, `"<"`, `"("`, `" "`) press that character directly.
+- Named keys and `+`-separated chords (`"Tab"`, `"Shift+Tab"`, `"Enter"`, `"Esc"`, `"Home"`, `"End"`, `"Space"`, `"Backspace"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"PageUp"`/`"PageDown"`, `"Ctrl+x"`, `"Ctrl+Shift+p"`, `"Alt+l"`, `"Alt+Enter"`) fail loudly on typos.
+- `{"text": "..."}` types a printable string verbatim, and `{"key": "z", "kind": "press" | "repeat" | "release"}` sends explicit sustained key events.
 
 ```sh
 cargo run --release -- --empty \
@@ -104,7 +106,7 @@ cargo run --release -- --empty \
 ```
 
 ### Typed JSONL Protocol (`--script` & `--stdio`)
-Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `cmd`, `meters`, `listen`):
+Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `cmd`, `keys`, `meters`, `listen`, `screenshot`):
 
 ```sh
 # Batch-apply typed actions from examples/agent-session/session.jsonl and render
@@ -133,19 +135,31 @@ cargo run --release -- --project examples/demo/project.json --ctl
 cargo run --release -- --project examples/demo/project.json --ctl /tmp/cadence.sock
 ```
 
-The control socket is created with strict **`0o600`** (owner-only) permissions, checks for active listeners before replacing stale files, wakes the GUI event loop immediately on incoming requests, and cleans up both the socket file and temporary `ear.wav` on exit.
+The control socket is created with strict **`0o600`** (owner-only) permissions, checks for active listeners before replacing stale files, wakes the GUI event loop immediately on incoming requests, and cleans up the socket file plus temporary `ear.wav` / `eye.png` on exit.
 
-### 2. Drive & Audition the Running Session with `cadence ctl`
+### 2. Drive, Inspect & Audition the Running Session with `cadence ctl`
 `cadence ctl` auto-discovers `--sock PATH`, `--session-dir DIR`, `CADENCE_CTL_SOCK`, or the most recently active session socket:
 
 | Subcommand | Description |
 |---|---|
 | `cadence ctl state [--compact]` | Fetch current session state, transport position, revision, and (without `--compact`) full project JSON. |
 | `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, and Compressor/Limiter gain-reduction meters. |
+| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+l`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`). |
+| `cadence ctl screenshot [--out PNG] [--width W] [--height H]` | Render the live GPU frame offscreen to PNG (defaults to `<session_dir>/eye.png`); works even when the window is unfocused or occluded. |
 | `cadence ctl cmd "<LINE>" [--expected-revision N] [--compact]` | Execute any Cadence Ex command line on the running GUI session (pushed onto `u` undo stack). |
 | `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object with optional optimistic-concurrency revision checking. |
 | `cadence ctl listen --bars A..B [--solo CH,...] [--sr 24000] [--out WAV]` | Render an exact 1-based half-open `A..B` (or inclusive `A..=B`) bar window from current in-memory state (temporary `--solo` never alters GUI flags) with peak/RMS/clip telemetry. |
 | `cadence ctl listen --live SECS [--sr 24000] [--out WAV]` | Capture `0.25..=30.0` seconds of real-time speaker output from the lock-free audio tap ring on a background thread so Jam/MIDI/GPU rendering never stalls. |
+
+### 3. Direct Agent Integration with `cadence mcp`
+To avoid shell quoting and subshell overhead when co-producing with an MCP-capable agent, point the client at `cadence mcp` (stdio JSON-RPC 2.0 bridging directly onto the active `--ctl` socket):
+
+```sh
+cadence mcp                 # auto-discovers active --ctl socket per tool call
+cadence mcp --sock /tmp/cadence.sock
+```
+
+Exposes `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returning metadata plus an inline `image/png` content block), `cadence_action`, `cadence_listen` (returning telemetry plus an inline `audio/wav` content block), and `cadence_cmd`.
 
 ### Example Remote Co-Production Loop
 ```sh

@@ -31,13 +31,13 @@ fn stop_key_command_and_api_restore_song_start_without_editing_music() {
             length: Some(5),
         })
         .unwrap();
-        a.press_keys("gj").unwrap();
+        a.press_keys(["g", "j"]).unwrap();
         assert_eq!(
             press(&mut a, 'z', KeyEventKind::Press).live_notes_on.len(),
             1
         );
         let out = match path {
-            0 => a.press_keys("<C-Home>").unwrap().pop().unwrap(),
+            0 => a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap(),
             1 => a.execute_command("stop").unwrap(),
             _ => {
                 a.execute_request(Request {
@@ -81,13 +81,13 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     a.apply(Action::SetTakeArmed { armed: true }).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     let take_path = a.active_take_path().unwrap().to_path_buf();
-    a.press_keys("<m-q>1").unwrap();
+    a.press_keys(["Alt+q", "1"]).unwrap();
     a.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(a.overriding(), "override landed inside the loop");
     assert_eq!(a.song_step_heard(), 95);
 
     // 1st Home: pauses at loop start (64), keeping loop + active override + open take!
-    let first = a.press_keys("<Home>").unwrap().pop().unwrap();
+    let first = a.press_keys(["Home"]).unwrap().pop().unwrap();
     assert!(!a.playing());
     assert_eq!(
         a.playing_loop(),
@@ -106,7 +106,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     );
 
     // 2nd Home: seals take, clears overrides & loop, returns to song start 0!
-    let second = a.press_keys("<Home>").unwrap().pop().unwrap();
+    let second = a.press_keys(["Home"]).unwrap().pop().unwrap();
     assert!(!a.playing());
     assert_eq!(a.playing_loop(), None, "loop cleared on 2nd Home");
     assert!(!a.overriding(), "overrides cleared on 2nd Home");
@@ -129,11 +129,11 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     a.execute_command("lane Lead add Intro").unwrap();
     a.execute_command("loop Motion").unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
-    a.press_keys("<m-q>1").unwrap();
+    a.press_keys(["Alt+q", "1"]).unwrap();
     a.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(a.overriding());
     let revision = a.revision();
-    let out = a.press_keys("tR").unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "R"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![TransportIntent::Seek {
@@ -173,12 +173,12 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 #[test]
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
-    a.press_keys("gp").unwrap();
+    a.press_keys(["g", "p"]).unwrap();
     a.cursor = 3;
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();
     let revision = a.revision();
-    let out = a.press_keys("tc").unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "c"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -188,7 +188,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     );
     assert_eq!(a.song_step_heard(), 64);
     assert_eq!(a.cursor, 3);
-    let out = a.press_keys("tp").unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "p"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -230,11 +230,12 @@ fn prefixes_cancel_ignore_repeats_and_leave_text_entry_intact() {
         .transport
         .is_empty());
     assert!(a.is_transport_prefix());
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert!(!a.is_transport_prefix());
     assert!(a.playing());
-    a.press_keys(":title draft").unwrap();
-    let out = a.press_keys("<C-Home>").unwrap().pop().unwrap();
+    a.press_keys([cadence_app::KeyStep::text(":title draft")])
+        .unwrap();
+    let out = a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -252,7 +253,7 @@ fn prefixes_cancel_ignore_repeats_and_leave_text_entry_intact() {
         .unwrap()
         .transport
         .is_empty());
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
 }
@@ -264,7 +265,7 @@ fn monitor_keys_commands_and_api_are_session_preferences() {
     let revision = a.revision();
     let dirty = a.dirty();
     assert!(a.view_state.monitor_visible);
-    a.press_keys("go").unwrap();
+    a.press_keys(["g", "o"]).unwrap();
     assert!(!a.view_state.monitor_visible);
     a.execute_command("monitor on").unwrap();
     assert!(a.view_state.monitor_visible);
@@ -282,18 +283,19 @@ fn monitor_keys_commands_and_api_are_session_preferences() {
 #[test]
 fn backslash_and_loop_command_share_the_exact_same_timeline_path() {
     let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    a.press_keys("ga4l[3l]").unwrap();
+    a.press_keys([cadence_app::KeyStep::text("ga4l[3l]")])
+        .unwrap();
     assert_eq!(a.loop_region(), Some((64, 128)), "bars 5 to 8");
-    a.press_keys("\\").unwrap();
+    a.press_keys(["\\"]).unwrap();
     assert_eq!(a.playing_loop(), Some((64, 128)));
-    a.press_keys("\\").unwrap();
+    a.press_keys(["\\"]).unwrap();
     assert_eq!(a.playing_loop(), None);
 
     // Playing outside the loop region schedules landing on the launch boundary at region start
-    a.press_keys("<Home>").unwrap();
+    a.press_keys(["Home"]).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     a.apply(Action::Advance { steps: 20 }).unwrap(); // bar 2, step 4 (outside 64..128)
-    a.press_keys("\\").unwrap();
+    a.press_keys(["\\"]).unwrap();
     let (at, seg) = a.live.pending_timeline().expect("pending loop transition");
     assert_eq!(at, 32, "lands on next bar boundary");
     assert_eq!((seg.song, seg.region), (64, Some((64, 64))));
@@ -313,12 +315,12 @@ fn backslash_and_loop_command_share_the_exact_same_timeline_path() {
 
     let revision = a.revision();
     assert_eq!(a.end_rule(), EndRule::Loop);
-    a.press_keys("te").unwrap();
+    a.press_keys(["t", "e"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Stop);
-    a.press_keys("te").unwrap();
+    a.press_keys(["t", "e"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Continue);
     assert_eq!(a.revision(), revision + 2, "the end rule is a song edit");
-    a.press_keys("u").unwrap();
+    a.press_keys(["u"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Stop);
     // A new, empty song keeps playing past its end.
     let fresh = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
@@ -357,18 +359,18 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     a.apply(Action::Play { playing: true }).unwrap();
     a.observe_transport(20, 21, true, false);
     // 1st press in song mode inside Seed (0..64) queues Coda (192) at end of Seed (64)
-    a.press_keys("<m-3>").unwrap();
+    a.press_keys(["Alt+3"]).unwrap();
     let (at, seg) = a.live.pending_timeline().expect("pending timeline remap");
     assert_eq!(at, 64, "end of Seed");
     assert_eq!((seg.from, seg.song, seg.region), (64, 192, None));
 
     // Backspace cancels the pending section jump cleanly
-    a.press_keys("<BS>").unwrap();
+    a.press_keys(["Backspace"]).unwrap();
     assert!(a.live.pending_timeline().is_none(), "Backspace cancels");
 
     // 2nd press of the same section key brings it forward to the next launch boundary (bar 3 = 32)
-    a.press_keys("<m-3>").unwrap();
-    a.press_keys("<m-3>").unwrap();
+    a.press_keys(["Alt+3"]).unwrap();
+    a.press_keys(["Alt+3"]).unwrap();
     let (at, seg) = a.live.pending_timeline().expect("brought forward");
     assert_eq!(at, 32, "next bar boundary");
     assert_eq!(seg.song, 192);
@@ -381,7 +383,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
         play: true,
     })
     .unwrap();
-    b.press_keys("<m-1>").unwrap();
+    b.press_keys(["Alt+1"]).unwrap();
     let (at, seg) = b.live.pending_timeline().expect("outside section -> bar");
     assert_eq!(at, b.transport_next().div_ceil(16) * 16);
     assert_eq!(seg.song, 0);
@@ -393,8 +395,8 @@ fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     a.execute_command("lane Lead add Intro").unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     a.observe_transport(20, 21, true, false);
-    a.press_keys("<m-q>1").unwrap();
-    a.press_keys("<m-2>").unwrap();
+    a.press_keys(["Alt+q", "1"]).unwrap();
+    a.press_keys(["Alt+2"]).unwrap();
     let remap = a
         .live
         .pending
@@ -429,13 +431,13 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .map(|(instance, section)| (instance.start_step, section.length_steps))
         .collect();
     assert!(sections.len() >= 3);
-    a.press_keys("tl").unwrap();
+    a.press_keys(["t", "l"]).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
-    a.press_keys("<m-q>1").unwrap();
+    a.press_keys(["Alt+q", "1"]).unwrap();
     assert!(a.playing_loop().is_some());
     a.apply(Action::Advance { steps: 20 }).unwrap();
     assert!(a.overriding());
-    a.press_keys("<m-3>").unwrap();
+    a.press_keys(["Alt+3"]).unwrap();
     let pass_end = u64::from(sections[0].1);
     let third = u64::from(sections[2].0);
     assert_eq!(

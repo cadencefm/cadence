@@ -114,15 +114,15 @@ fn view_menu_commands_and_typed_queries_are_observational() {
     a.cursor = 3;
     a.arrange_ui.step = 41;
     for (keys, view) in [
-        ("vo", ArrangeView::Overview),
-        ("vr", ArrangeView::Roll),
-        ("vp", ArrangeView::Placements),
+        (["v", "o"], ArrangeView::Overview),
+        (["v", "r"], ArrangeView::Roll),
+        (["v", "p"], ArrangeView::Placements),
     ] {
         a.press_keys(keys).unwrap();
         assert_eq!(a.arrange_ui.view, view);
         assert_eq!((a.arrange_ui.step, a.cursor), (41, 3));
     }
-    a.press_keys("v<Esc>").unwrap();
+    a.press_keys(["v", "Esc"]).unwrap();
     assert_eq!(a.arrange_ui.view, ArrangeView::Placements);
     a.execute_command("arrange roll").unwrap();
     assert_eq!(a.arrange_ui.view, ArrangeView::Roll);
@@ -181,45 +181,45 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
     .unwrap();
     a.selected_lane = Some(33);
     a.arrange_ui.step = 0;
-    a.press_keys("w").unwrap();
+    a.press_keys(["w"]).unwrap();
     assert_eq!(
         (a.arrange_ui.step, a.arrange_ui.event.unwrap().tone),
         (0, 1)
     );
-    a.press_keys("w").unwrap();
+    a.press_keys(["w"]).unwrap();
     assert_eq!(
         (a.arrange_ui.step, a.arrange_ui.event.unwrap().tone),
         (0, 2)
     );
-    a.press_keys("w").unwrap();
+    a.press_keys(["w"]).unwrap();
     assert_eq!(
         (a.arrange_ui.step, a.arrange_ui.event.unwrap().tone),
         (1, 0)
     );
-    a.press_keys("b").unwrap();
+    a.press_keys(["b"]).unwrap();
     assert_eq!(
         (a.arrange_ui.step, a.arrange_ui.event.unwrap().tone),
         (0, 2)
     );
-    a.press_keys("3l").unwrap();
+    a.press_keys(["3", "l"]).unwrap();
     assert_eq!(a.arrange_ui.step, 3);
     assert!(a.arrange_ui.event.is_none());
-    a.press_keys("k").unwrap();
+    a.press_keys(["k"]).unwrap();
     assert_eq!(a.selected_lane, Some(23));
     assert_eq!(a.arrange_ui.step, 3);
-    a.press_keys("j").unwrap();
+    a.press_keys(["j"]).unwrap();
     assert_eq!(a.selected_lane, Some(33));
     assert_eq!(a.arrange_ui.step, 3);
     a.set_arrange_page_size(32);
-    a.press_keys("<PageDown>").unwrap();
+    a.press_keys(["PageDown"]).unwrap();
     assert_eq!(a.arrange_ui.step, 35);
-    a.press_keys("<PageUp>").unwrap();
+    a.press_keys(["PageUp"]).unwrap();
     assert_eq!(a.arrange_ui.step, 3);
-    a.press_keys("ge").unwrap();
+    a.press_keys(["g", "e"]).unwrap();
     assert_eq!(a.arrange_ui.step, 127);
-    a.press_keys("gg").unwrap();
+    a.press_keys(["g", "g"]).unwrap();
     assert_eq!(a.arrange_ui.step, 0);
-    a.press_keys("vpl").unwrap();
+    a.press_keys(["v", "p", "l"]).unwrap();
     assert_eq!(a.arrange_ui.step, 16);
     assert_eq!(a.revision(), 0);
 }
@@ -228,7 +228,7 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
 fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     let inspector = a.arrangement_inspection().unwrap();
     assert_eq!(inspector.event.unwrap().midi, 81); // A4 plus binding octave.
     assert_eq!(
@@ -239,7 +239,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
         ),
         (3, 24, 320)
     );
-    a.press_keys("j").unwrap();
+    a.press_keys(["j"]).unwrap();
     let selected = a.arrangement_inspection().unwrap();
     assert_eq!(
         (
@@ -248,19 +248,19 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
         ),
         (1, 4)
     );
-    a.press_keys("s").unwrap();
+    a.press_keys(["s"]).unwrap();
     assert_eq!(
         (a.workspace(), a.selected_pattern, a.cursor, a.scope),
         (Workspace::Pattern, Some(1), 4, EditScope::Definition)
     );
     assert_eq!(a.arrange_ui.step, 43);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert!(a.is_arrangement_inspection());
     assert_eq!(a.arrangement_inspection().unwrap().selected, 1);
     assert_eq!(a.arrange_ui.event, Some(key(43, 0)));
-    a.press_keys("j<Enter>").unwrap();
+    a.press_keys(["j", "Enter"]).unwrap();
     assert_eq!((a.selected_pattern, a.cursor), (Some(2), 24));
-    a.press_keys("<Esc><Esc>").unwrap();
+    a.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(
         (a.workspace(), a.focus()),
         (Workspace::Arrange, Focus::Canvas)
@@ -279,14 +279,14 @@ fn local_follow_uses_occurrence_coordinates_and_pre_binding_note_values() {
     });
     let mut a = app(p);
     select(&mut a, key(43, 0));
-    a.press_keys("<Enter>").unwrap();
+    a.press_keys(["Enter"]).unwrap();
     let v = a.arrangement_inspection().unwrap();
     assert_eq!(v.event.unwrap().midi, 74); // D4 local intent plus binding +12.
     assert!(v
         .sources
         .iter()
         .all(|s| s.role.contains("replaced locally")));
-    a.press_keys("o").unwrap();
+    a.press_keys(["o"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(24));
     assert_eq!(a.cursor, 27);
     let PatternValue::Notes(note) = a.current_value(a.cursor).unwrap() else {
@@ -297,15 +297,15 @@ fn local_follow_uses_occurrence_coordinates_and_pre_binding_note_values() {
         cadence_core::music::Pitch::degree(1),
         "local editor stores D4 intent, not the octave-shifted event"
     );
-    a.press_keys("x").unwrap();
+    a.press_keys(["x"]).unwrap();
     assert_eq!(a.revision(), 1);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert!(a.is_arrangement_inspection());
     assert!(
         a.arrangement_inspection().unwrap().error.is_some(),
         "removed event does not silently retarget"
     );
-    a.press_keys("<Esc>u").unwrap();
+    a.press_keys(["Esc", "u"]).unwrap();
     assert!(a.selected_arrangement_event().is_some());
 }
 
@@ -339,22 +339,22 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
     ];
     let mut a = app(p);
     a.execute_command("arrange roll").unwrap();
-    a.press_keys("17l").unwrap();
+    a.press_keys(["1", "7", "l"]).unwrap();
     assert_eq!(a.selected_placement, Some(25));
     assert_eq!(a.arrange_ui.step, 17);
     let note = a.selected_arrangement_event().unwrap();
     assert_eq!(note.key, key(15, 0));
-    a.press_keys("<Enter>o").unwrap();
+    a.press_keys(["Enter", "o"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(24));
     assert_eq!(a.cursor, 15);
     assert_eq!(a.arrange_ui.step, 17);
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert!(a.is_arrangement_inspection());
     assert_eq!(
         a.arrangement_inspection().unwrap().event.unwrap().key,
         key(15, 0)
     );
-    a.press_keys("<Esc>").unwrap();
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.selected_placement, Some(25));
     assert_eq!(a.arrange_ui.step, 17);
 }
@@ -363,23 +363,23 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
 fn follow_home_and_instrument_controls_preserve_parked_event_selection() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     a.observe_transport(100, 100 + 1, true, false);
     assert_eq!(a.arrange_view_page(100, 4).start, 64);
     assert_eq!(a.arrange_ui.step, 43);
-    a.press_keys("<Enter>i").unwrap();
+    a.press_keys(["Enter", "i"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.press_keys("=<Esc>").unwrap();
+    a.press_keys(["=", "Esc"]).unwrap();
     assert!(a.is_arrangement_inspection());
     assert_eq!(a.arrange_ui.event, Some(key(43, 0)));
     assert_eq!(a.arrange_ui.step, 43);
-    a.press_keys("<Home>").unwrap();
+    a.press_keys(["Home"]).unwrap();
     assert_eq!(a.transport_step(), 0);
     assert_eq!(a.arrange_ui.step, 43);
     assert!(a.is_arrangement_inspection());
-    a.press_keys("<Esc>w").unwrap();
+    a.press_keys(["Esc", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.press_keys("tf").unwrap();
+    a.press_keys(["t", "f"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
 }
 
@@ -414,7 +414,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
     let pitch = a.selected_arrangement_event().unwrap().midi;
     assert_eq!(a.arrange_ui.pitch_anchor, Some(pitch));
     let original = a.project().clone();
-    a.press_keys("vr22l").unwrap();
+    a.press_keys([cadence_app::KeyStep::text("vr22l")]).unwrap();
     assert_eq!(a.arrange_ui.step, 65);
     assert!(a.selected_arrangement_event().is_none());
     assert_eq!(a.arrange_ui.pitch_anchor, Some(pitch));
@@ -424,7 +424,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
         Some(pitch),
         "playback cannot drag the pitch bank"
     );
-    a.press_keys("j").unwrap();
+    a.press_keys(["j"]).unwrap();
     assert_eq!(
         a.arrange_ui.pitch_anchor,
         Some(a.selected_arrangement_event().unwrap().midi)
@@ -435,7 +435,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
         "empty new lane does not inherit another lane's pitch"
     );
     select(&mut a, key(43, 0));
-    a.press_keys("<Enter>js<Esc>").unwrap();
+    a.press_keys(["Enter", "j", "s", "Esc"]).unwrap();
     assert_eq!(a.arrange_ui.pitch_anchor, Some(pitch));
     assert!(a.is_arrangement_inspection());
     assert_eq!(a.project(), &original);
@@ -611,7 +611,7 @@ fn the_add_part_picker_lists_parts_nothing_uses_first() {
         .project()
         .part_in_use(app.project().lanes[0].placements[0].part));
 
-    app.press_keys("gba").unwrap();
+    app.press_keys(["g", "b", "a"]).unwrap();
     let picker = app.picker_view().unwrap();
     assert_eq!(picker.items[0].0, "Spare");
     assert!(
@@ -686,33 +686,33 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     let mut app = App::new_in_memory(Project::empty(), "empty.json".into()).unwrap();
     app.execute_command("part new Kick kit C2 . . .").unwrap();
     app.execute_command("open \"Kick motif\"").unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     let first = |app: &App| match &app.project().patterns[0].kind {
         PatternKind::Notes { steps } => steps.clone(),
         other => panic!("expected notes, got {other:?}"),
     };
 
-    app.press_keys("<m-k>").unwrap();
+    app.press_keys(["Alt+k"]).unwrap();
     assert_eq!(first(&app)[0].pitch, Pitch::Midi(37), "one semitone up");
     assert!(app.status.contains("=C♯2"), "{}", app.status);
-    app.press_keys("<m-K>").unwrap();
+    app.press_keys(["Alt+K"]).unwrap();
     assert_eq!(first(&app)[0].pitch, Pitch::Midi(49), "an octave up");
-    app.press_keys("[").unwrap();
+    app.press_keys(["["]).unwrap();
     assert_eq!(first(&app)[0].pitch, Pitch::Midi(48));
 
     // A new note on an empty step starts on the kit's first pad, and a stacked voice takes
     // the next key up.
-    app.press_keys("lo").unwrap();
+    app.press_keys(["l", "o"]).unwrap();
     let kit_low = app.project().instruments[0].rack.lowest_key().unwrap();
     assert_eq!(first(&app)[1].pitch, Pitch::Midi(kit_low));
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(first(&app)[1].chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Step insert: a piano key writes a fixed note for a kit, a digit still writes a degree.
-    app.press_keys("li").unwrap();
-    app.press_keys("z").unwrap();
+    app.press_keys(["l", "i"]).unwrap();
+    app.press_keys(["z"]).unwrap();
     assert!(matches!(first(&app)[2].pitch, Pitch::Midi(_)));
-    app.press_keys("3<Esc>").unwrap();
+    app.press_keys(["3", "Esc"]).unwrap();
     assert_eq!(first(&app)[3].pitch, Pitch::degree(3));
 }
 
@@ -805,7 +805,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     app.execute_command("harmony off").unwrap();
     assert_eq!(heard(&app, 0, 16)[0].1, tonic);
     assert!(heard(&app, 0, 1)[0].0.abs() < 1e-4);
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert_eq!(heard(&app, 0, 16)[0].1, tonic + 5);
 
     let wrong = app.execute_command("harmony \"Lead motif\"").unwrap_err();
@@ -821,7 +821,7 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
         .unwrap();
     app.execute_command("pattern degrees Chorus 16 hold 0:2")
         .unwrap();
-    app.press_keys("gP").unwrap();
+    app.press_keys(["g", "P"]).unwrap();
     let row = |app: &App, label: &str| -> String {
         app.song_properties_view()
             .unwrap()
@@ -835,19 +835,22 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     assert_eq!(row(&app, "Feel"), "straight");
 
     // Rows: Title, Tempo, Key Root, Scale, Harmony, Feel.
-    app.press_keys("jjjj.").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("jjjj.")])
+        .unwrap();
     assert_eq!(row(&app, "Harmony"), "Verse");
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert_eq!(row(&app, "Harmony"), "Chorus");
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert_eq!(row(&app, "Harmony"), "none", "the cycle includes none");
-    app.press_keys(",").unwrap();
+    app.press_keys([","]).unwrap();
     assert_eq!(row(&app, "Harmony"), "Chorus");
 
-    app.press_keys("j...>").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("j...>")])
+        .unwrap();
     assert_eq!(row(&app, "Feel"), "swing 8%");
     assert_eq!(app.project().feel, Some(0.08));
-    app.press_keys("<,,,").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("<,,,")])
+        .unwrap();
     assert_eq!(row(&app, "Feel"), "straight");
     assert_eq!(app.project().feel, None);
 }
@@ -1099,15 +1102,15 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     app.execute_command("section Chorus 3 2").unwrap();
     app.execute_command("section Verse place 5").unwrap();
     app.execute_command("section Chorus place 7").unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
 
     // Stopped: the Chorus key steps through its instances from the cursor and wraps.
     assert_eq!(app.arrange_ui.step, 0);
-    app.press_keys("<m-2>").unwrap();
+    app.press_keys(["Alt+2"]).unwrap();
     assert_eq!(app.arrange_ui.step, 32);
-    app.press_keys("<m-2>").unwrap();
+    app.press_keys(["Alt+2"]).unwrap();
     assert_eq!(app.arrange_ui.step, 96);
-    app.press_keys("<m-2>").unwrap();
+    app.press_keys(["Alt+2"]).unwrap();
     assert_eq!(app.arrange_ui.step, 32);
 
     // The band under the playhead is the one that is lit, not every instance of it.
@@ -1126,7 +1129,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
         play: true,
     })
     .unwrap();
-    app.press_keys("<m-1>").unwrap();
+    app.press_keys(["Alt+1"]).unwrap();
     let (at, segment) = app.live.pending_timeline().expect("a queued jump");
     assert_eq!(segment.song, 64, "the next verse");
     assert_eq!(
@@ -1138,7 +1141,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     // `:section NAME` moves the cursor the same way, and the loop takes the instance under it.
     app.apply(Action::Stop).unwrap();
     app.arrange_ui.step = 70;
-    app.press_keys("tl").unwrap();
+    app.press_keys(["t", "l"]).unwrap();
     assert_eq!(
         app.playing_loop().or(app.transport.loop_region),
         Some((64, 96))
@@ -1194,7 +1197,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         .unwrap();
     app.execute_command("part new Bass synth 7").unwrap();
     app.execute_command("section Verse 1 2").unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let before = song_notes(&app);
     let at = |notes: &[(u64, u8)], from: u64, len: u64| -> Vec<(u64, u8)> {
         notes
@@ -1245,7 +1248,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
 
     // The cursor on a section's block selects it, like a placement of the song.
     app.arrange_ui.step = 64;
-    app.press_keys("k").unwrap();
+    app.press_keys(["k"]).unwrap();
     assert_eq!(
         app.selected_placement,
         Some(app.project().sections[0].items[0].id)
@@ -1260,7 +1263,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     );
     // Enter opens the block's own detail, as it does for a placement of the song, and
     // says whose block it is.
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(
         app.status
@@ -1269,9 +1272,9 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         app.status
     );
     assert!(matches!(app.detail, cadence_app::Detail::Placement(_)));
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     // One bar to the left is bar 4, which the song plays itself.
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     assert_eq!(app.arrange_ui.step, 48);
     assert!(
         app.selected_placement.is_some(),
@@ -1362,7 +1365,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     })
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
-    app.press_keys("<m-c>").unwrap();
+    app.press_keys(["Alt+c"]).unwrap();
     let own = |app: &App| app.project().instances[0].overrides.clone();
     assert_eq!(own(&app).len(), 1);
     assert_eq!(
@@ -1398,9 +1401,9 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     );
 
     // Arrange marks the block as this instance's own, and the keys edit it here only.
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     app.arrange_ui.step = 16;
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let arrange = frame
         .decks
@@ -1416,7 +1419,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
         .placements
         .iter()
         .all(|block| !block.linked));
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(own(&app).is_empty());
     assert!(
         app.status.contains("the section's plays here again"),
@@ -1435,12 +1438,12 @@ fn a_sections_block_can_be_made_one_instances_own() {
     app.execute_command("section Verse 1 2").unwrap();
     app.execute_command("section Verse capture").unwrap();
     app.execute_command("section Verse place 5").unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let notes_before = song_notes(&app);
 
     // In the second Verse, make the block that Verse's own. Nothing changes in sound.
     app.arrange_ui.step = 80;
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     app.execute_command("section Verse own").unwrap();
     assert_eq!(app.project().instances[1].overrides.len(), 1);
     assert_eq!(song_notes(&app), notes_before);
@@ -1450,7 +1453,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     );
 
     // Now the keys change the second Verse only.
-    app.press_keys("<lt>").unwrap();
+    app.press_keys(["<"]).unwrap();
     assert!(app.status.contains("in this Verse"), "{}", app.status);
     assert_eq!(app.project().instances[1].overrides[0].length_steps, 16);
     assert_eq!(app.project().sections[0].items[0].length_steps, 32);
@@ -1473,8 +1476,8 @@ fn a_sections_block_can_be_made_one_instances_own() {
     assert_eq!(app.project().instances[1].start_step, 96);
     assert_eq!(app.project().instances[1].overrides.len(), 1);
     app.arrange_ui.step = 112;
-    app.press_keys("h").unwrap();
-    app.press_keys("x").unwrap();
+    app.press_keys(["h"]).unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(app.project().instances[1].overrides.is_empty());
 }
 
@@ -1485,17 +1488,25 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     app.execute_command("part new Lead synth 0 1 2 3 4")
         .unwrap();
     app.execute_command("section Verse 1 2").unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let verse = app.project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
     app.arrange_ui.step = 4;
-    app.press_keys(":capture verse<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":capture verse"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().sections[0].items.len(), 1);
 
     // Elsewhere it offers to place the section there.
     app.arrange_ui.step = 4 * 16 + 3;
-    app.press_keys(":verse here<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":verse here"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.project()
             .instances_of(verse)
@@ -1506,7 +1517,11 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     );
 
     // Detaching at the cursor writes that instance back to the song.
-    app.press_keys(":detach verse<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":detach verse"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().instances_of(verse).len(), 1);
     assert!(
         app.status.contains("the song's own again"),
@@ -1516,7 +1531,11 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
 
     // Away from every instance, the section can be redefined from the cursor's bar.
     app.arrange_ui.step = 6 * 16;
-    app.press_keys(":redefine verse<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text(":redefine verse"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.project()
             .instances_of(verse)
@@ -1541,7 +1560,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     let under = app.project().lanes[0].placements[0].id;
     app.execute_command(&format!("delete placement {under}"))
         .unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let verse = |app: &App| app.project().sections[0].clone();
     let blocks = |app: &App, lane: usize| -> Vec<(u32, u32, bool)> {
         arrange_blocks(app, lane)
@@ -1574,14 +1593,14 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     assert_eq!(blocks(&app, 0), [(1, 4, true), (5, 4, true)]);
 
     // Resizing the block resizes it in both verses.
-    app.press_keys("<lt><lt>").unwrap();
+    app.press_keys(["<", "<"]).unwrap();
     assert_eq!(verse(&app).items[0].length_steps, 32);
     assert_eq!(blocks(&app, 0), [(1, 2, true), (5, 2, true)]);
     assert!(app.status.contains("in every Verse"), "{}", app.status);
     instances_agree(&app);
 
     // Duplicating puts a second block after it in the section, and so in both verses.
-    app.press_keys("d").unwrap();
+    app.press_keys(["d"]).unwrap();
     assert_eq!(verse(&app).items.len(), 2);
     assert_eq!(app.arrange_ui.step, 32, "the cursor is on the copy");
     assert_eq!(
@@ -1591,12 +1610,15 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     instances_agree(&app);
 
     // A block cannot leave its section or lie over another of its blocks.
-    assert!(app.press_keys("<m-l>").is_err(), "the Verse ends there");
-    assert!(app.press_keys("<m-h>").is_err(), "the first block is there");
+    assert!(app.press_keys(["Alt+l"]).is_err(), "the Verse ends there");
+    assert!(
+        app.press_keys(["Alt+h"]).is_err(),
+        "the first block is there"
+    );
     assert_eq!(verse(&app).items[1].start_step, 32);
 
     // Deleting it removes it from both verses; undo brings it back.
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert_eq!(verse(&app).items.len(), 1);
     assert!(app.status.contains("from every Verse"), "{}", app.status);
     app.apply(Action::Undo).unwrap();
@@ -1605,9 +1627,9 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
 
     // Moving the remaining block along moves it in both verses, and the cursor with it.
     app.arrange_ui.step = 64;
-    app.press_keys("h").unwrap();
-    app.press_keys("l").unwrap();
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["h"]).unwrap();
+    app.press_keys(["l"]).unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(verse(&app).items[0].start_step, 4);
     assert_eq!(app.arrange_ui.step, 68, "still in the second verse");
     instances_agree(&app);
@@ -1617,16 +1639,16 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     app.arrange_ui.step = 0;
     app.execute_command("part new Bass synth 7").unwrap();
     let bass_lane = app.project().lanes[1].id;
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     app.arrange_ui.step = 8;
-    app.press_keys("k").unwrap();
+    app.press_keys(["k"]).unwrap();
     assert_eq!(app.selected_lane, Some(app.project().lanes[0].id));
     assert_eq!(
         app.selected_placement,
         Some(verse(&app).items[0].id),
         "on the Verse's block"
     );
-    app.press_keys("<m-j>").unwrap();
+    app.press_keys(["Alt+j"]).unwrap();
     assert_eq!(verse(&app).items[0].lane, bass_lane);
     assert_eq!(app.selected_lane, Some(bass_lane));
     assert!(blocks(&app, 0).iter().all(|(_, _, in_section)| !in_section));
@@ -1685,11 +1707,11 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     };
 
     // In the second verse, Enter opens the block's detail: it lies at bar 5 there.
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     app.arrange_ui.step = 64;
-    app.press_keys("k").unwrap();
+    app.press_keys(["k"]).unwrap();
     assert_eq!(app.selected_placement, Some(block));
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail, Detail::Placement(block));
     assert_eq!(app.placement(block).unwrap().1.start_step, 64);
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
@@ -1716,34 +1738,34 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     assert_eq!(app.arrange_ui.step, 64, "still in the second verse");
     assert_eq!(item(&app).phase, ItemPhase::Section);
     app.control_cursor = control(&app, |t| matches!(t, ControlTarget::PlacementPhase(_)));
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(item(&app).phase, ItemPhase::Restart);
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(item(&app).phase, ItemPhase::Song);
     assert_ne!(
         heard(&app, 0),
         heard(&app, 64),
         "on the song's clock the verses differ"
     );
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(item(&app).phase, ItemPhase::Section);
     assert_eq!(heard(&app, 0), heard(&app, 64));
     app.control_cursor = control(&app, |t| matches!(t, ControlTarget::PlacementOffset(_)));
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_eq!(item(&app).offset_steps, 1);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.press_keys("<m-h>").unwrap();
+    app.press_keys(["Alt+h"]).unwrap();
     assert_eq!(item(&app).offset_steps, 0);
 
     // A local exception written on the block is the section's: both verses play it.
     let before = heard(&app, 0);
     app.execute_command(&format!("local {block}")).unwrap();
     assert_eq!(app.scope, EditScope::Placement(block));
-    app.press_keys("0<m-k>").unwrap();
+    app.press_keys(["0", "Alt+k"]).unwrap();
     assert_eq!(item(&app).exceptions.len(), 1);
     assert_ne!(heard(&app, 0), before);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // The command that sets a placement's fields reaches a block by its ID too.
     app.execute_command(&format!("placement {block} length 2"))
@@ -1754,10 +1776,10 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         .is_ok());
 
     // Yank and paste put a copy after it in the section, so in both verses.
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     app.arrange_ui.step = 64;
-    app.press_keys("k").unwrap();
-    app.press_keys("yp").unwrap();
+    app.press_keys(["k"]).unwrap();
+    app.press_keys(["y", "p"]).unwrap();
     let on_lead: Vec<_> = verse(&app)
         .items
         .iter()
@@ -1771,7 +1793,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     assert!(app.project().lanes[0].placements.is_empty());
     assert_eq!(heard(&app, 0), heard(&app, 64));
     // The two fill the Verse's four bars, so a third has no room in it.
-    let full = app.press_keys("p").unwrap_err();
+    let full = app.press_keys(["p"]).unwrap_err();
     assert!(full.to_string().contains("inside Verse"), "{full}");
 
     // The copy can play another part: the choice is the section's.
@@ -1805,7 +1827,8 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
 
     // A note the Verse plays can be inspected like any other: its provenance names the
     // lane and the block that made it.
-    app.press_keys("gavo").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gavo")])
+        .unwrap();
     select(
         &mut app,
         EventKey {
@@ -1815,7 +1838,7 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
             tone: 0,
         },
     );
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(app.is_arrangement_inspection());
     let inspector = app
         .arrangement_inspection()
@@ -1830,12 +1853,12 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
         "{:?}",
         inspector.summary
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // The Pattern deck does not call the pattern unused: it is placed, by the Verse.
     let pattern = app.project().parts[0].pattern;
     app.apply(Action::SelectPattern { pattern }).unwrap();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let status = frame
         .decks

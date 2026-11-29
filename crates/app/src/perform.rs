@@ -1662,7 +1662,7 @@ mod tests {
         assert_eq!(app.project().macro_control(0).unwrap().value, written);
 
         // The Macros deck and the top bar say a live value is playing.
-        app.press_keys("gk").unwrap();
+        app.press_keys(["g", "k"]).unwrap();
         let slot = macro_slot(&app, 0);
         assert!(slot.live_value);
         assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
@@ -1670,9 +1670,9 @@ mod tests {
         assert_eq!(frame.chrome.live_values, 1);
 
         // Nudging moves it from where it is, and Alt+Backspace gives the curve back.
-        app.press_keys("<m-l>").unwrap();
+        app.press_keys(["Alt+l"]).unwrap();
         assert_eq!(app.live.live_value(target), Some(0.32));
-        app.press_keys("<m-bs>").unwrap();
+        app.press_keys(["Alt+Backspace"]).unwrap();
         assert_eq!(app.live.live_value(target), None);
         assert_eq!(cutoff_lane(&app), curve);
         assert!(!macro_slot(&app, 0).live_value);
@@ -1684,8 +1684,8 @@ mod tests {
         let (mut app, target) = app_with_a_driven_macro();
         let now = app.driven_now(target).unwrap();
         assert!(!now.live);
-        app.press_keys("gk").unwrap();
-        app.press_keys("<m-l>").unwrap();
+        app.press_keys(["g", "k"]).unwrap();
+        app.press_keys(["Alt+l"]).unwrap();
         let expected = ((now.value + 0.02) * 100.0).round() / 100.0;
         assert_eq!(app.live.live_value(target), Some(expected.clamp(0.0, 1.0)));
     }
@@ -1736,7 +1736,8 @@ mod tests {
         assert!(app.status.contains("plays over it"), "{}", app.status);
 
         // The value field on the dial is a hand on the control: it rides.
-        app.press_keys("gk1<Enter>45%<Enter>").unwrap();
+        app.press_keys(["g", "k", "1", "Enter", "4", "5", "%", "Enter"])
+            .unwrap();
         assert_eq!(app.live.live_value(target), Some(0.45));
         assert_eq!(app.project().macro_control(0).unwrap().value, 0.5);
     }

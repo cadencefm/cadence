@@ -1,7 +1,7 @@
 //! Key scripts: executable construction examples and headless replay harnesses.
 use super::replay_view_keys;
 use anyhow::{Context, Result};
-use cadence_app::App;
+use cadence_app::{App, KeySequence};
 use std::path::Path;
 
 /// Maximum key script file size (4 MiB) to bound memory before parsing.
@@ -10,10 +10,10 @@ const MAX_KEY_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 /// Replay a JSONL key script through the pure `cadence-app` controller.
 pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value> {
     #[derive(serde::Deserialize)]
-    struct KeyStep {
+    struct ScriptStep {
         #[serde(default)]
         label: String,
-        keys: String,
+        keys: KeySequence,
         #[serde(default)]
         expect: std::collections::BTreeMap<String, serde_json::Value>,
         /// Headless live clock: advance the transport, e.g. "2 bars".
@@ -29,7 +29,7 @@ pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        let step: KeyStep = serde_json::from_str(line)
+        let step: ScriptStep = serde_json::from_str(line)
             .with_context(|| format!("Key script line {}", line_no + 1))?;
         replay_view_keys(app, &step.keys)
             .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;

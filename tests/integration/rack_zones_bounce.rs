@@ -98,41 +98,41 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.step_zone_cursor(-1);
     assert_eq!(app.rack_ui.zone_cursor, 0);
 
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     assert_eq!(app.rack_ui.zone_cursor, 1);
-    app.press_keys("h").unwrap();
+    app.press_keys(["h"]).unwrap();
     assert_eq!(app.rack_ui.zone_cursor, 0);
 
     // Nudge MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     app.control_cursor = find_control_index(&app, ZoneControl::LowMidi);
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     {
         let kit = &app.instrument(kit_id).unwrap().rack;
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 37));
     }
     // Coarse nudge MIDI High up by +12 semitones.
     app.control_cursor = find_control_index(&app, ZoneControl::HighMidi);
-    app.press_keys("<m-L>").unwrap();
+    app.press_keys(["Alt+L"]).unwrap();
     {
         let kit = &app.instrument(kit_id).unwrap().rack;
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 49));
     }
     // Nudge Vel Low and Vel High while keeping 0 <= low_vel <= high_vel <= 1.
     app.control_cursor = find_control_index(&app, ZoneControl::LowVel);
-    app.press_keys("<m-L>").unwrap(); // +5%
+    app.press_keys(["Alt+L"]).unwrap(); // +5%
     app.control_cursor = find_control_index(&app, ZoneControl::HighVel);
-    app.press_keys("<m-H>").unwrap(); // -5%
-                                      // Nudge Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
+    app.press_keys(["Alt+H"]).unwrap(); // -5%
+                                        // Nudge Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
     app.control_cursor = find_zone_param_index(&app, ZoneParam::Gain);
-    app.press_keys("<m-L>").unwrap();
+    app.press_keys(["Alt+L"]).unwrap();
     app.control_cursor = find_zone_param_index(&app, ZoneParam::Pan);
-    app.press_keys("<m-L>").unwrap();
+    app.press_keys(["Alt+L"]).unwrap();
     app.control_cursor = find_control_index(&app, ZoneControl::ChokeGroup);
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
 
     // Switch to Panel tab, step from Rack overview pill (0) to Zone 0 VCO pill (1), and nudge Tune (+1 st)!
     app.execute_command("tab panel").unwrap();
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     let tune_idx = app
         .control_descriptors()
         .iter()
@@ -147,7 +147,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         })
         .expect("VCO Tune control exposed on Panel tab");
     app.control_cursor = tune_idx;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     app.execute_command("tab zones").unwrap();
 
     {
@@ -171,7 +171,12 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Direct edit via Enter on Name row!
     app.control_cursor = find_control_index(&app, ZoneControl::Name);
-    app.press_keys("<Enter>SubKick<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("SubKick"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.instrument(kit_id).unwrap().rack.zones[0].name,
         "SubKick"
@@ -364,7 +369,7 @@ fn rack_zone_ex_commands_sample_loading_and_audio_effect() {
 
     // Focus the BD zone Sampler module (pill 1 after Rack overview pill 0) and nudge Coarse Tune & Loop Mode via keyboard.
     audio_app.execute_command("tab panel").unwrap();
-    audio_app.press_keys("l").unwrap();
+    audio_app.press_keys(["l"]).unwrap();
     let smp_controls = audio_app.control_descriptors();
     let coarse_idx = smp_controls
         .iter()
@@ -391,9 +396,9 @@ fn rack_zone_ex_commands_sample_loading_and_audio_effect() {
         })
         .expect("Sampler LoopMode control visible");
     audio_app.control_cursor = coarse_idx;
-    audio_app.press_keys("<m-l>").unwrap();
+    audio_app.press_keys(["Alt+l"]).unwrap();
     audio_app.control_cursor = loop_idx;
-    audio_app.press_keys("<m-l>").unwrap();
+    audio_app.press_keys(["Alt+l"]).unwrap();
     {
         let rack = &audio_app.instrument(2).unwrap().rack;
         let ModuleKind::Sampler(smp) = &rack.zones[0].module(bd_mod_id).unwrap().kind else {
@@ -584,7 +589,7 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
     );
 
     // 4. Test bounce_selection() helper defaults cleanly.
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let sel_out = app.bounce_selection().unwrap();
     assert!(sel_out.bounce.is_some());
 }
@@ -613,11 +618,11 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     // Standalone Sampler Rack: `SOURCE · Sample` top row opens Sample Browser directly on Enter.
     app.execute_command("sampler SoloSamp").unwrap();
     let samp_id = app.selected_instrument.unwrap();
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(samp_id));
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
 
-    app.press_keys("l").unwrap();
+    app.press_keys(["l"]).unwrap();
     let controls = app.control_descriptors();
     assert_eq!(controls[0].group, "SOURCE");
     assert_eq!(controls[0].label, "Sample");
@@ -632,9 +637,9 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(controls[0].display, "(none · Enter to browse)");
 
     app.control_cursor = 0;
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     wait_browser_close(&mut app);
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.control_descriptors()[0].display, "kick-fixture.wav");
@@ -648,10 +653,10 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     app.execute_command("zone choke 2").unwrap();
     app.execute_command("zone set gain -3").unwrap();
     app.execute_command("zone set pan 25%").unwrap();
-    app.press_keys("gi").unwrap();
+    app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(kit_id));
 
-    app.press_keys("H").unwrap();
+    app.press_keys(["H"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
 
     let path_idx = find_control_index(&app, ZoneControl::SamplePath);
@@ -669,13 +674,13 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))));
 
     app.control_cursor = path_idx;
-    app.press_keys("i<Enter>").unwrap();
+    app.press_keys(["i", "Enter"]).unwrap();
     assert_eq!(
         app.mode_name(),
         "SAMPLES",
         "Enter in EDIT on ZoneControl::SamplePath must open Sample Browser directly"
     );
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     wait_browser_close(&mut app);
     assert_eq!(app.mode_name(), "NORMAL");
 
@@ -712,13 +717,13 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     );
 
     // Pressing `B` on Zones tab also opens Sample Browser cleanly.
-    app.press_keys("B").unwrap();
+    app.press_keys(["B"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 
     // `u` cleanly undoes the auto-added Sampler while preserving zone metadata.
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     let z_undone = &app.instrument(kit_id).unwrap().rack.zones[z_idx];
     assert!(z_undone
         .modules
@@ -912,9 +917,9 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     //    pressing `Enter` immediately commits targeting the active zone (`tb → Enter` 2-key fast)!
     app.execute_command("instrument BounceKit").unwrap();
     app.rack_ui.zone_cursor = 1;
-    app.press_keys("tb").unwrap();
+    app.press_keys(["t", "b"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    let out3 = app.press_keys("<Enter>").unwrap();
+    let out3 = app.press_keys(["Enter"]).unwrap();
     let req3 = out3
         .into_iter()
         .find_map(|o| o.bounce)
@@ -945,17 +950,18 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
 
     // 1. Active Arrange loop is respected when pressing `tb` from `gi → Zones`!
-    app.press_keys("ga").unwrap();
-    app.press_keys("l[l]\\").unwrap(); // bar 2 start, bar 3 end, `\` activates loop -> bars 2..3
+    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("l[l]\\")])
+        .unwrap(); // bar 2 start, bar 3 end, `\` activates loop -> bars 2..3
     assert_eq!(app.playing_loop(), Some((16, 48)));
     let inst_id = app.project().instruments[0].id;
     app.apply(Action::SelectInstrument {
         instrument: inst_id,
     })
     .unwrap();
-    app.press_keys("LL").unwrap();
+    app.press_keys(["L", "L"]).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
-    app.press_keys("tb").unwrap();
+    app.press_keys(["t", "b"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let draft_view = app.authoring_view().expect("Bounce dialog view");
     assert_eq!(draft_view.title, "BOUNCE / RESAMPLE");
@@ -965,7 +971,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         draft_view.summary
     );
     // `Enter` commits immediately (`tb → Enter` 2-key fast!) with the loop range and active zone!
-    let outs = app.press_keys("<Enter>").unwrap();
+    let outs = app.press_keys(["Enter"]).unwrap();
     let req = outs
         .into_iter()
         .find_map(|o| o.bounce)
@@ -983,12 +989,16 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     ));
 
     // 2. Customize Target (`New Zone + MIDI`), MIDI (`C5`), Name (`"LoopSlice"`), and `--part` (`y`) in Bounce modal!
-    app.press_keys("tbt").unwrap(); // Bounce -> Change target
-    app.press_keys("n").unwrap(); // New Zone + MIDI
-    app.press_keys("<Enter>").unwrap(); // accept pre-selected Rack
-    app.press_keys("C5<Enter>").unwrap(); // MIDI note C5 (72)
-    app.press_keys("LoopSlice<Enter>").unwrap(); // Name
-    let custom_outs = app.press_keys("y").unwrap(); // Trigger part = Yes -> submits!
+    app.press_keys(["t", "b", "t"]).unwrap(); // Bounce -> Change target
+    app.press_keys(["n"]).unwrap(); // New Zone + MIDI
+    app.press_keys(["Enter"]).unwrap(); // accept pre-selected Rack
+    app.press_keys(["C", "5", "Enter"]).unwrap(); // MIDI note C5 (72)
+    app.press_keys([
+        cadence_app::KeyStep::text("LoopSlice"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap(); // Name
+    let custom_outs = app.press_keys(["y"]).unwrap(); // Trigger part = Yes -> submits!
     let custom_req = custom_outs
         .into_iter()
         .find_map(|o| o.bounce)
@@ -1006,7 +1016,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
 
     // 3. PresetBrowser `R` reloads newly added external presets, and `s` saves original patch with Category & Name!
     let orig_patch = app.instrument(inst_id).unwrap().rack.clone();
-    app.press_keys("P").unwrap();
+    app.press_keys(["P"]).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     // Drop a brand-new external preset onto disk while PresetBrowser is open and press `R`!
     let ext_preset = cadence_core::presets::InstrumentPreset {
@@ -1020,7 +1030,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         ext_preset.to_json_bytes().unwrap(),
     )
     .unwrap();
-    app.press_keys("R").unwrap();
+    app.press_keys(["R"]).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     assert!(
         app.preset_browser_view()
@@ -1031,7 +1041,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         "Pressing R inside PresetBrowser must reload external presets immediately"
     );
     // Move cursor to preview a different preset, then press `s` to save the ORIGINAL untouched patch!
-    app.press_keys("js").unwrap();
+    app.press_keys(["j", "s"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     assert_eq!(app.authoring_view().unwrap().title, "SAVE PRESET");
     assert_eq!(
@@ -1039,8 +1049,12 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         orig_patch,
         "Pressing s inside PresetBrowser must restore original patch before saving"
     );
-    app.press_keys("MyCustomLead<Enter>").unwrap(); // Name
-    app.press_keys("u").unwrap(); // Category = Modular -> submits!
+    app.press_keys([
+        cadence_app::KeyStep::text("MyCustomLead"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap(); // Name
+    app.press_keys(["u"]).unwrap(); // Category = Modular -> submits!
     assert_eq!(app.mode_name(), "NORMAL");
     let saved_file = presets_dir.join("mycustomlead.preset.json");
     assert!(
@@ -1056,13 +1070,13 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     // 4. Assets overlay (`Mode::Assets`) `r` triggers Action::ReloadSamples!
     app.execute_command("assets").unwrap();
     assert_eq!(app.mode_name(), "ASSETS");
-    let reload_outs = app.press_keys("r").unwrap();
+    let reload_outs = app.press_keys(["r"]).unwrap();
     assert!(
         reload_outs.iter().any(|o| o.samples_changed)
             || app.status.to_ascii_lowercase().contains("sample"),
         "Pressing r in Assets overlay must trigger Action::ReloadSamples (status: {})",
         app.status
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 }

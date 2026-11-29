@@ -1,7 +1,7 @@
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
     authoring::{Draft, DraftField, DraftInput, DraftOutcome, DraftSubmission},
-    parse_key_sequence,
+    KeySequence, KeyStep,
 };
 use cadence_core::{
     material::{Edit, Pattern, PatternKind, Project, ValuePoint, ValueUnit},
@@ -85,9 +85,13 @@ fn fixture() -> Project {
     p.validate().unwrap();
     p
 }
-fn keys(draft: &mut Draft, p: &Project, input: &str) -> DraftOutcome {
+fn keys<I, S>(draft: &mut Draft, p: &Project, input: I) -> DraftOutcome
+where
+    I: IntoIterator<Item = S>,
+    S: Into<KeyStep>,
+{
     let mut outcome = DraftOutcome::Continue;
-    for key in parse_key_sequence(input) {
+    for key in KeySequence::from_steps(input).unwrap().events() {
         outcome = draft.handle_key(p, key);
     }
     outcome
@@ -118,11 +122,18 @@ fn degrees_creation_is_a_cancellable_nonmutating_draft_with_one_final_submission
     let before = p.clone();
     let mut draft = Draft::new_pattern();
     assert_eq!(draft.view(&p).input, DraftInput::Choice);
-    keys(&mut draft, &p, "dNewHarmony<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("dNewHarmony"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert_eq!(draft.view(&p).field, DraftField::Period);
     assert_eq!(draft.view(&p).text, "16");
     assert!(draft.view(&p).replace_on_type);
-    let value = submission(keys(&mut draft, &p, "64<Enter>"));
+    let value = submission(keys(&mut draft, &p, ["6", "4", "Enter"]));
     assert_eq!(value.name, "NewHarmony");
     assert_eq!(value.target, None);
     assert_eq!(
@@ -142,8 +153,17 @@ fn degrees_creation_is_a_cancellable_nonmutating_draft_with_one_final_submission
         "even submission leaves persistence to the action layer"
     );
     let mut cancelled = Draft::new_pattern();
-    keys(&mut cancelled, &p, "dUnfinished<Enter>64");
-    assert_eq!(keys(&mut cancelled, &p, "<Esc>"), DraftOutcome::Cancel);
+    keys(
+        &mut cancelled,
+        &p,
+        [
+            cadence_app::KeyStep::text("dUnfinished"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("6"),
+            cadence_app::KeyStep::stroke("4"),
+        ],
+    );
+    assert_eq!(keys(&mut cancelled, &p, ["Esc"]), DraftOutcome::Cancel);
     assert_eq!(p, before);
 }
 
@@ -152,7 +172,15 @@ fn typed_inputs_preselect_compatible_material_and_keep_derived_relationships() {
     let mut p = fixture();
     let before = p.clone();
     let mut draft = Draft::derive(Some(2));
-    keys(&mut draft, &p, "Moving<Enter>a");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Moving"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("a"),
+        ],
+    );
     let notes = draft.view(&p);
     assert_eq!(notes.field, DraftField::Notes);
     assert_eq!(
@@ -166,12 +194,12 @@ fn typed_inputs_preselect_compatible_material_and_keep_derived_relationships() {
     assert_eq!(notes.candidates[notes.selected.unwrap()].id, Some(1));
     assert!(notes.summary.contains("320-step"));
     assert!(notes.preview[0].contains("D4"));
-    keys(&mut draft, &p, "<Enter>");
+    keys(&mut draft, &p, ["Enter"]);
     let degrees = draft.view(&p);
     assert_eq!(degrees.field, DraftField::Degrees);
     assert_eq!(degrees.candidates.len(), 1);
     assert_eq!(degrees.candidates[0].id, Some(2));
-    let value = submission(keys(&mut draft, &p, "<Enter>"));
+    let value = submission(keys(&mut draft, &p, ["Enter"]));
     assert_eq!(
         value.kind,
         PatternKind::AddDegrees {
@@ -189,19 +217,27 @@ fn typed_inputs_preselect_compatible_material_and_keep_derived_relationships() {
 fn search_selects_a_visible_source_by_id_and_never_accepts_a_hidden_match() {
     let p = fixture();
     let mut draft = Draft::derive(None);
-    keys(&mut draft, &p, "Upper<Enter>t/Derived");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Upper"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("t/Derived"),
+        ],
+    );
     let view = draft.view(&p);
     assert!(view.searching);
     assert_eq!(view.candidates.len(), 1);
     assert_eq!(view.candidates[0].id, Some(5));
     // First Enter locks filter (universal `/` search semantics); second Enter accepts the match.
-    keys(&mut draft, &p, "<Enter>");
+    keys(&mut draft, &p, ["Enter"]);
     assert!(!draft.view(&p).searching);
     assert_eq!(draft.view(&p).query, "Derived");
     assert_eq!(draft.view(&p).field, DraftField::Notes);
-    keys(&mut draft, &p, "<Enter>");
+    keys(&mut draft, &p, ["Enter"]);
     assert_eq!(draft.view(&p).field, DraftField::Semitones);
-    let value = submission(keys(&mut draft, &p, "-12<Enter>"));
+    let value = submission(keys(&mut draft, &p, ["-", "1", "2", "Enter"]));
     assert_eq!(
         value.kind,
         PatternKind::Transpose {
@@ -210,28 +246,43 @@ fn search_selects_a_visible_source_by_id_and_never_accepts_a_hidden_match() {
         }
     );
     let mut empty = Draft::derive(Some(1));
-    keys(&mut empty, &p, "NoMatch<Enter>a/absent-source");
+    keys(
+        &mut empty,
+        &p,
+        [
+            cadence_app::KeyStep::text("NoMatch"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("a/absent-source"),
+        ],
+    );
     assert!(empty.view(&p).candidates.is_empty());
     // Enter locks empty filter; second Enter rejects hidden match with an error.
-    assert_eq!(keys(&mut empty, &p, "<Enter>"), DraftOutcome::Continue);
+    assert_eq!(keys(&mut empty, &p, ["Enter"]), DraftOutcome::Continue);
     assert!(!empty.view(&p).searching);
     assert_eq!(empty.view(&p).query, "absent-source");
-    assert_eq!(keys(&mut empty, &p, "<Enter>"), DraftOutcome::Continue);
+    assert_eq!(keys(&mut empty, &p, ["Enter"]), DraftOutcome::Continue);
     assert!(empty.view(&p).error.is_some());
     assert_eq!(empty.view(&p).query, "absent-source");
     // Esc clears the locked filter first before a second Esc cancels the draft.
-    assert_eq!(keys(&mut empty, &p, "<Esc>"), DraftOutcome::Continue);
+    assert_eq!(keys(&mut empty, &p, ["Esc"]), DraftOutcome::Continue);
     assert!(!empty.view(&p).searching);
     assert_eq!(empty.view(&p).query, "");
     assert!(!empty.view(&p).candidates.is_empty());
-    assert_eq!(keys(&mut empty, &p, "<Esc>"), DraftOutcome::Cancel);
+    assert_eq!(keys(&mut empty, &p, ["Esc"]), DraftOutcome::Cancel);
 }
 
 #[test]
 fn invalid_fields_and_action_rejections_preserve_editable_draft_data() {
     let p = fixture();
     let mut draft = Draft::new_pattern();
-    keys(&mut draft, &p, "dHarmony<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("dHarmony"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert_eq!(draft.view(&p).field, DraftField::Name);
     assert!(draft
         .view(&p)
@@ -239,27 +290,44 @@ fn invalid_fields_and_action_rejections_preserve_editable_draft_data() {
         .as_ref()
         .unwrap()
         .contains("already exists"));
-    keys(&mut draft, &p, "<C-u>Fresh<Enter>0<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::stroke("Ctrl+u"),
+            cadence_app::KeyStep::text("Fresh"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("0"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert_eq!(draft.view(&p).field, DraftField::Period);
     assert_eq!(draft.view(&p).text, "0");
     assert!(draft.view(&p).error.is_some());
-    keys(&mut draft, &p, "<C-u>64");
+    keys(&mut draft, &p, ["Ctrl+u", "6", "4"]);
     back(&mut draft, &p);
     assert_eq!(draft.view(&p).text, "Fresh");
-    keys(&mut draft, &p, "Renamed<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Renamed"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert_eq!(
         draft.view(&p).text,
         "64",
         "back navigation retains accepted or edited fields"
     );
-    let value = submission(keys(&mut draft, &p, "<Enter>"));
+    let value = submission(keys(&mut draft, &p, ["Enter"]));
     assert_eq!(value.name, "Renamed");
     draft.set_error("Rejected by the action compiler".into());
     let view = draft.view(&p);
     assert_eq!(view.text, "64");
     assert_eq!(view.fields[1].value, "Renamed");
     assert!(view.error.unwrap().contains("compiler"));
-    assert_eq!(submission(keys(&mut draft, &p, "<Enter>")), value);
+    assert_eq!(submission(keys(&mut draft, &p, ["Enter"])), value);
 }
 
 #[test]
@@ -267,7 +335,7 @@ fn editing_a_derivation_filters_self_and_transitive_cycles_and_preserves_identit
     let mut p = fixture();
     let mut draft = Draft::edit(&p, 5).unwrap();
     assert_eq!(draft.view(&p).field, DraftField::Operation);
-    keys(&mut draft, &p, "t");
+    keys(&mut draft, &p, ["t"]);
     let view = draft.view(&p);
     assert_eq!(
         view.candidates
@@ -276,8 +344,8 @@ fn editing_a_derivation_filters_self_and_transitive_cycles_and_preserves_identit
             .collect::<Vec<_>>(),
         vec![1]
     );
-    keys(&mut draft, &p, "<Enter>");
-    let value = submission(keys(&mut draft, &p, "7<Enter>"));
+    keys(&mut draft, &p, ["Enter"]);
+    let value = submission(keys(&mut draft, &p, ["7", "Enter"]));
     assert_eq!(value.target, Some(5));
     assert_eq!(value.name, "ExistingDerived");
     assert_eq!(
@@ -291,7 +359,16 @@ fn editing_a_derivation_filters_self_and_transitive_cycles_and_preserves_identit
     assert_eq!(p.pattern(6).unwrap().kind.sources(), vec![5]);
     // Literal patterns also support `Draft::edit` for Name + Length while preserving note steps.
     let mut lit_draft = Draft::edit(&p, 1).expect("literal Notes pattern supports metadata edit");
-    let lit_sub = submission(keys(&mut lit_draft, &p, "RenamedNotes<Enter>8<Enter>"));
+    let lit_sub = submission(keys(
+        &mut lit_draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("RenamedNotes"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("8"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    ));
     assert_eq!(lit_sub.target, Some(1));
     assert_eq!(lit_sub.name, "RenamedNotes");
     match &lit_sub.kind {
@@ -306,19 +383,36 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
     let mut p = fixture();
     for (script, expected) in [
         (
-            "nEmptyNotes<Enter>5<Enter>",
+            vec![
+                KeyStep::text("nEmptyNotes"),
+                "Enter".into(),
+                "5".into(),
+                "Enter".into(),
+            ],
             PatternKind::Notes {
                 steps: vec![Step::default(); 5],
             },
         ),
         (
-            "rEmptyRhythm<Enter>7<Enter>",
+            vec![
+                KeyStep::text("rEmptyRhythm"),
+                "Enter".into(),
+                "7".into(),
+                "Enter".into(),
+            ],
             PatternKind::Rhythm {
                 steps: vec![false; 7],
             },
         ),
         (
-            "vSweep<Enter>64<Enter>r",
+            vec![
+                KeyStep::text("vSweep"),
+                "Enter".into(),
+                "6".into(),
+                "4".into(),
+                "Enter".into(),
+                "r".into(),
+            ],
             PatternKind::Values {
                 unit: ValueUnit::Normalized,
                 period: 64,
@@ -330,7 +424,25 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
             },
         ),
         (
-            "sScatter<Enter>16<Enter>123<Enter>20%<Enter>80%<Enter>",
+            vec![
+                KeyStep::text("sScatter"),
+                "Enter".into(),
+                "1".into(),
+                "6".into(),
+                "Enter".into(),
+                "1".into(),
+                "2".into(),
+                "3".into(),
+                "Enter".into(),
+                "2".into(),
+                "0".into(),
+                "%".into(),
+                "Enter".into(),
+                "8".into(),
+                "0".into(),
+                "%".into(),
+                "Enter".into(),
+            ],
             PatternKind::SeededValues {
                 unit: ValueUnit::Normalized,
                 period: 16,
@@ -349,7 +461,15 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
     let value = submission(keys(
         &mut mask,
         &p,
-        "Gated<Enter>m<Enter>/Pulse<Enter><Enter>",
+        [
+            KeyStep::text("Gated"),
+            "Enter".into(),
+            "m".into(),
+            "Enter".into(),
+            KeyStep::text("/Pulse"),
+            "Enter".into(),
+            "Enter".into(),
+        ],
     ));
     assert_eq!(
         value.kind,
@@ -363,7 +483,21 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
     let value = submission(keys(
         &mut from,
         &p,
-        "Low<Enter>f<Enter>/Pulse<Enter><Enter>-14<Enter>85%<Enter>1.25<Enter>",
+        [
+            KeyStep::text("Low"),
+            "Enter".into(),
+            "f".into(),
+            "Enter".into(),
+            KeyStep::text("/Pulse"),
+            "Enter".into(),
+            "Enter".into(),
+            KeyStep::text("-14"),
+            "Enter".into(),
+            KeyStep::text("85%"),
+            "Enter".into(),
+            KeyStep::text("1.25"),
+            "Enter".into(),
+        ],
     ));
     assert_eq!(
         value.kind,
@@ -382,19 +516,36 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
 fn backtracking_changes_operation_without_reinterpreting_incompatible_sources() {
     let p = fixture();
     let mut draft = Draft::derive(Some(2));
-    keys(&mut draft, &p, "Changed<Enter>a<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Changed"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert_eq!(draft.view(&p).field, DraftField::Degrees);
     back(&mut draft, &p);
     back(&mut draft, &p);
     assert_eq!(draft.view(&p).field, DraftField::Operation);
-    keys(&mut draft, &p, "m<Enter>");
+    keys(&mut draft, &p, ["m", "Enter"]);
     let view = draft.view(&p);
     assert_eq!(view.field, DraftField::Rhythm);
     assert!(
         !view.candidates.iter().any(|c| c.id == Some(2)),
         "degrees cannot become a trigger by position"
     );
-    let value = submission(keys(&mut draft, &p, "/Pulse<Enter><Enter>"));
+    let value = submission(keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("/Pulse"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    ));
     assert_eq!(
         value.kind,
         PatternKind::Mask {
@@ -408,17 +559,33 @@ fn backtracking_changes_operation_without_reinterpreting_incompatible_sources() 
 fn empty_or_changed_source_libraries_are_recoverable_and_do_not_guess_references() {
     let mut p = Project::empty();
     let mut draft = Draft::derive(None);
-    keys(&mut draft, &p, "Missing<Enter>a");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Missing"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("a"),
+        ],
+    );
     let view = draft.view(&p);
     assert!(view.candidates.is_empty());
     assert!(view.summary.contains("No compatible"));
-    assert_eq!(keys(&mut draft, &p, "<Enter>"), DraftOutcome::Continue);
+    assert_eq!(keys(&mut draft, &p, ["Enter"]), DraftOutcome::Continue);
     assert!(draft.view(&p).error.is_some());
     p = fixture();
     let mut draft = Draft::derive(Some(1));
-    keys(&mut draft, &p, "Stale<Enter>a");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("Stale"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("a"),
+        ],
+    );
     p.patterns.clear();
-    assert_eq!(keys(&mut draft, &p, "<Enter>"), DraftOutcome::Continue);
+    assert_eq!(keys(&mut draft, &p, ["Enter"]), DraftOutcome::Continue);
     assert!(draft.view(&p).error.unwrap().contains("missing"));
 }
 
@@ -426,9 +593,25 @@ fn empty_or_changed_source_libraries_are_recoverable_and_do_not_guess_references
 fn bounds_nonfinite_numbers_and_repeated_accept_keys_do_not_escape_validation() {
     let p = fixture();
     let mut draft = Draft::new_pattern();
-    keys(&mut draft, &p, "nBounded<Enter>1025<Enter>");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::text("nBounded"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("1025"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ],
+    );
     assert!(draft.view(&p).error.is_some());
-    keys(&mut draft, &p, "<C-u>1024");
+    keys(
+        &mut draft,
+        &p,
+        [
+            cadence_app::KeyStep::stroke("Ctrl+u"),
+            cadence_app::KeyStep::text("1024"),
+        ],
+    );
     assert_eq!(
         draft.handle_key(
             &p,
@@ -437,18 +620,31 @@ fn bounds_nonfinite_numbers_and_repeated_accept_keys_do_not_escape_validation() 
         DraftOutcome::Continue
     );
     assert!(matches!(
-        keys(&mut draft, &p, "<Enter>"),
+        keys(&mut draft, &p, ["Enter"]),
         DraftOutcome::Submit(_)
     ));
     let mut seed = Draft::new_pattern();
     keys(
         &mut seed,
         &p,
-        "sBadRange<Enter>16<Enter>771<Enter>NaN<Enter>",
+        [
+            KeyStep::text("sBadRange"),
+            "Enter".into(),
+            KeyStep::text("16"),
+            "Enter".into(),
+            KeyStep::text("771"),
+            "Enter".into(),
+            KeyStep::text("NaN"),
+            "Enter".into(),
+        ],
     );
     assert_eq!(seed.view(&p).field, DraftField::Minimum);
     assert!(seed.view(&p).error.is_some());
-    keys(&mut seed, &p, "<C-u>80%<Enter>20%<Enter>");
+    keys(
+        &mut seed,
+        &p,
+        ["Ctrl+u", "8", "0", "%", "Enter", "2", "0", "%", "Enter"],
+    );
     assert_eq!(seed.view(&p).field, DraftField::Maximum);
     assert!(seed.view(&p).error.unwrap().contains("minimum"));
 }

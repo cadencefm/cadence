@@ -376,7 +376,7 @@ fn main() {
         let step = 404; // Bar 26.2.1 — heart of Drop 1
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
+        app.press_keys(["t", "f"]).unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -409,7 +409,8 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
-        app.press_keys("gGzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gGzz")])
+            .unwrap();
 
         // Select the `Rhythm` Group bus in MIXER / FX so TR-808, TR-909, nested
         // Percussion -> Rhythm -> Master DAG, FX inserts, and Macros all illuminate together.
@@ -553,7 +554,8 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.press_keys("gmzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gmzz")])
+            .unwrap();
         app.selected_channel = ChannelRef::Master;
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
@@ -594,7 +596,7 @@ fn main() {
         app.execute_command("instrument TR-808").unwrap();
         app.execute_command("zone select CH").unwrap();
         app.rack_ui.tab = RackTab::Zones;
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
         let zone_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -650,7 +652,7 @@ fn main() {
         app.execute_command("instrument \"Anthem Lead\"").unwrap();
         app.rack_ui.tab = RackTab::Panel;
         app.rack_ui.panel_slot = 0;
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
         let cutoff_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -715,7 +717,7 @@ fn main() {
             .id;
         app.execute_command(&format!("fx {pad_gate_id}")).unwrap();
         if !app.layout().zoomed() {
-            app.press_keys("zz").unwrap();
+            app.press_keys(["z", "z"]).unwrap();
         }
         app.control_cursor = 1; // Focus Cutoff (live-modulated parameter)
 
@@ -757,7 +759,8 @@ fn main() {
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
         // Select M6 Pad Gate — M6 has Hz->kHz, oct, ms, INV badge + live MOD sweep!
-        app.press_keys("gk6zz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gk6zz")])
+            .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -796,7 +799,8 @@ fn main() {
             &afterglow_scopes,
         );
         app.execute_command("open \"Bell Mini\"").unwrap();
-        app.press_keys("gpzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gpzz")])
+            .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let pv = fv
@@ -825,7 +829,7 @@ fn main() {
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
+        app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
 
         // Launch a live override on Bell (`Mini Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
         // where Bell has open arrangement space so the hatched LIVE override bar reads crisply!
@@ -856,7 +860,7 @@ fn main() {
         );
         // Enter Jam Mode (`gj`), open floating Lead Lane-Layer card (`q`), and hold an
         // F-minor triad (F4=65, Ab4=68, C5=72) so white & black keys glow on the 13-key HUD!
-        app.press_keys("gjq").unwrap();
+        app.press_keys(["g", "j", "q"]).unwrap();
         for note in [65_u8, 68, 72] {
             app.handle_midi(MidiMessage::NoteOn {
                 channel: 0,
@@ -887,7 +891,7 @@ fn main() {
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead are centered
+        app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead are centered
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -898,7 +902,7 @@ fn main() {
         );
         // Open Mixer unzoomed (`gm`) and focus Drums (Page 1) so all 12 strips render side-by-side
         // beneath Arrange and directly above the 32-bit float Master Output monitor!
-        app.press_keys("gm").unwrap();
+        app.press_keys(["g", "m"]).unwrap();
         let drums_id = app
             .project()
             .mixer
@@ -1064,7 +1068,7 @@ fn main() {
         app.execute_command("instrument \"Acid 303\"").unwrap();
         app.rack_ui.tab = RackTab::Patchbay;
         app.rack_ui.patchbay_cable_id = Some(fb_cable_id);
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
 
         let mut snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
@@ -1168,7 +1172,7 @@ fn main() {
         app.config.audio_input_monitor = InputMonitorMode::Auto;
         app.config.audio_input_latency_ms = 2.5;
         app.execute_command("audio").unwrap();
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         // Focus Input Monitor row cleanly inside AUDIO INPUT & RECORDING.
         app.devices.cursor = 6;
 
@@ -1279,7 +1283,7 @@ fn main() {
         })
         .unwrap();
         app.execute_command("midi").unwrap();
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1313,7 +1317,8 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         app.execute_command("instrument \"Acid 303\"").unwrap();
         app.rack_ui.tab = RackTab::Panel;
-        app.press_keys("zzPj").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("zzPj")])
+            .unwrap();
 
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
@@ -1333,16 +1338,17 @@ fn main() {
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, false, false);
-        app.press_keys("gt").unwrap();
+        app.press_keys(["g", "t"]).unwrap();
         // Scrub to Bar 14 (Hands Build Eighths), start Visual mark (`v`), extend through Bar 17
         // (capturing Hands Build Eighths -> Build Sixteenths + Lift/Noise -> Prism drop!).
-        app.press_keys("0").unwrap();
+        app.press_keys(["0"]).unwrap();
         for _ in 0..13 {
-            app.press_keys("l").unwrap();
+            app.press_keys(["l"]).unwrap();
         }
-        app.press_keys("vlll").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("vlll")])
+            .unwrap();
 
         let snap = AudioSnapshot {
             playing: false,
@@ -1368,9 +1374,10 @@ fn main() {
         let step = 404;
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.press_keys(":filter").unwrap();
+        app.press_keys([cadence_app::KeyStep::text(":filter")])
+            .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1397,9 +1404,9 @@ fn main() {
         let step = 404;
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
-        app.press_keys("tf").unwrap();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.press_keys("g,").unwrap();
+        app.press_keys(["g", ","]).unwrap();
         app.settings_ui.cursor = 0; // Highlight GPU Theme: Midnight Neon
 
         let snap = snapshot_from_telemetry(
@@ -1475,7 +1482,8 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         app.execute_command("instrument \"Brass Pad\"").unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
-        app.press_keys("gwzz0ww").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gwzz0ww")])
+            .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1522,7 +1530,8 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.press_keys("gGvzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gGvzz")])
+            .unwrap();
 
         // Select the harmony so every chain that follows it lights up across the lanes.
         let view = |app: &App| {

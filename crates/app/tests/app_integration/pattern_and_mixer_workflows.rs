@@ -22,7 +22,7 @@ fn empty_app() -> App {
 }
 
 fn pattern_view(app: &mut App) -> PatternDeckView {
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     frame
         .decks
@@ -78,7 +78,7 @@ fn pattern_kind_tag(kind: &PatternKind) -> &'static str {
 #[test]
 fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     let mut app = empty_app();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
 
     let mut seen_tags: HashSet<&'static str> = HashSet::new();
     let record_selected = |app: &App, seen: &mut HashSet<&'static str>| {
@@ -88,7 +88,13 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     };
 
     // 1. Notes (`nn`)
-    app.press_keys("nnBaseNotes<Enter>8<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nnBaseNotes"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let notes_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(notes_id).unwrap().kind,
@@ -97,7 +103,11 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     app.execute_command("note 1 0,2,4 80% 1").unwrap();
 
     // Case-insensitive duplicate pattern name rejection in Draft.
-    app.press_keys("nnbasenotes<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nnbasenotes"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app.is_authoring());
     assert!(
         app.authoring_view()
@@ -107,10 +117,16 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             .is_some_and(|e| e.contains("already exists")),
         "duplicate pattern name must be rejected case-insensitively"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Rhythm (`nr`)
-    app.press_keys("nrBaseRhy<Enter>8<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nrBaseRhy"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let rhy_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(rhy_id).unwrap().kind,
@@ -118,16 +134,48 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 3. Degrees (`nd`)
-    app.press_keys("ndBaseDeg<Enter>16<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("ndBaseDeg"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     record_selected(&app, &mut seen_tags);
 
     // 4. Values Normalized (`nv`)
-    app.press_keys("nvBaseVal<Enter>16<Enter>h").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nvBaseVal"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("h"),
+    ])
+    .unwrap();
     record_selected(&app, &mut seen_tags);
 
     // 5. SeededValues Normalized (`ns`) + in-place `r` edit (starts on ValueUnit!)
-    app.press_keys("nsSeedNorm<Enter>16<Enter>77<Enter>10%<Enter>90%<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nsSeedNorm"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("9"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let seed_norm_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(seed_norm_id).unwrap().kind,
@@ -138,8 +186,22 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys("rn32<Enter>99<Enter>20%<Enter>80%<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rn32"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("9"),
+        cadence_app::KeyStep::stroke("9"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(seed_norm_id).unwrap().kind,
         PatternKind::SeededValues {
@@ -151,8 +213,22 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 6. SeededValues Degrees (`ng`) + in-place `r` edit (starts on ValueUnit!)
-    app.press_keys("ngSeedDeg<Enter>16<Enter>42<Enter>-7<Enter>7<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("ngSeedDeg"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("-"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let seed_deg_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(seed_deg_id).unwrap().kind,
@@ -163,8 +239,10 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys("rd8<Enter>55<Enter>-3<Enter>4<Enter>")
-        .unwrap();
+    app.press_keys([
+        "r", "d", "8", "Enter", "5", "5", "Enter", "-", "3", "Enter", "4", "Enter",
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(seed_deg_id).unwrap().kind,
         PatternKind::SeededValues {
@@ -176,22 +254,46 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 7. Mini (`nm`) + in-place `r` edit (starts on MiniCode -> Period!)
-    app.press_keys("nmMiniSeq<Enter>8<Enter>c4 e4 g4 ~<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nmMiniSeq"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("c4 e4 g4 ~"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let mini_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(mini_id).unwrap().kind,
         PatternKind::Mini { ref code, steps: 8 } if code == "c4 e4 g4 ~"
     ));
-    app.press_keys("rd4 f4 a4 c5<Enter>16<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rd4 f4 a4 c5"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(mini_id).unwrap().kind,
         PatternKind::Mini { ref code, steps: 16 } if code == "d4 f4 a4 c5"
     ));
 
     // 8. Euclidean (`ne`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
-    app.press_keys("neEuclid5<Enter>16<Enter>5<Enter>2<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("neEuclid5"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let euclid_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(euclid_id).unwrap().kind,
@@ -201,7 +303,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             rotation: 2
         }
     ));
-    app.press_keys("r12<Enter>7<Enter>1<Enter>").unwrap();
+    app.press_keys(["r", "1", "2", "Enter", "7", "Enter", "1", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(euclid_id).unwrap().kind,
         PatternKind::Euclidean {
@@ -216,45 +319,84 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
         .unwrap();
 
     // 9. AddDegrees (`d` -> 'a') + in-place `r` (starts on Operation!)
-    app.press_keys("dDerAdd<Enter>a<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerAdd"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::AddDegrees { .. }
     ));
-    app.press_keys("r<Enter><Enter><Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 10. Mask (`d` -> 'm') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerMask<Enter>m<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerMask"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("m"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Mask { .. }
     ));
-    app.press_keys("r<Enter><Enter><Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 11. Transpose (`d` -> 't') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerTrans<Enter>t<Enter>7<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerTrans"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("t"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Transpose { semitones: 7, .. }
     ));
-    app.press_keys("r<Enter><Enter>-5<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "-", "5", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Transpose { semitones: -5, .. }
     ));
 
     // 12. NotesFromValues (`d` -> 'f') + in-place `r`
-    app.press_keys("dDerFromVal<Enter>f<Enter><Enter>2<Enter>75%<Enter>0.5<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerFromVal"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("f"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("."),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
@@ -263,8 +405,21 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys("r<Enter><Enter><Enter>4<Enter>80%<Enter>0.75<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("0.75"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::NotesFromValues {
@@ -276,14 +431,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 13. TimeScale (`d` -> 'x') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerTime<Enter>x<Enter>2<Enter>1<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerTime"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("x"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::TimeScale { num: 2, den: 1, .. }
     ));
-    app.press_keys("r<Enter><Enter>1<Enter>2<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "1", "Enter", "2", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::TimeScale { num: 1, den: 2, .. }
@@ -292,14 +457,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 14. Swing (`d` -> 'w', amount 0..=45%) + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerSwing<Enter>w<Enter>28%<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerSwing"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("w"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Swing { amount, .. } if (amount - 0.28).abs() < 1e-3
     ));
-    app.press_keys("r<Enter><Enter>18%<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "1", "8", "%", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Swing { amount, .. } if (amount - 0.18).abs() < 1e-3
@@ -308,14 +483,22 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 15. Ratchet (`d` -> 'r') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerRatchet<Enter>r<Enter>3<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerRatchet"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("3"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Ratchet { count: 3, .. }
     ));
-    app.press_keys("r<Enter><Enter>4<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "4", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Ratchet { count: 4, .. }
@@ -324,13 +507,23 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 16. Shift (`d` -> 'h') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerShift<Enter>h<Enter>-2<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerShift"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("h"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("-"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Shift { steps: -2, .. }
     ));
-    app.press_keys("r<Enter><Enter>3<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "3", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Shift { steps: 3, .. }
@@ -339,27 +532,47 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 17. Reverse (`d` -> 'v') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerRev<Enter>v<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerRev"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("v"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Reverse { .. }
     ));
-    app.press_keys("r<Enter><Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 18. Chance (`d` -> 'c') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerChance<Enter>c<Enter>70%<Enter>11<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerChance"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("c"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Chance { seed: 11, probability, .. } if (probability - 0.70).abs() < 1e-3
     ));
-    app.press_keys("r<Enter><Enter>85%<Enter>19<Enter>")
-        .unwrap();
+    app.press_keys([
+        "r", "Enter", "Enter", "8", "5", "%", "Enter", "1", "9", "Enter",
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Chance { seed: 19, probability, .. } if (probability - 0.85).abs() < 1e-3
@@ -368,14 +581,25 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 19. Every (`d` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerEvery<Enter>e4<Enter><Enter>/MiniSeq<Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerEvery"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("e"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Every { interval: 4, .. }
     ));
-    app.press_keys("r<Enter>2<Enter><Enter><Enter>").unwrap();
+    app.press_keys(["r", "Enter", "2", "Enter", "Enter", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Every { interval: 2, .. }
@@ -384,7 +608,16 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 20. Arp (`d` -> 'p', ArpMode: u/d/p/r) + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerArp<Enter>p<Enter>d2<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerArp"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("p"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("d"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
@@ -394,7 +627,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys("r<Enter><Enter>p3<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "p", "3", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Arp {
@@ -407,8 +641,19 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 21. RangeFold (`d` -> 'o') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerFold<Enter>o<Enter>C3<Enter>C5<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerFold"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("o"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("C"),
+        cadence_app::KeyStep::stroke("3"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("C"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
@@ -418,7 +663,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys("r<Enter><Enter>36<Enter>60<Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "3", "6", "Enter", "6", "0", "Enter"])
+        .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::RangeFold {
@@ -431,16 +677,34 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 22. Concat (`d` -> 'n') + in-place `r` appending a 3rd part via ExtraParts picker!
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerConcat<Enter>n<Enter>/MiniSeq<Enter><Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerConcat"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("n"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Concat { ref parts } if parts.len() == 2
     ));
     // Edit in-place: keep Operation, Source, AltSource, then search `/DerRev` + Enter (lock) + Enter (append), then Enter on Done!
-    app.press_keys("r<Enter><Enter><Enter>/DerRev<Enter><Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/DerRev"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Concat { ref parts } if parts.len() == 3
@@ -449,28 +713,55 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     // 23. Stack (`d` -> 's') + in-place `r`
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("dDerStack<Enter>s<Enter>/MiniSeq<Enter><Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerStack"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("s"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Stack { ref parts } if parts.len() == 2
     ));
-    app.press_keys("r<Enter><Enter><Enter><Enter>").unwrap();
+    app.press_keys(["r", "Enter", "Enter", "Enter", "Enter"])
+        .unwrap();
     assert!(!app.is_authoring());
 
     // 24. Shape (`na` via Create menu -> 'g' to prove zero fake KeyEvent!) + in-place `r` adding optional Gate!
     app.apply(Action::SelectPattern { pattern: notes_id })
         .unwrap();
-    app.press_keys("naDerShape<Enter>g<Enter>/BaseVal<Enter><Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("naDerShape"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("g"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/BaseVal"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Shape { gate: None, .. }
     ));
-    app.press_keys("r<Enter><Enter><Enter>/BaseVal<Enter><Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/BaseVal"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(matches!(
         app.pattern(id).unwrap().kind,
         PatternKind::Shape { gate: Some(_), .. }
@@ -486,7 +777,7 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
 #[test]
 fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     let mut app = empty_app();
-    app.press_keys("gp").unwrap();
+    app.press_keys(["g", "p"]).unwrap();
 
     // 1. Rhythm clipboard: yank 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
     app.execute_command("pattern euclid Euc4 3 8 0").unwrap();
@@ -498,14 +789,14 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         })
         .collect();
     app.cursor = 0;
-    app.press_keys("4y").unwrap();
+    app.press_keys(["4", "y"]).unwrap();
 
     app.execute_command("pattern rhythm LitRhy ........")
         .unwrap();
     let lit_rhy_id = app.selected_pattern.unwrap();
     let before_rev = app.revision();
     app.cursor = 2;
-    app.press_keys("P").unwrap();
+    app.press_keys(["P"]).unwrap();
     assert_eq!(
         app.revision(),
         before_rev + 1,
@@ -518,14 +809,14 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
     // Single step y/p
     app.cursor = 2;
-    app.press_keys("y").unwrap();
+    app.press_keys(["y"]).unwrap();
     app.cursor = 0;
-    app.press_keys("p").unwrap(); // pastes at step 1
+    app.press_keys(["p"]).unwrap(); // pastes at step 1
     if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
         assert_eq!(steps[1], expected_first4[0]);
     }
     // Undo twice returns LitRhy to all false.
-    app.press_keys("uu").unwrap();
+    app.press_keys(["u", "u"]).unwrap();
     if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
         assert!(steps.iter().all(|&b| !b));
     }
@@ -535,10 +826,10 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         .unwrap();
     let env_id = app.selected_pattern.unwrap();
     app.cursor = 0;
-    app.press_keys("4y").unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
+    app.press_keys(["4", "y"]).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.revision();
     app.cursor = 8;
-    app.press_keys("P").unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
+    app.press_keys(["P"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.revision(), rev_before_val_paste + 1);
     if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
         assert!(points
@@ -554,7 +845,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     } else {
         panic!("expected Values");
     }
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
         assert!(points.contains(&ValuePoint {
             step: 9,
@@ -566,7 +857,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.execute_command("pattern degrees Degs 16 0:0 4:2")
         .unwrap();
     let deg_id = app.selected_pattern.unwrap();
-    assert!(app.press_keys("P").is_err());
+    assert!(app.press_keys(["P"]).is_err());
 
     // 3. `:value-mode` Ex command + UI `mh`/`mr`/`mm` + undo!
     assert!(app.execute_command("value-mode Degs ramp").is_err());
@@ -601,7 +892,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         }
     ));
     // UI fast toggle `mm`, explicit `mh`, `mr`, and undo!
-    app.press_keys("mm").unwrap();
+    app.press_keys(["m", "m"]).unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -609,7 +900,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.press_keys("mr").unwrap();
+    app.press_keys(["m", "r"]).unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -617,7 +908,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -630,10 +921,15 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 #[test]
 fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     let mut app = demo_app();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
 
     // 1. Create Group & Return channels from Mixer (`c`) and Audio channel via `n`→`c`.
-    app.press_keys("cgDrumBus<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("cgDrumBus"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let group_id = app
         .project()
         .mixer
@@ -642,8 +938,12 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .find(|c| c.name == "DrumBus" && c.kind == ChannelKind::Group)
         .expect("DrumBus group created")
         .id;
-    app.press_keys("gm").unwrap();
-    app.press_keys("crHallRet<Enter>").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("crHallRet"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let ret_id = app
         .project()
         .mixer
@@ -652,8 +952,13 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .find(|c| c.name == "HallRet" && c.kind == ChannelKind::Return)
         .expect("HallRet return created")
         .id;
-    app.press_keys("gm").unwrap();
-    app.press_keys("ncuExtraCh<Enter><Enter>").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("ncuExtraCh"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let extra_ch_id = app
         .project()
         .mixer
@@ -664,7 +969,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .id;
 
     // 2. Rename channel via UI `r` (`WorkflowKind::RenameChannel`) and via `:channel rename`.
-    app.press_keys("rPercCh<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rPercCh"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().name, "PercCh");
     app.execute_command("channel rename PercCh AuxAudio")
         .unwrap();
@@ -675,7 +984,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         channel: ChannelRef::Channel(ret_id),
     })
     .unwrap();
-    app.press_keys("fr<Enter>").unwrap(); // Reverb on HallRet
+    app.press_keys(["f", "r", "Enter"]).unwrap(); // Reverb on HallRet
     let rev_id = app.channel(ret_id).unwrap().inserts[0].id;
     assert!(
         (app.effect(rev_id)
@@ -694,8 +1003,8 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         channel: ChannelRef::Channel(group_id),
     })
     .unwrap();
-    for key in ['e', 'f', 'c', 'l'] {
-        app.press_keys(&format!("f{key}<Enter>")).unwrap();
+    for key in ["e", "f", "c", "l"] {
+        app.press_keys(["f", key, "Enter"]).unwrap();
         app.apply(Action::SelectChannel {
             channel: ChannelRef::Channel(group_id),
         })
@@ -707,8 +1016,8 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         channel: ChannelRef::Channel(extra_ch_id),
     })
     .unwrap();
-    for key in ['d', 't', 'h'] {
-        app.press_keys(&format!("f{key}<Enter>")).unwrap();
+    for key in ["d", "t", "h"] {
+        app.press_keys(["f", key, "Enter"]).unwrap();
         app.apply(Action::SelectChannel {
             channel: ChannelRef::Channel(extra_ch_id),
         })
@@ -731,17 +1040,24 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
     app.control_cursor = fx0_ctrl_idx;
-    app.press_keys("<m-j>").unwrap();
+    app.press_keys(["Alt+j"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[1].id, fx0);
     assert!(matches!(
         app.control_descriptors()[app.control_cursor].target,
         ControlTarget::Effect(id) if id == fx0
     ));
-    app.press_keys("<m-k>").unwrap();
+    app.press_keys(["Alt+k"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[0].id, fx0);
 
     // 5. Move Effect across channels via `v` (`WorkflowKind::MoveEffect`) AND via `Detail::Effect` `EffectChannel`!
-    app.press_keys("v/Master<Enter><Enter>1<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("v/Master"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app
         .project()
         .mixer
@@ -766,7 +1082,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("EffectChannel control in Detail::Effect");
     app.control_cursor = ch_ctrl;
     let owner_before = app.effect(fx0).unwrap().0;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
 
     // Attach a modulation to fx0, then press `X` in Detail::Effect — must prune modulation cleanly!
@@ -790,9 +1106,9 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         pattern: val_pat,
     })
     .unwrap();
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
-    app.press_keys("y").unwrap();
+    app.press_keys(["y"]).unwrap();
     assert!(app.effect(fx0).is_none());
     assert!(!app
         .project()
@@ -806,14 +1122,25 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     })
     .unwrap();
     app.control_cursor = 0;
-    app.press_keys("w").unwrap();
+    app.press_keys(["w"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(
         app.control_cursor > 0,
         "w on Detail::Channel must jump to next control group instead of opening Send workflow"
     );
-    app.press_keys("a2<Enter>/HallRet<Enter><Enter>45%<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/HallRet"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert!(app
         .channel(extra_ch_id)
         .unwrap()
@@ -843,7 +1170,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         })
         .expect("Send control on AuxAudio");
     app.control_cursor = send_ctrl;
-    app.press_keys("x").unwrap();
+    app.press_keys(["x"]).unwrap();
     assert!(app.channel(extra_ch_id).unwrap().sends.is_empty());
     assert!(!app
         .project()
@@ -852,8 +1179,21 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .any(|m| m.name == "SendMod"));
 
     // 7. Duck workflow (`d` -> WorkflowKind::Duck), coalesced nudges, `r` EditDuck, and `x` delete!
-    app.press_keys("dSidePump<Enter><Enter><Enter>60%<Enter>150<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dSidePump"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let duck_id = app
         .project()
         .ducks
@@ -890,7 +1230,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .unwrap()
         .depth;
     assert!((depth_after - 0.63).abs() < 1e-3);
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     let depth_undone = app
         .project()
         .ducks
@@ -903,8 +1243,21 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         "coalesced DuckDepth nudges must revert in ONE undo (rev before {rev_before_duck_nudge})"
     );
     // Edit duck in place via `r` (`WorkflowKind::EditDuck`).
-    app.press_keys("rDeepPump<Enter><Enter><Enter>80%<Enter>240<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rDeepPump"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let edited_duck = app
         .project()
         .ducks
@@ -925,19 +1278,19 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         channel: ChannelRef::Channel(group_id),
     })
     .unwrap();
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert!(
         app.confirm_quit(),
         "deleting a channel with inserts & routed child must open Mode::Confirm"
     );
-    app.press_keys("y").unwrap();
+    app.press_keys(["y"]).unwrap();
     assert!(app.channel(group_id).is_none());
     assert_eq!(
         app.channel(extra_ch_id).unwrap().output,
         ChannelRef::Master,
         "child channel output must be rerouted to Master atomically"
     );
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert!(app.channel(group_id).is_some());
     assert_eq!(
         app.channel(extra_ch_id).unwrap().output,
@@ -958,9 +1311,17 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     // 1. Section UI workflows: end the demo's Motion at bar 8 so bar 9 is free, then
     // create via `n→t`, edit via `r` in Arrange, delete via `X` + Undo!
     app.execute_command("section Motion length 4").unwrap();
-    app.press_keys("ga").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
     let sec_count_before = app.project().sections.len();
-    app.press_keys("ntBridge<Enter>9<Enter>4<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("ntBridge"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("9"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.project().sections.len(), sec_count_before + 1);
     let bridge = app
         .project()
@@ -981,24 +1342,45 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
     // the form renames and resizes the section and moves the instance under the cursor.
     app.arrange_ui.step = 8 * 16;
-    app.press_keys("rBridgeOut<Enter>10<Enter>2<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rBridgeOut"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let edited = app.project().section(bridge.id).unwrap().clone();
     assert_eq!(edited.name, "BridgeOut");
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `X` in Arrange (Confirm guarded) + undo!
     app.arrange_ui.step = 9 * 16;
-    app.press_keys("X").unwrap();
+    app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
-    app.press_keys("y").unwrap();
+    app.press_keys(["y"]).unwrap();
     assert!(!app.project().sections.iter().any(|s| s.id == bridge.id));
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert!(app.project().sections.iter().any(|s| s.id == bridge.id));
 
     // 2. Part creation exposes `transpose` and `velocity_scale` in drafts (`nb`).
-    app.press_keys("nbSubPart<Enter><Enter><Enter>-12<Enter>75%<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("nbSubPart"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("-"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("7"),
+        cadence_app::KeyStep::stroke("5"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let sub_part = app
         .project()
         .parts
@@ -1026,7 +1408,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
     app.control_cursor = phase_idx;
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["Alt+l"]).unwrap();
     assert_ne!(app.placement(pl_id).unwrap().1.phase, phase_before);
 
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
@@ -1049,33 +1431,33 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         app.placement(pl_id).unwrap().1.offset_steps,
         offset_before + 3
     );
-    app.press_keys("u").unwrap();
+    app.press_keys(["u"]).unwrap();
     assert_eq!(
         app.placement(pl_id).unwrap().1.offset_steps,
         offset_before,
         "coalesced PlacementOffset nudges must revert in ONE undo"
     );
     // Enter on PlacementOffset inside EDIT opens unified ValueInput for signed step offset.
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app
         .value_input_view()
         .unwrap()
         .subtitle
         .contains("PLACEMENT"));
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 4. LiveTiming / Boundary::Cycle selector (`tq`, `tQ`, `tE`, Settings `g,`) + Chrome projection!
     let first_pat_id = app.project().patterns[0].id;
     let first_pat_name = app.project().patterns[0].name.clone();
     assert_eq!(app.project().timing.launch, Boundary::Bar);
-    app.press_keys("tq").unwrap();
+    app.press_keys(["t", "q"]).unwrap();
     assert_eq!(app.project().timing.launch, Boundary::Bars { count: 2 });
 
     // `tQ` opens Cycle pattern picker -> Enter selects pattern 0!
-    app.press_keys("tQ").unwrap();
+    app.press_keys(["t", "Q"]).unwrap();
     assert!(app.picker_view().is_some());
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.project().timing.launch,
         Boundary::Cycle {
@@ -1085,7 +1467,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
 
     // `tE` toggles Live Edit Timing (`Now` -> `Launch`).
     assert_eq!(app.project().timing.edits, EditTiming::Now);
-    app.press_keys("tE").unwrap();
+    app.press_keys(["t", "E"]).unwrap();
     assert_eq!(app.project().timing.edits, EditTiming::Launch);
 
     // ChromeView projects LiveTiming label & flags cleanly.
@@ -1101,7 +1483,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     // Auto-Record Takes (8), Default Scale (11), and LiveTiming rows 12, 13, 14 without
     // marking global `config_dirty`!
     app.settings_ui.config_dirty = false;
-    app.press_keys("g,").unwrap();
+    app.press_keys(["g", ","]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
         panic!("expected Settings overlay");
@@ -1126,13 +1508,14 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     assert_eq!(sv.rows[16].group, "ASSET DIRECTORIES");
 
     // Navigate to row 14 (Late Tolerance) and nudge +1 -> 2 steps directly via Alt+l!
-    app.press_keys(&format!("{}<m-l>", "j".repeat(14))).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("j".repeat(14)), "Alt+l".into()])
+        .unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
         !app.settings_ui.config_dirty,
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -1351,44 +1734,45 @@ fn typed_mixer_actions_delete_fx_or_macro_and_in_place_duck_command() {
 #[test]
 fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     let mut app = demo_app();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     let ch0 = app.selected_channel;
 
     // 1. `C` in Mixer clears focused channel's peak/clip hold.
-    let out = app.press_keys("C").unwrap();
+    let out = app.press_keys(["C"]).unwrap();
     assert_eq!(out.last().unwrap().clear_mixer_meters, Some(Some(ch0)));
 
     // 2. Count prefix in Mixer advertises `j/k row` (matching the vertical detail stack).
-    app.press_keys("3").unwrap();
+    app.press_keys(["3"]).unwrap();
     assert!(
         app.status.contains("j/k row"),
         "expected 'j/k row' in Mixer count status, got: {}",
         app.status
     );
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 3. `C` in `Detail::Channel` clears that channel's peak/clip hold.
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(app.detail, Detail::Channel(ch0));
-    let out_detail = app.press_keys("C").unwrap();
+    let out_detail = app.press_keys(["C"]).unwrap();
     assert_eq!(
         out_detail.last().unwrap().clear_mixer_meters,
         Some(Some(ch0))
     );
 
     // 4. `tC` (Transport prefix) globally clears all clipped meters from any deck.
-    app.press_keys("ga").unwrap();
-    let out_global = app.press_keys("tC").unwrap();
+    app.press_keys(["g", "a"]).unwrap();
+    let out_global = app.press_keys(["t", "C"]).unwrap();
     assert_eq!(out_global.last().unwrap().clear_mixer_meters, Some(None));
 
     // 5. Fuzzy Action Palette exposes "Clear Clipped Meters" and executes global clear.
-    app.press_keys(":Clear Clipped Meters").unwrap();
+    app.press_keys([cadence_app::KeyStep::text(":Clear Clipped Meters")])
+        .unwrap();
     let pv = app.palette_view().expect("palette open");
     assert!(
         pv.items.iter().any(|i| i.label == "Clear Clipped Meters"),
         "Palette must include 'Clear Clipped Meters'"
     );
-    let out_pal = app.press_keys("<Enter>").unwrap();
+    let out_pal = app.press_keys(["Enter"]).unwrap();
     assert_eq!(out_pal.last().unwrap().clear_mixer_meters, Some(None));
 }
 
@@ -1439,12 +1823,16 @@ fn effect_rename_action_shortcuts_and_commands() {
 
     // 3. `r` in Detail::Effect opens WorkflowKind::RenameEffect.
     app.execute_command(&format!("fx {fx_id}")).unwrap();
-    app.press_keys("rWarm EQ<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rWarm EQ"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Warm EQ");
 
     // 4. `r` on focused MixerSlot::Insert in gm renames that effect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     let insert_idx = app
         .channel(ch0_id)
         .unwrap()
@@ -1453,18 +1841,26 @@ fn effect_rename_action_shortcuts_and_commands() {
         .position(|d| d.id == fx_id)
         .unwrap();
     app.view_state.mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
-    app.press_keys("rPunch EQ<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rPunch EQ"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Punch EQ");
 
     // 5. `r` on focused ControlTarget::Effect in Detail::Channel renames that effect.
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row in Detail::Channel");
     app.control_cursor = fx_row;
-    app.press_keys("rFinal EQ<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rFinal EQ"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Final EQ");
 }
 
@@ -1480,10 +1876,10 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
 
     // 1. Mixer `gm`: `b` toggles bypass (and ignores repeat); `v` opens MoveEffect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     app.view_state.mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
-    app.press_keys("b").unwrap();
+    app.press_keys(["b"]).unwrap();
     assert!(app.effect(fx_id).unwrap().1.bypassed);
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('b'),
@@ -1495,13 +1891,13 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         app.effect(fx_id).unwrap().1.bypassed,
         "key repeat on `b` must not flutter bypass state"
     );
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Detail::Channel: `b` toggles bypass on focused ControlTarget::Effect, `v` opens MoveEffect,
     //    and `b` still jumps control group backward on non-Effect rows!
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     assert_eq!(app.detail, Detail::Channel(ch0));
     let fx_row = app
         .control_descriptors()
@@ -1509,11 +1905,11 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row");
     app.control_cursor = fx_row;
-    app.press_keys("b").unwrap();
+    app.press_keys(["b"]).unwrap();
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // Verify `b` jumps backward on non-Effect controls (e.g. from ROUTING -> STRIP).
     let routing_row = app
@@ -1522,7 +1918,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         .position(|c| c.group == "ROUTING")
         .expect("ROUTING row");
     app.control_cursor = routing_row;
-    app.press_keys("b").unwrap();
+    app.press_keys(["b"]).unwrap();
     assert_eq!(app.control_descriptors()[app.control_cursor].group, "STRIP");
 }
 
@@ -1604,7 +2000,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     let mut app = App::new_in_memory(project, "synthetic-sends.json".into()).unwrap();
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
 
     // 1. Both synthetic sends appear in `mixer_slots_for` (Return channel still omits Output).
     let slots = app.mixer_slots_for(ch0_ref);
@@ -1635,12 +2031,12 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     };
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
-    app.press_keys(".").unwrap();
+    app.press_keys(["."]).unwrap();
     assert_eq!(app.live.live_value(throw), Some(0.52));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);
     assert_eq!(app.view_state.mixer_slot, cadence_app::MixerSlot::Send(1));
-    app.press_keys("<m-bs>").unwrap();
+    app.press_keys(["Alt+Backspace"]).unwrap();
     assert_eq!(app.live.live_value(throw), None);
 
     //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
@@ -1664,7 +2060,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     );
 
     // 4. Open Detail::Channel: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     let macro_send_addr = ParamAddress::Send {
         channel: ch0_ref,
         target: ret_macro_id,
@@ -1684,7 +2080,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
             address: macro_send_addr
         }
     );
-    app.press_keys("<Enter>35%<Enter>").unwrap();
+    app.press_keys(["Enter", "3", "5", "%", "Enter"]).unwrap();
     let materialized = app
         .channel(ch0_id)
         .unwrap()
@@ -1724,12 +2120,12 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     app.control_cursor = src_row;
 
     // 1. Pressing `gs` while on Groove Bank keeps us on Filter with an informative status.
-    app.press_keys("gs").unwrap();
+    app.press_keys(["g", "s"]).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
     assert!(app.status.contains("Groove Bank"));
 
     // 2. Pressing `Enter` opens searchable Picker containing LongSweep (period 128) and excluding HarmDeg.
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     let pv = app.picker_view().expect("Filter env source picker open");
     assert!(pv.items.iter().any(|(name, _, _)| name == "Groove Bank"));
     assert!(
@@ -1742,7 +2138,12 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     );
 
     // Filter with `/Long<Enter>` then select with `<Enter>`.
-    app.press_keys("/Long<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/Long"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let EffectKind::Filter(FilterPatch { env_pattern_id, .. }) = app.effect(fx_id).unwrap().1.kind
     else {
         panic!("expected Filter");
@@ -1750,7 +2151,7 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     assert_eq!(env_pattern_id, Some(long_id));
 
     // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep pattern!
-    app.press_keys("gs").unwrap();
+    app.press_keys(["g", "s"]).unwrap();
     assert_eq!(app.selected_pattern, Some(long_id));
 }
 
@@ -1770,20 +2171,25 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .id;
 
     // 1. `Enter` on Detail::Channel Output opens the bus route picker directly.
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys("o").unwrap();
+    app.press_keys(["o"]).unwrap();
     let out_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::ChannelOutput(id) if id == ch0_id))
         .expect("ChannelOutput control");
     app.control_cursor = out_row;
-    app.press_keys("<Enter>").unwrap();
+    app.press_keys(["Enter"]).unwrap();
     let pv = app.picker_view().expect("bus route picker open");
     assert!(pv.items.iter().any(|(name, _, _)| name == "SubBus"));
-    app.press_keys("/SubBus<Enter><Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("/SubBus"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     assert_eq!(
         app.channel(ch0_id).unwrap().output,
         ChannelRef::Channel(bus_id)
@@ -1802,7 +2208,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .position(|c| matches!(c.target, ControlTarget::DuckDepth(id) if id == duck_id))
         .expect("DuckDepth control");
     app.control_cursor = depth_row;
-    app.press_keys("<Enter>72%<Enter>").unwrap();
+    app.press_keys(["Enter", "7", "2", "%", "Enter"]).unwrap();
     let duck = app
         .project()
         .ducks
@@ -1817,7 +2223,12 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .position(|c| matches!(c.target, ControlTarget::DuckRecovery(id) if id == duck_id))
         .expect("DuckRecovery control");
     app.control_cursor = rec_row;
-    app.press_keys("<Enter>320ms<Enter>").unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("320ms"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let duck = app
         .project()
         .ducks
@@ -1829,7 +2240,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     // 3. In Mixer `gm`, `Enter` on MixerSlot::Duck opens exact DuckDepth ValueInput, and `r` opens EditDuck!
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys("gm").unwrap();
+    app.press_keys(["g", "m"]).unwrap();
     let duck_idx = app
         .project()
         .ducks
@@ -1838,7 +2249,7 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .position(|d| d.id == duck_id)
         .unwrap();
     app.view_state.mixer_slot = cadence_app::MixerSlot::Duck(duck_idx);
-    app.press_keys("<Enter>55%<Enter>").unwrap();
+    app.press_keys(["Enter", "5", "5", "%", "Enter"]).unwrap();
     let duck = app
         .project()
         .ducks
@@ -1847,8 +2258,21 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .unwrap();
     assert!((duck.depth - 0.55).abs() < 1e-4);
 
-    app.press_keys("rPumpEdited<Enter><Enter><Enter>68%<Enter>210<Enter>")
-        .unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("rPumpEdited"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("6"),
+        cadence_app::KeyStep::stroke("8"),
+        cadence_app::KeyStep::stroke("%"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("1"),
+        cadence_app::KeyStep::stroke("0"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     let duck = app
         .project()
         .ducks
@@ -2001,7 +2425,7 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
         .unwrap();
 
     // Nothing points at the new derivation yet, and the Bank says so.
-    app.press_keys("gb").unwrap();
+    app.press_keys(["g", "b"]).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     let bank = frame
         .decks
@@ -2023,7 +2447,7 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
     assert!(!unused("Pad motif"));
 
     // Rebinding the part: the pattern it plays comes first, then what derives from it.
-    app.press_keys("ga<Enter><Enter>r").unwrap();
+    app.press_keys(["g", "a", "Enter", "Enter", "r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match app.frame_view(&AudioSnapshot::default(), "ready").overlay {
         Some(OverlayView::Picker(p)) => p,
@@ -2038,7 +2462,7 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
     assert_eq!(picker.items[1].1, "Swing 30% · from Pad motif");
 
     // Choosing it connects the derivation, and the Bank mark goes away.
-    app.press_keys("j<Enter>").unwrap();
+    app.press_keys(["j", "Enter"]).unwrap();
     let part = app
         .project()
         .parts

@@ -5,6 +5,7 @@ pub mod ctl;
 #[cfg(feature = "gui")]
 mod gui;
 mod kit_render;
+pub mod mcp;
 pub mod protocol;
 pub mod recording;
 mod script;
@@ -15,14 +16,15 @@ pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };
 pub use protocol::{
-    execute_host_request, execute_host_request_bytes, process_requests, HostRequest,
-    HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
+    execute_host_request, execute_host_request_bytes, process_requests, CapturedScreenshot,
+    HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
+    ScreenshotCapture, ScreenshotRequest,
 };
 pub use recording::HostRecorder;
 pub use script::replay_key_script;
 
 use anyhow::{anyhow, Context, Result};
-use cadence_app::{parse_key_sequence, App, FileDialogRequest, Outcome, RecordingHostCommand};
+use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
@@ -536,10 +538,10 @@ pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()>
     }
 }
 
-pub(crate) fn replay_view_keys(app: &mut App, script: &str) -> Result<()> {
-    for key in parse_key_sequence(script) {
+pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<()> {
+    for &key in keys.decoded() {
         settle_browser(app, false)?;
-        app.handle_script_key(key)?;
+        app.dispatch_decoded_key(key)?;
         settle_browser(app, false)?;
     }
     settle_browser(app, true)

@@ -759,8 +759,8 @@ mod tests {
     #[test]
     fn bank_2_sections_align_badges_keys_and_never_leak_bank_1_slots() {
         let mut app = app_with_sections_and_lanes(12, 2);
-        app.press_keys("z2").unwrap(); // Arrange + Bank visible
-        app.press_keys("gj").unwrap(); // Enter Jam mode
+        app.press_keys(["z", "2"]).unwrap(); // Arrange + Bank visible
+        app.press_keys(["g", "j"]).unwrap(); // Enter Jam mode
 
         let snap = AudioSnapshot::default();
 
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(bank1.sections[0].key_char, Some('1'));
 
         // Page to Bank 2 (`Tab` in Jam).
-        app.press_keys("<Tab>").unwrap();
+        app.press_keys(["Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
 
         let frame2 = app.frame_view(&snap, "");
@@ -836,9 +836,9 @@ mod tests {
         assert_eq!(hud2.sections[1].1, "Sec 12");
 
         // Pressing '1' on Bank 2 jumps to Sec 11 (step 320); pressing '2' jumps to Sec 12 (step 352).
-        app.press_keys("1").unwrap();
+        app.press_keys(["1"]).unwrap();
         assert_eq!(app.arrange_ui.step, 10 * 32);
-        app.press_keys("2").unwrap();
+        app.press_keys(["2"]).unwrap();
         assert_eq!(app.arrange_ui.step, 11 * 32);
 
         // Pressing '3' on Bank 2 MUST fail cleanly instead of jumping to Sec 3 from Bank 1!
@@ -858,11 +858,11 @@ mod tests {
     #[test]
     fn bank_2_for_many_lanes_with_few_sections_keeps_bank_1_sections_accessible() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.effective_bank_sections().len(), 4);
 
-        app.press_keys("4").unwrap();
+        app.press_keys(["4"]).unwrap();
         assert_eq!(app.arrange_ui.step, 3 * 32);
 
         let err = app
@@ -874,8 +874,8 @@ mod tests {
     #[test]
     fn bank_2_for_many_sections_with_few_lanes_keeps_bank_1_lanes_accessible() {
         let mut app = app_with_sections_and_lanes(12, 4);
-        app.press_keys("gb").unwrap();
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "b"]).unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert!(app.bank_lanes().is_empty());
         assert_eq!(app.play_bank_lanes().len(), 4);
@@ -910,11 +910,11 @@ mod tests {
     #[test]
     fn bank_deck_selection_and_badges_stay_aligned_across_bank_2_lanes() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys("gb").unwrap();
+        app.press_keys(["g", "b"]).unwrap();
         let snap = AudioSnapshot::default();
 
         // Jump to the last lane (Lane 12, index 11) in Bank 1 Normal mode.
-        app.press_keys("G").unwrap();
+        app.press_keys(["G"]).unwrap();
         assert_eq!(app.view_state.bank_lane_idx, 11);
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
@@ -933,9 +933,9 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Move up one lane to Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.press_keys("k").unwrap();
+        app.press_keys(["k"]).unwrap();
         assert_eq!(app.view_state.bank_lane_idx, 10);
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.play_bank_lanes().len(), 2);
 

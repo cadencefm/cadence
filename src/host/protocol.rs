@@ -4,9 +4,9 @@
 //! incoming lines over a channel so the host ticks `observe_transport` every
 //! ~16 ms while idle, landing pending changes and extending the ring window
 //! automatically without waiting for another stdin line.
-use super::{apply_outcome_with_hooks, HeadlessOutcomeHooks, OutcomeHooks};
+use super::{apply_outcome_with_hooks, settle_browser, HeadlessOutcomeHooks, OutcomeHooks};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::{Action, App};
+use cadence_app::{Action, App, KeySequence};
 use cadence_core::dsp::{lin_to_db_f64, resample_stereo};
 use cadence_core::mixer::{ChannelRef, LiveFlags};
 use cadence_core::runtime::AudioSnapshot;
@@ -15,7 +15,7 @@ use cadence_engine::audio::{
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
@@ -27,6 +27,11 @@ pub const DEFAULT_LISTEN_SAMPLE_RATE: u32 = 24_000;
 const MIN_LIVE_LISTEN_SECS: f64 = 0.25;
 const MAX_LIVE_LISTEN_SECS: f64 = 30.0;
 const MAX_LISTEN_BARS: u32 = 256;
+pub const DEFAULT_SCREENSHOT_WIDTH: u32 = 1440;
+pub const DEFAULT_SCREENSHOT_HEIGHT: u32 = 900;
+const MIN_SCREENSHOT_DIM: u32 = 64;
+const MAX_SCREENSHOT_WIDTH: u32 = 7680;
+const MAX_SCREENSHOT_HEIGHT: u32 = 4320;
 
 fn default_listen_sample_rate() -> u32 {
     DEFAULT_LISTEN_SAMPLE_RATE
@@ -59,7 +64,43 @@ pub enum ListenRequest {
     },
 }
 
-/// One unified request envelope shared by `--script`, `--stdio`, and `--ctl`.
+/// Request to capture a PNG screenshot of the live GUI (or headless GPU) frame.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenshotRequest {
+    /// Destination PNG path (defaults to `<session_dir>/eye.png`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_path: Option<PathBuf>,
+    /// Optional pixel width override (`64..=7680`). Defaults to live window width (or `1440` headless).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Optional pixel height override (`64..=4320`). Defaults to live window height (or `900` headless).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Captured PNG metadata returned by a screenshot provider (live `WindowGpu` or `HeadlessGpu`).
+#[derive(Clone, Debug)]
+pub struct CapturedScreenshot {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+}
+
+/// Capability supplied by a live GPU host (`WindowGpu`) to render the active `FrameView` into a PNG.
+pub trait ScreenshotCapture {
+    fn capture(
+        &mut self,
+        app: &App,
+        snapshot: &AudioSnapshot,
+        out_path: &Path,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<CapturedScreenshot>;
+}
+
+/// One unified request envelope shared by `--script`, `--stdio`, `--ctl`, and `cadence mcp`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostRequest {
@@ -73,17 +114,23 @@ pub struct HostRequest {
     pub action: Option<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<KeySequence>,
     #[serde(default)]
     pub meters: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen: Option<ListenRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<ScreenshotRequest>,
 }
 
 /// Execution context passed into [`execute_host_request`].
-pub struct HostRequestContext<'a> {
+pub struct HostRequestContext<'a, 'c> {
     pub audio: Option<&'a mut AudioRuntime>,
     pub default_ear_path: PathBuf,
+    pub default_eye_path: PathBuf,
     pub live_tap_busy: Option<&'a Arc<AtomicBool>>,
+    pub capture_screenshot: Option<&'a mut (dyn ScreenshotCapture + 'c)>,
 }
 
 /// Result of dispatching a single [`HostRequest`].
@@ -491,26 +538,86 @@ fn error_response(
     })
 }
 
+fn focused_deck_label(app: &App) -> Option<String> {
+    app.focused_deck_kind()
+        .map(|kind| format!("{kind:?}").to_ascii_lowercase())
+}
+
+fn execute_screenshot(
+    app: &App,
+    req: ScreenshotRequest,
+    ctx: &mut HostRequestContext<'_, '_>,
+) -> Result<CapturedScreenshot> {
+    if let Some(w) = req.width {
+        ensure!(
+            (MIN_SCREENSHOT_DIM..=MAX_SCREENSHOT_WIDTH).contains(&w),
+            "Screenshot width {w} must be between {MIN_SCREENSHOT_DIM} and {MAX_SCREENSHOT_WIDTH}"
+        );
+    }
+    if let Some(h) = req.height {
+        ensure!(
+            (MIN_SCREENSHOT_DIM..=MAX_SCREENSHOT_HEIGHT).contains(&h),
+            "Screenshot height {h} must be between {MIN_SCREENSHOT_DIM} and {MAX_SCREENSHOT_HEIGHT}"
+        );
+    }
+    let dest = req.out_path.unwrap_or_else(|| ctx.default_eye_path.clone());
+    let snapshot = ctx
+        .audio
+        .as_deref()
+        .map(AudioRuntime::snapshot)
+        .unwrap_or_default();
+    if let Some(capture) = ctx.capture_screenshot.as_deref_mut() {
+        return capture.capture(app, &snapshot, &dest, req.width, req.height);
+    }
+    #[cfg(feature = "gui")]
+    {
+        let width = req.width.unwrap_or(DEFAULT_SCREENSHOT_WIDTH);
+        let height = req.height.unwrap_or(DEFAULT_SCREENSHOT_HEIGHT);
+        let audio_status = ctx
+            .audio
+            .as_deref()
+            .map_or("headless", AudioRuntime::description);
+        let frame_view = app.frame_view(&snapshot, audio_status);
+        let theme = cadence_gui::theme::Theme::from_id(frame_view.chrome.theme);
+        let mut gpu = cadence_gui::headless::HeadlessGpu::new(width, height)?;
+        let rgba = gpu.render_frame_rgba8(&frame_view, &theme)?;
+        cadence_gui::headless::save_rgba8_png(&dest, width, height, &rgba)?;
+        Ok(CapturedScreenshot {
+            path: dest,
+            width,
+            height,
+            scale: 1.0,
+        })
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = (&dest, &snapshot);
+        bail!("This build has no GUI renderer; build with the gui feature to capture screenshots")
+    }
+}
+
 /// Dispatch a parsed [`HostRequest`] against `app` using ONE unified SPOT shared by
-/// `--script`, `--stdio`, and live GUI `--ctl`.
+/// `--script`, `--stdio`, live GUI `--ctl`, and `cadence mcp`.
 pub fn execute_host_request(
     app: &mut App,
     request: HostRequest,
-    ctx: &mut HostRequestContext<'_>,
+    ctx: &mut HostRequestContext<'_, '_>,
     hooks: &mut dyn OutcomeHooks,
 ) -> HostRequestOutcome {
     let id = request.id.clone();
 
     let op_count = usize::from(request.action.is_some())
         + usize::from(request.cmd.is_some())
+        + usize::from(request.keys.is_some())
         + usize::from(request.meters)
-        + usize::from(request.listen.is_some());
+        + usize::from(request.listen.is_some())
+        + usize::from(request.screenshot.is_some());
     if op_count == 0 {
         return HostRequestOutcome::Immediate {
             response: error_response(
                 id,
                 app.revision(),
-                "Request must specify one of: action, cmd, meters, or listen",
+                "Request must specify one of: action, cmd, keys, meters, listen, or screenshot",
             ),
             mutated: false,
             quit: false,
@@ -522,7 +629,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request may specify only one of: action, cmd, meters, or listen",
+                "Request may specify only one of: action, cmd, keys, meters, listen, or screenshot",
             ),
             mutated: false,
             quit: false,
@@ -546,6 +653,172 @@ pub fn execute_host_request(
                 failed: true,
             };
         }
+    }
+
+    if let Some(shot_req) = request.screenshot {
+        return match execute_screenshot(app, shot_req, ctx) {
+            Ok(captured) => HostRequestOutcome::Immediate {
+                response: serde_json::json!({
+                    "id": id,
+                    "ok": true,
+                    "revision": app.revision(),
+                    "screenshot": {
+                        "path": captured.path.display().to_string(),
+                        "width": captured.width,
+                        "height": captured.height,
+                        "scale": captured.scale,
+                        "mode": app.mode_name(),
+                        "workspace": app.workspace(),
+                        "focused_deck": focused_deck_label(app),
+                        "status": app.status,
+                    },
+                }),
+                mutated: false,
+                quit: false,
+                failed: false,
+            },
+            Err(err) => HostRequestOutcome::Immediate {
+                response: error_response(id, app.revision(), format!("{err:#}")),
+                mutated: false,
+                quit: false,
+                failed: true,
+            },
+        };
+    }
+
+    if let Some(keys) = request.keys {
+        let mut keys_sent = 0usize;
+        let mut quit = false;
+        let mut host_error: Option<String> = None;
+        let mut had_fatal_side_effect = false;
+        let mut last_inspection: Option<serde_json::Value> = None;
+        let mut had_export = false;
+
+        for (idx, &decoded) in keys.decoded().iter().enumerate() {
+            if let Err(err) = settle_browser(app, false) {
+                return HostRequestOutcome::Immediate {
+                    response: error_response(
+                        id,
+                        app.revision(),
+                        format!("Browser settle before key {} failed: {err:#}", idx + 1),
+                    ),
+                    mutated: keys_sent > 0,
+                    quit,
+                    failed: true,
+                };
+            }
+            let outcome = match app.dispatch_decoded_key(decoded) {
+                Ok(out) => out,
+                Err(err) => {
+                    return HostRequestOutcome::Immediate {
+                        response: error_response(
+                            id,
+                            app.revision(),
+                            format!("Key {} failed: {err:#}", idx + 1),
+                        ),
+                        mutated: keys_sent > 0,
+                        quit,
+                        failed: true,
+                    };
+                }
+            };
+            keys_sent += 1;
+            had_export |= outcome.export.is_some();
+            if outcome.inspection.is_some() {
+                last_inspection = outcome.inspection.clone();
+            }
+            had_fatal_side_effect |= outcome.export.is_some()
+                || outcome.bounce.is_some()
+                || outcome.file_dialog.is_some()
+                || outcome.audio_reconfigure.is_some()
+                || outcome.audio_restart;
+            if let Err(err) =
+                apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
+            {
+                if host_error.is_none() {
+                    host_error = Some(format!("{err:#}"));
+                }
+            }
+            if let Err(err) = settle_browser(app, false) {
+                if host_error.is_none() {
+                    host_error = Some(format!("{err:#}"));
+                }
+            }
+            if outcome.quit {
+                quit = true;
+                break;
+            }
+        }
+        if !quit {
+            if let Err(err) = settle_browser(app, false) {
+                if host_error.is_none() {
+                    host_error = Some(format!("{err:#}"));
+                }
+            }
+        }
+
+        let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
+            let snap = audio.snapshot();
+            let observed = app.observe_snapshot(&snap);
+            if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
+                if host_error.is_none() {
+                    host_error = Some(format!("{err:#}"));
+                }
+            }
+            Some(audio.snapshot())
+        } else {
+            None
+        };
+
+        let mut response = if request.compact {
+            app.compact_state_response_json(id.clone(), last_inspection)
+        } else {
+            app.full_state_response_json(id.clone(), last_inspection)
+        };
+        response["keys_sent"] = serde_json::json!(keys_sent);
+        response["quit"] = serde_json::json!(quit);
+        response["mode"] = serde_json::json!(app.mode_name());
+        response["workspace"] = serde_json::json!(app.workspace());
+        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
+
+        if let Some(snap) = snapshot.as_ref() {
+            if request.compact {
+                response["playing"] = serde_json::json!(snap.playing);
+                response["step"] = serde_json::json!(snap.absolute_step);
+                response["channel_meters"] = serde_json::json!(channel_meters_json(app, snap));
+                response["effect_meters"] = serde_json::json!(effect_meters_json(snap));
+            }
+            response["transport"] = transport_json(app, snap, ctx.audio.as_deref());
+        }
+        if had_export {
+            if let Some(summary) = &app.last_export_summary {
+                response["export"] = serde_json::json!({
+                    "target": summary.target,
+                    "files_written": summary.files_written,
+                    "duration_sec": summary.duration_sec,
+                    "peak_left_db": summary.peak_left_db,
+                    "peak_right_db": summary.peak_right_db,
+                    "rms_db": summary.rms_db,
+                    "clips": summary.clips,
+                    "sample_rate": summary.sample_rate,
+                });
+            }
+        }
+        let failed = host_error.is_some();
+        if let Some(err_text) = host_error {
+            response["audio_error"] = serde_json::json!(err_text);
+            if had_fatal_side_effect {
+                response["ok"] = serde_json::json!(false);
+                response["error"] = serde_json::json!(err_text);
+            }
+        }
+
+        return HostRequestOutcome::Immediate {
+            response,
+            mutated: keys_sent > 0,
+            quit,
+            failed,
+        };
     }
 
     if request.meters {
@@ -798,7 +1071,7 @@ pub fn execute_host_request(
 pub fn execute_host_request_bytes(
     app: &mut App,
     bytes: &[u8],
-    ctx: &mut HostRequestContext<'_>,
+    ctx: &mut HostRequestContext<'_, '_>,
     hooks: &mut dyn OutcomeHooks,
 ) -> HostRequestOutcome {
     match serde_json::from_slice::<HostRequest>(bytes) {
@@ -820,6 +1093,10 @@ enum OwnedRequestLine {
 
 fn default_headless_ear_path() -> PathBuf {
     std::env::temp_dir().join(format!("cadence-ear-{}.wav", std::process::id()))
+}
+
+fn default_headless_eye_path() -> PathBuf {
+    std::env::temp_dir().join(format!("cadence-eye-{}.png", std::process::id()))
 }
 
 fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
@@ -844,6 +1121,7 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
     engine: Option<&mut AudioRuntime>,
 ) -> Result<()> {
     let default_ear = default_headless_ear_path();
+    let default_eye = default_headless_eye_path();
     let tap_busy = Arc::new(AtomicBool::new(false));
     let mut hooks = HeadlessOutcomeHooks;
 
@@ -903,7 +1181,9 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
                     let mut ctx = HostRequestContext {
                         audio: Some(&mut *audio),
                         default_ear_path: default_ear.clone(),
+                        default_eye_path: default_eye.clone(),
                         live_tap_busy: Some(&tap_busy),
+                        capture_screenshot: None,
                     };
                     let (response, req_failed) =
                         match execute_host_request_bytes(app, &bytes, &mut ctx, &mut hooks) {
@@ -944,7 +1224,9 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
                 let mut ctx = HostRequestContext {
                     audio: None,
                     default_ear_path: default_ear.clone(),
+                    default_eye_path: default_eye.clone(),
                     live_tap_busy: Some(&tap_busy),
+                    capture_screenshot: None,
                 };
                 let (response, req_failed) =
                     match execute_host_request_bytes(app, &line, &mut ctx, &mut hooks) {
@@ -1050,7 +1332,9 @@ mod tests {
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
+            default_eye_path: PathBuf::from("/virtual/eye.png"),
             live_tap_busy: Some(&busy),
+            capture_screenshot: None,
         };
         let mut hooks = HeadlessOutcomeHooks;
 
@@ -1114,7 +1398,9 @@ mod tests {
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
+            default_eye_path: PathBuf::from("/virtual/eye.png"),
             live_tap_busy: None,
+            capture_screenshot: None,
         };
         let mut hooks = HeadlessOutcomeHooks;
 

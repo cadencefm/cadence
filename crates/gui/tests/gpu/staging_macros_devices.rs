@@ -151,14 +151,26 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         })
         .unwrap();
         app.apply(Action::Advance { steps: 12 }).unwrap();
-        app.press_keys("gbgaS<m-q>2<m-e><m-x><m-w><m-m><m-q><m-s><m-2>")
-            .unwrap();
+        app.press_keys([
+            cadence_app::KeyStep::text("gbgaS"),
+            cadence_app::KeyStep::stroke("Alt+q"),
+            cadence_app::KeyStep::stroke("2"),
+            cadence_app::KeyStep::stroke("Alt+e"),
+            cadence_app::KeyStep::stroke("Alt+x"),
+            cadence_app::KeyStep::stroke("Alt+w"),
+            cadence_app::KeyStep::stroke("Alt+m"),
+            cadence_app::KeyStep::stroke("Alt+q"),
+            cadence_app::KeyStep::stroke("Alt+s"),
+            cadence_app::KeyStep::stroke("Alt+2"),
+        ])
+        .unwrap();
 
         let fv_stage = app.frame_view(&snap, STATUS);
         assert_eq!(fv_stage.chrome.staged_count, Some(5));
         let px_stage = render_checked(gpu, "stage-01-arrange-bank.png", &fv_stage, &dark, 0.25);
 
-        app.press_keys("gbzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gbzz")])
+            .unwrap();
         let fv_bank = app.frame_view(&snap, STATUS);
         assert!(fv_bank
             .decks
@@ -198,9 +210,9 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
 
         let bank_snap = build_snapshot(&bank_proj, 12);
         let mut bank_app = App::new_in_memory(bank_proj, PathBuf::from("bank_32.json")).unwrap();
-        bank_app.press_keys("gb").unwrap();
+        bank_app.press_keys(["g", "b"]).unwrap();
         for _ in 0..14 {
-            bank_app.press_keys("l").unwrap();
+            bank_app.press_keys(["l"]).unwrap();
         }
         let px_compact = render_checked(
             gpu,
@@ -209,7 +221,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
             &dark,
             0.20,
         );
-        bank_app.press_keys("zz").unwrap();
+        bank_app.press_keys(["z", "z"]).unwrap();
         let px_zoomed = render_checked(
             gpu,
             "stage-04-bank-32slot-zoomed.png",
@@ -230,7 +242,8 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         let snap = build_snapshot(app.project(), 14);
 
         // 1. Zoomed 8-slot Macros console (Dark & Light)
-        app.press_keys("gk1zz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gk1zz")])
+            .unwrap();
         let fv_macros = app.frame_view(&snap, STATUS);
         assert_eq!(fv_macros.chrome.active_macro_count, 6);
         assert_eq!(fv_macros.chrome.active_macro_automated, 2);
@@ -251,7 +264,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         assert_ne!(px_dark, px_light);
 
         // 2. Split-pane 1D strip (`zz 2`)
-        app.press_keys("zz2").unwrap();
+        app.press_keys(["z", "z", "2"]).unwrap();
         let px_split = render_checked(
             gpu,
             "macros-03-split-strip.png",
@@ -280,7 +293,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             app.execute_command(cmd).unwrap();
         }
         app.execute_command("macro 7 62%").unwrap();
-        app.press_keys("gk7").unwrap();
+        app.press_keys(["g", "k", "7"]).unwrap();
         app.view_state.macro_binding_cursor = Some(9);
         let px_scroll = render_checked(
             gpu,
@@ -293,7 +306,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
         app.execute_command("macro 1 live 35%").unwrap();
-        app.press_keys("gk1").unwrap();
+        app.press_keys(["g", "k", "1"]).unwrap();
         let fv_live = app.frame_view(&snap, STATUS);
         assert_eq!(fv_live.chrome.live_values, 1);
         let px_live = render_checked(gpu, "macros-05-live-value.png", &fv_live, &dark, 0.25);
@@ -395,7 +408,8 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let snap = build_snapshot(app.project(), 16);
 
         // 1. Devices · MIDI (`gd zz`): Device & Profile + REC·NOTE+CC + last recorded CC (Dark & Light)
-        app.press_keys("gdzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gdzz")])
+            .unwrap();
         let fv_midi = app.frame_view(&snap, STATUS);
         assert!(fv_midi.chrome.midi_recording);
         assert!(fv_midi.chrome.midi_cc_last_recorded.is_some());
@@ -416,7 +430,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_midi_dark, px_midi_light);
 
         // 2. MIDI Mappings + Learn armed (`w <Enter>`)
-        app.press_keys("w<Enter>").unwrap();
+        app.press_keys(["w", "Enter"]).unwrap();
         let px_learn = render_checked(
             gpu,
             "devices-03-midi-learn-dark.png",
@@ -425,7 +439,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             0.20,
         );
         assert_ne!(px_learn, px_midi_dark);
-        app.press_keys("<Esc>zz").unwrap();
+        app.press_keys(["Esc", "z", "z"]).unwrap();
 
         // 3. Devices · Audio (Healthy Dark & Light with active `● REC` & input monitoring)
         app.config.audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
@@ -433,7 +447,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         app.config.audio_input_monitor = InputMonitorMode::Auto;
         app.config.audio_input_latency_ms = 2.5;
         app.execute_command("audio").unwrap();
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         let mut healthy_snap = build_snapshot(app.project(), 24);
         healthy_snap.sample_rate = 48_000;
         healthy_snap.health = AudioHealth {
@@ -521,7 +535,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         overload_snap.input.peak = [0.98, 0.91];
         overload_snap.input.peak_hold = [1.0, 0.96];
         app.observe_snapshot(&overload_snap);
-        app.press_keys("ww").unwrap();
+        app.press_keys(["w", "w"]).unwrap();
         let fv_overload = app.frame_view(&overload_snap, "CoreAudio · 48 kHz");
         assert!(fv_overload.chrome.audio_health.overloaded);
         assert!(fv_overload.chrome.status_alert);
@@ -557,7 +571,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             ..AudioHealth::default()
         };
         app.observe_snapshot(&failed_snap);
-        app.press_keys("j").unwrap();
+        app.press_keys(["j"]).unwrap();
         let fv_failed = app.frame_view(&failed_snap, "CoreAudio · error");
         assert!(fv_failed.chrome.audio_health.failed);
         let px_failed = render_checked(

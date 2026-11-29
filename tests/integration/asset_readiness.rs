@@ -221,17 +221,17 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         .clone();
     app.execute_command(&format!("instrument \"{synth_name}\""))
         .unwrap();
-    app.press_keys("i").unwrap();
+    app.press_keys(["i"]).unwrap();
     let out_synth = app
         .handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out_synth.samples_changed);
-    app.press_keys("<Esc>gmi").unwrap();
+    app.press_keys(["Esc", "g", "m", "i"]).unwrap();
     let out_fader = app
         .handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out_fader.samples_changed);
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Save As across directories re-relativizes Rack zone Sampler paths cleanly.
     let dir = tempfile::tempdir().unwrap();

@@ -186,7 +186,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut app = App::new_with_library(project, demo_path, lib).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
-        app.press_keys("gmzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gmzz")])
+            .unwrap();
         let px_zoom_hot = render_checked(
             gpu,
             "mixer-01-zoomed-hot-dark.png",
@@ -194,7 +195,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.25,
         );
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         let px_clip = render_checked(
             gpu,
             "mixer-02-master-clip-dark.png",
@@ -233,7 +234,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_scr_dark, px_scr_light);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
-        app.press_keys("gago").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gago")])
+            .unwrap();
         app.config.show_arrange_lane_meters = true;
         let snap_compact = AudioSnapshot {
             health: AudioHealth {
@@ -382,7 +384,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .unwrap();
         let auto_snap = build_snapshot(auto_app.project(), 12);
 
-        auto_app.press_keys("gmzz").unwrap();
+        auto_app
+            .press_keys([cadence_app::KeyStep::text("gmzz")])
+            .unwrap();
         auto_app.selected_channel = ChannelRef::Channel(ch_ids[0]);
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
@@ -409,7 +413,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
 
-        auto_app.press_keys("j<m-L>").unwrap();
+        auto_app.press_keys(["j", "Alt+L"]).unwrap();
         let fv_pan = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_pan.decks.iter().any(|d| matches!(
             &d.view,
@@ -419,7 +423,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert!(frame_diff_ratio(&px_fader, &px_pan) > 0.002);
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
-        auto_app.press_keys("j").unwrap();
+        auto_app.press_keys(["j"]).unwrap();
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
             &d.view,

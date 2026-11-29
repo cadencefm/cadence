@@ -326,7 +326,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             instrument: inst0_id,
         })
         .unwrap();
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         app.rack_ui.tab = RackTab::Panel;
         app.rack_ui.panel_slot = 0;
 
@@ -518,7 +518,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         midi_app
             .execute_command("instrument \"Anthem Lead\"")
             .unwrap();
-        midi_app.press_keys("M").unwrap();
+        midi_app.press_keys(["M"]).unwrap();
         render_checked(
             gpu,
             "rack-16-midi-learn-badges.png",
@@ -559,7 +559,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         let fv_z = app.frame_view(&kit_snap, STATUS);
         match &fv_z
             .decks
@@ -627,7 +627,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         assert_ne!(px_full_dark, px_full_light);
 
         // 3. Preset Browser (`Pl`) with all 6 category filter pills (`All..Modular`, Dark & Light).
-        app.press_keys("Pl").unwrap();
+        app.press_keys(["P", "l"]).unwrap();
         let fv_pres = app.frame_view(&kit_snap, STATUS);
         match &fv_pres.overlay {
             Some(OverlayView::PresetBrowser(pb)) => {

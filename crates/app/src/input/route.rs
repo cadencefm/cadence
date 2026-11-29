@@ -430,10 +430,36 @@ impl App {
         }
     }
 
-    pub fn press_keys(&mut self, script: &str) -> Result<Vec<Outcome>> {
-        parse_key_sequence(script)
-            .into_iter()
-            .map(|key| self.handle_script_key(key))
+    pub fn dispatch_decoded_key(&mut self, key: DecodedKey) -> Result<Outcome> {
+        if key.sustain {
+            self.handle_key(key.event)
+        } else {
+            self.handle_script_key(key.event)
+        }
+    }
+
+    pub fn press_key(&mut self, stroke: &str) -> Result<Outcome> {
+        let key = parse_key_stroke(stroke)?;
+        self.handle_script_key(key)
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<Vec<Outcome>> {
+        let seq = KeySequence::from_steps([KeyStep::text(text)])?;
+        seq.decoded()
+            .iter()
+            .map(|&key| self.dispatch_decoded_key(key))
+            .collect()
+    }
+
+    pub fn press_keys<I, S>(&mut self, steps: I) -> Result<Vec<Outcome>>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<KeyStep>,
+    {
+        let seq = KeySequence::from_steps(steps)?;
+        seq.decoded()
+            .iter()
+            .map(|&key| self.dispatch_decoded_key(key))
             .collect()
     }
 }
