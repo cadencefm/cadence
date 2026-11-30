@@ -11,8 +11,8 @@ use crate::dsp::saturate::{
 use crate::mixer::DriveMode;
 use crate::params::{
     format_choice_index, format_db, format_hz, format_ms, format_pan, normalize_choice_token,
-    nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms, parse_pan,
-    parse_percent_or_unit,
+    nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_midi_or_note,
+    parse_ms, parse_pan, parse_percent_or_unit,
 };
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
@@ -382,7 +382,7 @@ impl ZoneParam {
             Self::PitchTracking => {
                 parse_choice_index::<PitchTracking>(raw, "Pitch Track expects chromatic / fixed")?
             }
-            Self::RootMidi => parse_note_text(raw)?,
+            Self::RootMidi => parse_midi_or_note(raw)?,
         };
         let (lo, hi) = self.range();
         ensure!(
@@ -947,7 +947,7 @@ impl ModuleParam {
 
         match self.unit() {
             Unit::Pan => return parse_pan(raw),
-            Unit::Note => return parse_note_text(raw),
+            Unit::Note => return parse_midi_or_note(raw),
             Unit::Db => {
                 let v = parse_db(raw)?;
                 self.validate_native(v)?;
@@ -1062,17 +1062,5 @@ fn parse_bool_text(raw: &str, label: &str) -> Result<f32> {
         "on" | "true" | "1" | "yes" | "one_shot" | "oneshot" => Ok(1.0),
         "off" | "false" | "0" | "no" | "gate" => Ok(0.0),
         _ => Err(anyhow!("{label} expects on/off")),
-    }
-}
-
-fn parse_note_text(raw: &str) -> Result<f32> {
-    let trimmed = raw.trim();
-    if let Ok(midi) = trimmed.parse::<u8>() {
-        ensure!(midi <= 127, "MIDI note must be within 0..=127");
-        Ok(f32::from(midi))
-    } else {
-        let midi = crate::music::parse_root_midi(trimmed)
-            .context("Expected a note name such as C4 or MIDI 0..127")?;
-        Ok(f32::from(midi))
     }
 }

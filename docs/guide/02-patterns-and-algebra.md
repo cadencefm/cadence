@@ -1,210 +1,176 @@
-# Chapter 2 · Patterns, Algebra & Mini-Notation
+# Chapter 2 · Nodes, Chains & Arrangement Space
 
 > Previous: [Quick Tour](01-quick-tour.md) · **Chapter 2** · Next: [Modular Rack Instruments & Assets](03-instruments-and-assets.md)
 
-Cadence never forces you to bake musical ideas into disconnected clips. This chapter explains the four core song entities, how shared vs. scoped edits work, all **22 `PatternKind` operations**, the value curve editor, and the complete inline **Mini-Notation** language.
+Cadence never forces you to bake musical ideas into disconnected clips. This chapter covers the four nouns of arrangement space, unnamed inline nodes vs. named Bank material, all **5 source bodies + 18 transforms + `Variation`**, **Conductor vs. Voice context** (`Follow` / `Own` / `Instance`), native sub-step `NoteEvent`s, and the Pattern & Value Curve editor.
 
 ---
 
-## 1. The Four Musical Entities
+## 1. The Four Nouns of Arrangement Space
 
-| Entity | Role | Key Properties |
+Picture the arrangement as a plane with **sheets** stacked above it (Song, Section, Instance, Live) and one shared **node graph** below it:
+
+| Noun | What It Is | Key Properties |
 |---|---|---|
-| **Pattern** | Reusable musical definition—independent of sound or song position. | One of 22 `PatternKind`s (literal notes, rhythms, value curves, inline `Mini`, Euclidean rhythms, or retained derivations). |
-| **Part** | Joins one **Pattern** to one **Instrument**. | `transpose` (semitones), `velocity_scale`, and per-note **Parameter Links / P-locks** (`a` on the Part deck or `Action::AddPartParamLink`). |
-| **Placement** | Schedules one **Part** onto a **Lane** for a bar span. | `start_step`, `length_steps`, **Phase** (`Song` or `Restart`), `offset_steps`, and optional step-level **local exceptions**. |
-| **Lane** | Arrangement track & performance channel. | Holds non-overlapping **Placements** plus a **launchpad part list** (`a` in Bank `gb` or `Action::AddLanePart`) for live overrides. |
+| **Node** | Anything musical: a source (`Notes`, `Rhythm`, `Values`, `SeededValues`, `Euclidean`), a transform (`Apply`), or a `Variation` over another node. Has no song position of its own. | Stable `Id`, optional `name` (`Option<String>`), static output type (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`) and static period. |
+| **Lane** | A voice: owns its instrument and the line of non-overlapping music that instrument plays. | `instrument: Id`, **`VoiceSlots`** (`transpose`, `dynamics`, optional local `feel`), Song-sheet placements, and **`launch`** slots (`Launchable { node, phase, offset_steps }`). Multiple lanes can share one instrument (bracketed & foldable with `f` in Arrange). |
+| **Section** | A reusable length of time with placements/silences, conductor context, and pinned parameter values, defined once and placed as one or more disjoint **SectionInstances**. | `ConductorSlots` (`key`, `harmony`, `tempo`, `feel`), **`Section.values`** / **`SectionInstance.values`** (`Vec<(ParamAddress, f32)>`), `items` (`Item::Play(Placement)` or `Item::Silence`), and per-instance `overrides`. |
+| **Placement** | A lane, a span of time, and a pointer to a `Notes` node—where the graph surfaces on the plane. | `start_step` (may be `< 0` in sections for pickups), `length_steps`, `PhaseMode` (`Song` \| `Section` \| `Restart`), `offset_steps`, **`ContextMode`** (`Follow` \| `Own` \| `Instance`), **`VoiceSlots`**, and one-off **`exceptions`**. |
 
-### Phase Modes: `Song` vs. `Restart`
-- **`Song` (default):** Evaluates the pattern against the global song clock (`song_step + offset_steps`). A 5-step motif or 64-step harmony stays phase-aligned across breaks, muting, and separate placements.
-- **`Restart`:** Resets pattern time to `0 + offset_steps` at the placement's start step—ideal for drum fills, intro phrases, or turnarounds that must begin from step 1 wherever you place them.
+### Identity, Optional Names & Inline Folding
+Every node has a stable `Id` from the moment it exists; a name is simply an optional label for finding it again. Visibility and lifecycle follow **pointer count** (placements, launch slots, transform inputs, variation bases, conductor harmonies, modulations, filter grooves, and cycle boundaries all count):
+
+- **0 pointers:** Unnamed nodes with zero incoming pointers are collected automatically. Named nodes with zero pointers remain in the **Bank (`gb`)** marked **`unused`** until reused or deleted.
+- **1 pointer, unnamed:** Renders **inline** inside its single consumer (the placement's `CHAIN` rows or its parent transform in the Composition Graph) and stays out of the Bank and top-level Graph columns, while remaining directly addressable by `Id` (for `ParamAddress::Node`, wrapping, bypassing, or naming later).
+- **2 or more pointers, or named:** Appears as a first-class card in the **Bank** and **Graph** with its live pointer count (e.g., `3 pointers`). A node cannot be deleted while anything points at it.
+
+### Phase Modes: `Song`, `Section` & `Restart`
+One unified `PhaseMode` enum governs both placements and launch slots:
+- **`Song`:** `song_step + offset_steps`. Material keeps its place against the global song clock across breaks, mutes, and separate placements.
+- **`Section`:** `(song_step - instance.start_step) + offset_steps` (wrapping via Euclidean modulo for negative-start pickups so pickups align cleanly into beat 1 of the section). Every instance of a reused section sounds the same while keeping its items in step.
+- **`Restart`:** `(song_step - item_abs_start) + offset_steps`. Counts from step `0` at the placement's own start—ideal for drum fills, risers, and turnarounds.
 
 ---
 
-## 2. Shared Edits, Local Exceptions, `'` *"From Here"*, Fork & Freeze
+## 2. Conductor Context, Voice Context & `ContextMode`
 
-Because patterns are shared by reference, Cadence gives you five explicit ways to decide **who hears an edit**:
+Context splits cleanly into **Conductor** (shared across the band by time: `Song → Section → Instance`) and **Voice** (owned by one line: `Lane → Placement`):
+
+| Slot | Kind | Set On | How Levels Combine | Where It Applies |
+|---|---|---|---|---|
+| **Key** *(root & scale)* | Conductor | Song, Section, Instance | Nearest wins | Degree-to-pitch resolution, `Transpose`, `RangeFold`, `Arp` |
+| **Harmony** *(degree curve)* | Conductor | Song, Section, Instance | Nearest wins | At each `Notes` source (section harmony indexes from `instance.start_step`, clamping negative `Own` pickups to step `0`) |
+| **Tempo** *(BPM)* | Conductor | Song, Section, Instance | Nearest wins | Global scheduler clock, offline render, and tempo-synced DSP (`Delay`, `Lfo`, `Filter`) |
+| **Feel** *(swing `0..0.45`)* | Conductor (+ Voice override) | Song, Section, Instance; optionally overridden on Lane or Placement | Nearest wins (`Placement → Lane → Conductor`) | After the chain, on the song's 16th grid |
+| **Transpose** *(semitones)* | Voice | Lane, Placement | Adds (`lane + placement`) | After the chain (degree notes only; fixed MIDI notes ignore it) |
+| **Dynamics** *(velocity scale)* | Voice | Lane, Placement | Multiplies (`lane × placement`) | After the chain |
+
+**Explicit beats inherited** for nearest-wins slots: a chain containing `Follow` does not also receive inherited conductor harmony, and a chain containing `Swing` does not also receive inherited conductor or voice feel. `Transpose` and `Dynamics` always combine with whatever the chain does.
+
+### `ContextMode`: `Follow`, `Own` or `Instance`
+`ContextMode` governs how a placement inherits **Conductor** context (`key`, `harmony`, `feel`; tempo is never anchored because two tempos cannot run at once):
+
+- **`Follow`** *(default on the Song sheet)*: Reads the conductor at each event's own time. A pad or arp placed across bars 1–32 on the Song sheet automatically changes key, harmony, and feel whenever it crosses into a Chorus.
+- **`Own`** *(default inside a Section or Instance override)*: Reads the conductor of its own section instance for the placement's entire span—including **pickups** (`start_step < 0`, where section harmony clamps to step `0` so the pickup already sings in the Chorus's key and chord 1) and **overhanging tails** past the section's end.
+- **`Instance(id)`**: Anchors a Song-sheet placement to a specific section instance so it foreshadows or echoes that instance's key, harmony, and feel without belonging to the section. (If that instance is removed, it falls back cleanly to `Follow`.)
+
+---
+
+## 3. Scoped Editing: Source, `Variation`, `Placement.exceptions`, `'` *"From Here"*, Fork & Freeze
+
+Because nodes are shared by pointer, Cadence makes edit scope explicit—showing pointer counts wherever a node appears:
 
 | Scope | How to Invoke | What Changes |
 |---|---|---|
-| **Shared definition** *(default)* | Edit normally inside `gp` (Pattern deck) | Updates the pattern everywhere—all placements and downstream derivations update together. |
-| **Placement-local exception** | Press **`o`** on a Placement deck (or `Action::OpenLocalScope`); clear a step with **`Backspace`** in `e` Edit mode | Overrides individual steps for *this placement only* while staying linked to upstream sources on every other step. |
-| **Scoped *"From here"* fork** | Press **`'`** (apostrophe) in Arrange or Pattern, then make one pattern edit | Forks the edited pattern (plus any dependent derived patterns & parts) and splits/retargets placements from the current bar onward—earlier bars stay untouched, all in one undoable transaction. |
-| **Explicit fork** | Press **`f`** on a Pattern or Placement deck (or `Action::Fork`) | Creates a new independent copy of the pattern. Derived forks *keep their upstream source links* so shared harmonic edits still reach them. |
-| **Freeze** | Press **`F`** on a Derived/Mini/Generator pattern (or `Action::Freeze`) | Evaluates any derived, Euclidean, seeded, or `Mini` pattern across `[start, start + length)` and bakes the result into a literal `Notes`, `Rhythm`, or `Values` pattern. |
+| **Shared source** *(default)* | Edit normally inside `gp` (Pattern deck) | Updates the node everywhere—all placements, launch slots, and downstream transforms update together. |
+| **`Variation`** | Press **`v`** on a Placement deck, run **Vary Node** in Palette (`:`), or `Action::VaryNode` / `SetVariationStep` | Creates a `NodeBody::Variation { base, changes }` node storing only changed or rested `StepChange`s indexed within the base node's period. Untouched steps keep tracking future edits to the base! Materialize into an independent copy anytime with **Detach Node** (`Action::DetachNode`). |
+| **One-off `Placement.exceptions`** | Press **`o`** on a Placement deck (or `Action::OpenLocalScope` / `SetException`); **`Backspace`** in `e` Edit mode clears a step (`X` on Placement clears all) | Overrides single steps indexed within *this placement's own span* (`0..length_steps`), so a turnaround in bar 20 never repeats on earlier passes. |
+| **Scoped *"From here"* fork** | Press **`'`** (apostrophe) in Arrange or Pattern, then make one edit | Forks the edited node (and dependent chain) and splits/retargets placements from the current bar onward—earlier bars stay untouched, all in one undoable transaction. |
+| **Explicit fork** | Press **`f`** on a Pattern or Placement deck (or `Action::ForkNode`) | Duplicates the node with a fresh `Id` while keeping upstream inputs shared. |
+| **Freeze** | Press **`F`** on a derived/generator/variation node (or `Action::FreezeNode`) | Evaluates the chain across `[start, start + length)` and bakes it into a literal `Notes`, `Rhythm`, or `Values` node. |
+| **Extract** | Run **Extract Rhythm** or **Extract Contour** in Palette (`:`), or `Action::ExtractRhythm` / `ExtractContour` | Pulls a reusable `Rhythm` or `Values(Degrees)` node out of a literal `Notes` node. |
 
 ---
 
-## 3. All 22 `PatternKind` Operations
+## 4. All 5 Sources, 18 Transforms & Transform Chains
 
-Cadence provides **6 source kinds** and **16 retained derivation operators** (`6 + 16 = 22`). Every derivation is evaluated lazily from its inputs and can be chained up to 32 levels deep.
+Every node holds one `NodeBody`: **5 source kinds**, **`Apply`** (wrapping any of **18 composable `TransformOp`s** with optional **`bypassed`** flag), or **`Variation`**. Transforms evaluate lazily and can be chained up to 32 levels deep.
 
-Press **`r`** on any derived pattern to redefine it in place: it keeps its identity, so every part and derivation that uses it follows. A new derivation does not need a name—leave the Derive form's **Name** empty and it is named after the source of its chain and what it does, such as `Hats motif chance`.
+### The Chain Under a Placement or Lane (`CHAIN`)
+Open a Placement or Lane detail deck (`Enter` in Arrange) to inspect its **`CHAIN`** rows (source first, with a live evaluated preview on the right half and live pointer counts when shared):
 
-### The chain under a part
-
-A part plays one pattern, and that pattern may be a stack of transforms on a source. The Part deck lists that stack under **`CHAIN`**, below the part's own settings and source first, each row showing the transform and its settings. A row read by more than one thing says how many (`2 readers`).
-
-| Key on the Part deck | What it does |
+| Key on Placement / Lane Detail | What It Does |
 |---|---|
-| **`d`** | **Add a transform.** The form asks only for the operation and its settings. On a `CHAIN` row the transform goes directly above that row; anywhere else it goes on top, so the part plays it. Nothing has to be named or rebound. |
-| **`x`** on a `CHAIN` row | **Remove that transform.** Whatever read it reads its input instead. The transform is deleted unless something else still reads it. |
-| **`e`** then **`h`/`l`** (`H`/`L`) on a `CHAIN` row | Move that transform's main parameter, as on the Pattern deck. |
-| **`r`** on a `CHAIN` row | Edit that transform in the Derive form. |
-| **`Enter`** on a `CHAIN` row | Open that pattern in the Pattern deck. |
+| **`d`** | **Wrap a transform** onto the chain (`Action::Wrap`). On a `CHAIN` row it inserts directly above that row; anywhere else it wraps the top. Leave **Name** empty to keep it compact and inline (1 pointer). |
+| **`b`** | **Bypass / unbypass** the focused transform (`Action::SetNodeBypass`) without removing it—available on every transform that preserves type and period (all except `NotesFromValues`, `TimeScale`, `Every`, `Concat`, `Stack`). |
+| **`e`** then **`h`/`l`** (`H`/`L`) | Sculpt the focused transform's parameter directly with coalesced undo. |
+| **`e`** then **`J`/`K`** | **Reorder** the focused transform earlier or later in its chain (`Action::ReorderChain`). |
+| **`x`** | **Unwrap** that transform (`Action::Unwrap`) so its consumer reads its main input directly; unreferenced unnamed stages are collected automatically. |
+| **`r`** / **`Enter`** | Edit that stage in the authoring form / open that node in the Pattern deck (`gp`). |
 
-Over JSONL / `--ctl`, **`Action::Wrap`** adds a transform at a `ChainSite` (`{"part": ID}` or `{"pattern": ID}`) and **`Action::Unwrap`** removes it:
+Over JSONL / `--ctl`, **`Action::Wrap`**, **`Action::Unwrap`**, **`Action::ReorderChain`**, and **`Action::SetNodeBypass`** operate on any `ChainSite` (`{"placement": ID}`, `{"node": ID}`, or `{"launch": {"lane": ID, "slot": N}}`):
 
 ```json
-{"op": "wrap", "site": {"part": 12}, "kind": {"type": "chance", "source": 8, "probability": 0.85, "seed": 1}}
-{"op": "unwrap", "site": {"part": 12}}
+{"op": "wrap", "site": {"placement": 12}, "transform": {"op": "chance", "probability": 0.85, "seed": 1}}
+{"op": "wrap", "site": {"placement": 12}, "transform": {"op": "control", "target": "Cutoff"}, "side": [11]}
+{"op": "set_node_bypass", "node": 15, "bypassed": true}
+{"op": "unwrap", "site": {"placement": 12}, "stage": 15}
 ```
 
-Adding below the top row changes a shared pattern, so every part that plays that pattern hears it. A transform that changes the type of its input, such as `NotesFromValues`, cannot be removed this way.
+### A. Source Bodies (5)
 
-### A. Source Patterns (6)
+| `NodeBody` | Modal `n` | Output Type | Description |
+|---|---|---|---|
+| **`Notes`** | `nn` | `Notes` | Sparse polyphonic `NoteEvent` sequence with scale degrees or fixed MIDI notes, fractional sub-step offsets (`0.0..1.0`), pass conditions, probability, retriggers, and chords (up to 6 tones). |
+| **`Rhythm`** | `nr` | `Rhythm` | Boolean trigger grid (`1..=64` steps). |
+| **`Values`** | `nd` / `nv` | `Values(Degrees)` / `Values(Normalized)` | Sparse breakpoint curve in scale degrees (`Hold`) or normalized `0..1` (`Hold` or `Ramp`). |
+| **`SeededValues`** | `ng` / `ns` | `Values(Degrees)` / `Values(Normalized)` | Deterministic hash-based value sequence over `period` steps between `min` and `max`. |
+| **`Euclidean`** | `ne` | `Rhythm` | Bjorklund Euclidean rhythm `E(pulses, steps, rotation)`. |
 
-| `PatternKind` | Modal `n` | Description |
-|---|---|---|
-| **`Notes`** | `nn` | Literal step/chord sequence (degrees, note names like `C4`, fixed notes like `=C2`, chords `0,2,4` up to 6 tones, `.` rests). |
-| **`Rhythm`** | `nr` | Boolean trigger grid (`x`/`X`/`1`/`+` on, `.`/`~`/`-`/`0` off). |
-| **`Values`** *(Degrees / Normalized)* | `nd` / `nv` | Sparse breakpoint curve in `Degrees` or `Normalized` (`0..1`) with `Hold` or `Ramp` interpolation. |
-| **`SeededValues`** *(Degrees / Normalized)* | `ng` / `ns` | Deterministic hash-based value sequence reproducible across runs and platforms. |
-| **`Mini`** | `nm` | Strudel/Tidal-inspired inline mini-notation with fractional sub-step timing. |
-| **`Euclidean`** | `ne` | Bjorklund Euclidean rhythm `E(pulses, steps, rotation)`. |
+### B. All 18 `TransformOp`s (`Apply`)
 
-**Degrees and fixed notes.** A note is either a scale degree or a fixed note.
+| Transform | JSON `op` | Inputs (Main + Side) | Parameters | Bypassable | Description |
+|---|---|---|---|---|---|
+| **Follow** | `follow` | `Notes` + `Values(Degrees)` | — | Yes | Shifts degree-pitched notes by an explicit degree curve (replaces inherited conductor harmony). |
+| **Mask** | `mask` | `Notes` + `Rhythm` or `Notes` | — | Yes | Gates notes so they sound only where the side input triggers. |
+| **Transpose** | `transpose` | `Notes` | `semitones` (`-48..=48`) | Yes | Chromatically transposes degree notes (fixed MIDI notes pass unchanged). |
+| **Velocity** | `velocity` | `Notes` | `scale` (`0.0..=2.0`) | Yes | Multiplies note velocity inside the chain so every placement sharing the chain inherits the balance. |
+| **Shape** | `shape` | `Notes` + 1–2 `Values(Normalized)` | — | Yes | Shapes note velocity (and optional gate length) from normalized value curves. |
+| **Control** | `control` | `Notes` + `Values(Normalized)` | `target` (control name) | Yes | Locks a named Rack/module/pin parameter per note at note onset (4-tier deterministic resolution; up to 16 controls per chain; unresolved/ambiguous names warn in UI and `--check`). |
+| **Notes from values** | `notes_from_values` | `Values(Degrees)` + `Rhythm`/`Notes` | `degree_offset`, `velocity`, `gate` | No | Combines a degree curve and trigger stream into `Notes`. |
+| **Time scale** | `time_scale` | Any | `num`, `den` | No | Rational time-scaling (`num > den` speeds up into triplets/subdivisions; `num < den` stretches). |
+| **Swing** | `swing` | `Notes` | `amount` (`0.0..=0.45`) | Yes | Delays odd 16th steps cleanly (replaces inherited conductor/voice feel). |
+| **Ratchet** | `ratchet` | `Notes` | `count` (`1..=8`) | Yes | Subdivides each active hit into `count` evenly spaced sub-step retriggers. |
+| **Shift** | `shift` | Any | `steps` (`-64..=64`) | Yes | Rotates any node in time by signed 16th-steps. |
+| **Reverse** | `reverse` | Any | — | Yes | Mirrors any node backwards over its period. |
+| **Chance** | `chance` | `Notes` or `Rhythm` | `probability` (`0..1`), `seed` | Yes | Deterministic per-hit probability gate using a pure position hash. |
+| **Every** | `every` | Any + same-type alt | `interval` (`1..=16`) | No | Plays main input normally and switches to alternative every `interval`-th cycle. |
+| **Arp** | `arp` | `Notes` | `mode` (`up`/`down`/`up_down`/`random`), `rate` (`1..=4`) | Yes | Arpeggiates held chord tones at `rate` sub-step notes per step. |
+| **Range fold** | `range_fold` | `Notes` | `low_midi`, `high_midi` | Yes | Octave-folds out-of-range degree notes into `[low_midi, high_midi]`. |
+| **Concat** | `concat` | Any + up to 15 same-type | — | No | Sequences nodes end-to-end into a longer linked form. |
+| **Stack** | `stack` | `Notes`/`Rhythm` + up to 15 same-type | — | No | Layers nodes simultaneously, merging sub-step events in exact time order. |
 
-- A **degree** follows the song: change the key, follow a harmony, transpose a part, and it moves. Numbers are degrees (`0` is the tonic), and so is a note name written for a pitched instrument: `D4` in D minor is stored as the first degree.
-- A **fixed note** stays on its key whatever happens around it. That is what a drum pattern wants: the kick stays on the kick pad when the song changes key. Note names and piano keys write fixed notes when you are writing for a **kit**, and `=C2` writes one anywhere.
-- The Pattern deck shows a fixed note the way it is typed, `=C2`. In `e` Edit mode, **`j`/`k`** moves a fixed note by a semitone (**`J`/`K`** by an octave) where it moves a degree note by a scale degree, and **`[`/`]`** move it by a semitone.
-- `AddDegrees`, `Transpose` and `RangeFold` pass fixed notes through unchanged, so a transform over a mixed pattern re-pitches only its degree notes.
+### Degrees vs. Fixed MIDI Notes & Native Sub-Step `NoteEvent`s
 
-**Harmony and feel for the whole song.** Two things can be set once on the song instead of being wired into every part:
+Every `NoteEvent` in a `Notes` node carries rich per-event articulation directly—no separate notation dialect or node type required:
 
-| Song setting | Set with | What every lane gets |
-|---|---|---|
-| **Harmony** | **`gP`** → *Harmony* · `Action::SetSongHarmony` | Degree notes move with the curve at the bar they sound in. Fixed notes do not. |
-| **Feel** | **`gP`** → *Feel* · `Action::SetSongFeel` | Swing on the song's 16th grid, after everything else in the chain. |
-
-**A section can set its own.** Edit a section (`r` on its band in Arrange, or `Action::SetSectionKey` / `Action::SetSectionHarmony`) to put everything that sounds inside a section in its own key (e.g., `F4 major`) or give it a harmony of its own, read from the section's first bar so that it plays the same wherever the section sits. Clearing either returns to the song's setting. A section is defined once, so when the Chorus is placed three times all three share its key and harmony, and changing the section changes all three. Arrange writes what a section sets on its band, and the chrome line shows the key at the playhead.
-
-**What you play is what plays back.** A note recorded while the song is playing is stored so that it sounds as you played it at that point: in the key there, under the harmony there, through the part's transpose. Play an A in the chorus and an A plays back in the chorus. The same note then moves with the harmony elsewhere, which is the point of writing in degrees.
-
-A lane whose chain follows a harmony of its own (`AddDegrees`) keeps that one and does not also take the song's, and a lane with its own `Swing` keeps its own. The chrome line shows what the song sets (`follows Harmony · swing 18%`), the Part deck lists what each part takes under **`FROM THE SONG`** (**`r`** there opens Song Properties on that row), and the Composition Graph draws the song harmony as dashed cables into the parts that follow it.
-
-### B. Harmony & Pitch Derivations (5)
-
-| `PatternKind` | JSON `type` | Description |
-|---|---|---|
-| **`AddDegrees`** | `add_degrees` | Shifts a note pattern's scale degrees by a `Degrees` value pattern on its own independent clock. |
-| **`Mask`** | `mask` | Gates a note pattern so notes only sound where `Rhythm` triggers. |
-| **`Transpose`** | `transpose` | Chromatically transposes any note pattern by signed semitones. |
-| **`NotesFromValues`** | `notes_from_values` | Combines a `Degrees` curve and a `Rhythm` trigger stream into a derived note pattern. |
-| **`RangeFold`** | `range_fold` | Octave-folds out-of-range notes cleanly into `[low_midi, high_midi]` (keeps basslines or leads in their sweet spot). |
-
-### C. Time, Groove & Articulation Derivations (6)
-
-| `PatternKind` | JSON `type` | Description |
-|---|---|---|
-| **`TimeScale`** | `time_scale` | Rational time-scaling (`num > den` speeds up into triplets/subdivisions; `num < den` stretches). |
-| **`Swing`** | `swing` | Sub-step 16th-note swing (`0.0..=0.45`, e.g. `20%`), delaying odd 16th steps cleanly. |
-| **`Ratchet`** | `ratchet` | Subdivides every active hit into `count` (`1..=8`) evenly spaced sub-step retriggers. |
-| **`Shift`** | `shift` | Rotates/shifts any pattern in time by signed 16th-steps. |
-| **`Reverse`** | `reverse` | Mirrors any pattern backwards over its natural period. |
-| **`Arp`** | `arp` | Arpeggiates held chord tones (`up`/`down`/`up_down`/`random`) at `rate` (`1..=4`) sub-step notes per step. |
-
-### D. Probability, Form & Dynamics Derivations (5)
-
-| `PatternKind` | JSON `type` | Description |
-|---|---|---|
-| **`Chance`** | `chance` | Deterministic per-hit probability gate (`0..1`) using a pure seeded hash. |
-| **`Every`** | `every` | Plays `base` normally and switches to `alt` every `interval`-th cycle (bar/phrase turnarounds). |
-| **`Concat`** | `concat` | Sequences multiple patterns end-to-end as a longer linked form. |
-| **`Stack`** | `stack` | Layers multiple patterns simultaneously, merging sub-step events in exact time order. |
-| **`Shape`** | `shape` | Shapes a note pattern's velocity (and optionally gate length) from normalized `Values` curves. |
+- **Pitch (`Degree { degree, accidental }` or `Midi(u8)`):** Scale degrees follow song/section key, conductor harmony, and voice/chain transpose. Fixed MIDI notes (e.g., `=C2` or piano entry on a drum kit) stay locked to their pad regardless of key or harmony changes.
+- **Fractional sub-step `offset` (`0.0..1.0`):** Multiple events can occupy the same 16th slot at exact fractional offsets—powering triplets (e.g., `0.0`, `0.333`, `0.667` in *Glass Cathedral*'s `Cathedral Bells`), 32nd-note grace flourishes (`0.0`, `0.5` in *Afterglow*'s `Bell Shimmer`), and drum flams.
+- **Pass `condition` (`StepCondition { turn, every }`):** Controls which pattern cycles an event plays on (e.g., `2:2` plays every second pass, `4:4` plays only on turnaround bar 4).
+- **Deterministic `probability` (`0.0..=1.0`):** Pure position-hashed hit chance using the same deterministic hash as `Chance`.
+- **`retrigger` (`1..=8`):** Evenly spaced sub-step repeats inside the event's span (e.g., 32nd-note double taps `retrigger: 2` or snare rolls).
+- **Polyphonic `chord`:** Up to 6 simultaneous tones per event (1 primary pitch + up to 5 stacked chord tones).
 
 ---
 
-## 4. Editing Patterns & Value Curves (`gp` / `Ctrl+p`)
+## 5. Editing Nodes & Value Curves (`gp` / `Ctrl+p`)
 
-Open any pattern in the **Pattern deck (`gp` / `Ctrl+p`)**. Pattern editing follows Cadence's 4-tier keyboard grammar: **`hjkl` strictly navigates**, **`Alt+hjkl` and `,`/`.` sculpt directly in place**, and **`i` opens `Step Insert`** for piano-keyboard entry on editable `Notes` patterns.
+Open any node in the **Pattern deck (`gp` / `Ctrl+p`)**. In **`NORMAL`** mode, **`hjkl` strictly navigates**; press **`e`** to enter **`EDIT`** mode for home-row sculpting (`Esc` returns to `NORMAL`), or **`i`** on editable `Notes` for **`Step Insert`**.
 
-### 2D Polyphonic Notes & Rhythm Controls
-- **Navigate (never mutates notes):**
-  - **`h`/`l`** step · **`H`/`L`** (or `PgUp`/`PgDn`) jump 16 steps (1 bar) · **`0`/`$`/`G`** first/last step · **`w`/`b`** jump active notes/hits · **`=`/`-`** quick zoom.
-  - **`j`/`k`** select stacked chord voices vertically (sorted visually from lowest pitch `0` to highest `N-1`; the status bar shows `Voice 2/4 · A♭4 · len 1.50 · vel 88%`).
-- **Direct Sculpting on `Notes` (or Placement-local scope via `o`):**
-  - **`Alt+j`/`k`** nudge pitch `±1` degree (**`Alt+J`/`K`** `±1` octave) · **`[`/`]`** (and **`#`**) flat/sharp accidental.
-  - **`Alt+h`/`l`** gate length `±0.25` steps (**`Alt+H`/`L`** `±1.0`, range `0.05..64.0`).
+### 2D Polyphonic `Notes` & `Rhythm` Controls
+- **Navigate (`NORMAL` — never mutates):**
+  - **`h`/`l`** step · **`{`/`}`** (or `PgUp`/`PgDn`) jump 16 steps (1 bar) · **`0`/`$`/`G`** first/last step · **`w`/`b`** jump active notes/hits · **`=`/`-`** quick zoom.
+  - **`j`/`k`** select stacked chord voices vertically (sorted from lowest pitch `0` to highest `N-1`; status bar shows pitch, length, velocity, condition, probability, and retrigger).
+- **Sculpting inside `EDIT` mode (`e` … `Esc`, also works inside `Variation` or Placement-local `o` scope):**
+  - **`j`/`k`** nudge pitch `±1` degree (or `±1` semitone on fixed MIDI notes) · **`J`/`K`** `±1` octave · **`[`/`]`** (and **`#`**) flat/sharp accidental.
+  - **`h`/`l`** gate length `±0.25` steps (**`H`/`L`** `±1.0`, range `0.05..64.0`).
   - **`,`/`.`** velocity `±5%` (**`<`/`>`** `±15%`).
-  - **`c`/`C`** cycle `StepCondition` · **`o`** stack chord voice (up to 6 simultaneous voices) · **`m`** toggle step rest/active (preserving pitch/chord) · **`x`** delete focused voice · **`X`** clear step · **`Backspace`** (in Placement scope) re-inherit step from definition.
-- **Direct Editing on `Rhythm`:** **`Enter`** or **`x`** toggles the hit directly under the cursor.
-- **Piano Step Entry (`Step Insert` via `i` on `Notes`; `Esc` → `Normal`):**
-  - **`1–8`** enters scale degrees; **`z s x d c v g b h n j m ,`** plays and writes chromatic notes (`Shift` accents to `1.0` velocity); **`<`/`>`** shifts octave; **`.`** writes a rest; `Left`/`Right` steps cursor.
-  - When overwriting a voice inside an existing chord stack, **`Step Insert` preserves all sibling chord voices** cleanly!
-- **Derive / Edit / Inspect:** **`n`** opens the create menu, **`d`** opens the Derive form targeting the current pattern, **`r`** edits the current pattern definition/length/rename in-place (works on `Notes`, `Mini`, `Euclidean`, `SeededValues`, and all derived patterns), **`A`** toggles pattern audition, **`f`** forks, **`F`** freezes derived/generator patterns to literal, **`;`** repeats the last single-step edit, and on derived patterns **`j`/`k`** highlights upstream source chips right in the `SOURCES:` bar while **`Enter`** / **`gs`** opens the selected source directly.
-- **Adjust a derivation in place:** On a derived or Euclidean pattern, **`,`/`.`** (fine) and **`<`/`>`** (coarse) move its main parameter directly: swing amount, chance probability, time-scale factor, ratchet count, transpose, shift, `Every` interval, arp rate, degree offset, or Euclidean pulses. Held repeats join one undo entry, and the value stops at its bound. The pattern header and every source chip show the current value (`Chance 30%`, `Time scale ×3`, `Swing 18%`), as do the Bank's Material list and the pattern pickers.
-- **Finding what is connected:** The Bank's Material list marks a pattern **`unused`** when no pattern, part, modulation, filter groove or cycle boundary points at it. When you rebind a part's pattern (**`r`** on the Part deck) or replace a placement's pattern, the picker lists the current pattern first, then every pattern derived from it (`· from NAME`), then the patterns it is made of (`· source`), then the rest.
-- **Clipboard (`[N]y`, `p`, `P`):** Press `y` to yank the step under the cursor—or type a count like `4y` to yank a 4-step span—then `p` to paste after/at cursor or `P` to paste before. Works seamlessly across `Notes`, `Rhythm`, and `Values` patterns.
+  - **`p`/`P`** probability `±10%` · **`t`/`T`** retrigger count `±1` (`1..=8`) · **`c`/`C`** cycle `StepCondition`.
+  - **`o`** stack chord voice (up to 6 voices) · **`m`** toggle step rest/active (preserving pitch/chord) · **`x`** delete focused voice · **`X`** clear step · **`Backspace`** (in Placement-local scope) re-inherit step from base/source.
+  - **`w`/`b`** jump active note · **`{`/`}`** jump bar · **`i`** switch straight into `Step Insert`.
+- **Editing `Rhythm`:** **`Enter`** or **`x`** toggles the hit in `NORMAL`, or press **`e`** (`h`/`l` step, `j`/`k`/`Enter` toggle).
+- **Piano Step Entry (`Step Insert` via `i` on `Notes`; `Esc` → `NORMAL`):**
+  - **`1–8`** enters scale degrees; **`z s x d c v g b h n j m ,`** plays and writes chromatic notes (`Shift` accents to `1.0` velocity); **`<`/`>`** shifts octave; **`.`** writes a rest; `Left`/`Right` steps cursor. Sibling chord voices are preserved cleanly when overwriting one voice.
+- **Derive, Edit, Inspect & Clipboard:**
+  - **`n`** opens the Create menu (`nn`, `nr`, `nd`, `nv`, `ng`, `ns`, `ne`, `na`, `np`, `ni`, `nl`, `no`, `nt`, …), **`d`** wraps a transform onto the current node, **`r`** edits metadata/length/parameters in place, **`A`** auditions, **`f`** forks, **`F`** freezes derived/generator/variation nodes to literal, **`I`** inspects dependencies and pointer counts, **`;`** repeats the last single-step edit, and **`[N]y` / `p` / `P`** yanks and pastes across `Notes`, `Rhythm`, and `Values`.
+  - On derived/generator nodes: **`H`/`L`** cycles horizontal `SOURCES:` chips (**`Enter`** / **`gs`** opens the selected source), and **`e`** + **`h`/`l`** (`H`/`L`) nudges the transform's primary parameter directly (`Chance 85%`, `Swing 18%`, `Time scale ×3`, `Velocity 54%`, `Arp ×2`, `Euclidean 5/16`).
+  - Pickers order related nodes first: current node, nodes derived from it, its upstream sources, then the rest.
 
 ### Value Curve Editor (`Degrees` & `Normalized`)
-- **Navigate:** **`[count]h`/`l`** steps across time offsets · **`H`/`L`** jumps 1 bar · **`w`/`b`** jumps between authored breakpoints · **`0`/`$`/`G`** first/last step.
-- **Direct Sculpting:** **`Alt+j`/`k`** and **`,`/`.`** nudge value fine (`±0.01` / `±1` deg) · **`Alt+J`/`K`** and **`<`/`>`** coarse (`±0.10` / `±7` deg) · **`Alt+h`/`l`** slide breakpoint in time `±1` step (**`Alt+H`/`L`** `±4` steps) · **`Enter`** opens unified instant-validated **Value Entry** (`0.5` or `50%` for Normalized; signed integers for Degrees) · **`m`** toggles `Hold ↔ Ramp` · **`x`** deletes breakpoint · **`e`** inspects or jumps to downstream Modulation/Link consumers.
-- **Direct edit from scripts or `--ctl`:** `Action::Edit` with `{"op": "set_value", "pattern": ID, "step": 0_BASED_STEP, "value": FLOAT_OR_NULL}` or `Action::SetValueMode` (`"mode": "hold" | "ramp"`).
+- **Navigate (`NORMAL`):** **`[count]h`/`l`** steps across time offsets · **`{`/`}`** (or `PgUp`/`PgDn`) jumps 1 bar · **`w`/`b`** jumps between authored breakpoints · **`0`/`$`/`G`** first/last step · **`Enter`** opens unified instant-validated **Value Entry** (`0.5` or `50%` for Normalized; signed integers for Degrees) · **`x`** deletes breakpoint · **`&`** / **`gl`** inspects or jumps to downstream Modulation, Control, or Harmony consumers.
+- **Sculpt inside `EDIT` mode (`e` … `Esc`):** **`j`/`k`** (or `,`/`.`) nudges value fine (`±0.01` / `±1` deg) · **`J`/`K`** (or `<`/`>`) coarse (`±0.10` / `±7` deg) · **`h`/`l`** slides breakpoint in time `±1` step (**`H`/`L`** `±4` steps) · **`m`** toggles `Hold ↔ Ramp` · **`x`** deletes breakpoint · **`Enter`** exact `ValueInput`.
+- **Direct edit from scripts or `--ctl`:** `{"op": "set_value", "node": ID, "step": 0_BASED_STEP, "value": FLOAT_OR_NULL}` or `{"op": "set_value_mode", "node": ID, "mode": "hold" | "ramp"}`.
 
 ---
 
-## 5. Dedicated Mini-Notation Editor & Syntax Reference
-
-Cadence includes a pure, deterministic Strudel/Tidal-inspired mini-notation engine with true fractional sub-step timing—every triplet, quintuplet, Euclidean hit, and ratchet renders directly onto the Pattern roll and audio engine with zero rounding loss.
-
-![Afterglow Bell Mini pattern showing inline Mini-Notation code bar and fractional sub-step piano roll](../screenshots/08-pattern-mini.png)
-
-### Dedicated Instant-Validated Mini-Notation Editor (`Enter` on `Mini`)
-- **Open editor:** Select any `Mini` pattern in `gp` and press **`Enter`** (or run **Edit Mini-Notation** from the `:` / `Ctrl+Shift+p` Action Palette) to launch the dedicated **`MINI EDITOR`** modal.
-- **As-you-type feedback:** Parses on every keystroke via `cadence_core::mini::parse_mini`, showing a real-time green valid status with **Cycle 1 event count and resolved note preview** (e.g., `C5 E♭5 F5 G5 …`), or highlighting exact syntax errors before you commit.
-- **Controls:** Type code directly · **`Ctrl+u`** clear · **`Enter`** commits when valid (single undo entry) · **`Esc`** cancels cleanly.
-- **Create or script by name:** Press **`n` → `m`** to create via modal form, **`r`** on `gp` to edit name/step length in-place, or send `Action::CreatePattern` with `"kind": {"type": "mini", "steps": 16, "code": "c4 [e4 g4] ~ <a4 b4>"}` via `--script` / `cadence ctl action`.
-
-### Complete Syntax Reference
-
-| Syntax | Meaning | Example |
-|---|---|---|
-| `c4`, `eb3`, `f#5`, `bb2` | Absolute MIDI note names (`s` or `#` sharp, `b` flat; octave defaults to `4`) | `c4 eb4 g4 bb4` |
-| `1`, `3`, `-2`, `5#`, `3b`, `0` | Scale degrees relative to project key (`1` = tonic, `0` = leading tone below tonic) | `1 3 5 7b` |
-| `~` or `.` | Rest (empty slot) | `c4 ~ e4 .` |
-| `[a b c]` | Recursive subdivision (fits items evenly inside one slot) | `[c4 [e4 g4]]` |
-| `[c4,e4,g4]` or `c4,e4,g4` | Simultaneous chord (up to 6 notes: 1 main + 5 chord tones) | `[c4,eb4,g4]!` |
-| `<a b c>` | Cycle alternation (advances one choice per pattern cycle) | `<c4 f4 g4 eb4>` |
-| `*N` | Repeat `N` times (`1..=16`) within the item's span | `eb5*2` · `c4*4` |
-| `/N` | Slow down (`1..=16`): item plays once every `N` cycles | `[c5 g5]/2` |
-| `@N` | Weight / elongate (`0.125..=32.0`) relative to sibling slots | `c4@3 eb4@1` |
-| `(k,n)` / `(k,n,r)` | Euclidean distribution (`0 <= k <= n <= 64`, optional rotation `r`) | `c2(5,16)` · `f#2(7,16,2)` |
-| `?` / `?p` | Deterministic probability (`?` = 50%, `?0.7` = 70% hit chance) | `g5?0.6` |
-| `!` | Accent (`velocity = 0.98` vs. default `0.80`) | `c#3!` |
-
-Modifiers chain cleanly in any order—for instance, `c4(3,8)*2?0.8!` distributes 3 pulses across 8 slots, doubles each pulse into a two-hit ratchet, gates each hit at 80% deterministic probability, and accents every surviving hit.
-
-### Real Recipes from the Showcase Projects
-
-- **Afterglow (`Bell Mini`, 16 steps)** — syncopated sub-step grace notes and a 32nd-note double tap (`eb5*2`):
-  ```text
-  ~ c5 ~ [eb5 f5] ~ ~ [g5 f5] eb5 ~ c5 ~ [bb4 c5] eb5*2 ~ [f5 g5] ~
-  ```
-- **Iron Circuit (`808 Conga Mini`, 16 steps)** — triggering `TR-808` multi-zone Rack pads (`B2`=Low Conga, `C3`=Mid Conga, `C#3`=High Conga accented `!`, `D3`=Claves, `F2`=Rimshot):
-  ```text
-  ~ ~ b2 ~ ~ c3 ~ f2 c#3! ~ ~ b2 ~ d3 ~ c3
-  ```
-- **Iron Circuit (`808 Drop Perc`, 16 steps)** — denser electro percussion with cowbell (`g#2`) and maracas (`d#3`):
-  ```text
-  b2 ~ g#2 d3 ~ c3 g#2 ~ c#3! d3 b2 ~ d3 g#2 c3 ~
-  ```
-- **Glass Cathedral (`Cathedral Bells`, 16 steps)** — cascading sub-step triplets (`[c5 e5 g5]`) and pairs over a gentle ambient clock:
-  ```text
-  d5 ~ [a5 c6] ~ ~ f5 [e5 d5] ~ a4 ~ [c5 e5 g5] ~ ~ [f5 a5] ~ ~
-  ```
-
----
-
-> **Next:** Build custom modular voices, patch bipolar cables with `z-1` feedback, layer 32-zone kits, and explore the MIT preset/asset library in [Chapter 3 · Modular Rack Instruments, Patchbay, Zones & Assets](03-instruments-and-assets.md).
+> **Next:** Build custom modular voices, patch bipolar cables with `z-1` feedback, slice waveforms, layer 32-zone kits, and explore the MIT preset/asset library in [Chapter 3 · Modular Rack Instruments, Patchbay, Zones & Assets](03-instruments-and-assets.md).

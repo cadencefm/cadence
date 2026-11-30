@@ -518,10 +518,16 @@ pub fn apply_outcome(app: &mut App, audio: Option<&mut AudioRuntime>, out: &Outc
     apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks)
 }
 
-pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()> {
+pub(crate) fn settle_browser_with_hooks(
+    app: &mut App,
+    mut audio: Option<&mut AudioRuntime>,
+    hooks: &mut dyn OutcomeHooks,
+    include_preview: bool,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        app.poll_browser_updates()?;
+        let outcome = app.poll_browser_updates()?;
+        apply_outcome_with_hooks(app, audio.as_deref_mut(), &outcome, hooks)?;
         let pending = if include_preview {
             app.browser_busy()
         } else {
@@ -538,13 +544,22 @@ pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()>
     }
 }
 
-pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<()> {
+pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()> {
+    settle_browser_with_hooks(app, None, &mut HeadlessOutcomeHooks, include_preview)
+}
+
+pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool> {
     for &key in keys.decoded() {
         settle_browser(app, false)?;
-        app.dispatch_decoded_key(key)?;
+        let outcome = app.dispatch_decoded_key(key)?;
+        apply_outcome(app, None, &outcome)?;
         settle_browser(app, false)?;
+        if outcome.quit {
+            return Ok(true);
+        }
     }
-    settle_browser(app, true)
+    settle_browser(app, true)?;
+    Ok(false)
 }
 
 #[cfg(test)]

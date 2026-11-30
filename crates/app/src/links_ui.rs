@@ -158,7 +158,13 @@ pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentP
             mp.name().to_string()
         }
         InstrumentParam::Zone { zone, param: zp } => {
-            format!("z{zone}.{}", zp.label().to_lowercase())
+            if let Some(z) = rack.zone(zone) {
+                let named = format!("{}.{}", z.name, zp.name());
+                if resolve_control_for_rack(&named, rack).ok() == Some(param) {
+                    return named;
+                }
+            }
+            format!("z{zone}.{}", zp.name())
         }
         InstrumentParam::Cable { zone, cable } => {
             if rack.zones.len() == 1 {

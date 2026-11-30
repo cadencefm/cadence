@@ -357,7 +357,7 @@ impl Draft {
                 draft.name_edited = true;
                 draft.operation = Operation::Variation;
                 draft.notes = Some(*base);
-                draft.enter(DraftField::Name, project);
+                draft.enter(DraftField::Operation, project);
                 Ok(draft)
             }
             NodeBody::Apply {

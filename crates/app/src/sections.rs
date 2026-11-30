@@ -245,6 +245,7 @@ pub(crate) fn lift_kept_under_sections(
         for mut piece in kept {
             piece.id = *next_id;
             *next_id += 1;
+            piece.context = ContextMode::Own;
             instance
                 .overrides
                 .push(Item::from_placed(lane, &piece, instance.start_step));
@@ -871,6 +872,7 @@ impl App {
                 next_id += 1;
                 let mut captured = Item::from_placed(lane.id, &piece, start);
                 if let Item::Play { placement, .. } = &mut captured {
+                    placement.context = ContextMode::Own;
                     if placement.phase == PhaseMode::Section {
                         if let Some(period) = project.strictly_periodic_period(placement.node) {
                             placement.offset_steps =
@@ -1199,6 +1201,8 @@ mod tests {
                 _ => None,
             })
             .expect("Bank deck");
+        assert_eq!(bank.section_bank, 1);
+        assert_eq!(bank.section_bank_count, 2);
         assert_eq!(bank.lanes.len(), 4);
         assert_eq!(bank.lanes[0].key_char, Some('q'));
         assert_eq!(bank.lanes[3].key_char, Some('r'));
@@ -1252,6 +1256,8 @@ mod tests {
                 _ => None,
             })
             .expect("Bank deck on Bank 2");
+        assert_eq!(bank2.section_bank, 0);
+        assert_eq!(bank2.section_bank_count, 1);
         assert_eq!(bank2.lanes.len(), 12);
         assert_eq!(bank2.selected_lane_idx, 10);
         assert_eq!(bank2.lanes[0].key_char, None);
@@ -1273,5 +1279,74 @@ mod tests {
             .open_lane_layer('e')
             .expect_err("empty Bank 2 lane slot must not leak Bank 1 Lane 3");
         assert!(format!("{err:#}").contains("No lane on e"));
+    }
+
+    #[test]
+    fn capture_section_sets_own_context_so_pickups_read_section_conductor() {
+        let mut app = App::new_in_memory(Project::empty(), "capture_own.json".into()).unwrap();
+        app.apply(Action::SetBars { bars: 16 }).unwrap();
+        app.apply(Action::SetKey {
+            root_midi: 60,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Lead".into(),
+            sound: crate::action::PlacedSound::New(crate::drafts::SoundChoice::Template(
+                cadence_core::rack::RackTemplate::Synth,
+            )),
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1)],
+            start_step: 0,
+            duration_steps: Some(256),
+            phase: PhaseMode::Song,
+            voice: Default::default(),
+        })
+        .unwrap();
+        let lead_lane = app.project().lanes[0].id;
+        app.apply(Action::CreateSection {
+            name: "Chorus".into(),
+            start_step: 128,
+            length_steps: 128,
+        })
+        .unwrap();
+        let chorus_id = app.project().sections[0].id;
+        app.apply(Action::SetSectionKey {
+            section: chorus_id,
+            key: Some(cadence_core::material::Key {
+                root_midi: 65,
+                scale: vec![0, 2, 4, 5, 7, 9, 11],
+            }),
+        })
+        .unwrap();
+
+        app.apply(Action::CaptureSection {
+            section: chorus_id,
+            at_step: Some(128),
+        })
+        .unwrap();
+        let captured = app.project().sections[0].items[0]
+            .as_play()
+            .expect("captured Play item");
+        assert_eq!(captured.context, ContextMode::Own);
+
+        // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
+        let sec_item_id = captured.id;
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.set_arrange_cursor(Some(lead_lane), 128);
+        assert_eq!(app.selected_placement, Some(sec_item_id));
+        app.press_keys(["e", "h", "Esc"]).unwrap();
+        assert_eq!(app.project().sections[0].items[0].start_step(), -4);
+
+        let compiled = app.compiled_project();
+        let pickup_ev = compiled
+            .step_events(124)
+            .iter()
+            .find(|ev| ev.lane_id == Some(lead_lane))
+            .expect("pickup note at step 124");
+        assert_eq!(
+            pickup_ev.midi, 65,
+            "captured pickup with ContextMode::Own must sound in Chorus's key (F4 = 65)"
+        );
     }
 }

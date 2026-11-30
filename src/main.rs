@@ -205,7 +205,7 @@ enum CtlCommand {
     },
     /// Send discrete key strokes, chords, or literal text to the live GUI session.
     Keys {
-        /// Discrete key strokes or `+`-separated chords (e.g. `g a Enter Alt+l`; use `-- -` for `-`).
+        /// Discrete key strokes or `+`-separated chords (e.g. `g a Enter Alt+1`; use `-- -` for `-`).
         strokes: Vec<String>,
         /// Literal text typed verbatim before any trailing strokes (e.g. `--text "Shared Ground" Enter`).
         #[arg(long)]
@@ -731,12 +731,17 @@ fn run() -> Result<()> {
     }
     if args.check {
         app.project().validate()?;
+        let control_warnings = app.project().check_control_warnings();
+        for warning in &control_warnings {
+            eprintln!("cadence: warning: {warning}");
+        }
         println!(
             "{}",
             serde_json::json!({
                 "valid": true,
                 "ready": app.ready(),
                 "sample_issues": app.sample_issues(),
+                "control_warnings": control_warnings,
                 "title": app.project().title,
                 "bpm": app.project().bpm,
                 "nodes": app.project().nodes.len(),

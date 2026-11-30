@@ -553,14 +553,17 @@ impl App {
         Ok(())
     }
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
-        let (instrument, first_node) = {
+        let (lane_name, instrument, inst_name, first_node) = {
             let lane = self.lane(id).context("Lane missing")?;
             let node = lane
                 .launch
                 .first()
                 .map(|l| l.node)
                 .or_else(|| lane.placements.first().map(|p| p.node));
-            (lane.instrument, node)
+            let inst_name = self
+                .instrument(lane.instrument)
+                .map_or_else(|| "Unassigned".to_string(), |i| i.name.clone());
+            (lane.name.clone(), lane.instrument, inst_name, node)
         };
         self.suspend_follow();
         self.push_back();
@@ -572,6 +575,7 @@ impl App {
         self.normalize_arrangement_event();
         self.show_detail(Detail::Lane(id));
         self.control_cursor = 0;
+        self.status = format!("Lane '{lane_name}' · {inst_name} · e edit");
         Ok(())
     }
     pub fn open_placement(&mut self, id: Id) -> Result<()> {
@@ -843,7 +847,17 @@ impl App {
         if let Some(inst_id) = self.selected_lane_object().map(|l| l.instrument) {
             self.selected_instrument = Some(inst_id);
         }
-        if let Some(Block {
+        let pattern_deck_node = self
+            .layout
+            .focused()
+            .filter(|d| d.kind == layout::DeckKind::Pattern)
+            .and_then(|d| match d.target {
+                layout::Target::Node(id) if self.node(id).is_some() => Some(id),
+                _ => None,
+            });
+        if let Some(focused_node) = pattern_deck_node {
+            self.selected_node = Some(focused_node);
+        } else if let Some(Block {
             kind: BlockKind::Play { placement, .. },
             ..
         }) = selected.and_then(|id| self.block(id))

@@ -265,32 +265,40 @@ impl Project {
     }
 
     /// Effective tempo in BPM at `song_step` (never anchored; always resolves by time).
-    /// Checks live value -> modulation -> section value -> macro -> `Instance.conductor.tempo`
-    /// -> `Section.conductor.tempo` -> `self.bpm`, clamped to [`TEMPO_BPM`].
+    /// Inside a covering section, resolves section-level overrides (`live value -> direct
+    /// modulation -> section value -> macro`) before `Instance.conductor.tempo` ->
+    /// `Section.conductor.tempo`. Only when the section inherits (no section override or
+    /// written tempo) does it fall back to `ParamAddress::Song { Tempo }` overrides and `self.bpm`,
+    /// clamped to [`TEMPO_BPM`].
     pub fn tempo_at(&self, song_step: u64, live_values: &[(ParamAddress, f32)]) -> f64 {
-        let covered = self.instance_at(song_step);
-        let sec_addr = covered.map(|(_, sec)| ParamAddress::Section {
-            section: sec.id,
-            slot: ConductorSlotParam::Tempo,
-        });
+        if let Some((inst, sec)) = self.instance_at(song_step) {
+            let sec_addr = ParamAddress::Section {
+                section: sec.id,
+                slot: ConductorSlotParam::Tempo,
+            };
+            if let Some(v) = self.resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+            {
+                return f64::from(v).clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
+            }
+            if let Some(written) = inst.conductor.tempo.or(sec.conductor.tempo) {
+                return written.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
+            }
+        }
         let song_addr = ParamAddress::Song {
             slot: ConductorSlotParam::Tempo,
         };
-        if let Some(v) =
-            self.resolve_conductor_dynamic_native(sec_addr, song_addr, song_step, live_values)
-        {
-            return f64::from(v).clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
-        }
-        let written = covered
-            .and_then(|(inst, sec)| inst.conductor.tempo.or(sec.conductor.tempo))
+        let bpm = self
+            .resolve_dynamic_native_at(song_addr, Some(song_step), live_values)
+            .map(f64::from)
             .unwrap_or(self.bpm);
-        written.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
+        bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
     }
 
     /// Effective swing feel (`0.0..=0.45`) for an event at `song_step`.
     /// Returns `0.0` when `!inherits.feel`; otherwise checks `placement_voice.feel` ->
     /// `lane.voice.feel` (with `ParamAddress::Lane { Feel }` dynamic overrides) -> conductor
-    /// feel (`Instance` -> `Section` -> `Song`, with `ParamAddress::Section`/`Song { Feel }` overrides).
+    /// feel (Section dynamic overrides -> `Instance.conductor.feel` -> `Section.conductor.feel`;
+    /// only if inheriting, falls back to Song dynamic overrides -> `self.feel`).
     pub fn feel_for(
         &self,
         song_step: u64,
@@ -313,70 +321,60 @@ impl Project {
         if let Some(feel) = self.resolve_param_native_at(lane_addr, Some(song_step), live_values) {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
         }
-        let resolved = self.resolve_conductor(song_step, owner);
-        let sec_addr = resolved.map(|(_, sec, _)| ParamAddress::Section {
-            section: sec.id,
-            slot: ConductorSlotParam::Feel,
-        });
+        self.conductor_feel_at(song_step, owner, live_values)
+    }
+
+    /// Effective conductor swing feel (`0.0..=0.45`) at `song_step` (Section dynamic ->
+    /// Instance/Section written -> Song dynamic -> Song written), ignoring voice overrides.
+    pub fn conductor_feel_at(
+        &self,
+        song_step: u64,
+        owner: Option<InstanceAt>,
+        live_values: &[(ParamAddress, f32)],
+    ) -> f32 {
+        if let Some((inst, sec, _)) = self.resolve_conductor(song_step, owner) {
+            let sec_addr = ParamAddress::Section {
+                section: sec.id,
+                slot: ConductorSlotParam::Feel,
+            };
+            if let Some(v) = self.resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
+            {
+                return v.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+            }
+            if let Some(written) = inst.and_then(|i| i.conductor.feel).or(sec.conductor.feel) {
+                return written.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+            }
+        }
         let song_addr = ParamAddress::Song {
             slot: ConductorSlotParam::Feel,
         };
-        if let Some(v) =
-            self.resolve_conductor_dynamic_native(sec_addr, song_addr, song_step, live_values)
-        {
-            return v.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
-        }
-        let written = resolved
-            .and_then(|(inst, sec, _)| inst.and_then(|i| i.conductor.feel).or(sec.conductor.feel))
-            .or(self.feel)
+        let feel = self
+            .resolve_param_native_at(song_addr, Some(song_step), live_values)
             .unwrap_or(0.0);
-        written.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
+        feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
     }
 
-    /// Resolve dynamic overrides (live value -> modulation -> section value -> macro fan-out)
-    /// across an optional section-conductor address and the song-conductor address.
-    fn resolve_conductor_dynamic_native(
+    /// Resolve dynamic overrides (`live value -> direct modulation -> section value -> macro
+    /// fan-out`) for one address without reading its written constant.
+    fn resolve_dynamic_native_at(
         &self,
-        sec_addr: Option<ParamAddress>,
-        song_addr: ParamAddress,
-        song_step: u64,
+        address: ParamAddress,
+        song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
-        // 1. Live value (section first, then song).
-        if let Some(addr) = sec_addr {
-            if let Some(norm) = lookup_live_value(live_values, addr) {
-                return self.denormalize_param(addr, norm);
+        if let Some(norm) = lookup_live_value(live_values, address) {
+            return self.denormalize_param(address, norm);
+        }
+        if let Some(step) = song_step {
+            if let Some(norm) = self.direct_mod_at(address, step) {
+                return self.denormalize_param(address, norm);
             }
-        }
-        if let Some(norm) = lookup_live_value(live_values, song_addr) {
-            return self.denormalize_param(song_addr, norm);
-        }
-        // 2. Direct modulation (section first, then song).
-        if let Some(addr) = sec_addr {
-            if let Some(norm) = self.direct_mod_at(addr, song_step) {
-                return self.denormalize_param(addr, norm);
-            }
-        }
-        if let Some(norm) = self.direct_mod_at(song_addr, song_step) {
-            return self.denormalize_param(song_addr, norm);
-        }
-        // 3. Pinned section/instance value at `song_step`.
-        if let Some(addr) = sec_addr {
-            if let Some(native) = self.section_value_at(addr, song_step) {
+            if let Some(native) = self.section_value_at(address, step) {
                 return Some(native);
             }
         }
-        if let Some(native) = self.section_value_at(song_addr, song_step) {
-            return Some(native);
-        }
-        // 4. Macro fan-out.
-        if let Some(addr) = sec_addr {
-            if let Some(norm) = self.macro_fanout_at(addr, Some(song_step), live_values) {
-                return self.denormalize_param(addr, norm);
-            }
-        }
-        if let Some(norm) = self.macro_fanout_at(song_addr, Some(song_step), live_values) {
-            return self.denormalize_param(song_addr, norm);
+        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
+            return self.denormalize_param(address, norm);
         }
         None
     }
@@ -714,21 +712,8 @@ impl Project {
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
-        if let Some(norm) = lookup_live_value(live_values, address) {
-            return self.denormalize_param(address, norm);
-        }
-        if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step) {
-                return self.denormalize_param(address, norm);
-            }
-            if let Some(native) = self.section_value_at(address, step) {
-                return Some(native);
-            }
-        }
-        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return self.denormalize_param(address, norm);
-        }
-        self.read_param_native(address)
+        self.resolve_dynamic_native_at(address, song_step, live_values)
+            .or_else(|| self.read_param_native(address))
     }
 
     /// Fast effective value resolver for an active node transform parameter during evaluation.

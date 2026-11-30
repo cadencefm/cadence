@@ -130,11 +130,11 @@ pub(super) fn draw_song_properties(
                 dl.panel(
                     r,
                     if editing_row {
-                        theme.accent.edit.with_alpha(0.14)
+                        theme.surface.recessed.mix(theme.accent.edit, 0.20)
                     } else if row.selected {
                         theme.surface.selection
                     } else {
-                        theme.surface.recessed.with_alpha(0.70)
+                        theme.surface.overlay.mix(theme.surface.recessed, 0.70)
                     },
                     if row.selected {
                         row_accent
@@ -163,12 +163,10 @@ pub(super) fn draw_song_properties(
                     row.label,
                     theme.font.body,
                     row.selected,
-                    if editing_row {
-                        theme.accent.edit
-                    } else if row.selected {
-                        theme.accent.focus
-                    } else {
+                    if row.selected {
                         theme.text.primary
+                    } else {
+                        theme.text.secondary
                     },
                     TextAlign::Left,
                 );
@@ -178,7 +176,11 @@ pub(super) fn draw_song_properties(
                     trim_label(row.detail, max_detail),
                     theme.font.small - 0.5,
                     false,
-                    theme.text.muted,
+                    if row.selected {
+                        theme.text.secondary
+                    } else {
+                        theme.text.muted
+                    },
                     TextAlign::Left,
                 );
 
@@ -192,9 +194,9 @@ pub(super) fn draw_song_properties(
                 dl.panel(
                     val_rect,
                     if editing_row {
-                        theme.accent.edit.with_alpha(0.22)
+                        theme.surface.recessed.mix(theme.accent.edit, 0.22)
                     } else if row.selected {
-                        theme.accent.focus.with_alpha(0.16)
+                        theme.surface.recessed.mix(theme.accent.focus, 0.20)
                     } else {
                         theme.surface.elevated
                     },
@@ -215,13 +217,7 @@ pub(super) fn draw_song_properties(
                     trim_label(&val_text, max_val),
                     theme.font.small,
                     true,
-                    if editing_row {
-                        theme.accent.edit
-                    } else if row.selected {
-                        theme.accent.focus
-                    } else {
-                        theme.text.primary
-                    },
+                    theme.text.primary,
                     TextAlign::Center,
                 );
             }

@@ -3,7 +3,7 @@
 //! section launcher strip (⌥1..0 / 1..0), and searchable material library.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::arrange::draw_dashed_rect;
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::{
     BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, BankSectionItem, UiModeKind,
@@ -22,8 +22,8 @@ pub fn draw_bank(
     let title = match &view.search_query {
         Some(q) => format!("BANK  /{q}"),
         None => match view.mode {
-            BankMode::Parts if area.w >= 480.0 => "BANK · PARTS LAUNCHPAD".into(),
-            BankMode::Parts => "BANK · PARTS".into(),
+            BankMode::Parts if area.w >= 480.0 => "BANK · LAUNCHPAD".into(),
+            BankMode::Parts => "BANK · LAUNCH".into(),
             BankMode::Material => "BANK · MATERIAL".into(),
         },
     };
@@ -33,7 +33,7 @@ pub fn draw_bank(
         format!(
             "{} · {} defs · v switch",
             if view.mode == BankMode::Parts {
-                "PARTS"
+                "LAUNCH"
             } else {
                 "MATERIAL"
             },
@@ -68,16 +68,35 @@ pub fn draw_bank(
         let section_window =
             paginate_section_pills(&view.sections, view.jam_active, inner.w, cw, max_rows);
 
+        let bank_count = view.section_bank_count.max(
+            view.sections
+                .len()
+                .div_ceil(cadence_app::SECTION_KEYS.len())
+                .max(1),
+        );
+        let bank_badge = (bank_count > 1).then(|| {
+            let bank_num = (view.section_bank + 1).min(bank_count);
+            format!("B{bank_num}/{bank_count}")
+        });
         let range_font = theme.font.small - 1.0;
         let range_w = section_window.range_label.as_ref().map_or(0.0, |txt| {
             (txt.chars().count() as f32 * theme.char_width(range_font) + 8.0).min(inner.w * 0.55)
         });
+        let badge_font = theme.font.small - 1.5;
+        let badge_w = bank_badge.as_ref().map_or(0.0, |txt| {
+            txt.chars().count() as f32 * theme.char_width(badge_font) + 10.0
+        });
+        let badge_gaps = match (bank_badge.is_some(), range_w > 0.0) {
+            (true, true) => 8.0,
+            (true, false) => 4.0,
+            (false, _) => 0.0,
+        };
         let sec_hdr = if view.jam_active {
             "SECTIONS  (1..0 JAM)"
         } else {
             "SECTIONS  (⌥1..0)"
         };
-        let hdr_w = (inner.w - range_w).max(0.0);
+        let hdr_w = (inner.w - range_w - badge_w - badge_gaps).max(0.0);
         let max_sec_hdr = (hdr_w / cw) as usize;
         dl.text(
             Rect::new(inner.x, y, hdr_w, 16.0),
@@ -91,6 +110,31 @@ pub fn draw_bank(
             },
             TextAlign::Left,
         );
+        if let Some(badge_txt) = &bank_badge {
+            let bx = inner.right() - range_w - badge_w - if range_w > 0.0 { 4.0 } else { 0.0 };
+            let br = Rect::new(bx.max(inner.x), y + 1.0, badge_w, 14.0);
+            let b_accent = if view.jam_active {
+                theme.accent.warning_key
+            } else {
+                theme.accent.focus
+            };
+            dl.panel(
+                br,
+                theme.surface.recessed.mix(b_accent, 0.22),
+                b_accent.with_alpha(0.85),
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                br,
+                badge_txt.as_str(),
+                badge_font,
+                true,
+                theme.text.primary,
+                TextAlign::Center,
+            );
+        }
         if let Some(range_txt) = &section_window.range_label {
             dl.text(
                 Rect::new(inner.right() - range_w, y, range_w, 16.0),
@@ -196,7 +240,11 @@ pub fn draw_bank(
     y += 5.0;
     let mat_active = view.mode == BankMode::Material;
     let mat_hdr = if mat_active {
-        "▸ MATERIAL  (Enter open · / filter · v parts)"
+        if inner.w < 340.0 {
+            "▸ MATERIAL  (Enter · / filter · v launch)"
+        } else {
+            "▸ MATERIAL  (Enter open · / filter · v launch)"
+        }
     } else {
         "MATERIAL  (v focus · / filter)"
     };
@@ -235,7 +283,7 @@ pub fn draw_bank(
     let item_h = 34.0;
     let visible = ((inner.bottom() - y) / item_h).floor().max(1.0) as usize;
     let sel_idx = view.patterns.iter().position(|p| p.selected).unwrap_or(0);
-    let first = sel_idx.saturating_sub(visible / 2);
+    let first = centered_window_start(sel_idx, view.patterns.len(), visible);
     let pill_font = (theme.font.small - 1.5).max(8.5);
     let pill_cw = theme.char_width(pill_font);
     for pat in view.patterns.iter().skip(first).take(visible) {
@@ -403,17 +451,17 @@ fn draw_bank_parts_rows(
     });
     let scroll_w = if sel_lane_scroll.is_some() { 96.0 } else { 0.0 };
     let hdr_txt = if zoomed {
-        "▸ LAUNCHPAD  (j/k lanes · h/l parts · Enter/Shift+Enter launch · a add · r phase · X drop · x rel)"
+        "▸ LAUNCHPAD  (j/k lanes · h/l slots · Enter/Shift+Enter launch · a add · r phase · X drop · x rel)"
     } else if parts_active {
         if area.w < 380.0 {
-            "▸ PARTS  (hjkl · Enter · a/r/X)"
+            "▸ LAUNCH  (hjkl · Enter · a/r/X)"
         } else {
-            "▸ PARTS  (j/k lanes · h/l parts · Enter launch · a/r/X)"
+            "▸ LAUNCH  (j/k lanes · h/l slots · Enter launch · a/r/X)"
         }
     } else if view.jam_active {
-        "PARTS  (q..p + 1..9)"
+        "LAUNCH  (q..p + 1..9)"
     } else {
-        "PARTS  (⌥q..p + 1..9 · v focus)"
+        "LAUNCH  (⌥q..p + 1..9 · v focus)"
     };
     let max_hdr = ((area.w - scroll_w).max(0.0) / theme.char_width(theme.font.small)) as usize;
     dl.text(
@@ -469,13 +517,7 @@ fn draw_bank_parts_rows(
 
     let avail_lanes = (body_h / row_h).floor().max(1.0) as usize;
     let total_lanes = view.lanes.len();
-    let first_lane = if total_lanes <= avail_lanes {
-        0
-    } else {
-        view.selected_lane_idx
-            .saturating_sub(avail_lanes / 2)
-            .min(total_lanes - avail_lanes)
-    };
+    let first_lane = centered_window_start(view.selected_lane_idx, total_lanes, avail_lanes);
 
     for (li, lane) in view
         .lanes
@@ -1193,13 +1235,7 @@ fn visible_part_slice(
         strip_w
     };
     let fit_slots = ((inner_w + gap) / (min_card_w + gap)).floor().max(1.0) as usize;
-    let local_start = if lane.parts.len() <= fit_slots {
-        0
-    } else {
-        focus_local
-            .saturating_sub(fit_slots / 2)
-            .min(lane.parts.len() - fit_slots)
-    };
+    let local_start = centered_window_start(focus_local, lane.parts.len(), fit_slots);
     let visible = &lane.parts[local_start..(local_start + fit_slots).min(lane.parts.len())];
     let has_left = lane.part_window_start + local_start > 0;
     let has_right = lane.part_window_start + local_start + visible.len() < lane.total_parts;
@@ -1384,6 +1420,8 @@ mod tests {
             staging_count: None,
             selected_lane_idx: 0,
             selected_part_idx: 0,
+            section_bank: 0,
+            section_bank_count: 1,
             sections: Vec::new(),
             lanes,
             patterns: vec![BankPatternItem {
@@ -1787,6 +1825,62 @@ mod tests {
         // When all sections fit within the visible rows, no overflow range label is emitted.
         let dl_small = render_sections(sample_sections(4, Some(1)), false, area);
         assert!(!dl_small.base.texts.iter().any(|t| t.text.contains(" / 4")));
+        assert!(
+            !dl_small
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.starts_with('B') && t.text.contains('/')),
+            "single-bank sections header must not emit a multi-bank badge"
+        );
+    }
+
+    #[test]
+    fn bank_sections_header_shows_multi_bank_badge_outside_jam_hud() {
+        let theme = Theme::cadence_dark();
+        let lane = sample_lane(
+            1,
+            'q',
+            "Lead",
+            vec![sample_part(1, "Hook", BankPartStatus::Idle)],
+        );
+        let area = Rect::new(0.0, 0.0, 320.0, 460.0);
+
+        // Bank 1 of 2 (10 sections visible in active bank slice, 2 banks total).
+        let mut b1 = sample_bank_view(BankMode::Parts, false, vec![lane.clone()]);
+        b1.sections = sample_sections(10, Some(0));
+        b1.section_bank = 0;
+        b1.section_bank_count = 2;
+        let mut dl_b1 = DisplayList::new(area.w, area.h, 1.0);
+        draw_bank(&mut dl_b1, area, &b1, true, UiModeKind::Normal, &theme);
+        assert_eq!(dl_b1.current_clip(), dl_b1.viewport);
+        assert!(
+            dl_b1
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "B1/2" && t.align == TextAlign::Center),
+            "expected B1/2 badge in SECTIONS header, got: {:?}",
+            dl_b1.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        // Bank 2 of 2 (4 remaining sections in Bank 2 slice).
+        let mut b2 = sample_bank_view(BankMode::Parts, false, vec![lane]);
+        b2.sections = sample_sections(4, Some(1));
+        b2.section_bank = 1;
+        b2.section_bank_count = 2;
+        let mut dl_b2 = DisplayList::new(area.w, area.h, 1.0);
+        draw_bank(&mut dl_b2, area, &b2, true, UiModeKind::Normal, &theme);
+        assert_eq!(dl_b2.current_clip(), dl_b2.viewport);
+        assert!(
+            dl_b2
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "B2/2" && t.align == TextAlign::Center),
+            "expected B2/2 badge in SECTIONS header, got: {:?}",
+            dl_b2.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
     }
 
     #[test]

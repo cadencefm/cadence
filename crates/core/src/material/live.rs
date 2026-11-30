@@ -865,12 +865,18 @@ mod tests {
         assert_eq!(ev65.midi, 77);
         assert!((ev65.velocity - 0.39).abs() < 1e-4);
 
-        // Live value on Song Tempo overrides step_bpm per step!
-        let tempo_addr = ParamAddress::Song {
+        // Live value on Song Tempo overrides step_bpm for inheriting sections (Section 1),
+        // while Section 2's explicit written tempo (148 BPM) beats Song overrides until
+        // Section 2's own address receives a live override.
+        let song_tempo_addr = ParamAddress::Song {
+            slot: ConductorSlotParam::Tempo,
+        };
+        let sec2_tempo_addr = ParamAddress::Section {
+            section: project.sections[1].id,
             slot: ConductorSlotParam::Tempo,
         };
         let norm_120 = ConductorSlotParam::Tempo.normalize(120.0);
-        let live_vals = [(tempo_addr, norm_120)];
+        let live_vals = [(song_tempo_addr, norm_120)];
         let segments_live = [LiveSegment {
             live_values: &live_vals,
             ..segments[0]
@@ -879,6 +885,18 @@ mod tests {
             .compile_live_window(&flags, 0, 8, &segments_live)
             .unwrap();
         assert!((win_live.bpm_at(0) - 120.0).abs() < 0.05);
-        assert!((win_live.bpm_at(64) - 120.0).abs() < 0.05);
+        assert!((win_live.bpm_at(64) - 148.0).abs() < 0.05);
+
+        let norm_155 = ConductorSlotParam::Tempo.normalize(155.0);
+        let live_vals_both = [(song_tempo_addr, norm_120), (sec2_tempo_addr, norm_155)];
+        let segments_live_both = [LiveSegment {
+            live_values: &live_vals_both,
+            ..segments[0]
+        }];
+        let win_live_both = project
+            .compile_live_window(&flags, 0, 8, &segments_live_both)
+            .unwrap();
+        assert!((win_live_both.bpm_at(0) - 120.0).abs() < 0.05);
+        assert!((win_live_both.bpm_at(64) - 155.0).abs() < 0.05);
     }
 }

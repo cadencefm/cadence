@@ -1347,7 +1347,7 @@ impl App {
             },
             "Open or close the floating live performance keyboard & launch surface",
             "toggle jam live keyboard perform surface",
-            "gj / Ctrl+Shift+j",
+            "gj",
             PaletteAction::ToggleJam,
         );
         push(
@@ -2082,13 +2082,20 @@ impl App {
                 }
 
                 let idx = state.cursor.min(entries.len().saturating_sub(1));
-                let result = self.execute_palette_action(entries[idx].action.clone());
-                if resume == Some(Mode::Tutorial) {
+                let action = entries[idx].action.clone();
+                let result = self.execute_palette_action(action.clone());
+                if matches!(
+                    action,
+                    PaletteAction::OpenTutorial | PaletteAction::OpenHelp
+                ) && matches!(resume, Some(Mode::Edit | Mode::Jam))
+                {
+                    self.input.resume_mode = resume;
+                } else if resume == Some(Mode::Tutorial) {
                     if let Ok(ref out) = result {
                         if !out.quit {
                             self.help_ui.tutorial_step = (self.help_ui.tutorial_step + 1)
                                 .min(TUTORIAL.len().saturating_sub(1));
-                            if self.input.mode == Mode::Normal {
+                            if matches!(self.input.mode, Mode::Normal | Mode::Tutorial) {
                                 self.input.mode = Mode::Tutorial;
                             } else {
                                 self.input.resume_mode = Some(Mode::Tutorial);

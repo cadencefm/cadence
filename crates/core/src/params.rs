@@ -457,7 +457,8 @@ impl InstrumentParam {
 
     /// Resolve a `TransformOp::Control { target }` name deterministically against `rack`
     /// using the strict 4-tier precedence rule (panel pins → rack params → unique module param
-    /// → qualified `ModuleName.param` / `zN.ModuleName.param`).
+    /// → qualified `ModuleName.param`, `ZoneName.param` / `zN.param`, `rack.param` / `bus.param`,
+    /// or `zN.ModuleName.param`).
     pub fn resolve_control_for_rack(
         name: &str,
         rack: &RackPatch,
@@ -495,8 +496,9 @@ impl std::error::Error for ControlResolveError {}
 /// 1. Matching `rack.panel_pins` label (case-insensitive, automatable only)
 /// 2. `RackParam::parse(name)`
 /// 3. Unique matching automatable `ModuleParam` across `rack.zones` modules (`Ambiguous` if >1)
-/// 4. Qualified `"ModuleName.param"` or `"zN.ModuleName.param"` (case-insensitive module name
-///    match across zones, automatable only; `Ambiguous` if >1).
+/// 4. Qualified `"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` /
+///    `"bus.param"`, or `"zN.ModuleName.param"` (case-insensitive match across zones,
+///    automatable only; `Ambiguous` if >1).
 pub fn resolve_control_for_rack(
     name: &str,
     rack: &RackPatch,
@@ -554,7 +556,7 @@ pub fn resolve_control_for_rack(
         };
     }
 
-    // 4. Qualified `"ModuleName.param"` or `"zN.ModuleName.param"`.
+    // 4. Qualified `"ModuleName.param"`, `"Zone.param"`, `"rack.param"`, or `"zN.ModuleName.param"`.
     let parts: Vec<&str> = trimmed
         .split('.')
         .map(str::trim)
@@ -565,11 +567,11 @@ pub fn resolve_control_for_rack(
             || normalize_choice_token(&module.name) == normalize_choice_token(query)
     };
     match parts.as_slice() {
-        [mod_tok, param_tok] => {
+        [owner_tok, param_tok] => {
             let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
             for zone in &rack.zones {
                 for module in &zone.modules {
-                    if module_matches(module, mod_tok) {
+                    if module_matches(module, owner_tok) {
                         if let Some(param) =
                             ModuleParam::parse_for_kind(param_tok, module.kind.tag())
                         {
@@ -592,11 +594,56 @@ pub fn resolve_control_for_rack(
                     }
                 }
             }
+            let zone_param = ZoneParam::parse(param_tok).filter(|p| p.is_automatable());
+            if let Some(param) = zone_param {
+                let exact_zones: Vec<&crate::rack::RackZone> =
+                    if let Some(explicit_id) = parse_explicit_zone_id(owner_tok, rack) {
+                        rack.zone(explicit_id).into_iter().collect()
+                    } else {
+                        let norm_owner = normalize_choice_token(owner_tok);
+                        rack.zones
+                            .iter()
+                            .filter(|z| {
+                                z.name.eq_ignore_ascii_case(owner_tok)
+                                    || normalize_choice_token(&z.name) == norm_owner
+                            })
+                            .collect()
+                    };
+                for zone in exact_zones {
+                    matches.push((
+                        InstrumentParam::Zone {
+                            zone: zone.id,
+                            param,
+                        },
+                        format!("z{}.{}", zone.id, param.name()),
+                    ));
+                }
+            }
             if matches.is_empty()
-                && (mod_tok.eq_ignore_ascii_case("rack") || mod_tok.eq_ignore_ascii_case("bus"))
+                && (owner_tok.eq_ignore_ascii_case("rack") || owner_tok.eq_ignore_ascii_case("bus"))
             {
                 if let Some(param) = RackParam::parse(param_tok) {
                     return Ok(InstrumentParam::Rack { param });
+                }
+            }
+            // Substring zone fallback when no module, exact zone, or rack/bus matched;
+            // collect all matches so ambiguous substrings report `Ambiguous`.
+            if matches.is_empty() {
+                if let Some(param) = zone_param {
+                    let lower = owner_tok.to_ascii_lowercase();
+                    for zone in rack
+                        .zones
+                        .iter()
+                        .filter(|z| z.name.to_ascii_lowercase().contains(&lower))
+                    {
+                        matches.push((
+                            InstrumentParam::Zone {
+                                zone: zone.id,
+                                param,
+                            },
+                            format!("z{}.{}", zone.id, param.name()),
+                        ));
+                    }
                 }
             }
             match matches.len() {
@@ -641,6 +688,24 @@ pub fn resolve_control_for_rack(
         }
         _ => Err(ControlResolveError::NotFound),
     }
+}
+
+fn parse_explicit_zone_id(tok: &str, rack: &RackPatch) -> Option<u16> {
+    let trimmed = tok.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix('z')
+        .or_else(|| trimmed.strip_prefix('Z'))
+    {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            let id = rest.parse::<u16>().ok()?;
+            return rack.zone(id).map(|_| id);
+        }
+    }
+    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let id = trimmed.parse::<u16>().ok()?;
+        return rack.zone(id).map(|_| id);
+    }
+    None
 }
 
 fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
@@ -1088,7 +1153,7 @@ fn strip_any_suffix<'a>(lower: &'a str, suffixes: &[&str]) -> &'a str {
     lower
 }
 
-fn parse_midi_or_note(raw: &str) -> Result<f32> {
+pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
     let trimmed = raw.trim();
     if let Ok(midi) = trimmed.parse::<u8>() {
         ensure!(midi <= 127, "MIDI note must be within 0..=127");
@@ -1920,6 +1985,103 @@ mod tests {
         assert_eq!(
             resolve_control_for_rack("nonexistent", &synth),
             Err(ControlResolveError::NotFound)
+        );
+
+        // 2-part `<zone>.<zone_param>` (by zone name or `zN`), respecting automatability,
+        // alongside `rack.<param>` / `bus.<param>` and module-vs-zone ambiguity.
+        let mut drum_kit = RackPatch::default_kit();
+        drum_kit.zones[0].name = "BD".into();
+        let mut rs_zone = crate::rack::RackZone::blank_sample(9, "RS");
+        rs_zone.id = 9;
+        drum_kit.zones.push(rs_zone);
+        drum_kit
+            .zones
+            .push(crate::rack::RackZone::blank_sample(3, "Tom Low"));
+        drum_kit
+            .zones
+            .push(crate::rack::RackZone::blank_sample(4, "Tom High"));
+
+        assert_eq!(
+            resolve_control_for_rack("RS.pan", &drum_kit),
+            Ok(InstrumentParam::Zone {
+                zone: 9,
+                param: ZoneParam::Pan,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("z9.pan", &drum_kit),
+            Ok(InstrumentParam::Zone {
+                zone: 9,
+                param: ZoneParam::Pan,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("BD.gain", &drum_kit),
+            Ok(InstrumentParam::Zone {
+                zone: 1,
+                param: ZoneParam::Gain,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("rack.pan", &drum_kit),
+            Ok(InstrumentParam::Rack {
+                param: RackParam::Pan,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("bus.gain", &drum_kit),
+            Ok(InstrumentParam::Rack {
+                param: RackParam::Gain,
+            })
+        );
+        // Non-automatable structural ZoneParam is rejected.
+        assert_eq!(
+            resolve_control_for_rack("BD.voice_mode", &drum_kit),
+            Err(ControlResolveError::NotFound)
+        );
+        assert_eq!(
+            resolve_control_for_rack("z9.legato", &drum_kit),
+            Err(ControlResolveError::NotFound)
+        );
+        // Ambiguous substring across two zones returns Ambiguous with disambiguating `zN` labels.
+        assert_eq!(
+            resolve_control_for_rack("Tom.pan", &drum_kit),
+            Err(ControlResolveError::Ambiguous(vec![
+                "z3.pan".into(),
+                "z4.pan".into(),
+            ]))
+        );
+        assert_eq!(
+            resolve_control_for_rack("Tom Low.pan", &drum_kit),
+            Ok(InstrumentParam::Zone {
+                zone: 3,
+                param: ZoneParam::Pan,
+            })
+        );
+        // Module-vs-zone collision on the same 2-part token returns Ambiguous cleanly.
+        let mut colliding = RackPatch::default_synth();
+        colliding.zones[0].name = "Out".into();
+        assert_eq!(
+            resolve_control_for_rack("Out.pan", &colliding),
+            Err(ControlResolveError::Ambiguous(vec![
+                "Out.pan".into(),
+                "z1.pan".into(),
+            ]))
+        );
+        assert_eq!(
+            resolve_control_for_rack("z1.pan", &colliding),
+            Ok(InstrumentParam::Zone {
+                zone: 1,
+                param: ZoneParam::Pan,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("z1.Out.pan", &colliding),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 6,
+                param: ModuleParam::Pan,
+            })
         );
     }
 }

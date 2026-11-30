@@ -205,7 +205,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "keys": {
                         "type": "array",
-                        "description": "Ordered key steps: 1-char string (\"g\", \"<\", \"(\"), named/chord string (\"Enter\", \"Esc\", \"Alt+l\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
+                        "description": "Ordered key steps: 1-char string (\"g\", \"<\", \"(\"), named/chord string (\"Enter\", \"Esc\", \"Alt+1\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
                         "items": {
                             "oneOf": [
                                 { "type": "string" },

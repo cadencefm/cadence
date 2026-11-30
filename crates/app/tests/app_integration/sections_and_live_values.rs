@@ -738,3 +738,186 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     assert!(app.project().driver(cutoff_addr).is_some());
     assert!(app.project().driver(node_tr_addr).is_some());
 }
+
+#[test]
+fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inputs() {
+    let mut app = empty_app();
+    app.apply(Action::CreateInstrument {
+        name: "LeadSynth".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
+    let inst_id = app.project().instruments[0].id;
+    app.apply(Action::CreateLane {
+        name: "Lead".into(),
+        instrument: inst_id,
+    })
+    .unwrap();
+    let lane_id = app.project().lanes[0].id;
+
+    app.apply(Action::CreateNode {
+        name: Some("Motif".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 1)],
+        },
+    })
+    .unwrap();
+    let motif = app.selected_node.unwrap();
+
+    app.apply(Action::CreateNode {
+        name: Some("Answer".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 5)],
+        },
+    })
+    .unwrap();
+    let answer = app.selected_node.unwrap();
+
+    app.apply(Action::VaryNode {
+        base: motif,
+        name: Some("ChorusHook".into()),
+    })
+    .unwrap();
+    let hook = app.selected_node.unwrap();
+
+    app.apply(Action::CreateNode {
+        name: Some("FilterContour".into()),
+        body: NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.5,
+            }],
+        },
+    })
+    .unwrap();
+    let curve = app.selected_node.unwrap();
+
+    // Place Motif in bar 1..5 wrapped in Every(4, Answer) -> Control(Cutoff, FilterContour),
+    // and ChorusHook in bar 5..9 wrapped in Control(Cutoff, FilterContour).
+    app.apply(Action::PlaceNode {
+        lane: lane_id,
+        node: motif,
+        start_step: 0,
+        length_steps: 64,
+        offset_steps: 0,
+        phase: PhaseMode::Song,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    let p1 = app.selected_placement.unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(p1),
+        transform: TransformOp::Every { interval: 4 },
+        side: vec![answer],
+        name: None,
+    })
+    .unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(p1),
+        transform: TransformOp::Control {
+            target: "Cutoff".into(),
+        },
+        side: vec![curve],
+        name: None,
+    })
+    .unwrap();
+
+    app.apply(Action::PlaceNode {
+        lane: lane_id,
+        node: hook,
+        start_step: 64,
+        length_steps: 64,
+        offset_steps: 0,
+        phase: PhaseMode::Song,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    let p2 = app.selected_placement.unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(p2),
+        transform: TransformOp::Control {
+            target: "Cutoff".into(),
+        },
+        side: vec![curve],
+        name: None,
+    })
+    .unwrap();
+
+    // Verify Detail::Placement chain rows surface side-input names cleanly.
+    app.open_placement(p1).unwrap();
+    let view = snap_view(&app);
+    let obj = view
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Object(o) => Some(o),
+            _ => None,
+        })
+        .expect("placement object deck");
+    let ctrl_row = obj
+        .controls
+        .iter()
+        .find(|c| c.module == "CHAIN" && c.label == "Control Cutoff")
+        .expect("Control Cutoff chain row");
+    assert_eq!(ctrl_row.display, "← FilterContour");
+    let every_row = obj
+        .controls
+        .iter()
+        .find(|c| c.module == "CHAIN" && c.label == "Every 4")
+        .expect("Every 4 chain row");
+    assert_eq!(every_row.display, "alt Answer");
+
+    // Create two sections spanning p1 and p2.
+    app.apply(Action::CreateSection {
+        name: "Verse".into(),
+        start_step: 0,
+        length_steps: 64,
+    })
+    .unwrap();
+    app.apply(Action::CreateSection {
+        name: "Chorus".into(),
+        start_step: 64,
+        length_steps: 64,
+    })
+    .unwrap();
+
+    // Open ChorusHook in the Pattern deck and jump to Section 2 (`Alt+2`) while stopped.
+    app.selected_node = Some(hook);
+    app.open_deck(cadence_app::DeckKind::Pattern).unwrap();
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(cadence_app::DeckKind::Pattern)
+    );
+    assert_eq!(app.selected_node, Some(hook));
+    let _ = app
+        .handle_key(cadence_app::KeyEvent::new(
+            cadence_app::KeyCode::Char('2'),
+            cadence_app::KeyModifiers::ALT,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.selected_node,
+        Some(hook),
+        "jumping sections while focused on Pattern deck must not overwrite selected_node with outer wrapper"
+    );
+    assert_eq!(app.arrange_ui.step, 64);
+
+    // Inspecting a lane updates the status line cleanly.
+    app.status = "Stale status".into();
+    app.open_lane(lane_id).unwrap();
+    let lane_name = app.lane(lane_id).unwrap().name.clone();
+    let inst_name = app.instrument(inst_id).unwrap().name.clone();
+    assert!(
+        app.status.contains(&lane_name) && app.status.contains(&inst_name),
+        "open_lane must report lane and instrument in status, got: {}",
+        app.status
+    );
+}

@@ -1,7 +1,7 @@
 //! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`) GPU modal overlay.
 //! Categorized live-filtered actions with shortcut pills.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::PaletteView;
 
@@ -91,7 +91,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     } else {
         let row_h = 28.0;
         let visible = ((list_box.h / row_h).floor() as usize).max(1);
-        let first = scroll_window_centered(view.cursor, view.items.len(), visible);
+        let first = centered_window_start(view.cursor, view.items.len(), visible);
         for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
             let y = list_box.y + (idx - first) as f32 * row_h;
             let row = Rect::new(list_box.x, y, list_box.w, row_h - 2.0);
@@ -128,14 +128,17 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
             );
 
             // Right shortcut pill inside a fixed gutter so every label & detail column aligns vertically.
-            let sc_gutter = 92.0;
+            let sc_font = theme.font.small - 0.5;
+            let cw_sc = theme.char_width(sc_font);
+            let sc_gutter = 148.0_f32.min((row.w * 0.24).max(96.0));
             let sc_w = if item.shortcut.is_empty() {
                 0.0
             } else {
-                (item.shortcut.chars().count() as f32 * cw_small + 14.0).clamp(38.0, sc_gutter)
+                (item.shortcut.chars().count() as f32 * cw_sc + 14.0).clamp(38.0, sc_gutter)
             };
             if sc_w > 0.0 {
                 let sc_rect = Rect::new(row.right() - sc_w - 6.0, row.y + 4.0, sc_w, row.h - 8.0);
+                let max_sc = ((sc_rect.w - 8.0) / cw_sc).floor().max(4.0) as usize;
                 dl.panel(
                     sc_rect,
                     theme.surface.elevated,
@@ -146,8 +149,8 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                 );
                 dl.text(
                     sc_rect,
-                    item.shortcut,
-                    theme.font.small - 0.5,
+                    trim_label(item.shortcut, max_sc),
+                    sc_font,
                     true,
                     theme.accent.warning_key,
                     TextAlign::Center,
@@ -158,7 +161,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
             let content_x = cat_rect.right() + 10.0;
             let content_right = row.right() - sc_gutter - 14.0;
             let content_w = (content_right - content_x).max(0.0);
-            let label_w = (content_w * 0.48).clamp(180.0, 290.0);
+            let label_w = (content_w * 0.48).clamp(165.0, 265.0);
             let max_lbl = ((label_w - 4.0) / cw_small).max(8.0) as usize;
             dl.text(
                 Rect::new(content_x, row.y, label_w, row.h),

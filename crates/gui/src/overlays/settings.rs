@@ -1,6 +1,6 @@
 //! Global Settings & Project Live Timing (`g,`) modal overlay.
 use super::overlay_frame;
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 
 pub(super) fn draw_settings(
@@ -94,7 +94,7 @@ pub(super) fn draw_settings(
                     if row.selected {
                         theme.surface.selection
                     } else {
-                        theme.surface.recessed.with_alpha(0.70)
+                        theme.surface.overlay.mix(theme.surface.recessed, 0.70)
                     },
                     if row.selected {
                         theme.accent.focus
@@ -125,14 +125,18 @@ pub(super) fn draw_settings(
                     trim_label(&row.detail, max_detail),
                     theme.font.small - 1.0,
                     false,
-                    theme.text.muted,
+                    if row.selected {
+                        theme.text.secondary
+                    } else {
+                        theme.text.muted
+                    },
                     TextAlign::Left,
                 );
                 let val_pill = Rect::new(right.x + 6.0, right.y + 4.0, right.w - 6.0, 26.0);
                 dl.panel(
                     val_pill,
                     if row.selected {
-                        theme.accent.focus.with_alpha(0.18)
+                        theme.surface.recessed.mix(theme.accent.focus, 0.22)
                     } else {
                         theme.surface.elevated
                     },
@@ -147,16 +151,17 @@ pub(super) fn draw_settings(
                 );
                 let max_val =
                     ((val_pill.w - 12.0) / theme.char_width(theme.font.small)).max(8.0) as usize;
+                let val_text = if row.label.starts_with("↪ ") {
+                    trim_path_tail(&row.value, max_val)
+                } else {
+                    trim_label(&row.value, max_val)
+                };
                 dl.text(
                     val_pill.inset(6.0, 0.0),
-                    trim_label(&row.value, max_val),
+                    val_text,
                     theme.font.small,
                     true,
-                    if row.selected {
-                        theme.accent.focus
-                    } else {
-                        theme.text.primary
-                    },
+                    theme.text.primary,
                     TextAlign::Center,
                 );
             }
@@ -169,7 +174,7 @@ pub(super) fn draw_settings(
         let edit_box = Rect::new(edit_row.x, edit_row.y + 2.0, edit_row.w, 24.0);
         dl.panel(
             edit_box,
-            theme.accent.focus.with_alpha(0.16),
+            theme.surface.recessed.mix(theme.accent.focus, 0.18),
             theme.accent.focus,
             theme.radii.badge,
             1.2,
@@ -177,12 +182,23 @@ pub(super) fn draw_settings(
         );
         let max_edit =
             ((edit_box.w - 16.0) / theme.char_width(theme.font.small)).max(12.0) as usize;
+        let prefix = format!("{prompt}: ");
+        let suffix = "▏  (Enter add · Ctrl+u clear · Esc cancel)";
+        let overhead = prefix.chars().count() + suffix.chars().count();
+        let edit_text = if max_edit > overhead + 4 {
+            format!(
+                "{prefix}{}{suffix}",
+                trim_path_tail(buf, max_edit - overhead)
+            )
+        } else {
+            format!(
+                "{prefix}{}▏",
+                trim_path_tail(buf, max_edit.saturating_sub(prefix.chars().count() + 1))
+            )
+        };
         dl.text(
             edit_box.inset(8.0, 0.0),
-            trim_label(
-                &format!("{prompt}: {buf}▏  (Enter add · Ctrl+u clear · Esc cancel)"),
-                max_edit,
-            ),
+            edit_text,
             theme.font.small,
             true,
             theme.text.primary,
@@ -196,9 +212,18 @@ pub(super) fn draw_settings(
     let pos_text = format!("{}/{}", view.cursor + 1, view.rows.len().max(1));
     let (path_left, pos_right) = path_row.split_right(54.0);
     let max_p = (path_left.w / theme.char_width(theme.font.small - 1.0)) as usize;
+    let cfg_prefix = "Config file: ";
+    let cfg_text = if max_p > cfg_prefix.len() + 2 {
+        format!(
+            "{cfg_prefix}{}",
+            trim_path_tail(&view.config_path, max_p - cfg_prefix.len())
+        )
+    } else {
+        trim_path_tail(&view.config_path, max_p)
+    };
     dl.text(
         path_left,
-        trim_label(&format!("Config file: {}", view.config_path), max_p),
+        cfg_text,
         theme.font.small - 1.0,
         false,
         theme.text.muted,
@@ -225,4 +250,58 @@ pub(super) fn draw_settings(
         TextAlign::Left,
     );
     dl.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::{SettingsRowView, SettingsView};
+
+    #[test]
+    fn settings_tail_truncates_directory_rows_and_config_path() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(20.0, 20.0, 560.0, 420.0);
+        let view = SettingsView {
+            rows: vec![SettingsRowView {
+                group: "ASSET DIRECTORIES",
+                label: "↪ Sample Dir".into(),
+                value: "/Users/eve/Music/Production/DrumMachines/Roland-TR-909/Kicks".into(),
+                detail: "x remove · a add another · Ctrl+s saves config.json".into(),
+                selected: true,
+                adjustable: false,
+            }],
+            cursor: 0,
+            dirty: false,
+            config_path: "/Users/eve/Library/Application Support/dev.cadence.studio/profiles/live/config.json".into(),
+            editing_prompt: None,
+        };
+        let mut dl = DisplayList::new(600.0, 460.0, 1.0);
+        dl.begin_overlay();
+        draw_settings(&mut dl, rect, &view, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        let dir_val = dl
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.contains("Roland-TR-909/Kicks"))
+            .expect("directory value must preserve trailing folder");
+        assert!(
+            dir_val.text.starts_with("…/"),
+            "expected tail-truncated dir value, got: {}",
+            dir_val.text
+        );
+
+        let cfg = dl
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.contains("config.json"))
+            .expect("config path must preserve config.json filename");
+        assert!(
+            cfg.text.starts_with("Config file: …/"),
+            "expected tail-truncated config path, got: {}",
+            cfg.text
+        );
+    }
 }

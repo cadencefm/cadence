@@ -2,7 +2,7 @@
 //! showing heard song bars, loop passes, glowing live overrides, mid-take edits,
 //! Vim-style `v` visual range selection, `X` discard, and one-key `k`/`Enter` Keep.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::{TakeDeckView, UiModeKind};
 
@@ -91,9 +91,7 @@ pub fn draw_take(
     let card_w = (bars_area.w / 12.0).clamp(58.0, 108.0);
     let gap = 4.0;
     let visible = ((bars_area.w + gap) / (card_w + gap)).floor().max(1.0) as usize;
-    let half = visible / 2;
-    let max_first = view.total_bars.saturating_sub(visible);
-    let first = view.cursor_bar.saturating_sub(half).min(max_first);
+    let first = centered_window_start(view.cursor_bar, view.total_bars, visible);
 
     for (vis_idx, bar) in view.bars.iter().skip(first).take(visible).enumerate() {
         let x = bars_area.x + vis_idx as f32 * (card_w + gap);

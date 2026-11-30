@@ -6298,3 +6298,209 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     assert!((patched.bpm - 128.0).abs() < 1e-6);
     assert!((patched.instruments[0].rack.gain_db - (-4.5)).abs() < 1e-6);
 }
+
+#[test]
+fn conductor_slot_precedence_resolves_section_before_song_overrides() {
+    use crate::macros::{MacroBinding, MacroControl};
+
+    let mut project = Project::empty();
+    project.bars = 4; // 64 steps
+    project.bpm = 120.0;
+    project.feel = Some(0.18);
+
+    project.mixer.channels.push(crate::mixer::Channel::new(
+        1,
+        crate::mixer::ChannelKind::Audio,
+        "Lead Ch",
+    ));
+    project.instruments.push(InstrumentInstance {
+        id: 2,
+        name: "Lead Inst".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    project.lanes.push(Lane::new(3, "Lead", 2));
+
+    // Normalized constant value curves for direct modulations.
+    let mod_curve_song = 10;
+    project.nodes.push(Node::named(
+        mod_curve_song,
+        "SongModCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: ConductorSlotParam::Tempo.normalize(100.0),
+            }],
+        },
+    ));
+    let mod_curve_sec = 11;
+    project.nodes.push(Node::named(
+        mod_curve_sec,
+        "SecModCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: ConductorSlotParam::Tempo.normalize(160.0),
+            }],
+        },
+    ));
+
+    // Section 20 ("Verse", steps 0..16): inherits tempo and feel from Song.
+    let verse_id = 20;
+    project.sections.push(Section::new(verse_id, "Verse", 16));
+    project
+        .instances
+        .push(SectionInstance::new(30, verse_id, 0));
+
+    // Section 21 ("Chorus", steps 16..32): explicit tempo (128 BPM) and straight feel (0.0).
+    let chorus_id = 21;
+    let mut chorus = Section::new(chorus_id, "Chorus", 16);
+    chorus.conductor.tempo = Some(128.0);
+    chorus.conductor.feel = Some(0.0);
+    project.sections.push(chorus);
+    project
+        .instances
+        .push(SectionInstance::new(31, chorus_id, 16));
+
+    // Second instance of Chorus (steps 32..48): overrides tempo to 134 BPM and feel to 0.08.
+    let mut chorus_inst2 = SectionInstance::new(32, chorus_id, 32);
+    chorus_inst2.conductor.tempo = Some(134.0);
+    chorus_inst2.conductor.feel = Some(0.08);
+    project.instances.push(chorus_inst2);
+
+    let song_tempo = ParamAddress::Song {
+        slot: ConductorSlotParam::Tempo,
+    };
+    let song_feel = ParamAddress::Song {
+        slot: ConductorSlotParam::Feel,
+    };
+    let chorus_tempo = ParamAddress::Section {
+        section: chorus_id,
+        slot: ConductorSlotParam::Tempo,
+    };
+    let chorus_feel = ParamAddress::Section {
+        section: chorus_id,
+        slot: ConductorSlotParam::Feel,
+    };
+
+    // Song-level Macro targeting Song { Tempo } (140 BPM) and Song { Feel } (0.30).
+    let mut song_macro = MacroControl::new(0, "SongDrive");
+    song_macro.value = 1.0;
+    song_macro.bindings.push(MacroBinding::new(
+        song_tempo,
+        ConductorSlotParam::Tempo.normalize(110.0),
+        ConductorSlotParam::Tempo.normalize(140.0),
+    ));
+    song_macro.bindings.push(MacroBinding::new(
+        song_feel,
+        0.0,
+        ConductorSlotParam::Feel.normalize(0.30),
+    ));
+    project.macros.push(song_macro);
+    project.validate().unwrap();
+
+    let lane = &project.lanes[0];
+    let voice = VoiceSlots::default();
+    let inherits = Inheritance {
+        harmony: true,
+        feel: true,
+    };
+
+    // 1. Inheriting section (Verse, step 0) and bare song (step 48) follow the Song Macro,
+    //    while Chorus (step 16) and Chorus instance 2 (step 32) keep their explicit written
+    //    tempo and feel!
+    assert!((project.tempo_at(0, &[]) - 140.0).abs() < 0.05);
+    assert!((project.tempo_at(48, &[]) - 140.0).abs() < 0.05);
+    assert!(
+        (project.tempo_at(16, &[]) - 128.0).abs() < 1e-6,
+        "Chorus explicit written tempo must beat Song Macro"
+    );
+    assert!(
+        (project.tempo_at(32, &[]) - 134.0).abs() < 1e-6,
+        "Chorus instance explicit written tempo must beat Section written & Song Macro"
+    );
+
+    assert!((project.feel_for(0, None, lane, &voice, inherits, &[]) - 0.30).abs() < 1e-3);
+    assert!((project.feel_for(48, None, lane, &voice, inherits, &[]) - 0.30).abs() < 1e-3);
+    assert!(
+        project
+            .feel_for(16, None, lane, &voice, inherits, &[])
+            .abs()
+            < 1e-6,
+        "Chorus explicit written straight feel (0.0) must beat Song Macro"
+    );
+    assert!(
+        (project.feel_for(32, None, lane, &voice, inherits, &[]) - 0.08).abs() < 1e-6,
+        "Chorus instance explicit written feel must beat Section written & Song Macro"
+    );
+
+    // 2. Song-level DirectMod and Song LiveValue affect inheriting Verse (step 0) but NEVER
+    //    clobber Chorus's explicit written tempo/feel (step 16).
+    let mut with_song_mod = project.clone();
+    with_song_mod.modulations.push(Modulation {
+        id: 40,
+        name: "SongTempoMod".into(),
+        target: song_tempo,
+        node: mod_curve_song,
+    });
+    assert!((with_song_mod.tempo_at(0, &[]) - 100.0).abs() < 0.05);
+    assert!((with_song_mod.tempo_at(16, &[]) - 128.0).abs() < 1e-6);
+
+    let song_live = [
+        (song_tempo, ConductorSlotParam::Tempo.normalize(150.0)),
+        (song_feel, ConductorSlotParam::Feel.normalize(0.40)),
+    ];
+    assert!((with_song_mod.tempo_at(0, &song_live) - 150.0).abs() < 0.05);
+    assert!((with_song_mod.tempo_at(16, &song_live) - 128.0).abs() < 1e-6);
+    assert!(
+        (with_song_mod.feel_for(0, None, lane, &voice, inherits, &song_live) - 0.40).abs() < 1e-3
+    );
+    assert!(
+        with_song_mod
+            .feel_for(16, None, lane, &voice, inherits, &song_live)
+            .abs()
+            < 1e-6
+    );
+
+    // 3. Section-level dynamic chain resolves strictly in order:
+    //    LiveValue(Section) > DirectMod(Section) > SectionValue(Section) > Macro(Section) > written.
+    let mut sec_dyn = project.clone();
+    let mut sec_macro = MacroControl::new(1, "ChorusDrive");
+    sec_macro.value = 1.0;
+    sec_macro.bindings.push(MacroBinding::new(
+        chorus_tempo,
+        ConductorSlotParam::Tempo.normalize(120.0),
+        ConductorSlotParam::Tempo.normalize(145.0),
+    ));
+    sec_macro.bindings.push(MacroBinding::new(
+        chorus_feel,
+        0.0,
+        ConductorSlotParam::Feel.normalize(0.12),
+    ));
+    sec_dyn.macros.push(sec_macro);
+    assert!((sec_dyn.tempo_at(16, &[]) - 145.0).abs() < 0.05);
+    assert!((sec_dyn.feel_for(16, None, lane, &voice, inherits, &[]) - 0.12).abs() < 1e-3);
+
+    // SectionValue beats Section Macro.
+    sec_dyn.sections[1].values.push((chorus_tempo, 152.0));
+    assert!((sec_dyn.tempo_at(16, &[]) - 152.0).abs() < 1e-4);
+
+    // DirectMod on Section beats SectionValue.
+    sec_dyn.modulations.push(Modulation {
+        id: 41,
+        name: "ChorusTempoMod".into(),
+        target: chorus_tempo,
+        node: mod_curve_sec,
+    });
+    assert!((sec_dyn.tempo_at(16, &[]) - 160.0).abs() < 0.05);
+
+    // LiveValue on Section beats DirectMod on Section.
+    let sec_live = [(chorus_tempo, ConductorSlotParam::Tempo.normalize(172.0))];
+    assert!((sec_dyn.tempo_at(16, &sec_live) - 172.0).abs() < 0.05);
+}

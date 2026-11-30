@@ -14,6 +14,9 @@ use crate::params::{InstrumentParam, ParamAddress, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
+const MAX_COMBINE_INPUTS: usize = 16;
+const MAX_NAME_LEN: usize = 120;
+
 impl Project {
     /// Validate that `address` names an existing entity and an automatable parameter
     /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`),
@@ -547,7 +550,10 @@ impl Project {
                         (main_type, lcm(base_span, pb)?)
                     }
                     TransformOp::Concat => {
-                        ensure!(side.len() < 16, "Concat accepts at most 16 inputs in total");
+                        ensure!(
+                            side.len() < MAX_COMBINE_INPUTS,
+                            "Concat accepts at most {MAX_COMBINE_INPUTS} inputs in total"
+                        );
                         let mut total = main_period;
                         for &s in side {
                             let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
@@ -557,7 +563,10 @@ impl Project {
                         (main_type, total)
                     }
                     TransformOp::Stack => {
-                        ensure!(side.len() < 16, "Stack accepts at most 16 inputs in total");
+                        ensure!(
+                            side.len() < MAX_COMBINE_INPUTS,
+                            "Stack accepts at most {MAX_COMBINE_INPUTS} inputs in total"
+                        );
                         ensure!(
                             matches!(main_type, NodeType::Notes | NodeType::Rhythm),
                             "Stack requires Notes or Rhythm inputs"
@@ -844,7 +853,7 @@ impl Project {
                 );
                 ensure!(
                     place.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Phase offset exceeds bounds"
+                    "Phase offset exceeds ±{MAX_DERIVED_OFFSET} steps"
                 );
                 ensure!(
                     self.node_type(place.node).with_context(|| format!(
@@ -1077,7 +1086,7 @@ impl Project {
                 );
                 ensure!(
                     placement.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Phase offset exceeds bounds"
+                    "Phase offset exceeds ±{MAX_DERIVED_OFFSET} steps"
                 );
                 validate_context_mode(placement.context, instance_ids)?;
                 validate_voice_slots(&placement.voice)
@@ -1113,9 +1122,9 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
         TransformOp::Control { target } => {
             ensure!(
                 !target.trim().is_empty()
-                    && target.chars().count() <= 120
+                    && target.chars().count() <= MAX_NAME_LEN
                     && !target.chars().any(char::is_control),
-                "Control target name requires 1..=120 printable characters"
+                "Control target name requires 1..={MAX_NAME_LEN} printable characters"
             );
         }
         TransformOp::NotesFromValues {
@@ -1190,8 +1199,8 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
             "Range fold requires at least one octave within 0..=127"
         ),
         TransformOp::Concat | TransformOp::Stack => ensure!(
-            side_len < 16,
-            "{} accepts at most 16 inputs in total",
+            side_len < MAX_COMBINE_INPUTS,
+            "{} accepts at most {MAX_COMBINE_INPUTS} inputs in total",
             op.label()
         ),
         TransformOp::Follow | TransformOp::Mask | TransformOp::Shape | TransformOp::Reverse => {}
@@ -1240,9 +1249,9 @@ fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Re
 fn valid_name(name: &str) -> Result<()> {
     ensure!(
         !name.trim().is_empty()
-            && name.chars().count() <= 120
+            && name.chars().count() <= MAX_NAME_LEN
             && !name.chars().any(char::is_control),
-        "Names require 1..=120 printable characters"
+        "Names require 1..={MAX_NAME_LEN} printable characters"
     );
     Ok(())
 }

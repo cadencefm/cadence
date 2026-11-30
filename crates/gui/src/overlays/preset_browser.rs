@@ -1,7 +1,7 @@
 //! Instrument Preset Browser (`P` on Instrument deck) GPU modal overlay with live
 //! non-destructive preview indicator, `/` search bar, engine badge, and patch inspector.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::PresetBrowserView;
 
@@ -59,7 +59,7 @@ pub(super) fn draw_preset_browser(
     );
     dl.panel(
         pill_rect,
-        pill_color.with_alpha(0.14),
+        theme.surface.recessed.mix(pill_color, 0.18),
         pill_color,
         theme.radii.badge,
         1.1,
@@ -71,7 +71,7 @@ pub(super) fn draw_preset_browser(
         trim_label(&pill_text, max_pill),
         theme.font.small,
         true,
-        pill_color,
+        theme.text.primary,
         TextAlign::Left,
     );
     dl.panel(
@@ -106,7 +106,7 @@ pub(super) fn draw_preset_browser(
             dl.panel(
                 pr,
                 if active {
-                    theme.accent.focus.with_alpha(0.22)
+                    theme.surface.recessed.mix(theme.accent.focus, 0.22)
                 } else {
                     theme.surface.recessed
                 },
@@ -125,7 +125,7 @@ pub(super) fn draw_preset_browser(
                 theme.font.small,
                 active,
                 if active {
-                    theme.accent.focus
+                    theme.text.primary
                 } else {
                     theme.text.secondary
                 },
@@ -208,7 +208,7 @@ pub(super) fn draw_preset_browser(
 
     dl.panel(
         list_pane,
-        theme.surface.recessed.with_alpha(0.55),
+        theme.surface.overlay.mix(theme.surface.recessed, 0.65),
         theme.border.subtle,
         theme.radii.pill,
         1.0,
@@ -251,7 +251,7 @@ pub(super) fn draw_preset_browser(
     } else {
         let row_h = 26.0;
         let visible = ((list_inner.h / row_h).floor() as usize).max(1);
-        let first = scroll_window_centered(view.cursor, view.items.len(), visible);
+        let first = centered_window_start(view.cursor, view.items.len(), visible);
         let cw = theme.char_width(theme.font.small);
         for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
             let y = list_inner.y + (idx - first) as f32 * row_h;
@@ -270,7 +270,7 @@ pub(super) fn draw_preset_browser(
             let cat_rect = Rect::new(row_rect.x + 4.0, row_rect.y + 3.0, cat_w, row_rect.h - 6.0);
             dl.rounded(
                 cat_rect,
-                theme.accent.routing.with_alpha(0.16),
+                theme.surface.recessed.mix(theme.accent.routing, 0.18),
                 theme.radii.badge,
             );
             let max_cat = ((cat_w - 6.0) / cw).max(4.0) as usize;
@@ -279,7 +279,7 @@ pub(super) fn draw_preset_browser(
                 trim_label(&item.category, max_cat),
                 theme.font.small - 0.5,
                 true,
-                theme.accent.routing,
+                theme.text.primary,
                 TextAlign::Center,
             );
 
@@ -296,11 +296,7 @@ pub(super) fn draw_preset_browser(
                 trim_label(&name_label, max_name),
                 theme.font.small,
                 item.selected,
-                if item.selected {
-                    theme.accent.focus
-                } else {
-                    theme.text.primary
-                },
+                theme.text.primary,
                 TextAlign::Left,
             );
 
@@ -313,7 +309,11 @@ pub(super) fn draw_preset_browser(
                     trim_label(&item.summary, max_sum),
                     theme.font.small - 0.5,
                     false,
-                    theme.text.muted,
+                    if item.selected {
+                        theme.text.secondary
+                    } else {
+                        theme.text.muted
+                    },
                     TextAlign::Right,
                 );
             }
@@ -324,7 +324,7 @@ pub(super) fn draw_preset_browser(
     // Right inspector panel: selected preset details + error if any.
     dl.panel(
         inspector_pane,
-        theme.surface.recessed.with_alpha(0.70),
+        theme.surface.overlay.mix(theme.surface.recessed, 0.72),
         theme.border.subtle,
         theme.radii.pill,
         1.0,

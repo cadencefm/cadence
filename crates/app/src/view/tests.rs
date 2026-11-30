@@ -196,6 +196,46 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         .unwrap();
     assert!(tut.show_tutorial());
     assert_eq!(tut.help_ui.tutorial_step, 1);
+    // Esc with no prior resume_mode returns cleanly to Mode::Normal.
+    tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(tut.input.mode, crate::Mode::Normal);
+
+    // Opening Tutorial from Mode::Edit or Mode::Jam via Palette restores that mode on Esc!
+    let mut resume_app = demo_app();
+    resume_app.press_keys(["e"]).unwrap();
+    assert_eq!(resume_app.input.mode, crate::Mode::Edit);
+    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
+    resume_app.type_text("tutorial").unwrap();
+    resume_app
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(resume_app.input.mode, crate::Mode::Tutorial);
+    resume_app
+        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        resume_app.input.mode,
+        crate::Mode::Edit,
+        "Esc in Tutorial must resume Mode::Edit when opened from Edit"
+    );
+
+    resume_app.press_keys(["Esc", "g", "j"]).unwrap();
+    assert_eq!(resume_app.input.mode, crate::Mode::Jam);
+    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
+    resume_app.type_text("tutorial").unwrap();
+    resume_app
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(resume_app.input.mode, crate::Mode::Tutorial);
+    resume_app
+        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(
+        resume_app.input.mode,
+        crate::Mode::Jam,
+        "Esc in Tutorial must resume Mode::Jam when opened from Jam"
+    );
 
     // 3. Derived node chips always indicate active source chip without Tabbing.
     let derived = app

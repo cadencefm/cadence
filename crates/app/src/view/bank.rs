@@ -12,6 +12,8 @@ pub struct BankDeckView {
     pub selected_lane_idx: usize,
     pub selected_part_idx: usize,
     pub search_query: Option<String>,
+    pub section_bank: usize,
+    pub section_bank_count: usize,
     pub sections: Vec<BankSectionItem>,
     pub lanes: Vec<BankLaneGroup>,
     pub patterns: Vec<BankPatternItem>,
@@ -259,6 +261,13 @@ impl App {
             })
             .collect();
 
+        let section_bank_count = project.sections.len().div_ceil(SECTION_KEYS.len()).max(1);
+        let section_bank = if self.bank_sections().is_empty() {
+            0
+        } else {
+            self.clamped_bank()
+        };
+
         BankDeckView {
             mode: self.view_state.bank_mode,
             jam_active: self.is_jam(),
@@ -267,6 +276,8 @@ impl App {
             selected_lane_idx,
             selected_part_idx: self.view_state.bank_part_idx,
             search_query: self.search_line().map(str::to_owned),
+            section_bank,
+            section_bank_count,
             sections,
             lanes,
             patterns,

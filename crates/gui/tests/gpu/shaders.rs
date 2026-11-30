@@ -90,6 +90,33 @@ fn gpu_z_order_occludes_cables_behind_cards_and_draws_handles_over_curves() {
             !close_rgb(apex, theme.surface.canvas, 10),
             "polyline vertex join apex must be filled, got canvas {apex:?}"
         );
+
+        // 3. Lazy bloom target lifecycle: bloom draw allocates half-res targets;
+        //    switching to `bloom_strength == 0.0` releases them cleanly while still rendering.
+        assert!(
+            gpu.bloom_targets_allocated(),
+            "emissive draw in step 1 must allocate half-res bloom targets"
+        );
+        let mut no_bloom_theme = theme.clone();
+        no_bloom_theme.glow.bloom_strength = 0.0;
+        dl.clear();
+        dl.rounded_glow(
+            Rect::new(64.0, 64.0, 128.0, 128.0),
+            theme.accent.playhead,
+            8.0,
+            0.75,
+        );
+        assert_eq!(dl.base.emissive_count, 1);
+        let rgba_disabled_bloom = gpu.render_display_list_rgba8(&dl, &no_bloom_theme).unwrap();
+        assert!(
+            !gpu.bloom_targets_allocated(),
+            "zero bloom_strength must release half-res bloom targets"
+        );
+        let center = pixel_at(&rgba_disabled_bloom, 128, 128);
+        assert!(
+            close_rgb(center, theme.accent.playhead, 6),
+            "direct geometry must still render accurately with bloom disabled, got {center:?}"
+        );
     });
 }
 

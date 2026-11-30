@@ -2,7 +2,7 @@
 
 > Previous: [Live Performance & Armed Takes](07-performing-and-takes.md) · **Chapter 8** · [Guide Home](README.md)
 
-Everything you can do interactively in Cadence can also be validated, rendered, imported, scripted, or driven externally from tools and AI co-producers via the CLI and Unix control socket (`--ctl`).
+Everything you can do interactively in Cadence can also be validated, rendered, imported, scripted, or driven externally from tools and AI co-producers via the CLI, Unix control socket (`--ctl`), and stdio MCP bridge (`cadence mcp`).
 
 ---
 
@@ -11,7 +11,7 @@ Everything you can do interactively in Cadence can also be validated, rendered, 
 All offline commands run headless with zero GUI window or audio device required:
 
 ```sh
-# Validate schema, derivations, and sample readiness (prints JSON summary)
+# Validate schema, node graph, sample readiness, and per-note Control target diagnostics
 cargo run --release -- --project examples/demo/project.json --check
 
 # Render stereo 16-bit WAV + JSON overload/RMS/tail report
@@ -35,6 +35,8 @@ cargo run --release -- --write-demo my-demo.json
 # Restore unsaved edits from a crash-recovery snapshot (never overwrites disk until you save)
 cargo run --release -- --project my-song.json --recover
 ```
+
+**`--check` JSON summary & control diagnostics:** `--check` validates the project structure, DAG acyclicity, types/periods, and sample readiness, printing a JSON summary (`valid`, `ready`, `sample_issues`, `control_warnings`, `title`, `bpm`, `nodes`, `instruments`, `lanes`, `sections`, `instances`, `bars`, `arrangement_steps`, `revision`). Any unresolved, ambiguous, duplicate-target, or over-limit `TransformOp::Control` transform is reported in `"control_warnings"` and printed as readable `cadence: warning:` lines on stderr without failing `valid: true`.
 
 ### Useful Session, Audio & Discovery Flags
 - `--silent`: run interactively without opening an OS audio output device.
@@ -60,7 +62,7 @@ cargo run --release -- --import-rbs classic-acid.rbs --render classic-acid.wav
 cargo run --release -- --project classic-acid.rbs
 ```
 
-Inside the GUI, open **File Hub (`gf`)** → **Import** tab (or send `{"op": "import_rbs", "path": "..."}` via `--script`/`--ctl`). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed parts), `TR-808`/`TR-909` multi-zone Rack kits, `Synths`/`Drums` Groups, `Echo` Return + automated `Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
+Inside the GUI, open **File Hub (`gf`)** → **Import** tab (or send `{"op": "import_rbs", "path": "..."}` via `--script`/`--ctl`). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed nodes), `TR-808`/`TR-909` multi-zone Rack kits (encoding TR-909 flams cleanly as native sub-step `NoteEvent`s), `Synths`/`Drums` Groups, `Echo` Return + automated `ParamAddress::Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`TransformOp::Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
 
 ---
 
@@ -79,7 +81,7 @@ cargo run --release -- \
   --sample-rate 48000
 ```
 
-Each Audio channel in the source project is rendered, trimmed cleanly, measured (duration, peak, DC offset), written as a WAV with embedded RIFF `inst` + `smpl` metadata into `--out-samples`, and wired into a ready-to-load **`v1` `InstrumentPreset`** JSON (`category: "Kit"`, 1-based `RackZone` pads with `[Sampler -> Out]`) at `--out-preset`. Passing optional `--out-synth-preset` also writes the matching synthesized multi-zone Rack kit, and `--out-voices-dir` exports each individual drum voice as a standalone 1-zone preset.
+Each Audio channel in the source project is rendered, trimmed cleanly, measured (duration, peak, DC offset), written as a WAV with embedded RIFF `inst` + `smpl` metadata into `--out-samples`, and wired into a ready-to-load `InstrumentPreset` JSON (`category: "Kit"`, 1-based `RackZone` pads with `[Sampler -> Out]`) at `--out-preset`. Passing optional `--out-synth-preset` also writes the matching synthesized multi-zone Rack kit, and `--out-voices-dir` exports each individual drum voice as a standalone 1-zone preset.
 
 ---
 
@@ -96,7 +98,7 @@ Replay hybrid keyboard and typed-action sessions directly through the pure `cade
 
 Each line (`ScriptStep`) may specify `action` (single `Action`), `actions` (ordered array of `Action`s), `keys` (`KeySequence`), `advance` (headless transport duration), and `expect` assertions, executed in that order. `keys` is a zero-delimiter array of discrete steps, leaving every ASCII bracket (`<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`) free for bindings:
 - Single characters (`"g"`, `"<"`, `"("`, `" "`) press that character directly.
-- Named keys and `+`-separated chords (`"Tab"`, `"Shift+Tab"`, `"Enter"`, `"Esc"`, `"Home"`, `"End"`, `"Space"`, `"Backspace"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"PageUp"`/`"PageDown"`, `"Ctrl+x"`, `"Ctrl+Shift+p"`, `"Alt+l"`, `"Alt+Enter"`) fail loudly on typos.
+- Named keys and `+`-separated chords (`"Tab"`, `"Shift+Tab"`, `"Enter"`, `"Esc"`, `"Home"`, `"End"`, `"Space"`, `"Backspace"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"PageUp"`/`"PageDown"`, `"Ctrl+s"`, `"Ctrl+Shift+p"`, `"Alt+1"`, `"Alt+Enter"`) fail loudly on typos.
 - `{"text": "..."}` types a printable string verbatim, and `{"key": "z", "kind": "press" | "repeat" | "release"}` sends explicit sustained key events.
 
 ```sh
@@ -110,6 +112,11 @@ cargo run --release -- --empty --sample-roots-only \
 Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `keys`, `meters`, `listen`, `screenshot`):
 
 ```sh
+# Rebuild Shared Ground (94 typed actions) from --empty
+cargo run --release -- --empty --preset-dir presets \
+  --script examples/shared-ground/build.jsonl \
+  --check --output built-shared-ground.json
+
 # Rebuild Signal Garden from typed JSONL actions
 cargo run --release -- --empty --sample-roots-only \
   --script examples/material-lab/build.jsonl \
@@ -148,9 +155,9 @@ The control socket is created with strict **`0o600`** (owner-only) permissions, 
 
 | Subcommand | Description |
 |---|---|
-| `cadence ctl state [--compact]` | Fetch current session state, transport position, revision, and (without `--compact`) full project JSON. |
-| `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, and Compressor/Limiter gain-reduction meters. |
-| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+l`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`). |
+| `cadence ctl state [--compact]` | Fetch current session state, transport position, `active_bpm`, revision, and (without `--compact`) full project JSON. |
+| `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, audio health/input telemetry, and Compressor/Limiter gain-reduction meters. |
+| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+1`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`). |
 | `cadence ctl screenshot [--out PNG] [--width W] [--height H]` | Render the live GPU frame offscreen to PNG (defaults to `<session_dir>/eye.png`); works even when the window is unfocused or occluded. |
 | `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object (pushed onto the `u` undo stack) with optional optimistic-concurrency revision checking. |
 | `cadence ctl listen --bars A..B [--solo CH,...] [--sr 24000] [--out WAV]` | Render an exact 1-based half-open `A..B` (or inclusive `A..=B`) bar window from current in-memory state (temporary `--solo` never alters GUI flags) with peak/RMS/clip telemetry. |
@@ -188,4 +195,4 @@ cadence ctl listen --live 4.0 --out /tmp/speaker-tap.wav
 
 ---
 
-> **Go deeper:** Read the [Specifications](../spec/decks-and-interaction.md) ([Material & Timing](../spec/material-and-timing.md), [DSP & Audio Engine](../spec/dsp-and-audio-engine.md), [Protocols](../spec/protocols.md)), [Design Decisions](../design-decisions.md), and [Verification & Testing](../verification.md), or return to the [User Guide Home](README.md).
+> **Go deeper:** Read the [Arrangement Space Spec](../spec/arrangement-space.md), [Decks & Interaction Spec](../spec/decks-and-interaction.md), [Material & Timing Spec](../spec/material-and-timing.md), [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md), [Protocols Spec](../spec/protocols.md), [Design Decisions](../design-decisions.md), and [Verification & Testing](../verification.md), or return to the [User Guide Home](README.md).

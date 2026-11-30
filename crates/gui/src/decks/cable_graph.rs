@@ -634,12 +634,8 @@ fn layout_column(
 
     let max_visible = ((cards_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
     let vis_count = node_count.min(max_visible);
-    let start_idx = if node_count <= vis_count {
-        0
-    } else if is_selected_col {
-        selected_row
-            .saturating_sub(vis_count / 2)
-            .min(node_count - vis_count)
+    let start_idx = if is_selected_col {
+        crate::display::centered_window_start(selected_row, node_count, vis_count)
     } else {
         0
     };

@@ -111,6 +111,11 @@ impl HeadlessGpu {
         self.height
     }
 
+    /// True when half-resolution bloom ping-pong targets are currently allocated on the GPU.
+    pub fn bloom_targets_allocated(&self) -> bool {
+        self.renderer.bloom_targets_allocated()
+    }
+
     /// Resize the offscreen render target and renderer bloom textures in place (no-op if unchanged).
     pub fn resize(&mut self, width: u32, height: u32) {
         let width = width.max(64);

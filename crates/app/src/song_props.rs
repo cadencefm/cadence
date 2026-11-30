@@ -111,11 +111,8 @@ impl App {
         {
             parts.push(format!("follows {}", harmony.display_name()));
         }
-        let feel = project
-            .instance_at(song_step)
-            .and_then(|(inst, sec)| inst.conductor.feel.or(sec.conductor.feel))
-            .or(project.feel);
-        if let Some(feel) = feel.filter(|v| *v > 0.0) {
+        let feel = project.conductor_feel_at(song_step, None, self.live.live_values());
+        if feel > 0.0 {
             parts.push(format!("swing {:.0}%", feel * 100.0));
         }
         (!parts.is_empty()).then(|| parts.join(" · "))

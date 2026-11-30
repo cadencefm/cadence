@@ -1,6 +1,6 @@
 //! Create / Workflow / Pattern Authoring draft, Value Input, and Confirm modal overlays.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::authoring::{DraftField, DraftInput, DraftView};
 use cadence_app::ValueInputView;
@@ -38,7 +38,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
             (left, None)
         };
         let visible = ((list_rect.h - 8.0) / row_h).floor().max(1.0) as usize;
-        let first = scroll_window_centered(active_idx, total, visible);
+        let first = centered_window_start(active_idx, total, visible);
         for (vis_i, field) in draft.fields.iter().skip(first).take(visible).enumerate() {
             let y = list_rect.y + 4.0 + vis_i as f32 * row_h;
             let r = Rect::new(list_rect.x + 4.0, y, list_rect.w - 8.0, row_h - 2.0);
@@ -177,7 +177,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 TextAlign::Left,
             );
 
-            let first = scroll_window_centered(sel, draft.candidates.len(), visible);
+            let first = centered_window_start(sel, draft.candidates.len(), visible);
             for (idx, cand) in draft
                 .candidates
                 .iter()

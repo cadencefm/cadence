@@ -864,7 +864,7 @@ impl App {
                     .map(|(row, &target)| {
                         let inline = inline_chains.get(&target).cloned().unwrap_or_default();
                         let (name, badge, detail, unused, bypassed) =
-                            self.describe_composition_node(target, &pointers, &sheets, &inline);
+                            self.describe_composition_node(target, &pointers, &sheets);
                         CompositionNode {
                             target,
                             name,
@@ -929,7 +929,6 @@ impl App {
         target: CompositionTarget,
         pointers: &HashMap<Id, usize>,
         sheets: &Sheets<'_>,
-        inline_chain: &[String],
     ) -> (String, String, String, bool, bool) {
         let project = self.project();
         match target {
@@ -956,7 +955,7 @@ impl App {
                 if bypassed {
                     badge.push_str(" · BYP");
                 }
-                let detail = node_detail(self, node, ptrs, bypassed, inline_chain);
+                let detail = node_detail(self, node, ptrs, bypassed);
                 (node.display_name(), badge, detail, ptrs == 0, bypassed)
             }
             CompositionTarget::Lane(id) => {
@@ -978,11 +977,7 @@ impl App {
                     "LANE"
                 };
                 let placed = lane_placed_count(sheets, id);
-                let mut detail = format!("{placed} placed · {} launch", lane.launch.len());
-                if !inline_chain.is_empty() {
-                    detail.push_str(" · ");
-                    detail.push_str(&inline_chain.join(" · "));
-                }
+                let detail = format!("{placed} placed · {} launch", lane.launch.len());
                 (lane.name.clone(), badge.into(), detail, false, false)
             }
             CompositionTarget::Instrument(id) => {
@@ -1029,7 +1024,7 @@ impl App {
     ) -> String {
         let project = self.project();
         let (name, _, detail, _, bypassed) =
-            self.describe_composition_node(target, pointers, sheets, inline_chain);
+            self.describe_composition_node(target, pointers, sheets);
         match target {
             CompositionTarget::Node(id) => project.node(id).map_or(name.clone(), |node| {
                 let byp = if bypassed { " · bypassed" } else { "" };
@@ -1044,22 +1039,22 @@ impl App {
                     self.node_period(id)
                 )
             }),
-            CompositionTarget::Lane(_) | CompositionTarget::Instrument(_) => {
-                format!("{name} · {detail}")
+            CompositionTarget::Lane(_) => {
+                if inline_chain.is_empty() {
+                    format!("{name} · {detail}")
+                } else {
+                    format!("{name} · {detail} · {}", inline_chain.join(" · "))
+                }
             }
+            CompositionTarget::Instrument(_) => format!("{name} · {detail}"),
         }
     }
 }
 
 /// A visible node card's detail line: transform settings or source length, harmony roles,
-/// bypassed indicator, inline collapsed transforms, and pointer count when != 1.
-fn node_detail(
-    app: &App,
-    node: &Node,
-    pointers: usize,
-    bypassed: bool,
-    inline_chain: &[String],
-) -> String {
+/// bypassed indicator, and pointer count when != 1. Collapsed inline stages are exposed
+/// separately via `CompositionNode.inline_chain`.
+fn node_detail(app: &App, node: &Node, pointers: usize, bypassed: bool) -> String {
     let settings = node.body.summary();
     let label = node.body.label();
     let mut detail = match settings.strip_prefix(label).map(str::trim) {
@@ -1068,9 +1063,6 @@ fn node_detail(
     };
     if bypassed {
         detail.push_str(" · bypassed");
-    }
-    if !inline_chain.is_empty() {
-        detail.push_str(&format!(" · via {}", inline_chain.join(" |> ")));
     }
     let project = app.project();
     if project.harmony == Some(node.id) {
@@ -1236,7 +1228,7 @@ mod tests {
             .placements
             .push(Placement::new(alloc(), inline_ctrl_id, 0, 64));
 
-        // Named bypassed transform `MutedShift` on `Bass`.
+        // Named bypassed transform `MutedShift` wrapping an unnamed inline `Velocity 80%` on `Bass`.
         let bass_src_id = alloc();
         project.nodes.push(Node::named(
             bass_src_id,
@@ -1246,6 +1238,16 @@ mod tests {
                 events: degree_events(&[Some(1), None, None, None]),
             },
         ));
+        let inline_vel_id = alloc();
+        project.nodes.push(Node::new(
+            inline_vel_id,
+            NodeBody::Apply {
+                op: TransformOp::Velocity { scale: 0.8 },
+                bypassed: false,
+                main: bass_src_id,
+                side: Vec::new(),
+            },
+        ));
         let bypassed_id = alloc();
         project.nodes.push(Node::named(
             bypassed_id,
@@ -1253,7 +1255,7 @@ mod tests {
             NodeBody::Apply {
                 op: TransformOp::Transpose { semitones: -12 },
                 bypassed: true,
-                main: bass_src_id,
+                main: inline_vel_id,
                 side: Vec::new(),
             },
         ));
@@ -1294,6 +1296,10 @@ mod tests {
             "expected inline chain summary on Lead lane, got: {:?}",
             lead_node.inline_chain
         );
+        assert_eq!(
+            lead_node.detail, "1 placed · 0 launch",
+            "lane card detail must not duplicate inline_chain stages"
+        );
         let has_edge =
             |from: CompositionTarget, to: CompositionTarget, kind: CompositionEdgeKind| {
                 view.edges.iter().any(|e| {
@@ -1323,6 +1329,19 @@ mod tests {
         assert!(byp_node.bypassed);
         assert!(byp_node.badge.contains("BYP"));
         assert!(byp_node.detail.contains("bypassed"));
+        assert!(
+            !byp_node.detail.contains(" · via "),
+            "node card detail must not bake ' · via ...' when inline_chain holds stages: {}",
+            byp_node.detail
+        );
+        assert!(
+            byp_node
+                .inline_chain
+                .iter()
+                .any(|s| s.contains("Velocity 80%")),
+            "expected collapsed inline stage in inline_chain, got: {:?}",
+            byp_node.inline_chain
+        );
         assert!(has_edge(
             CompositionTarget::Node(bypassed_id),
             CompositionTarget::Lane(bass_lane),

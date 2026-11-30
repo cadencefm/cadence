@@ -7,7 +7,7 @@ mod roll;
 
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::{db_norm, METER_ZERO_DB_NORM};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
@@ -74,9 +74,7 @@ pub(super) fn compute_placements_scroll(
         .iter()
         .position(|&(i, arr)| !arr && view.lanes[i].selected)
         .unwrap_or(0);
-    let first_row = sel_row
-        .saturating_sub(visible_rows / 2)
-        .min(total_rows.saturating_sub(visible_rows));
+    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
     let end_row = (first_row + visible_rows).min(total_rows);
     let above_lanes = rows[..first_row].iter().filter(|&&(_, arr)| !arr).count();
     let below_lanes = rows[end_row..].iter().filter(|&&(_, arr)| !arr).count();
@@ -106,9 +104,7 @@ pub(super) fn compute_overview_scroll(view: &ArrangeDeckView, body: Rect) -> Arr
     let row_h = (body.h / total_rows as f32).clamp(24.0, 72.0);
     let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
     let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
-    let first_row = sel_row
-        .saturating_sub(visible_rows / 2)
-        .min(total_rows.saturating_sub(visible_rows));
+    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
     let end_row = (first_row + visible_rows).min(total_rows);
     ArrangeScrollWindow {
         row_h,
@@ -309,7 +305,7 @@ pub(super) fn draw_lane_name_and_voice_hint(
         let hint_font = (theme.font.small - 2.0).max(8.5);
         let hint_cw = theme.char_width(hint_font);
         let raw_name_w = (name.chars().count() as f32 * name_cw + 4.0).min(rect.w * 0.62);
-        let avail_hint_w = rect.w - raw_name_w - 4.0;
+        let avail_hint_w = rect.w - raw_name_w - 3.0;
         if avail_hint_w >= 34.0 {
             let max_c = (raw_name_w / name_cw).floor().max(2.0) as usize;
             dl.text(
@@ -320,12 +316,13 @@ pub(super) fn draw_lane_name_and_voice_hint(
                 name_color,
                 TextAlign::Left,
             );
-            let max_h = ((avail_hint_w - 6.0) / hint_cw).floor().max(3.0) as usize;
-            let trimmed_h = trim_label(hint, max_h);
-            let pw = (trimmed_h.chars().count() as f32 * hint_cw + 6.0).min(avail_hint_w);
+            let compact_hint = hint.replace(" · ", "·");
+            let max_h = ((avail_hint_w - 4.0) / hint_cw).floor().max(3.0) as usize;
+            let trimmed_h = trim_label(&compact_hint, max_h);
+            let pw = (trimmed_h.chars().count() as f32 * hint_cw + 5.0).min(avail_hint_w);
             let ph = 13.0_f32.min((rect.h - 4.0).max(10.0));
             let pr = Rect::new(
-                rect.x + raw_name_w + 3.0,
+                rect.x + raw_name_w + 2.0,
                 rect.y + (rect.h - ph) * 0.5,
                 pw,
                 ph,
@@ -336,7 +333,7 @@ pub(super) fn draw_lane_name_and_voice_hint(
                 theme.radii.badge,
             );
             dl.text(
-                pr.inset(3.0, 0.0),
+                pr.inset(2.5, 0.0),
                 trimmed_h,
                 hint_font,
                 false,

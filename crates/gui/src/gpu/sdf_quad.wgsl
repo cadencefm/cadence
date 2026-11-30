@@ -1,5 +1,7 @@
 // Instanced analytic SDF rounded-rectangle shader with gradients, crisp hairline
-// borders, optional diagonal hatch bands, and dual-target (main + emissive) MRT output.
+// borders, optional diagonal hatch bands, and separate main / half-res emissive passes.
+
+const EMISSIVE_ENCODE_SCALE: f32 = 0.5;
 
 struct Globals {
     viewport: vec2<f32>,
@@ -25,11 +27,6 @@ struct VsOut {
     @location(3) color_bottom: vec4<f32>,
     @location(4) border_color: vec4<f32>,
     @location(5) params: vec4<f32>,
-}
-
-struct FsOut {
-    @location(0) main: vec4<f32>,
-    @location(1) emissive: vec4<f32>,
 }
 
 @vertex
@@ -68,16 +65,14 @@ fn sdf_rounded_box(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-fn shade(in: VsOut) -> FsOut {
+fn shade_rgba(in: VsOut, aa: f32) -> vec4<f32> {
     let half_size = in.size * 0.5;
     let p = in.local_pos - half_size;
     let radius = clamp(in.params.x, 0.0, min(half_size.x, half_size.y));
     let border_w = max(in.params.y, 0.0);
-    let emissive = max(in.params.z, 0.0);
     let hatch_period = in.params.w;
 
     let d = sdf_rounded_box(p, half_size, radius);
-    let aa = 0.75;
     let outer_alpha = 1.0 - smoothstep(-aa, aa, d);
     if outer_alpha <= 0.001 {
         discard;
@@ -105,20 +100,22 @@ fn shade(in: VsOut) -> FsOut {
     }
 
     final_col.a = final_col.a * outer_alpha;
-
-    var out: FsOut;
-    out.main = final_col;
-    // Write selective emissive luminance weighted by alpha for Pass 2 bloom.
-    out.emissive = vec4<f32>(final_col.rgb * (emissive * final_col.a), final_col.a);
-    return out;
+    return final_col;
 }
 
 @fragment
-fn fs_main(in: VsOut) -> FsOut {
-    return shade(in);
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade_rgba(in, 0.75);
 }
 
 @fragment
-fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
-    return shade(in).main;
+fn fs_emissive(in: VsOut) -> @location(0) vec4<f32> {
+    let final_col = shade_rgba(in, 1.0);
+    let emissive = max(in.params.z, 0.0);
+    // Encode linear emissive [0, 2] into Rgba8Unorm [0, 1] premultiplied by alpha
+    // so Porter-Duff OVER preserves exact Z-order occlusion behind opaque cards.
+    return vec4<f32>(
+        final_col.rgb * (emissive * EMISSIVE_ENCODE_SCALE * final_col.a),
+        final_col.a,
+    );
 }

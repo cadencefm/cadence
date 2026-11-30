@@ -441,6 +441,7 @@ pub(in crate::view) fn map_controls(
                         if let Some(node) = project.node(node_id) {
                             if node.body.is_bypassed() {
                                 pills.push("BYP".into());
+                                disp = disp.replace(" · bypassed", "");
                             }
                             if let Some(ptrs) = pointer_counts
                                 .as_ref()
@@ -448,6 +449,7 @@ pub(in crate::view) fn map_controls(
                                 .filter(|&count| count >= 2)
                             {
                                 pills.push(format!("×{ptrs}"));
+                                disp = disp.replace(&format!(" · {ptrs} pointers"), "");
                             }
                             if let Some(param) = node.body.primary_node_param() {
                                 let addr = ParamAddress::Node {
@@ -1762,7 +1764,10 @@ mod tests {
             .iter()
             .find(|c| c.module == "CHAIN" && c.label == "VelDip")
             .expect("VelDip chain row");
-        assert!(vel_row.display.contains("bypassed"));
+        assert!(
+            !vel_row.display.contains("bypassed"),
+            "BYP pill renders bypass status without duplicating it in display text"
+        );
         assert!(vel_row.driver_pills.iter().any(|p| p == "BYP"));
         let ctrl_row = play_view
             .controls

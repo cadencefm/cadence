@@ -392,14 +392,9 @@ impl App {
                 self.status = "NORMAL".into();
                 Ok(self.release_held())
             }
-            Mode::Help | Mode::Inspect if self.input.resume_mode.is_some() => {
+            Mode::Help | Mode::Inspect | Mode::Tutorial if self.input.resume_mode.is_some() => {
                 self.input.mode = self.take_resume_mode();
                 Ok(Outcome::default())
-            }
-            Mode::Tutorial => {
-                self.input.resume_mode = None;
-                self.input.mode = Mode::Normal;
-                Ok(self.release_held())
             }
             Mode::Confirm(_) => {
                 self.input.mode = Mode::Normal;

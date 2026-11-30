@@ -92,3 +92,17 @@
 {"id": "step-92", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "master"}, "param": "gain"}, "value": 0.85}}
 {"id": "step-93", "action": {"op": "add_effect", "channel": {"kind": "master"}, "kind": "limiter"}}
 {"id": "step-94", "action": {"op": "set_param", "address": {"kind": "effect", "device": 73, "param": "ceiling"}, "value": -1.0}}
+{"id": "step-95", "action": {"op": "rename_node", "node": 9, "name": "Kick Groove"}}
+{"id": "step-96", "action": {"op": "rename_node", "node": 14, "name": "Hat Pulse"}}
+{"id": "step-97", "action": {"op": "rename_node", "node": 19, "name": "Hat Shimmer"}}
+{"id": "step-98", "action": {"op": "rename_node", "node": 20, "name": "Clap Backbeat"}}
+{"id": "step-99", "action": {"op": "rename_node", "node": 25, "name": "Bass Line"}}
+{"id": "step-100", "action": {"op": "rename_node", "node": 64, "name": "Arp Pan"}}
+{"id": "step-101", "action": {"op": "add_launchable", "lane": 10, "entry": {"node": 9, "phase": "song"}}}
+{"id": "step-102", "action": {"op": "add_launchable", "lane": 15, "entry": {"node": 19, "phase": "song"}}}
+{"id": "step-103", "action": {"op": "add_launchable", "lane": 15, "entry": {"node": 14, "phase": "song"}}}
+{"id": "step-104", "action": {"op": "add_launchable", "lane": 21, "entry": {"node": 20, "phase": "song"}}}
+{"id": "step-105", "action": {"op": "add_launchable", "lane": 26, "entry": {"node": 25, "phase": "song"}}}
+{"id": "step-106", "action": {"op": "add_launchable", "lane": 32, "entry": {"node": 4, "phase": "song"}}}
+{"id": "step-107", "action": {"op": "add_launchable", "lane": 56, "entry": {"node": 6, "phase": "song"}}}
+{"id": "step-108", "action": {"op": "add_launchable", "lane": 61, "entry": {"node": 64, "phase": "song"}}}

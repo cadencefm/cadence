@@ -161,13 +161,6 @@ pub(super) fn overlay_frame(
     body.inset(12.0, 10.0)
 }
 
-/// Compute a clamped scroll start index that centers `selected` within `visible` rows.
-pub(super) fn scroll_window_centered(selected: usize, total: usize, visible: usize) -> usize {
-    selected
-        .saturating_sub(visible / 2)
-        .min(total.saturating_sub(visible))
-}
-
 /// Clamp an explicit scroll offset so the last page stays pinned cleanly to the bottom.
 pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize) -> usize {
     scroll.min(total.saturating_sub(visible))
@@ -252,5 +245,49 @@ mod tests {
             !pick_texts.contains(&"Channel 00"),
             "Picker must have scrolled past item 00"
         );
+    }
+
+    fn relative_luminance(c: Color) -> f32 {
+        let [r, g, b, _] = c.to_linear();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let l1 = relative_luminance(a);
+        let l2 = relative_luminance(b);
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn overlay_selected_and_active_row_tints_maintain_high_contrast_across_all_themes() {
+        for theme in [
+            Theme::cadence_dark(),
+            Theme::midnight_neon(),
+            Theme::studio_light(),
+        ] {
+            let selection_bg = theme.surface.selection;
+            let focus_tint = theme.surface.recessed.mix(theme.accent.focus, 0.22);
+            let edit_tint = theme.surface.recessed.mix(theme.accent.edit, 0.22);
+            let action_tint = theme.surface.recessed.mix(theme.accent.playhead, 0.20);
+            for (name, bg) in [
+                ("selection", selection_bg),
+                ("focus_tint", focus_tint),
+                ("edit_tint", edit_tint),
+                ("action_tint", action_tint),
+            ] {
+                let primary_cr = contrast_ratio(theme.text.primary, bg);
+                assert!(
+                    primary_cr >= 7.0,
+                    "{} {name}: primary text contrast too low ({primary_cr:.2})",
+                    theme.name
+                );
+                let secondary_cr = contrast_ratio(theme.text.secondary, bg);
+                assert!(
+                    secondary_cr >= 4.5,
+                    "{} {name}: secondary text contrast too low ({secondary_cr:.2})",
+                    theme.name
+                );
+            }
+        }
     }
 }

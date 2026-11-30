@@ -365,6 +365,7 @@
     },
     {
       "id": 9,
+      "name": "Kick Groove",
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -404,6 +405,7 @@
     },
     {
       "id": 14,
+      "name": "Hat Pulse",
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -443,6 +445,7 @@
     },
     {
       "id": 19,
+      "name": "Hat Shimmer",
       "body": {
         "type": "apply",
         "op": {
@@ -455,6 +458,7 @@
     },
     {
       "id": 20,
+      "name": "Clap Backbeat",
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -476,6 +480,7 @@
     },
     {
       "id": 25,
+      "name": "Bass Line",
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -592,6 +597,7 @@
     },
     {
       "id": 64,
+      "name": "Arp Pan",
       "body": {
         "type": "apply",
         "op": {
@@ -7250,17 +7256,39 @@
       "instrument": 11,
       "voice": {
         "feel": 0.16
-      }
+      },
+      "launch": [
+        {
+          "node": 9,
+          "phase": "song"
+        }
+      ]
     },
     {
       "id": 15,
       "name": "Hats",
-      "instrument": 11
+      "instrument": 11,
+      "launch": [
+        {
+          "node": 19,
+          "phase": "song"
+        },
+        {
+          "node": 14,
+          "phase": "song"
+        }
+      ]
     },
     {
       "id": 21,
       "name": "Clap",
-      "instrument": 11
+      "instrument": 11,
+      "launch": [
+        {
+          "node": 20,
+          "phase": "song"
+        }
+      ]
     },
     {
       "id": 26,
@@ -7269,7 +7297,13 @@
       "voice": {
         "transpose": -24,
         "dynamics": 0.95
-      }
+      },
+      "launch": [
+        {
+          "node": 25,
+          "phase": "song"
+        }
+      ]
     },
     {
       "id": 32,
@@ -7287,6 +7321,10 @@
         {
           "node": 5,
           "phase": "song"
+        },
+        {
+          "node": 4,
+          "phase": "song"
         }
       ]
     },
@@ -7294,6 +7332,12 @@
       "id": 56,
       "name": "Pad",
       "instrument": 54,
+      "launch": [
+        {
+          "node": 6,
+          "phase": "song"
+        }
+      ],
       "placements": [
         {
           "id": 57,
@@ -7312,6 +7356,12 @@
         "transpose": 12,
         "dynamics": 0.66
       },
+      "launch": [
+        {
+          "node": 64,
+          "phase": "song"
+        }
+      ],
       "placements": [
         {
           "id": 62,
@@ -7386,7 +7436,10 @@
             "node": 9,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7397,7 +7450,10 @@
             "node": 19,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7408,7 +7464,10 @@
             "node": 20,
             "start_step": 64,
             "length_steps": 64,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7419,7 +7478,10 @@
             "node": 25,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7430,7 +7492,10 @@
             "node": 35,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         }
       ]
@@ -7485,7 +7550,10 @@
             "node": 9,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7497,7 +7565,10 @@
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
-            "offset_steps": 128
+            "offset_steps": 128,
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7508,7 +7579,10 @@
             "node": 20,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {
@@ -7519,7 +7593,10 @@
             "node": 25,
             "start_step": 0,
             "length_steps": 128,
-            "phase": "section"
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
           }
         },
         {

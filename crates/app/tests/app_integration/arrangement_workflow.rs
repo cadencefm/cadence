@@ -4340,6 +4340,14 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     let sec_item_id = app.project().sections[0].items[0].id();
     assert_ne!(sec_item_id, song_pl_id);
     assert_eq!(
+        app.project().sections[0].items[0]
+            .as_play()
+            .expect("captured Play item")
+            .context,
+        ContextMode::Own,
+        "CaptureSection must set ContextMode::Own so pickups read their section conductor"
+    );
+    assert_eq!(
         app.selected_placement,
         Some(sec_item_id),
         "CaptureSection must immediately select the captured section block at bar 9"

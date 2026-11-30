@@ -918,7 +918,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 2
     ));
 
-    // 26. Variation (`d` -> 'a') + in-place `r` (starts on Name -> Operation -> Notes)
+    // 26. Variation (`d` -> 'a') + in-place `r` (starts on Operation -> Notes, matching Apply)
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerVar"),
@@ -932,7 +932,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         app.node(id).unwrap().body,
         NodeBody::Variation { base, .. } if base == notes_id
     ));
-    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
+    app.press_keys(["r", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // Every source kind (7 counting Normalized + Degrees), all 18 TransformOp variants,

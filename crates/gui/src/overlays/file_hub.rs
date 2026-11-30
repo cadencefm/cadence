@@ -1,6 +1,8 @@
 //! 5-tab File Hub modal (`gf`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{
+    centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
+};
 use crate::theme::Theme;
 
 pub(super) fn draw_file_hub(
@@ -29,7 +31,7 @@ pub(super) fn draw_file_hub(
         dl.panel(
             tr,
             if *active {
-                theme.accent.focus.with_alpha(0.20)
+                theme.surface.recessed.mix(theme.accent.focus, 0.22)
             } else {
                 theme.surface.recessed
             },
@@ -48,7 +50,7 @@ pub(super) fn draw_file_hub(
             theme.font.small,
             *active,
             if *active {
-                theme.accent.focus
+                theme.text.primary
             } else {
                 theme.text.secondary
             },
@@ -62,8 +64,8 @@ pub(super) fn draw_file_hub(
     let fr = Rect::new(tabs_row.right() - fw, tabs_row.y + 2.0, fw, 24.0);
     dl.panel(
         fr,
-        theme.accent.warning_key.with_alpha(0.14),
-        theme.accent.warning_key.with_alpha(0.70),
+        theme.surface.recessed.mix(theme.accent.warning_key, 0.16),
+        theme.accent.warning_key.with_alpha(0.75),
         theme.radii.pill,
         1.0,
         0.0,
@@ -73,7 +75,7 @@ pub(super) fn draw_file_hub(
         finder_lbl,
         theme.font.small,
         true,
-        theme.accent.warning_key,
+        theme.text.primary,
         TextAlign::Center,
     );
 
@@ -84,7 +86,7 @@ pub(super) fn draw_file_hub(
     if let Some(editing) = &hub.editing_field {
         dl.panel(
             ctx_row,
-            theme.accent.focus.with_alpha(0.15),
+            theme.surface.recessed.mix(theme.accent.focus, 0.18),
             theme.accent.focus,
             theme.radii.badge,
             1.2,
@@ -290,7 +292,7 @@ pub(super) fn draw_file_hub(
     );
     let row_h = if is_form { 44.0 } else { 25.0 };
     let visible = (list_inner.h / row_h).floor().max(1.0) as usize;
-    let first = scroll_window_centered(sel_item_idx, items.len(), visible);
+    let first = centered_window_start(sel_item_idx, items.len(), visible);
     dl.push_clip(list_inner);
 
     if items.is_empty() {
@@ -352,23 +354,23 @@ pub(super) fn draw_file_hub(
                     dl.panel(
                         r,
                         if row.is_action {
-                            badge_col.with_alpha(0.18)
+                            theme.surface.recessed.mix(badge_col, 0.20)
                         } else {
                             theme.surface.selection
                         },
                         if row.is_action {
                             badge_col
                         } else {
-                            theme.accent.focus.with_alpha(0.85)
+                            theme.accent.focus
                         },
                         theme.radii.badge,
-                        1.1,
+                        1.2,
                         if row.is_action { 0.25 } else { 0.10 },
                     );
                 } else {
                     dl.rounded(
                         r,
-                        theme.surface.elevated.with_alpha(0.55),
+                        theme.surface.recessed.mix(theme.surface.elevated, 0.55),
                         theme.radii.badge,
                     );
                 }
@@ -377,8 +379,8 @@ pub(super) fn draw_file_hub(
                 let br = Rect::new(r.x + 6.0, r.y + (r.h - 17.0) * 0.5, bw, 17.0);
                 dl.panel(
                     br,
-                    badge_col.with_alpha(0.16),
-                    badge_col.with_alpha(0.65),
+                    theme.surface.recessed.mix(badge_col, 0.18),
+                    badge_col.with_alpha(0.75),
                     theme.radii.badge,
                     1.0,
                     0.0,
@@ -388,7 +390,7 @@ pub(super) fn draw_file_hub(
                     row.badge,
                     theme.font.small - 1.5,
                     true,
-                    badge_col,
+                    theme.text.primary,
                     TextAlign::Center,
                 );
 
@@ -403,13 +405,7 @@ pub(super) fn draw_file_hub(
                         &row.label,
                         theme.font.body,
                         row.selected || row.is_action,
-                        if row.is_action && row.selected {
-                            badge_col
-                        } else if row.selected {
-                            theme.accent.focus
-                        } else {
-                            theme.text.primary
-                        },
+                        theme.text.primary,
                         TextAlign::Left,
                     );
                     let val_w = (content_w - lbl_w - 8.0).max(80.0);
@@ -419,7 +415,11 @@ pub(super) fn draw_file_hub(
                         trim_path_or_label(&row.value, max_val),
                         theme.font.small,
                         row.selected,
-                        theme.accent.warning_key,
+                        if row.selected {
+                            theme.text.primary
+                        } else {
+                            theme.accent.warning_key
+                        },
                         TextAlign::Right,
                     );
                     let max_det = (content_w / theme.char_width(theme.font.small - 1.0)) as usize;
@@ -443,10 +443,10 @@ pub(super) fn draw_file_hub(
                         trim_label(&row.label, (lbl_w / cw) as usize),
                         theme.font.small,
                         row.selected,
-                        if row.is_dir {
+                        if row.selected {
+                            theme.text.primary
+                        } else if row.is_dir {
                             theme.accent.warning_key
-                        } else if row.selected {
-                            theme.accent.focus
                         } else {
                             theme.text.primary
                         },
@@ -578,38 +578,6 @@ pub(super) fn draw_file_hub(
     dl.pop_clip();
 }
 
-/// Tail-truncate a filesystem path on char boundaries, snapping to a path separator
-/// when possible so the rightmost folder/filename remains intact (e.g.
-/// `…/examples/midnight-pulse/project.json`).
-fn trim_path_tail(path: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= max_chars {
-        return path.to_owned();
-    }
-    if max_chars == 1 {
-        return "…".into();
-    }
-    let tail = &chars[chars.len() - (max_chars - 1)..];
-    let snapped = if let Some(sep_idx) = tail.iter().position(|&c| c == '/' || c == '\\') {
-        if sep_idx + 1 < tail.len() {
-            &tail[sep_idx..]
-        } else {
-            tail
-        }
-    } else {
-        tail
-    };
-    let mut out = String::with_capacity(snapped.len() + 3);
-    out.push('…');
-    for &c in snapped {
-        out.push(c);
-    }
-    out
-}
-
 fn looks_like_path(text: &str) -> bool {
     let s = text.trim();
     if s.is_empty() || s.contains(" / ") || s.contains("+/-") {
@@ -689,26 +657,7 @@ mod tests {
     use cadence_app::FileHubTab;
 
     #[test]
-    fn trim_path_tail_preserves_rightmost_folders_and_filename() {
-        let long_path = "/Users/eve/Workspace/cadence/tmp/arrangement-space/examples/midnight-pulse/project.json";
-        assert_eq!(trim_path_tail(long_path, 120), long_path);
-        assert_eq!(
-            trim_path_tail(long_path, 42),
-            "…/examples/midnight-pulse/project.json"
-        );
-        assert_eq!(
-            trim_path_tail(long_path, 29),
-            "…/midnight-pulse/project.json"
-        );
-        assert_eq!(trim_path_tail(long_path, 28), "…/project.json");
-        assert_eq!(trim_path_tail(long_path, 10), "…ject.json");
-        assert_eq!(
-            trim_path_tail("/a/b/super-long-folder/", 12),
-            "…ong-folder/"
-        );
-        assert_eq!(trim_path_tail("/a/b/c", 1), "…");
-        assert_eq!(trim_path_tail("/a/b/c", 0), "");
-
+    fn trim_path_or_label_handles_prose_and_wrapped_paths() {
         // Prose labels still right-truncate; wrapped paths preserve their tail.
         assert_eq!(
             trim_path_or_label("Start a blank project with Settings defaults", 24),

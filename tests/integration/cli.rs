@@ -1432,3 +1432,152 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
     assert_eq!(rebuilt, load_project(&comparison).unwrap());
     assert!(!temp.path().join("samples").exists());
 }
+
+#[test]
+fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
+    use cadence_core::material::{
+        InstrumentInstance, Lane, Node, Placement, ValuePoint, ValueUnit,
+    };
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::music::NoteEvent;
+    use cadence_core::params::ValueMode;
+    use cadence_core::rack::{FilterModule, ModuleKind, RackModule, RackPatch};
+
+    let dir = tempdir().unwrap();
+
+    // 1. Clean demo project reports an empty `control_warnings` array and zero warnings on stderr.
+    let clean_path = dir.path().join("clean.json");
+    save(&exported_demo(), &clean_path);
+    let clean_out = cadence(dir.path())
+        .arg("--project")
+        .arg(&clean_path)
+        .args(["--sample-roots-only", "--check"])
+        .output()
+        .unwrap();
+    assert_success(&clean_out);
+    let clean_summary: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
+    assert_eq!(clean_summary["valid"], true);
+    assert_eq!(clean_summary["control_warnings"], json!([]));
+    assert!(
+        !String::from_utf8_lossy(&clean_out.stderr).contains("cadence: warning:"),
+        "clean project should emit no stderr warnings, got: {}",
+        String::from_utf8_lossy(&clean_out.stderr)
+    );
+
+    // 2. Project with both an unresolved and an ambiguous `TransformOp::Control` target
+    // stays `valid: true` (exit 0) while surfacing both diagnostics in JSON and stderr.
+    let mut proj = Project::empty();
+    proj.bars = 1;
+    proj.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+    let mut rack = RackPatch::default_synth();
+    rack.panel_pins.clear();
+    let next_mod_id = rack.zones[0]
+        .modules
+        .iter()
+        .map(|m| m.id)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    rack.zones[0].modules.push(RackModule::new(
+        next_mod_id,
+        "Filter B",
+        ModuleKind::Filter(FilterModule::default()),
+    ));
+    proj.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "DualFilter".into(),
+        channel: 1,
+        rack,
+    });
+    proj.nodes.push(Node::named(
+        1,
+        "Riff",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1).with_velocity(0.85)],
+        },
+    ));
+    proj.nodes.push(Node::named(
+        2,
+        "Curve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 4,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.65,
+            }],
+        },
+    ));
+    proj.nodes.push(Node::named(
+        3,
+        "UnresolvedCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "nonexistent_param".into(),
+            },
+            bypassed: false,
+            main: 1,
+            side: vec![2],
+        },
+    ));
+    proj.nodes.push(Node::named(
+        4,
+        "AmbiguousCtrl",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "drive".into(),
+            },
+            bypassed: false,
+            main: 3,
+            side: vec![2],
+        },
+    ));
+    let mut lane = Lane::new(1, "LeadLane", 1);
+    lane.placements.push(Placement::new(10, 4, 0, 16));
+    proj.lanes.push(lane);
+
+    let warned_path = dir.path().join("warned.json");
+    save(&proj, &warned_path);
+    let warned_out = cadence(dir.path())
+        .arg("--project")
+        .arg(&warned_path)
+        .args(["--sample-roots-only", "--check"])
+        .output()
+        .unwrap();
+    assert_success(&warned_out);
+
+    let summary: Value = serde_json::from_slice(&warned_out.stdout).unwrap();
+    assert_eq!(summary["valid"], true);
+    assert_eq!(summary["ready"], true);
+    let warnings: Vec<&str> = summary["control_warnings"]
+        .as_array()
+        .expect("control_warnings array")
+        .iter()
+        .map(|v| v.as_str().expect("warning string"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("nonexistent_param") && w.contains("does not match")),
+        "expected unresolved control warning, got: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("'drive'") && w.contains("ambiguous")),
+        "expected ambiguous control warning, got: {warnings:?}"
+    );
+
+    let stderr = String::from_utf8_lossy(&warned_out.stderr);
+    for w in &warnings {
+        assert!(
+            stderr.contains(w),
+            "expected stderr to include warning `{w}`, got: {stderr}"
+        );
+    }
+}

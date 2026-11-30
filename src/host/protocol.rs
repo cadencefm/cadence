@@ -4,9 +4,11 @@
 //! incoming lines over a channel so the host ticks `observe_transport` every
 //! ~16 ms while idle, landing pending changes and extending the ring window
 //! automatically without waiting for another stdin line.
-use super::{apply_outcome_with_hooks, settle_browser, HeadlessOutcomeHooks, OutcomeHooks};
+use super::{
+    apply_outcome_with_hooks, settle_browser_with_hooks, HeadlessOutcomeHooks, OutcomeHooks,
+};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::{Action, App, KeySequence};
+use cadence_app::{Action, App, KeySequence, Outcome};
 use cadence_core::dsp::{lin_to_db_f64, resample_stereo};
 use cadence_core::mixer::{ChannelRef, LiveFlags};
 use cadence_core::runtime::AudioSnapshot;
@@ -566,6 +568,107 @@ fn focused_deck_label(app: &App) -> Option<String> {
         .map(|kind| format!("{kind:?}").to_ascii_lowercase())
 }
 
+fn has_fatal_side_effect(outcome: &Outcome) -> bool {
+    outcome.export.is_some()
+        || outcome.bounce.is_some()
+        || outcome.file_dialog.is_some()
+        || outcome.audio_reconfigure.is_some()
+        || outcome.audio_input_reconfigure.is_some()
+        || outcome.recording_command.is_some()
+        || outcome.audio_restart
+}
+
+struct StateResponseOptions {
+    id: Option<serde_json::Value>,
+    compact: bool,
+    inspection: Option<serde_json::Value>,
+    prefer_model_bpm: bool,
+    had_export: bool,
+    had_fatal_side_effect: bool,
+    host_error: Option<String>,
+    keys_meta: Option<(usize, bool)>,
+}
+
+/// Shared response-shaping tail for `keys` and `action` host requests.
+fn finish_state_response(
+    app: &mut App,
+    ctx: &mut HostRequestContext<'_, '_>,
+    hooks: &mut dyn OutcomeHooks,
+    opts: StateResponseOptions,
+) -> (serde_json::Value, bool) {
+    let mut host_error = opts.host_error;
+    let mut had_fatal_side_effect = opts.had_fatal_side_effect;
+
+    let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
+        let snap = audio.snapshot();
+        let observed = app.observe_snapshot(&snap);
+        had_fatal_side_effect |= has_fatal_side_effect(&observed);
+        if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
+            if host_error.is_none() {
+                host_error = Some(format!("{err:#}"));
+            }
+        }
+        Some(audio.snapshot())
+    } else {
+        None
+    };
+
+    let mut response = if opts.compact {
+        app.compact_state_response_json(opts.id, opts.inspection)
+    } else {
+        app.full_state_response_json(opts.id, opts.inspection)
+    };
+    if let Some((keys_sent, quit)) = opts.keys_meta {
+        response["keys_sent"] = serde_json::json!(keys_sent);
+        response["quit"] = serde_json::json!(quit);
+        response["mode"] = serde_json::json!(app.mode_name());
+        response["workspace"] = serde_json::json!(app.workspace());
+        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
+    }
+    response["active_bpm"] = serde_json::json!(effective_bpm(
+        app,
+        snapshot.as_ref(),
+        ctx.audio.as_deref(),
+        opts.prefer_model_bpm,
+    ));
+
+    if let Some(snap) = snapshot.as_ref() {
+        if opts.compact {
+            response["playing"] = serde_json::json!(snap.playing);
+            response["step"] = serde_json::json!(snap.absolute_step);
+            response["channel_meters"] = serde_json::json!(channel_meters_json(app, snap));
+            response["effect_meters"] = serde_json::json!(effect_meters_json(snap));
+        }
+        response["transport"] = transport_json(app, snap, ctx.audio.as_deref());
+    }
+
+    if opts.had_export {
+        if let Some(summary) = &app.last_export_summary {
+            response["export"] = serde_json::json!({
+                "target": summary.target,
+                "files_written": summary.files_written,
+                "duration_sec": summary.duration_sec,
+                "peak_left_db": summary.peak_left_db,
+                "peak_right_db": summary.peak_right_db,
+                "rms_db": summary.rms_db,
+                "clips": summary.clips,
+                "sample_rate": summary.sample_rate,
+            });
+        }
+    }
+
+    let failed = host_error.is_some();
+    if let Some(err_text) = host_error {
+        response["audio_error"] = serde_json::json!(err_text);
+        if had_fatal_side_effect {
+            response["ok"] = serde_json::json!(false);
+            response["error"] = serde_json::json!(err_text);
+        }
+    }
+
+    (response, failed)
+}
+
 fn execute_screenshot(
     app: &App,
     req: ScreenshotRequest,
@@ -717,7 +820,8 @@ pub fn execute_host_request(
         let mut had_export = false;
 
         for (idx, &decoded) in keys.decoded().iter().enumerate() {
-            if let Err(err) = settle_browser(app, false) {
+            if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
+            {
                 return HostRequestOutcome::Immediate {
                     response: error_response(
                         id,
@@ -749,11 +853,7 @@ pub fn execute_host_request(
             if outcome.inspection.is_some() {
                 last_inspection = outcome.inspection.clone();
             }
-            had_fatal_side_effect |= outcome.export.is_some()
-                || outcome.bounce.is_some()
-                || outcome.file_dialog.is_some()
-                || outcome.audio_reconfigure.is_some()
-                || outcome.audio_restart;
+            had_fatal_side_effect |= has_fatal_side_effect(&outcome);
             if let Err(err) =
                 apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
             {
@@ -761,7 +861,8 @@ pub fn execute_host_request(
                     host_error = Some(format!("{err:#}"));
                 }
             }
-            if let Err(err) = settle_browser(app, false) {
+            if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
+            {
                 if host_error.is_none() {
                     host_error = Some(format!("{err:#}"));
                 }
@@ -772,74 +873,29 @@ pub fn execute_host_request(
             }
         }
         if !quit {
-            if let Err(err) = settle_browser(app, false) {
+            if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
+            {
                 if host_error.is_none() {
                     host_error = Some(format!("{err:#}"));
                 }
             }
         }
 
-        let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
-            let snap = audio.snapshot();
-            let observed = app.observe_snapshot(&snap);
-            if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
-                if host_error.is_none() {
-                    host_error = Some(format!("{err:#}"));
-                }
-            }
-            Some(audio.snapshot())
-        } else {
-            None
-        };
-
-        let mut response = if request.compact {
-            app.compact_state_response_json(id.clone(), last_inspection)
-        } else {
-            app.full_state_response_json(id.clone(), last_inspection)
-        };
-        response["keys_sent"] = serde_json::json!(keys_sent);
-        response["quit"] = serde_json::json!(quit);
-        response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = serde_json::json!(app.workspace());
-        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
-        response["active_bpm"] = serde_json::json!(effective_bpm(
+        let (response, failed) = finish_state_response(
             app,
-            snapshot.as_ref(),
-            ctx.audio.as_deref(),
-            keys_sent > 0,
-        ));
-
-        if let Some(snap) = snapshot.as_ref() {
-            if request.compact {
-                response["playing"] = serde_json::json!(snap.playing);
-                response["step"] = serde_json::json!(snap.absolute_step);
-                response["channel_meters"] = serde_json::json!(channel_meters_json(app, snap));
-                response["effect_meters"] = serde_json::json!(effect_meters_json(snap));
-            }
-            response["transport"] = transport_json(app, snap, ctx.audio.as_deref());
-        }
-        if had_export {
-            if let Some(summary) = &app.last_export_summary {
-                response["export"] = serde_json::json!({
-                    "target": summary.target,
-                    "files_written": summary.files_written,
-                    "duration_sec": summary.duration_sec,
-                    "peak_left_db": summary.peak_left_db,
-                    "peak_right_db": summary.peak_right_db,
-                    "rms_db": summary.rms_db,
-                    "clips": summary.clips,
-                    "sample_rate": summary.sample_rate,
-                });
-            }
-        }
-        let failed = host_error.is_some();
-        if let Some(err_text) = host_error {
-            response["audio_error"] = serde_json::json!(err_text);
-            if had_fatal_side_effect {
-                response["ok"] = serde_json::json!(false);
-                response["error"] = serde_json::json!(err_text);
-            }
-        }
+            ctx,
+            hooks,
+            StateResponseOptions {
+                id,
+                compact: request.compact,
+                inspection: last_inspection,
+                prefer_model_bpm: keys_sent > 0,
+                had_export,
+                had_fatal_side_effect,
+                host_error,
+                keys_meta: Some((keys_sent, quit)),
+            },
+        );
 
         return HostRequestOutcome::Immediate {
             response,
@@ -1012,79 +1068,30 @@ pub fn execute_host_request(
 
     match app.apply(action) {
         Ok(outcome) => {
-            let mut failed = false;
             let mut host_error: Option<String> = None;
-            let had_fatal_side_effect = outcome.export.is_some()
-                || outcome.bounce.is_some()
-                || outcome.file_dialog.is_some()
-                || outcome.audio_reconfigure.is_some()
-                || outcome.audio_restart;
+            let had_fatal_side_effect = has_fatal_side_effect(&outcome);
 
             if let Err(err) =
                 apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
             {
                 host_error = Some(format!("{err:#}"));
-                failed = true;
             }
 
-            let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
-                let snap = audio.snapshot();
-                let observed = app.observe_snapshot(&snap);
-                if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
-                    if host_error.is_none() {
-                        host_error = Some(format!("{err:#}"));
-                    }
-                    failed = true;
-                }
-                Some(audio.snapshot())
-            } else {
-                None
-            };
-
-            let mut response = if request.compact {
-                app.compact_state_response_json(id.clone(), outcome.inspection.clone())
-            } else {
-                app.full_state_response_json(id.clone(), outcome.inspection.clone())
-            };
-            response["active_bpm"] = serde_json::json!(effective_bpm(
+            let (response, failed) = finish_state_response(
                 app,
-                snapshot.as_ref(),
-                ctx.audio.as_deref(),
-                outcome.changed || !outcome.transport.is_empty(),
-            ));
-
-            if let Some(snap) = snapshot.as_ref() {
-                if request.compact {
-                    response["playing"] = serde_json::json!(snap.playing);
-                    response["step"] = serde_json::json!(snap.absolute_step);
-                    response["channel_meters"] = serde_json::json!(channel_meters_json(app, snap));
-                    response["effect_meters"] = serde_json::json!(effect_meters_json(snap));
-                }
-                response["transport"] = transport_json(app, snap, ctx.audio.as_deref());
-            }
-
-            if outcome.export.is_some() {
-                if let Some(summary) = &app.last_export_summary {
-                    response["export"] = serde_json::json!({
-                        "target": summary.target,
-                        "files_written": summary.files_written,
-                        "duration_sec": summary.duration_sec,
-                        "peak_left_db": summary.peak_left_db,
-                        "peak_right_db": summary.peak_right_db,
-                        "rms_db": summary.rms_db,
-                        "clips": summary.clips,
-                        "sample_rate": summary.sample_rate,
-                    });
-                }
-            }
-
-            if let Some(err_text) = host_error {
-                response["audio_error"] = serde_json::json!(err_text);
-                if had_fatal_side_effect {
-                    response["ok"] = serde_json::json!(false);
-                    response["error"] = serde_json::json!(err_text);
-                }
-            }
+                ctx,
+                hooks,
+                StateResponseOptions {
+                    id,
+                    compact: request.compact,
+                    inspection: outcome.inspection.clone(),
+                    prefer_model_bpm: outcome.changed || !outcome.transport.is_empty(),
+                    had_export: outcome.export.is_some(),
+                    had_fatal_side_effect,
+                    host_error,
+                    keys_meta: None,
+                },
+            );
 
             HostRequestOutcome::Immediate {
                 response,
@@ -1245,8 +1252,13 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
     let mut line = Vec::with_capacity(MAX_REQUEST_BYTES);
     let mut failed = false;
     loop {
-        if let Err(error) = app.poll_browser_updates() {
-            app.status = format!("{error:#}");
+        match app.poll_browser_updates() {
+            Ok(outcome) => {
+                if let Err(error) = apply_outcome_with_hooks(app, None, &outcome, &mut hooks) {
+                    app.status = format!("{error:#}");
+                }
+            }
+            Err(error) => app.status = format!("{error:#}"),
         }
         let response = match read_request_line(&mut input, &mut line)? {
             RequestLine::Eof => break,
@@ -1590,5 +1602,160 @@ mod tests {
         assert!(unknown_resp["error"]
             .as_str()
             .is_some_and(|e| e.contains("unknown field `unknown_op`")));
+    }
+
+    #[test]
+    fn has_fatal_side_effect_covers_audio_input_and_recording_commands() {
+        use cadence_app::RecordingHostCommand;
+        use cadence_core::runtime::{AudioInputRequest, AudioStreamRequest};
+
+        assert!(!has_fatal_side_effect(&Outcome::default()));
+        assert!(!has_fatal_side_effect(&Outcome {
+            changed: true,
+            ..Outcome::default()
+        }));
+        assert!(has_fatal_side_effect(&Outcome {
+            audio_reconfigure: Some(AudioStreamRequest::default()),
+            ..Outcome::default()
+        }));
+        assert!(has_fatal_side_effect(&Outcome {
+            audio_input_reconfigure: Some(AudioInputRequest::default()),
+            ..Outcome::default()
+        }));
+        assert!(has_fatal_side_effect(&Outcome {
+            recording_command: Some(RecordingHostCommand::Cancel),
+            ..Outcome::default()
+        }));
+        assert!(has_fatal_side_effect(&Outcome {
+            audio_restart: true,
+            ..Outcome::default()
+        }));
+    }
+
+    #[test]
+    fn audio_input_and_recording_errors_mark_action_and_keys_responses_failed() {
+        struct FailingRecordingHooks;
+        impl OutcomeHooks for FailingRecordingHooks {
+            fn handle_recording(
+                &mut self,
+                _audio: &mut AudioRuntime,
+                _cmd: &cadence_app::RecordingHostCommand,
+            ) -> Result<()> {
+                bail!("synthetic recorder failure");
+            }
+        }
+
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            PathBuf::from("/virtual/project.json"),
+            Arc::new(MemoryHostIo::default()),
+        )
+        .unwrap();
+        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut ctx = HostRequestContext {
+            audio: Some(&mut audio),
+            default_ear_path: PathBuf::from("/virtual/ear.wav"),
+            default_eye_path: PathBuf::from("/virtual/eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let mut hooks = FailingRecordingHooks;
+
+        // Configure a virtual audio input so `ToggleAudioRecord` emits `recording_command`.
+        app.devices.inventory.silent_mode = false;
+        app.devices.inventory.active_input = Some("Virtual Mic".into());
+        app.devices.inventory.active_input_sample_rate = 48_000;
+        app.devices.inventory.active_input_channels = 2;
+        app.devices.inventory.inputs = vec![cadence_core::runtime::AudioDeviceInfo {
+            name: "Virtual Mic".into(),
+            is_default: true,
+            default_sample_rate: 48_000,
+            supported_sample_rates: vec![44_100, 48_000],
+            min_buffer_frames: Some(64),
+            max_buffer_frames: Some(2048),
+            channels: 2,
+        }];
+        app.config.audio_input_device = Some("Virtual Mic".into());
+
+        // 1. Failing `recording_command` via `Action` flips `ok: false` and sets `error`.
+        let rec_act = execute_host_request(
+            &mut app,
+            HostRequest {
+                id: Some(serde_json::json!("rec-act-fail")),
+                compact: true,
+                action: Some(Action::ToggleAudioRecord),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response: act_resp,
+            failed: act_failed,
+            ..
+        } = rec_act
+        else {
+            panic!("expected Immediate response");
+        };
+        assert!(act_failed);
+        assert_eq!(act_resp["ok"], false);
+        assert!(act_resp["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("synthetic recorder failure")));
+        assert_eq!(act_resp["error"], act_resp["audio_error"]);
+
+        // 2. Failing `recording_command` via `keys` (`t` -> `a`) also flips `ok: false` and sets
+        // `error` through the shared response helper.
+        let rec_keys = execute_host_request(
+            &mut app,
+            HostRequest {
+                id: Some(serde_json::json!("rec-keys-fail")),
+                compact: true,
+                keys: Some(KeySequence::from_steps(["t", "a"]).unwrap()),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response: rec_resp,
+            failed: rec_failed,
+            ..
+        } = rec_keys
+        else {
+            panic!("expected Immediate response");
+        };
+        assert!(rec_failed);
+        assert_eq!(rec_resp["ok"], false);
+        assert!(rec_resp["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("synthetic recorder failure")));
+        assert_eq!(rec_resp["error"], rec_resp["audio_error"]);
+        assert_eq!(rec_resp["keys_sent"], 2);
+
+        // 3. `finish_state_response` marks `audio_input_reconfigure` errors fatal (`ok: false`).
+        let in_outcome = Outcome {
+            audio_input_reconfigure: Some(cadence_core::runtime::AudioInputRequest::default()),
+            ..Outcome::default()
+        };
+        let (in_resp, in_failed) = finish_state_response(
+            &mut app,
+            &mut ctx,
+            &mut hooks,
+            StateResponseOptions {
+                id: Some(serde_json::json!("in-fail")),
+                compact: true,
+                inspection: None,
+                prefer_model_bpm: false,
+                had_export: false,
+                had_fatal_side_effect: has_fatal_side_effect(&in_outcome),
+                host_error: Some("input open failed".into()),
+                keys_meta: None,
+            },
+        );
+        assert!(in_failed);
+        assert_eq!(in_resp["ok"], false);
+        assert_eq!(in_resp["error"], "input open failed");
+        assert_eq!(in_resp["audio_error"], "input open failed");
     }
 }

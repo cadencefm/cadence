@@ -557,7 +557,39 @@ impl App {
                 continue;
             };
             let pointers = counts.get(&stage_id).copied().unwrap_or(0);
-            let mut display = link.body.summary();
+            let mut display = match &link.body {
+                NodeBody::Apply {
+                    op: TransformOp::Control { target },
+                    side,
+                    ..
+                } => {
+                    let curve = side
+                        .first()
+                        .and_then(|&cid| project.node(cid))
+                        .map(Node::display_name);
+                    match (link.name.is_some(), curve) {
+                        (true, Some(curve)) => format!("Control {target} ← {curve}"),
+                        (false, Some(curve)) => format!("← {curve}"),
+                        _ => link.body.summary(),
+                    }
+                }
+                NodeBody::Apply {
+                    op: TransformOp::Every { interval },
+                    side,
+                    ..
+                } => {
+                    let alt = side
+                        .first()
+                        .and_then(|&aid| project.node(aid))
+                        .map(Node::display_name);
+                    match (link.name.is_some(), alt) {
+                        (true, Some(alt)) => format!("Every {interval} · alt {alt}"),
+                        (false, Some(alt)) => format!("alt {alt}"),
+                        _ => link.body.summary(),
+                    }
+                }
+                _ => link.body.summary(),
+            };
             if link.body.is_bypassed() {
                 display.push_str(" · bypassed");
             }

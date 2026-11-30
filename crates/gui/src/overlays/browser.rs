@@ -1,6 +1,8 @@
 //! Sample Browser (`B`/`gS`, with GPU waveform preview) and Picker modal overlays.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{
+    centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
+};
 use crate::theme::Theme;
 use cadence_app::{BrowserView, PickerView};
 use cadence_core::music::note_name;
@@ -74,7 +76,7 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
             TextAlign::Left,
         );
     }
-    let first = scroll_window_centered(picker.cursor, picker.items.len(), visible);
+    let first = centered_window_start(picker.cursor, picker.items.len(), visible);
     for (idx, (name, detail, current)) in picker.items.iter().enumerate().skip(first).take(visible)
     {
         let y = list_area.y + 6.0 + (idx - first) as f32 * row_h;
@@ -219,7 +221,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
     let row_h = 22.0;
     let visible = ((list_inner.h - 8.0) / row_h).floor().max(1.0) as usize;
     let selected = browser.entries.iter().position(|e| e.selected).unwrap_or(0);
-    let first = scroll_window_centered(selected, browser.entries.len(), visible);
+    let first = centered_window_start(selected, browser.entries.len(), visible);
     for (i, entry) in browser.entries.iter().enumerate().skip(first).take(visible) {
         let y = list_inner.y + 4.0 + (i - first) as f32 * row_h;
         let r = Rect::new(list_inner.x + 4.0, y, list_inner.w - 8.0, row_h - 1.0);
@@ -227,19 +229,18 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             dl.rounded(r, theme.surface.selection, theme.radii.badge);
         }
         let max_c = ((r.w - 12.0) / theme.char_width(theme.font.small)) as usize;
+        let prefix = if entry.selected { "› " } else { "  " };
+        let label_text = if max_c > 2 {
+            format!("{prefix}{}", trim_path_tail(&entry.label, max_c - 2))
+        } else {
+            trim_path_tail(&entry.label, max_c)
+        };
         dl.text(
             r.inset(6.0, 0.0),
-            trim_label(
-                &format!("{} {}", if entry.selected { "›" } else { " " }, entry.label),
-                max_c,
-            ),
+            label_text,
             theme.font.small,
             entry.selected,
-            if entry.selected {
-                theme.accent.focus
-            } else {
-                theme.text.primary
-            },
+            theme.text.primary,
             TextAlign::Left,
         );
     }
@@ -258,9 +259,10 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
     dl.push_clip(pin);
     if let Some(sample) = &browser.sample {
         let (meta_r, wave_r) = pin.split_top(44.0);
+        let max_name = (meta_r.w / theme.char_width(theme.font.body)).max(8.0) as usize;
         dl.text(
             Rect::new(meta_r.x, meta_r.y, meta_r.w, 20.0),
-            sample.name.as_str(),
+            trim_path_tail(&sample.name, max_name),
             theme.font.body,
             true,
             theme.accent.focus,
@@ -338,4 +340,53 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
         TextAlign::Left,
     );
     dl.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::BrowserEntryView;
+
+    #[test]
+    fn sample_browser_tail_truncates_deep_sample_paths_to_preserve_filename() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(20.0, 20.0, 640.0, 420.0);
+        let browser = BrowserView {
+            title: "SAMPLE BROWSER".into(),
+            destination: "Assign to Kick · Zone 1 · Sampler".into(),
+            query: String::new(),
+            searching: false,
+            total: 1,
+            filtered: 1,
+            first: 0,
+            selected: 0,
+            entries: vec![BrowserEntryView {
+                index: 0,
+                label: "factory-samples/vintage-machines/tr-909/kicks/bd_909_punch_01.wav".into(),
+                category: "Drums".into(),
+                path: "/studio/factory-samples/vintage-machines/tr-909/kicks/bd_909_punch_01.wav"
+                    .into(),
+                selected: true,
+            }],
+            loading: false,
+            error: None,
+            sample: None,
+            status: "1 sample ready".into(),
+        };
+        let mut dl = DisplayList::new(680.0, 460.0, 1.0);
+        dl.begin_overlay();
+        draw_browser(&mut dl, rect, &browser, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+        let row = dl
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.contains("bd_909_punch_01.wav"))
+            .expect("sample row must preserve trailing filename");
+        assert!(
+            row.text.starts_with("› …/"),
+            "expected selected prefix + tail-truncated path `› …/`, got: {}",
+            row.text
+        );
+    }
 }

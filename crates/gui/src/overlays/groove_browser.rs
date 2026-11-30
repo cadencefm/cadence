@@ -1,8 +1,8 @@
 //! Filter Groove Browser (`P` on Filter Effect deck / `Enter` on `env_pattern`) GPU modal overlay
 //! with live non-destructive preview indicator, `/` search bar, category badges, and live
 //! step-velocity bar + coupled-ODE envelope contour preview.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::{GrooveBrowserPreview, GrooveBrowserView};
 
@@ -174,7 +174,7 @@ pub(super) fn draw_groove_browser(
     } else {
         let row_h = 26.0;
         let visible = ((list_inner.h / row_h).floor() as usize).max(1);
-        let first = scroll_window_centered(view.cursor, view.items.len(), visible);
+        let first = centered_window_start(view.cursor, view.items.len(), visible);
         let cw = theme.char_width(theme.font.small);
         for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
             let y = list_inner.y + (idx - first) as f32 * row_h;

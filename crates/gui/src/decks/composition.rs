@@ -48,25 +48,6 @@ fn collect_inline_pills(inline_chain: &[String]) -> Vec<String> {
     pills
 }
 
-/// Strip the inline-chain summary suffix from `detail` when dedicated inline pills are shown so
-/// card metadata stays concise without duplicating step names.
-fn compact_card_detail(node: &CompositionNode) -> String {
-    if node.inline_chain.is_empty() {
-        return node.detail.clone();
-    }
-    let joined_pipe = node.inline_chain.join(" |> ");
-    let via_suffix = format!(" · via {joined_pipe}");
-    if let Some(stripped) = node.detail.strip_suffix(&via_suffix) {
-        return stripped.to_owned();
-    }
-    let joined_dot = node.inline_chain.join(" · ");
-    let dot_suffix = format!(" · {joined_dot}");
-    if let Some(stripped) = node.detail.strip_suffix(&dot_suffix) {
-        return stripped.to_owned();
-    }
-    node.detail.clone()
-}
-
 pub fn draw_composition(
     dl: &mut DisplayList,
     area: Rect,
@@ -108,18 +89,14 @@ pub fn draw_composition(
         theme,
     );
 
-    let card_data: Vec<Vec<(String, Vec<String>)>> = view
+    let card_pills: Vec<Vec<Vec<String>>> = view
         .columns
         .iter()
         .map(|column| {
             column
                 .nodes
                 .iter()
-                .map(|node| {
-                    let pills = collect_inline_pills(&node.inline_chain);
-                    let detail = compact_card_detail(node);
-                    (detail, pills)
-                })
+                .map(|node| collect_inline_pills(&node.inline_chain))
                 .collect()
         })
         .collect();
@@ -127,17 +104,17 @@ pub fn draw_composition(
     let columns: Vec<CableColumn<'_>> = view
         .columns
         .iter()
-        .zip(&card_data)
-        .map(|(column, col_data)| {
+        .zip(&card_pills)
+        .map(|(column, col_pills)| {
             let nodes = column
                 .nodes
                 .iter()
-                .zip(col_data)
-                .map(|(node, (detail, pills))| {
+                .zip(col_pills)
+                .map(|(node, pills)| {
                     let mut card = CableNode::new(
                         &node.name,
                         &node.badge,
-                        detail.as_str(),
+                        node.detail.as_str(),
                         node_accent(node, theme),
                     );
                     card.activity = if node.sounding && !node.bypassed {
@@ -245,7 +222,7 @@ mod tests {
                         target: CompositionTarget::Lane(4),
                         name: "Lead".into(),
                         badge: "LANE".into(),
-                        detail: "1 placed · 1 launch · Transpose +5 st |> Control cutoff".into(),
+                        detail: "1 placed · 1 launch".into(),
                         inline_chain: vec!["Transpose +5 st |> Control cutoff".into()],
                         color_index: 0,
                         sounding: true,

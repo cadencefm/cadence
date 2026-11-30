@@ -3,7 +3,7 @@
 //! glowing live modulated ghost arcs when automated via `ModulationTarget::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{
     MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
@@ -111,24 +111,15 @@ fn macro_strip_window(
     }
     let inner_w = (area_w - gutter_w * 2.0).max(min_card_w);
     let visible = (((inner_w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total);
-    let sel = selected.min(total.saturating_sub(1));
-    let first = sel
-        .saturating_sub(visible / 2)
-        .min(total.saturating_sub(visible));
+    let first = centered_window_start(selected, total, visible);
     (first, visible, visible < total)
 }
 
 /// Compute vertical `(first_row, visible_rows)` window for the Bindings list keeping
 /// `selected` centered/visible when the list exceeds the panel viewport.
 fn bindings_scroll_window(total: usize, selected: Option<usize>, visible: usize) -> usize {
-    if total <= visible {
-        return 0;
-    }
     match selected {
-        Some(sel) => sel
-            .min(total.saturating_sub(1))
-            .saturating_sub(visible / 2)
-            .min(total.saturating_sub(visible)),
+        Some(sel) => centered_window_start(sel, total, visible),
         None => 0,
     }
 }
