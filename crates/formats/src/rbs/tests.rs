@@ -1652,9 +1652,7 @@ fn fixed_midi_drum_notes_stay_immune_to_key_changes_and_emit_substep_flams() {
         for idx in [11, 14, 17, 19, 21] {
             song.tr808.params[idx] = 1;
         }
-        for col in 1..=9 {
-            song.tr808.patterns[0].steps[0][col] = 1;
-        }
+        song.tr808.patterns[0].steps[0][1..=9].fill(1);
         song.tr808.patterns[0].steps[8][3] = 1; // LT/LC
 
         // 909: Global Accent=127, configurable flam interval, shuffle ON when requested.
@@ -1663,9 +1661,8 @@ fn fixed_midi_drum_notes_stay_immune_to_key_changes_and_emit_substep_flams() {
         song.tr909.patterns[0].shuffle = shuffle > 0;
         // Step 0 (accented): 8 simultaneous voices including SD flam (col 2 = 3).
         song.tr909.patterns[0].steps[0][0] = 1; // global accent ON
-        for col in 1..=8 {
-            song.tr909.patterns[0].steps[0][col] = if col == 2 { 3 } else { 1 };
-        }
+        song.tr909.patterns[0].steps[0][1..=8].fill(1);
+        song.tr909.patterns[0].steps[0][2] = 3;
         // Step 1 (odd step, unaccented): SD flam (tests Swing + flam sub-step offset!).
         song.tr909.patterns[0].steps[1][2] = 3;
 
@@ -2111,8 +2108,8 @@ fn reusable_sections_deduplicate_repeated_spans_with_relative_play_and_silence_i
         ..RbsSong::default()
     };
     poly.tb303[0].patterns[0].length = 12;
-    for s in 0..12usize {
-        poly.tb303[0].patterns[0].steps[s] = Tb303Step {
+    for (s, step) in poly.tb303[0].patterns[0].steps[..12].iter_mut().enumerate() {
+        *step = Tb303Step {
             note: s as u8,
             rest: false,
             ..Default::default()

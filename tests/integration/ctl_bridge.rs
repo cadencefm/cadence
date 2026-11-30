@@ -1024,38 +1024,49 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(sustained_resp["mode"], "NORMAL");
 
     // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
-    //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG base64) to `--ctl`.
+    //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG/WAV base64) to `--ctl`.
+    //     Headless Linux CI runners without a GPU adapter still run the full MCP protocol assertions
+    //     and verify clean GPU-unavailable error propagation; macOS always requires Metal rendering.
     #[cfg(feature = "gui")]
     {
         let (ok, shot_default) = run_ctl(&["screenshot"]);
-        assert!(ok, "ctl screenshot default failed: {shot_default}");
-        assert_eq!(
-            shot_default["screenshot"]["path"].as_str().unwrap(),
-            eye_path.to_str().unwrap()
-        );
-        let default_png = fs::read(&eye_path).expect("default eye.png written");
-        assert_eq!(
-            &default_png[..8],
-            b"\x89PNG\r\n\x1a\n",
-            "default screenshot must be a valid PNG"
-        );
-        assert!(default_png.len() > 2_048);
+        let gpu_unavailable_on_headless_host = !ok
+            && !cfg!(target_os = "macos")
+            && shot_default["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No GPU adapter available");
+        let has_gpu = !gpu_unavailable_on_headless_host;
+        if has_gpu {
+            assert!(ok, "ctl screenshot default failed: {shot_default}");
+            assert_eq!(
+                shot_default["screenshot"]["path"].as_str().unwrap(),
+                eye_path.to_str().unwrap()
+            );
+            let default_png = fs::read(&eye_path).expect("default eye.png written");
+            assert_eq!(
+                &default_png[..8],
+                b"\x89PNG\r\n\x1a\n",
+                "default screenshot must be a valid PNG"
+            );
+            assert!(default_png.len() > 2_048);
 
-        let custom_png_path = dir.path().join("custom-shot.png");
-        let (ok, shot_custom) = run_ctl(&[
-            "screenshot",
-            "--out",
-            custom_png_path.to_str().unwrap(),
-            "--width",
-            "960",
-            "--height",
-            "600",
-        ]);
-        assert!(ok, "ctl screenshot custom failed: {shot_custom}");
-        assert_eq!(shot_custom["screenshot"]["width"], 960);
-        assert_eq!(shot_custom["screenshot"]["height"], 600);
-        let custom_png = fs::read(&custom_png_path).expect("custom screenshot written");
-        assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
+            let custom_png_path = dir.path().join("custom-shot.png");
+            let (ok, shot_custom) = run_ctl(&[
+                "screenshot",
+                "--out",
+                custom_png_path.to_str().unwrap(),
+                "--width",
+                "960",
+                "--height",
+                "600",
+            ]);
+            assert!(ok, "ctl screenshot custom failed: {shot_custom}");
+            assert_eq!(shot_custom["screenshot"]["width"], 960);
+            assert_eq!(shot_custom["screenshot"]["height"], 600);
+            let custom_png = fs::read(&custom_png_path).expect("custom screenshot written");
+            assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
+        }
 
         // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
         let mcp_png_path = dir.path().join("mcp-shot.png");
@@ -1130,18 +1141,26 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         .unwrap();
         assert_eq!(keys_payload["workspace"], "arrange");
         assert_eq!(responses[3]["id"], 4);
-        assert_eq!(responses[3]["result"]["isError"], false);
-        let content = responses[3]["result"]["content"].as_array().unwrap();
-        assert_eq!(content.len(), 2);
-        assert_eq!(content[1]["type"], "image");
-        assert_eq!(content[1]["mimeType"], "image/png");
-        let b64 = content[1]["data"].as_str().unwrap();
-        assert!(
-            b64.starts_with("iVBORw0KGgo"),
-            "base64 PNG must start with PNG magic header, got {}",
-            &b64[..b64.len().min(20)]
-        );
-        assert!(mcp_png_path.is_file());
+        if has_gpu {
+            assert_eq!(responses[3]["result"]["isError"], false);
+            let content = responses[3]["result"]["content"].as_array().unwrap();
+            assert_eq!(content.len(), 2);
+            assert_eq!(content[1]["type"], "image");
+            assert_eq!(content[1]["mimeType"], "image/png");
+            let b64 = content[1]["data"].as_str().unwrap();
+            assert!(
+                b64.starts_with("iVBORw0KGgo"),
+                "base64 PNG must start with PNG magic header, got {}",
+                &b64[..b64.len().min(20)]
+            );
+            assert!(mcp_png_path.is_file());
+        } else {
+            assert_eq!(responses[3]["result"]["isError"], true);
+            assert!(responses[3]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No GPU adapter available"));
+        }
         // `cadence_listen` returns metadata plus an inline `audio/wav` base64 block (`RIFF` = `UklGR`).
         assert_eq!(responses[4]["id"], 5);
         assert_eq!(responses[4]["result"]["isError"], false);
