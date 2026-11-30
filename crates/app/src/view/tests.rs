@@ -90,7 +90,10 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 
     // Direct = and - in Arrange Overview & Lane Roll visibly change page_steps on every press!
-    app.press_keys(["v", "o"]).unwrap();
+    app.apply(crate::Action::SetArrangeView {
+        view: crate::ArrangeView::Overview,
+    })
+    .unwrap();
     let snap = AudioSnapshot::default();
     let bars_before = app.arrange_visible_bars();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
@@ -108,7 +111,10 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         .expect("arrange deck");
     assert_eq!(over_steps, bars_after * 16);
 
-    app.press_keys(["v", "r"]).unwrap();
+    app.apply(crate::Action::SetArrangeView {
+        view: crate::ArrangeView::Roll,
+    })
+    .unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
         .unwrap();
     let bars_roll = app.arrange_visible_bars();
@@ -127,10 +133,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     // Reset Arrange zoom back to 100%, then switch to Pattern deck and confirm Pattern zoom is independent.
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE))
-        .unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.view_state.pattern_zoom > 1.2);
@@ -142,16 +145,12 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
     let mut app = demo_app();
 
     // 1. Quit is directly searchable and executable in Action Palette (dirty-checked).
-    app.press_keys([
-        crate::KeyStep::text(":quit cad"),
-        crate::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
+    app.open_palette_view("quit cad");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
     // Clean project quits cleanly via Outcome::quit (verify via handle_key directly).
     let mut clean_app = demo_app();
-    clean_app
-        .press_keys([crate::KeyStep::text(":quit cad")])
-        .unwrap();
+    clean_app.open_palette_view("quit cad");
     let pv = clean_app.palette_view().expect("palette open");
     assert!(
         pv.items.iter().any(|i| i.label == "Quit Cadence"),
@@ -164,11 +163,11 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
 
     // Dirty project prompts Confirm::Quit instead of quitting silently.
     let mut dirty_app = demo_app();
-    dirty_app.execute_command("bpm 130").unwrap();
-    assert!(dirty_app.dirty());
     dirty_app
-        .press_keys([crate::KeyStep::text(":quit cad")])
+        .apply(crate::Action::SetTempo { bpm: 130.0 })
         .unwrap();
+    assert!(dirty_app.dirty());
+    dirty_app.open_palette_view("quit cad");
     let out = dirty_app
         .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
@@ -177,7 +176,9 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
 
     // 2. Tutorial returns cleanly to Mode::Tutorial and advances step after running a lesson.
     let mut tut = App::new_in_memory(Project::empty(), "tutorial_test.json".into()).unwrap();
-    tut.execute_command("tutorial").unwrap();
+    tut.open_palette_view("tutorial");
+    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
     assert!(tut.show_tutorial());
     assert_eq!(tut.help_ui.tutorial_step, 0);
     // Enter pre-fills Palette with step 1's command; Esc returns to Tutorial on same step.
@@ -217,7 +218,7 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         })
         .expect("focused derived pattern");
     assert!(chips0[0].selected && !chips0[1].selected);
-    app.press_keys(["j"]).unwrap();
+    app.press_keys(["L"]).unwrap();
     let fv1 = app.frame_view(&snap, "silent");
     let chips1 = fv1
         .decks
@@ -252,8 +253,10 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
 
     //    - Dirty project (even with Help open!) dismisses Help, surfaces Confirm on top,
     //      and `s` saves & quits cleanly to MemoryHostIo.
-    win_app.execute_command("bpm 132").unwrap();
-    win_app.press_keys(["?"]).unwrap();
+    win_app
+        .apply(crate::Action::SetTempo { bpm: 132.0 })
+        .unwrap();
+    win_app.open_help_view(None, 0);
     assert!(win_app.show_help());
     let dirty_out = win_app.request_quit();
     assert!(
@@ -289,10 +292,10 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     };
 
     // Evaluated Overview & Roll views
-    app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE))
-        .unwrap();
+    app.apply(crate::Action::SetArrangeView {
+        view: crate::ArrangeView::Overview,
+    })
+    .unwrap();
     let fv_over = app.frame_view(&snap, "silent");
     let arr = fv_over
         .decks
@@ -305,10 +308,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(arr.evaluated.as_ref().is_some_and(|e| !e.notes.is_empty()));
 
     // Pattern deck
-    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE))
-        .unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
     let fv_pat = app.frame_view(&snap, "silent");
     let pat = fv_pat
         .decks
@@ -321,10 +321,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(!pat.empty);
 
     // Mixer deck
-    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE))
-        .unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
     let fv_mix = app.frame_view(&snap, "silent");
     let mix = fv_mix
         .decks
@@ -337,10 +334,8 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(!mix.channels.is_empty());
 
     // Instrument Rack deck (panel curves + ADSR + controls)
-    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
-        .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE))
-        .unwrap();
+    let inst_id = app.selected_instrument.expect("selected instrument");
+    app.open_instrument(inst_id).unwrap();
     let fv_inst = app.frame_view(&snap, "silent");
     let inst = fv_inst
         .decks
@@ -377,14 +372,15 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     }
 
     // Help overlay
-    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE))
-        .unwrap();
+    app.open_help_view(None, 0);
     let fv_help = app.frame_view(&snap, "silent");
     assert!(matches!(fv_help.overlay, Some(OverlayView::Help { .. })));
 }
 
 #[test]
 fn mini_algebra_graph_deck_and_instrument_navigation() {
+    use cadence_core::material::{ArpMode, PatternKind};
+
     let mut app = demo_app();
     let snap = AudioSnapshot {
         playing: true,
@@ -394,10 +390,24 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
         ..AudioSnapshot::default()
     };
 
-    // :mini creates Mini pattern with sub-step events + code bar, and re-running :mini edits in place!
-    app.execute_command("mini Hook 4 c4 [e4 g4] ~ [c4,e4,g4]")
+    // Mini pattern projects sub-step events and its code bar.
+    app.apply(crate::Action::CreatePattern {
+        name: "Hook".into(),
+        kind: PatternKind::Mini {
+            code: "c4 [e4 g4] ~ [c4,e4,g4]".into(),
+            steps: 4,
+        },
+    })
+    .unwrap();
+    let hook_id = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "Hook")
+        .unwrap()
+        .id;
+    app.apply(crate::Action::SelectPattern { pattern: hook_id })
         .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
     let fv = app.frame_view(&snap, "silent");
     let pat = fv
         .decks
@@ -418,25 +428,83 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
         other => panic!("expected Notes content, got {other:?}"),
     }
 
-    // :pattern euclid + :derive algebra commands
-    app.execute_command("pattern euclid Tresillo 3 8 0")
-        .unwrap();
-    app.execute_command("derive ArpHook arp Hook updown 2")
-        .unwrap();
-    app.execute_command("derive SwungHook swing Hook 0.20")
-        .unwrap();
-    app.execute_command("derive RollHook ratchet Hook 3")
-        .unwrap();
-    app.execute_command("derive FastHook fast Hook 3 2")
-        .unwrap();
-    app.execute_command("derive BassFold fold Hook 36 48")
-        .unwrap();
-    app.execute_command("derive RevHook reverse Hook").unwrap();
-    app.execute_command("derive EveryHook every 4 Hook RevHook")
-        .unwrap();
+    // Euclidean and derived algebra patterns
+    app.apply(crate::Action::CreatePattern {
+        name: "Tresillo".into(),
+        kind: PatternKind::Euclidean {
+            pulses: 3,
+            steps: 8,
+            rotation: 0,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "ArpHook".into(),
+        kind: PatternKind::Arp {
+            source: hook_id,
+            mode: ArpMode::UpDown,
+            rate: 2,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "SwungHook".into(),
+        kind: PatternKind::Swing {
+            source: hook_id,
+            amount: 0.20,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "RollHook".into(),
+        kind: PatternKind::Ratchet {
+            source: hook_id,
+            count: 3,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "FastHook".into(),
+        kind: PatternKind::TimeScale {
+            source: hook_id,
+            num: 3,
+            den: 2,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "BassFold".into(),
+        kind: PatternKind::RangeFold {
+            source: hook_id,
+            low_midi: 36,
+            high_midi: 48,
+        },
+    })
+    .unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "RevHook".into(),
+        kind: PatternKind::Reverse { source: hook_id },
+    })
+    .unwrap();
+    let rev_hook_id = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "RevHook")
+        .unwrap()
+        .id;
+    app.apply(crate::Action::CreatePattern {
+        name: "EveryHook".into(),
+        kind: PatternKind::Every {
+            interval: 4,
+            base: hook_id,
+            alt: rev_hook_id,
+        },
+    })
+    .unwrap();
 
-    // Signal Graph deck (gG): 5 columns, hjkl walks columns/nodes, Enter jumps directly into deck!
-    app.press_keys(["g", "G"]).unwrap();
+    // Signal Graph deck: 5 columns, hjkl walks columns/nodes, Enter jumps directly into deck!
+    app.open_deck(DeckKind::Graph).unwrap();
     assert!(app.graph_focused());
     let fv_g = app.frame_view(&snap, "silent");
     let graph = fv_g
@@ -461,23 +529,42 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
 
 #[test]
 fn loop_clear_inline_mini_tabbed_help_and_settings_modal() {
+    use cadence_core::material::PatternKind;
+
     let mut app = demo_app();
     let snap = AudioSnapshot::default();
 
-    // 1. Set loop brackets with [ and ], then clear them completely via tx and :loop clear.
-    app.press_keys([crate::KeyStep::text("ga[]")]).unwrap();
+    // 1. Set loop brackets with [ and ], then clear them completely via tx and Action::ClearLoop.
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.press_keys(["[", "]"]).unwrap();
     assert!(app.loop_region().is_some());
     app.press_keys(["t", "x"]).unwrap();
     assert_eq!(app.loop_region(), None);
 
     app.press_keys(["[", "]"]).unwrap();
     assert!(app.loop_region().is_some());
-    app.execute_command("loop clear").unwrap();
+    app.apply(crate::Action::ClearLoop).unwrap();
     assert_eq!(app.loop_region(), None);
 
     // 2. Pressing `Enter` on a Mini pattern opens the dedicated Mini-Notation Editor modal!
-    app.execute_command("mini Riff 4 c4 [e4 g4] ~ c5").unwrap();
-    app.press_keys(["g", "p", "Enter"]).unwrap();
+    app.apply(crate::Action::CreatePattern {
+        name: "Riff".into(),
+        kind: PatternKind::Mini {
+            code: "c4 [e4 g4] ~ c5".into(),
+            steps: 4,
+        },
+    })
+    .unwrap();
+    let riff_id = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "Riff")
+        .unwrap()
+        .id;
+    app.apply(crate::Action::SelectPattern { pattern: riff_id })
+        .unwrap();
+    app.press_keys(["Enter"]).unwrap();
     let fv_mini = app.frame_view(&snap, "silent");
     match &fv_mini.overlay {
         Some(OverlayView::MiniEditor(me)) => {
@@ -531,13 +618,13 @@ fn loop_clear_inline_mini_tabbed_help_and_settings_modal() {
         fv_set.chrome.theme,
         cadence_core::config::ThemeId::CadenceDark
     );
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["e", "l"]).unwrap();
     let fv_neon = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_neon.chrome.theme,
         cadence_core::config::ThemeId::MidnightNeon
     );
-    app.press_keys(["Alt+l", "Esc"]).unwrap();
+    app.press_keys(["l", "Esc", "Esc"]).unwrap();
     let fv_light = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_light.chrome.theme,
@@ -882,7 +969,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     });
 
     let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-    app.press_keys(["g", "m"]).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
 
     let mut snap = AudioSnapshot {
         playing: true,
@@ -1144,7 +1231,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     }
 
     // Mixer view reflects Macro Gain & Pan!
-    app.press_keys(["g", "m"]).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
     let fv_mix = app.frame_view(&base_snap, "silent");
     let mix = fv_mix
         .decks
@@ -1163,7 +1250,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     assert!(ch0.pan_modulators.iter().any(|m| m.contains("M1 Tone")));
 
     // Effect view reflects Macro Cutoff!
-    app.execute_command(&format!("fx {filt_id}")).unwrap();
+    app.open_effect(filt_id).unwrap();
     let fv_fx = app.frame_view(&base_snap, "silent");
     match fv_fx
         .decks
@@ -1224,11 +1311,14 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
 
     let mut loop_app = App::new_in_memory(project, "demo.json".into()).unwrap();
     loop_app
-        .press_keys([
-            crate::KeyStep::text("ga[]\\"),
-            crate::KeyStep::stroke("Space"),
-        ])
-        .unwrap(); // loop steps 0..16 and start playing!
+        .apply(crate::Action::SetLoopRegion {
+            start_step: 0,
+            length_steps: 16,
+        })
+        .unwrap();
+    loop_app
+        .apply(crate::Action::Play { playing: true })
+        .unwrap();
     assert_eq!(loop_app.playing_loop(), Some((0, 16)));
     loop_app.open_instrument(synth_id).unwrap();
     loop_app.focus_rack_module_panel(synth_id, filter_mod_id);
@@ -1481,7 +1571,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     };
 
     // 1. Macros view: M3 reflects automated value 0.9!
-    app.press_keys(["g", "k"]).unwrap();
+    app.open_deck(DeckKind::Macros).unwrap();
     let fv_mac = app.frame_view(&snap, "silent");
     let mview = fv_mac
         .decks
@@ -1534,7 +1624,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
 
     // 3. Mixer view: Direct Pan (0.1 -> -0.8) beats automated M3 Pan (0.9 -> +0.8),
     //    and M3 Gain (norm 0.9 * 0.8 = 0.72 -> norm_to_channel_gain(0.72)) * Direct GainScale (0.5)!
-    app.press_keys(["g", "m"]).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
     let fv_mix = app.frame_view(&snap, "silent");
     let mix = fv_mix
         .decks
@@ -1566,8 +1656,8 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
 }
 
 #[test]
-fn delay_and_drive_modes_have_full_app_symmetry_across_controls_commands_macros_mods_and_midi() {
-    use cadence_core::material::{Pattern, PatternKind, ValuePoint, ValueUnit};
+fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_mods_and_midi() {
+    use cadence_core::material::{ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit};
     use cadence_core::midi_map::MidiTarget;
     use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice, EffectKind, EffectParam};
     use cadence_core::params::{ParamAddress, ValueMode};
@@ -1601,8 +1691,12 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_commands_macros_
     let mut app = App::new_in_memory(project, "modes-sym.json".into()).unwrap();
     let snap = AudioSnapshot::default();
 
-    // 1. Delay Effect deck: interactive Mode row, :param mode / :param delay_mode, MIDI Learn.
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    // 1. Delay Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
+    let delay_mode_addr = ParamAddress::Effect {
+        device: delay_id,
+        param: EffectParam::DelayMode,
+    };
+    app.open_effect(delay_id).unwrap();
     let ctrls = app.control_descriptors_for(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
@@ -1610,25 +1704,38 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_commands_macros_
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
-            address: ParamAddress::Effect {
-                device: delay_id,
-                param: EffectParam::DelayMode,
-            }
+            address: delay_mode_addr
         })
     );
-    app.execute_command("param mode stereo").unwrap();
+    let stereo_val = app.parse_param_native(delay_mode_addr, "stereo").unwrap();
+    app.apply(crate::Action::SetParam {
+        address: delay_mode_addr,
+        value: stereo_val,
+    })
+    .unwrap();
     assert!(matches!(
         app.effect(delay_id).unwrap().1.kind,
         EffectKind::Delay(p) if p.mode == DelayMode::Stereo
     ));
-    app.execute_command("param delay_mode ping_pong").unwrap();
+    let pp_val = app
+        .parse_param_native(delay_mode_addr, "ping_pong")
+        .unwrap();
+    app.apply(crate::Action::SetParam {
+        address: delay_mode_addr,
+        value: pp_val,
+    })
+    .unwrap();
     assert!(matches!(
         app.effect(delay_id).unwrap().1.kind,
         EffectKind::Delay(p) if p.mode == DelayMode::PingPong
     ));
 
-    // 2. Drive Effect deck: interactive Mode row, :param mode / :param drive_mode, MIDI Learn.
-    app.execute_command(&format!("fx {drive_id}")).unwrap();
+    // 2. Drive Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
+    let drive_mode_addr = ParamAddress::Effect {
+        device: drive_id,
+        param: EffectParam::DriveMode,
+    };
+    app.open_effect(drive_id).unwrap();
     let dctrls = app.control_descriptors_for(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
@@ -1636,32 +1743,50 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_commands_macros_
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
-            address: ParamAddress::Effect {
-                device: drive_id,
-                param: EffectParam::DriveMode,
-            }
+            address: drive_mode_addr
         })
     );
-    app.execute_command("param mode hard_clip").unwrap();
+    let hard_val = app
+        .parse_param_native(drive_mode_addr, "hard_clip")
+        .unwrap();
+    app.apply(crate::Action::SetParam {
+        address: drive_mode_addr,
+        value: hard_val,
+    })
+    .unwrap();
     assert!(matches!(
         app.effect(drive_id).unwrap().1.kind,
         EffectKind::Drive(p) if p.mode == DriveMode::HardClip
     ));
-    app.execute_command("param drive_mode fold").unwrap();
+    let fold_val = app.parse_param_native(drive_mode_addr, "fold").unwrap();
+    app.apply(crate::Action::SetParam {
+        address: drive_mode_addr,
+        value: fold_val,
+    })
+    .unwrap();
     assert!(matches!(
         app.effect(drive_id).unwrap().1.kind,
         EffectKind::Drive(p) if p.mode == DriveMode::Fold
     ));
 
-    // 3. Macro binding with contextual `mode` drives live DriveVisual mode via live_params!
-    app.execute_command("macro 1 bind fx ModeDrive mode 0 1")
-        .unwrap();
+    // 3. Macro binding drives live DriveVisual mode via live_params!
+    app.apply(crate::Action::BindMacro {
+        index: 0,
+        target: drive_mode_addr,
+        min: 0.0,
+        max: 1.0,
+    })
+    .unwrap();
     for (val, expected) in [
-        ("0", DriveMode::Tape),
-        ("0.5", DriveMode::HardClip),
-        ("1", DriveMode::Fold),
+        (0.0_f32, DriveMode::Tape),
+        (0.5, DriveMode::HardClip),
+        (1.0, DriveMode::Fold),
     ] {
-        app.execute_command(&format!("macro 1 {val}")).unwrap();
+        app.apply(crate::Action::SetMacro {
+            index: 0,
+            value: val,
+        })
+        .unwrap();
         let fv_macro = app.frame_view(&snap, "ok");
         let vis = fv_macro
             .decks
@@ -1677,10 +1802,17 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_commands_macros_
         );
     }
 
-    // 4. Modulation targeting contextual `mode` on Delay drives live DelayVisual mode!
-    app.execute_command("mod DelayModeMod effect ModeDelay mode ModeAuto")
-        .unwrap();
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    // 4. Modulation targeting DelayMode drives live DelayVisual mode!
+    app.apply(crate::Action::CreateModulation {
+        name: "DelayModeMod".into(),
+        target: ModulationTarget::Effect {
+            device: delay_id,
+            parameter: EffectParam::DelayMode,
+        },
+        pattern: pat_id,
+    })
+    .unwrap();
+    app.open_effect(delay_id).unwrap();
     let fv_mod = app.frame_view(&snap, "ok");
     let dvis = fv_mod
         .decks
@@ -1816,7 +1948,6 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     let mut app = App::new_in_memory(pat_proj, "short-pat.json".into()).unwrap();
     app.apply(crate::Action::SelectPattern { pattern: short_id })
         .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
     assert_eq!(app.pattern_visible_steps(8), 8);
     app.zoom_view(-1);
     assert_eq!(app.pattern_visible_steps(8), 8);
@@ -1850,10 +1981,21 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
+    let inst_id = app.selected_instrument.expect("selected instrument");
     app.arrange_ui.zoom = 2.0;
     app.view_state.pattern_zoom = 2.0;
-    for focus_keys in [["g", "m"], ["g", "b"], ["g", "i"], ["g", "k"], ["g", "G"]] {
-        app.press_keys(focus_keys).unwrap();
+    for deck in [
+        DeckKind::Mixer,
+        DeckKind::Bank,
+        DeckKind::Instrument,
+        DeckKind::Macros,
+        DeckKind::Graph,
+    ] {
+        if deck == DeckKind::Instrument {
+            app.open_instrument(inst_id).unwrap();
+        } else {
+            app.open_deck(deck).unwrap();
+        }
         app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
@@ -1862,15 +2004,15 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             .unwrap();
         assert!(
             (app.arrange_ui.zoom - 2.0).abs() < 1e-6,
-            "focus {focus_keys:?} must not mutate arrange zoom"
+            "focus {deck:?} must not mutate arrange zoom"
         );
         assert!(
             (app.view_state.pattern_zoom - 2.0).abs() < 1e-6,
-            "focus {focus_keys:?} must not mutate pattern zoom"
+            "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
             app.status.contains("Arrange, Pattern, or Sample"),
-            "focus {focus_keys:?} must report zoom hint, got {}",
+            "focus {deck:?} must report zoom hint, got {}",
             app.status
         );
     }
@@ -1901,7 +2043,10 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(arrange.page_steps, 160);
 
     // PageDown/PageUp in Overview uses arrange_visible_bars() * 16 (no stale 64-step default).
-    app.press_keys(["v", "o"]).unwrap();
+    app.apply(crate::Action::SetArrangeView {
+        view: crate::ArrangeView::Overview,
+    })
+    .unwrap();
     app.arrange_ui.step = 0;
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
@@ -1916,7 +2061,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut proj = Project::empty();
     proj.bars = 32;
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
-    app.press_keys(["g", "a"]).unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
     app.arrange_ui.zoom = 2.0;
     assert_eq!(app.arrange_visible_bars(), 8);
@@ -1958,8 +2103,10 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         .expect("arrange deck");
     assert_eq!(arr_back1.page_start_step, 4 * 16);
 
-    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when `l` suspends Follow.
-    app.press_keys(["0", "t", "f"]).unwrap();
+    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when `h` suspends Follow.
+    app.set_arrange_cursor(None, 0);
+    app.apply(crate::Action::SetFollow { enabled: true })
+        .unwrap();
     let mut last_start = 0usize;
     for bar in 0..12usize {
         let step = (bar * 16 + 4) as u64;
@@ -2047,13 +2194,15 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
     assert!(!arr0.show_lane_meters);
     assert!(arr0.lanes.iter().all(|l| l.meter_peak.is_none()));
 
-    // Hiding Output Scope (`go`) automatically reveals the compact top-bar stereo meter under Auto!
-    app.press_keys(["g", "o"]).unwrap();
+    // Hiding Output Scope automatically reveals the compact top-bar stereo meter under Auto!
+    app.apply(crate::Action::SetMonitor { visible: false })
+        .unwrap();
     let fv_hidden_out = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(fv_hidden_out.chrome.show_compact_meter);
 
     // Restoring Output Scope hides the Auto compact meter again.
-    app.press_keys(["g", "o"]).unwrap();
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
     assert!(
         !app.frame_view(&snap, "Metal · 48 kHz")
             .chrome
@@ -2076,7 +2225,8 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
         app.config.top_bar_meter,
         cadence_core::config::TopBarMeterMode::Off
     );
-    app.press_keys(["g", "o"]).unwrap();
+    app.apply(crate::Action::SetMonitor { visible: false })
+        .unwrap();
     assert!(
         !app.frame_view(&snap, "Metal · 48 kHz")
             .chrome
@@ -2111,9 +2261,9 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     // Pattern 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
     app.apply(crate::Action::SelectPattern { pattern: 4 })
         .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
     app.cursor = 0;
-    app.press_keys(["t", "f"]).unwrap();
+    app.apply(crate::Action::SetFollow { enabled: true })
+        .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
 
     // Zoom in with bare `=` to 8 steps — Follow must remain active!
@@ -2187,7 +2337,6 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     // 1. Placed at bars 5..=16 while paused at bar 1 -> "Placed (bars 5–16)", never "No active song use".
     app.apply(crate::Action::SelectPattern { pattern: 4 })
         .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
     let paused_snap = AudioSnapshot {
         playing: false,
         absolute_step: 0,
@@ -2262,7 +2411,6 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     disjoint_app
         .apply(crate::Action::SelectPattern { pattern: 1 })
         .unwrap();
-    disjoint_app.press_keys(["g", "p"]).unwrap();
     let gap_snap = AudioSnapshot {
         playing: true,
         absolute_step: 32,
@@ -2318,7 +2466,6 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
             pattern: env_pat_id,
         })
         .unwrap();
-    fx_app.press_keys(["g", "p"]).unwrap();
     let playing_snap = AudioSnapshot {
         playing: true,
         absolute_step: 4,

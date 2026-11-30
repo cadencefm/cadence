@@ -1,14 +1,17 @@
-use cadence_app::{authoring::DraftField, Action, App};
+use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_synthetic_wav};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{authoring::DraftField, Action, App, PlacedSound};
 use cadence_core::{
     material::{PatternKind, PhaseMode, Project},
-    sampler::SampleLibrary,
+    music::{Pitch, Step},
+    rack::RackTemplate,
 };
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 fn app() -> App {
-    App::new_in_memory(Project::empty(), "unused.json".into()).unwrap()
+    empty_app()
 }
 fn finish(app: &mut App) {
     for _ in 0..40 {
@@ -50,34 +53,16 @@ fn wait_browser(app: &mut App) -> Vec<cadence_app::Outcome> {
     }
 }
 fn wav(path: &Path, frames: usize) {
-    let mut out = hound::WavWriter::create(
-        path,
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: 8000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )
-    .unwrap();
-    for i in 0..frames {
-        out.write_sample(
-            ((i as f64 * 220.0 * std::f64::consts::TAU / 8000.0).sin() * 16000.0) as i16,
-        )
-        .unwrap();
-    }
-    out.finalize().unwrap();
+    write_synthetic_wav(path, 8_000, frames, 220.0);
 }
 fn library_app(root: &Path, roots: &[PathBuf]) -> App {
-    let path = root.join("project.json");
-    let library = SampleLibrary::from_roots(roots, Some(&path));
-    App::new_with_library(Project::empty(), path, library).unwrap()
+    hermetic_app_with_roots(Project::empty(), root.join("project.json"), roots)
 }
 
 #[test]
 fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
     let mut a = app();
-    a.execute_command("bars 4").unwrap();
+    a.apply(Action::SetBars { bars: 4 }).unwrap();
     a.press_keys([
         cadence_app::KeyStep::text("gpnnMotif"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -202,9 +187,47 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
 #[test]
 fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     let mut a = app();
-    a.execute_command("part new Existing init 0 2 4 6 7 . . .")
-        .unwrap();
-    a.execute_command("open 'Existing motif'").unwrap();
+    let notes = [
+        Some(1),
+        Some(3),
+        Some(5),
+        Some(7),
+        Some(8),
+        None,
+        None,
+        None,
+    ]
+    .into_iter()
+    .map(|d| match d {
+        Some(deg) => Step {
+            active: true,
+            pitch: Pitch::degree(deg),
+            ..Step::default()
+        },
+        None => Step::default(),
+    })
+    .collect();
+    a.apply(Action::PlacedPart {
+        name: "Existing".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes,
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let existing_motif = a
+        .project()
+        .patterns
+        .iter()
+        .find(|p| p.name == "Existing motif")
+        .unwrap()
+        .id;
+    a.apply(Action::SelectPattern {
+        pattern: existing_motif,
+    })
+    .unwrap();
     a.cursor = 7;
     let before = a.project().clone();
     let revision = a.revision();
@@ -220,7 +243,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
     assert_eq!(a.cursor, 7);
-    a.execute_command("place").unwrap();
+    a.press_keys(["n", "o"]).unwrap();
     reach(&mut a, DraftField::Offset);
     a.press_keys(["Enter"]).unwrap();
     assert!(a.authoring_view().unwrap().error.is_some());
@@ -231,14 +254,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
 }
 
 #[test]
-fn nil_argument_commands_open_flows_and_new_menu_works_in_every_workspace() {
-    for command in ["instrument", "part", "lane", "place", "part new"] {
-        let mut a = app();
-        a.execute_command(command).unwrap();
-        assert!(a.is_authoring());
-        a.press_keys(["Esc"]).unwrap();
-        assert_eq!(a.revision(), 0);
-    }
+fn new_menu_works_in_every_workspace() {
     let mut a = app();
     for workspace in [["g", "a"], ["g", "p"], ["g", "m"]] {
         a.press_keys([workspace[0], workspace[1], "n"]).unwrap();
@@ -261,9 +277,13 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("i13587"),
         cadence_app::KeyStep::stroke("Esc"),
-        cadence_app::KeyStep::text(":audition 5"),
-        cadence_app::KeyStep::stroke("Enter"),
     ])
+    .unwrap();
+    let cell = a.selected_pattern.unwrap();
+    a.apply(Action::Audition {
+        pattern: cell,
+        length: Some(5),
+    })
     .unwrap();
     a.press_keys([
         cadence_app::KeyStep::text("niDraft"),
@@ -301,13 +321,52 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     wav(&first.join("tone.wav"), 800);
     wav(&second.join("tone.wav"), 1600);
     let mut a = library_app(folder.path(), &[first, second.clone()]);
-    a.execute_command("sampler Voice ./missing.wav").unwrap();
+    a.apply(Action::CreateInstrument {
+        name: "Voice".into(),
+        sound: SoundChoice::Sampler {
+            path: Some("./missing.wav".into()),
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
     let id = a.project().instruments[0].id;
-    a.execute_command("pattern notes Trigger 0").unwrap();
-    a.execute_command("part VoicePart Trigger Voice").unwrap();
-    a.execute_command("lane Main").unwrap();
-    a.execute_command("place VoicePart Main 1 1 song").unwrap();
-    a.execute_command("instrument Voice").unwrap();
+    a.apply(Action::CreatePattern {
+        name: "Trigger".into(),
+        kind: PatternKind::Notes {
+            steps: vec![Step {
+                active: true,
+                pitch: Pitch::degree(1),
+                ..Step::default()
+            }],
+        },
+    })
+    .unwrap();
+    let trigger = a.selected_pattern.unwrap();
+    a.apply(Action::CreatePart {
+        name: "VoicePart".into(),
+        pattern: trigger,
+        instrument: id,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let part = a.project().parts[0].id;
+    a.apply(Action::CreateLane {
+        name: "Main".into(),
+    })
+    .unwrap();
+    let lane = a.project().lanes[0].id;
+    a.apply(Action::Place {
+        part,
+        lane,
+        start_step: 0,
+        length_steps: 16,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+    })
+    .unwrap();
+    a.open_instrument(id).unwrap();
     let before = a.project().clone();
     let revision = a.revision();
     assert!(!a.ready());
@@ -503,7 +562,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     };
 
     // 1. `Action::New` clears open FileHub overlay and applies `config.default_bpm` / `default_root_midi`.
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut a = demo_app();
     a.set_preset_catalog(cadence_core::presets::PresetCatalog::from_roots(&[
         crate::common::repo_root().join("presets"),
     ]));
@@ -640,7 +699,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert!((sp.velocity_scale - 0.85).abs() < 1e-4);
 
     // 4. Picker `A` auditions candidate sounds on `Replace::Instrument` (via `r` on Instrument row).
-    let mut demo = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut demo = demo_app();
     demo.press_keys(["g", "a", "Enter"]).unwrap();
     let inst_row = demo
         .control_descriptors()

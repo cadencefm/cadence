@@ -1,20 +1,21 @@
-use cadence_app::{Action, App, EditScope, Request};
+use crate::common::demo_app;
+use cadence_app::{Action, App, ArrangeView, BankMode, DeckKind, EditScope, Request};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
-    material::{Edit, Project},
+    material::Edit,
     mixer::ChannelRef,
     params::InstrumentParam,
     playback::PlaybackClock,
 };
 
 fn app(pattern: u64) -> App {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut app = demo_app();
     app.apply(Action::SelectPattern { pattern }).unwrap();
     app.selected_placement = Some(2);
     app
 }
 fn follow(app: &mut App) {
-    app.execute_command("follow on").unwrap();
+    app.apply(Action::SetFollow { enabled: true }).unwrap();
 }
 
 #[test]
@@ -58,8 +59,6 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
         action: Action::GetState,
     });
     assert_eq!(reply["follow"], "active");
-    assert!(a.execute_command("follow sideways").is_err());
-    assert_eq!(a.follow_mode(), FollowMode::Active);
 }
 
 #[test]
@@ -95,7 +94,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
         assert_eq!(a.pattern_view_page(83).unwrap().origin, PageOrigin::Editing);
     }
     let mut a = app(4);
-    a.press_keys(["g", "a"]).unwrap();
+    a.open_deck(DeckKind::Arrange).unwrap();
     a.arrange_ui.step = 16;
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
@@ -105,7 +104,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
     assert_eq!(a.arrange_ui.step, 208);
     assert_eq!(a.arrange_view_page(200, 4).start, 192);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.execute_command("follow resume").unwrap();
+    a.apply(Action::SetFollow { enabled: true }).unwrap();
     let resumed = a.arrange_view_page(200, 4);
     assert_eq!(resumed.origin, PageOrigin::Transport);
     assert_eq!(resumed.anchor, Some(200));
@@ -119,7 +118,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
 fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 1. Arrange Placements: h/l/j/k seed to current heard bar before moving.
     let mut a = app(4);
-    a.press_keys(["g", "a"]).unwrap();
+    a.open_deck(DeckKind::Arrange).unwrap();
     a.arrange_ui.step = 0;
     a.press_keys(["t", "f"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
@@ -137,7 +136,10 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     assert_eq!(a.arrange_ui.step, 160, "lane switch keeps playhead bar 11");
 
     // 2. Arrange Overview & Lane Roll: exact heard step seeding + w/b event jump around playhead.
-    a.press_keys(["v", "o"]).unwrap();
+    a.apply(Action::SetArrangeView {
+        view: ArrangeView::Overview,
+    })
+    .unwrap();
     a.arrange_ui.step = 0;
     a.press_keys(["t", "f"]).unwrap();
     a.observe_transport(98, 99, true, false);
@@ -148,7 +150,10 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         "overview `l` steps +1 from playhead 98"
     );
 
-    a.press_keys(["v", "r"]).unwrap();
+    a.apply(Action::SetArrangeView {
+        view: ArrangeView::Roll,
+    })
+    .unwrap();
     a.arrange_ui.step = 0;
     a.press_keys(["t", "f"]).unwrap();
     a.observe_transport(100, 101, true, false);
@@ -181,11 +186,11 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
 
     // 4. Jam mode MUST NOT suspend follow or overwrite parked arrange_step.
     let mut j = app(4);
-    j.press_keys(["g", "a"]).unwrap();
+    j.open_deck(DeckKind::Arrange).unwrap();
     j.arrange_ui.step = 16;
     j.press_keys(["t", "f"]).unwrap();
     j.observe_transport(144, 145, true, false);
-    j.press_keys(["g", "j"]).unwrap();
+    j.set_jam_mode(true);
     assert!(j.is_jam());
     j.press_keys(["l"]).unwrap();
     assert_eq!(j.follow_mode(), FollowMode::Active);
@@ -263,7 +268,7 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.press_keys(["g", "m"]).unwrap();
+    a.open_deck(DeckKind::Mixer).unwrap();
     a.selected_channel = ChannelRef::Channel(1);
     a.press_keys([
         cadence_app::KeyStep::text("jkhl"),
@@ -293,10 +298,11 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
 fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     let mut a = app(4);
     follow(&mut a);
-    a.execute_command("local 2").unwrap();
+    a.apply(Action::OpenLocalScope { placement: Some(2) })
+        .unwrap();
     assert_eq!(a.scope, EditScope::Placement(2));
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.execute_command("follow resume").unwrap();
+    a.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(a.pattern_view_page(83).unwrap().anchor, Some(19));
     a.press_keys(["g", "s"]).unwrap();
     assert_eq!(a.scope, EditScope::Definition);
@@ -304,11 +310,12 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     a.press_keys(["Backspace"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(2));
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.execute_command("follow resume").unwrap();
+    a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.apply(Action::SelectPattern { pattern: 2 }).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.execute_command("follow resume").unwrap();
-    a.press_keys(["g", "b", "v"]).unwrap();
+    a.apply(Action::SetFollow { enabled: true }).unwrap();
+    a.open_deck(DeckKind::Bank).unwrap();
+    a.set_bank_mode(BankMode::Material);
     a.press_keys(["j"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
 }
@@ -337,7 +344,7 @@ fn cached_song_gaps_and_preview_clocks_remain_separate() {
     assert_eq!(a.arrange_view_page(200, 4).start, 0);
     a.apply(Action::StopAudition).unwrap();
     assert_eq!(a.pattern_view_page(20).unwrap(), held);
-    a.press_keys(["Home"]).unwrap();
+    a.apply(Action::Stop).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     assert_eq!(a.transport_step(), 0);
     assert_eq!(a.pattern_view_page(0).unwrap().origin, PageOrigin::Editing);
@@ -353,14 +360,14 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
             follow(&mut a);
         }
         if hidden == "mixer" {
-            a.press_keys(["g", "m"]).unwrap();
+            a.open_deck(DeckKind::Mixer).unwrap();
         }
         if hidden == "deck" {
             a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
-            a.press_keys(["z", "z"]).unwrap();
+            a.set_zoomed(true);
         }
         a.observe_transport(83, 83 + 1, true, false);
-        a.press_keys(["g", "p"]).unwrap();
+        a.open_deck(DeckKind::Pattern).unwrap();
         follow(&mut a);
         assert_eq!(
             a.pattern_view_page(20).unwrap().origin,

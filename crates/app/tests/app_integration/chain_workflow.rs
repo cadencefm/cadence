@@ -1,14 +1,36 @@
 //! Integration tests for a part's chain: the `CHAIN` rows on the Part deck, adding and removing
-//! transforms in place by key, by `:wrap` / `:unwrap` and by typed action, and the names new
-//! derivations are given.
+//! transforms in place by key and by typed `Wrap` / `Unwrap` actions, and automatic derivation names.
+use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
-use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, Request};
-use cadence_core::material::{Id, PatternKind, Project};
+use cadence_app::{
+    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound, Request,
+};
+use cadence_core::material::{Id, PatternKind, ValuePoint, ValueUnit};
+use cadence_core::music::{Pitch, Step};
+use cadence_core::params::ValueMode;
+use cadence_core::rack::RackTemplate;
+
+fn step_deg(degree: i16) -> Step {
+    Step {
+        active: true,
+        pitch: Pitch::degree(degree),
+        ..Step::default()
+    }
+}
 
 /// An empty project with one part, `Pad`, playing the literal pattern `Pad motif`.
 fn pad_app() -> (App, Id, Id) {
-    let mut app = App::new_in_memory(Project::empty(), "empty.json".into()).unwrap();
-    app.execute_command("part new Pad synth 0 . 2 .").unwrap();
+    let mut app = empty_app();
+    app.apply(Action::PlacedPart {
+        name: "Pad".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: vec![step_deg(1), Step::default(), step_deg(3), Step::default()],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     let part = app.project().parts[0].id;
     let motif = app.project().parts[0].pattern;
     (app, part, motif)
@@ -37,7 +59,15 @@ fn wrap_adds_a_named_transform_and_rebinds_the_part_in_one_undo_step() {
     let (mut app, part, motif) = pad_app();
     let revision = app.revision();
 
-    app.execute_command("wrap Pad swing 30%").unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.3,
+        },
+        name: None,
+    })
+    .unwrap();
     assert_eq!(app.revision(), revision + 1);
     assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
     let swing = app.project().parts[0].pattern;
@@ -49,40 +79,68 @@ fn wrap_adds_a_named_transform_and_rebinds_the_part_in_one_undo_step() {
         }
     );
 
-    app.execute_command("wrap Pad chance 50%").unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Chance {
+            source: 0,
+            probability: 0.5,
+            seed: 1,
+        },
+        name: None,
+    })
+    .unwrap();
     assert_eq!(
         chain_names(&app, part),
         ["Pad motif", "Pad motif swing", "Pad motif chance"]
     );
 
-    app.press_keys(["u"]).unwrap();
+    app.apply(Action::Undo).unwrap();
     assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
     assert_eq!(
         app.project().patterns.len(),
         2,
         "the transform went with the undo"
     );
-    app.press_keys(["u"]).unwrap();
+    app.apply(Action::Undo).unwrap();
     assert_eq!(chain_names(&app, part), ["Pad motif"]);
     assert_eq!(app.project().patterns.len(), 1);
 }
 
 #[test]
-fn wrap_writes_each_operation_without_its_main_input() {
+fn wrap_replaces_main_input_for_mask_and_every() {
     let (mut app, part, motif) = pad_app();
-    app.execute_command("pattern rhythm Gate x . x .").unwrap();
-    app.execute_command("pattern notes Answer 4 . . .").unwrap();
-    let id = |app: &App, name: &str| {
-        app.project()
-            .patterns
-            .iter()
-            .find(|p| p.name == name)
-            .unwrap()
-            .id
-    };
-    let (gate, answer) = (id(&app, "Gate"), id(&app, "Answer"));
+    app.apply(Action::CreatePattern {
+        name: "Gate".into(),
+        kind: PatternKind::Rhythm {
+            steps: vec![true, false, true, false],
+        },
+    })
+    .unwrap();
+    let gate = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Answer".into(),
+        kind: PatternKind::Notes {
+            steps: vec![
+                step_deg(5),
+                Step::default(),
+                Step::default(),
+                Step::default(),
+            ],
+        },
+    })
+    .unwrap();
+    let answer = app.selected_pattern.unwrap();
 
-    app.execute_command("wrap Pad mask Gate").unwrap();
+    // Typed Action::Wrap replaces the main input for multi-source transforms (`Mask`, `Every`).
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Mask {
+            notes: 0,
+            rhythm: gate,
+        },
+        name: None,
+    })
+    .unwrap();
     let mask = app.project().parts[0].pattern;
     assert_eq!(
         app.project().pattern(mask).unwrap().kind,
@@ -92,8 +150,16 @@ fn wrap_writes_each_operation_without_its_main_input() {
         }
     );
 
-    // `every` writes its interval before the main input, so the input goes after it.
-    app.execute_command("wrap Pad every 4 Answer").unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Every {
+            interval: 4,
+            base: 0,
+            alt: answer,
+        },
+        name: None,
+    })
+    .unwrap();
     let every = app.project().parts[0].pattern;
     assert_eq!(
         app.project().pattern(every).unwrap().kind,
@@ -104,33 +170,52 @@ fn wrap_writes_each_operation_without_its_main_input() {
         }
     );
     assert_eq!(chain_names(&app, part).len(), 3);
-
-    let usage = app.execute_command("wrap Pad swing").unwrap_err();
-    assert_eq!(usage.to_string(), "Usage: :wrap PART swing AMOUNT");
-    let usage = app.execute_command("wrap Pad every").unwrap_err();
-    assert_eq!(usage.to_string(), "Usage: :wrap PART every INTERVAL ALT");
-    let unknown = app.execute_command("wrap Pad wobble 3").unwrap_err();
-    assert!(unknown.to_string().starts_with("Operations: add, mask,"));
-    let derive = app.execute_command("derive X swing Pad").unwrap_err();
-    assert_eq!(
-        derive.to_string(),
-        "Usage: :derive NAME swing SOURCE AMOUNT"
-    );
 }
 
 #[test]
 fn unwrap_removes_the_transform_and_deletes_it_only_when_nothing_else_reads_it() {
     let (mut app, part, motif) = pad_app();
-    app.execute_command("wrap Pad swing 30%").unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.3,
+        },
+        name: None,
+    })
+    .unwrap();
     let swing = app.project().parts[0].pattern;
 
     // A second part plays the same transform.
-    app.execute_command("part new Echo synth 0 . . .").unwrap();
-    app.execute_command("part Echo pattern \"Pad motif swing\"")
-        .unwrap();
+    app.apply(Action::PlacedPart {
+        name: "Echo".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: vec![
+            step_deg(1),
+            Step::default(),
+            Step::default(),
+            Step::default(),
+        ],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     let echo = app.project().parts[1].id;
+    app.apply(Action::UpdatePart {
+        part: echo,
+        pattern: Some(swing),
+        instrument: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
 
-    app.execute_command("unwrap Pad").unwrap();
+    app.apply(Action::Unwrap {
+        site: ChainSite::Part(part),
+    })
+    .unwrap();
     assert_eq!(chain_names(&app, part), ["Pad motif"]);
     assert!(
         app.project().pattern(swing).is_some(),
@@ -138,14 +223,21 @@ fn unwrap_removes_the_transform_and_deletes_it_only_when_nothing_else_reads_it()
     );
     assert!(app.status.contains("still used elsewhere"));
 
-    app.execute_command("unwrap Echo").unwrap();
+    app.apply(Action::Unwrap {
+        site: ChainSite::Part(echo),
+    })
+    .unwrap();
     assert_eq!(chain_names(&app, echo), ["Pad motif"]);
     assert!(
         app.project().pattern(swing).is_none(),
         "nothing reads it any more"
     );
 
-    let source = app.execute_command("unwrap Pad").unwrap_err();
+    let source = app
+        .apply(Action::Unwrap {
+            site: ChainSite::Part(part),
+        })
+        .unwrap_err();
     assert!(
         source
             .to_string()
@@ -157,15 +249,62 @@ fn unwrap_removes_the_transform_and_deletes_it_only_when_nothing_else_reads_it()
 
 #[test]
 fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
-    let (mut app, _, _) = pad_app();
-    app.execute_command("pattern degrees Line 16 hold 0:0 8:2")
-        .unwrap();
-    app.execute_command("pattern rhythm Gate x . x .").unwrap();
-    app.execute_command("derive Played from Line Gate").unwrap();
-    app.execute_command("part Pad pattern Played").unwrap();
+    let (mut app, part, _) = pad_app();
+    app.apply(Action::CreatePattern {
+        name: "Line".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 2.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    let line = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Gate".into(),
+        kind: PatternKind::Rhythm {
+            steps: vec![true, false, true, false],
+        },
+    })
+    .unwrap();
+    let gate = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Played".into(),
+        kind: PatternKind::NotesFromValues {
+            values: line,
+            rhythm: gate,
+            degree_offset: 0,
+            velocity: 0.8,
+            gate: 0.75,
+        },
+    })
+    .unwrap();
+    let played = app.selected_pattern.unwrap();
+    app.apply(Action::UpdatePart {
+        part,
+        pattern: Some(played),
+        instrument: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     let before = app.project().clone();
 
-    let refused = app.execute_command("unwrap Pad").unwrap_err();
+    let refused = app
+        .apply(Action::Unwrap {
+            site: ChainSite::Part(part),
+        })
+        .unwrap_err();
     assert_eq!(
         refused.to_string(),
         "'Played' turns degree values into notes, so Pad cannot read its input directly"
@@ -176,8 +315,16 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
 #[test]
 fn the_part_deck_lists_the_chain_and_edits_it_in_place() {
     let (mut app, part, _) = pad_app();
-    app.execute_command("wrap Pad swing 30%").unwrap();
-    app.press_keys(["g", "a", "Enter", "Enter"]).unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.3,
+        },
+        name: None,
+    })
+    .unwrap();
+    app.open_part(part).unwrap();
     assert_eq!(app.detail, Detail::Part(part));
     assert_eq!(
         chain_rows(&app),
@@ -216,7 +363,7 @@ fn the_part_deck_lists_the_chain_and_edits_it_in_place() {
     let focused = app.control_descriptors()[app.control_cursor].clone();
     assert_eq!(focused.label, "Pad motif chance");
     assert_eq!(focused.display, "Chance 25%");
-    app.press_keys(["."]).unwrap();
+    app.press_keys(["e", "l", "Esc"]).unwrap();
     assert_eq!(chain_rows(&app)[2].1, "Chance 30%");
     assert!(app
         .hints()
@@ -245,12 +392,42 @@ fn the_part_deck_lists_the_chain_and_edits_it_in_place() {
 
 #[test]
 fn a_shared_chain_row_says_how_many_things_read_it() {
-    let (mut app, _, _) = pad_app();
-    app.execute_command("wrap Pad swing 30%").unwrap();
-    app.execute_command("part new Echo synth 0 . . .").unwrap();
-    app.execute_command("part Echo pattern \"Pad motif swing\"")
-        .unwrap();
-    app.press_keys(["g", "a", "Enter", "Enter"]).unwrap();
+    let (mut app, part, _) = pad_app();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.3,
+        },
+        name: None,
+    })
+    .unwrap();
+    let swing = app.project().parts[0].pattern;
+    app.apply(Action::PlacedPart {
+        name: "Echo".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: vec![
+            step_deg(1),
+            Step::default(),
+            Step::default(),
+            Step::default(),
+        ],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let echo = app.project().parts[1].id;
+    app.apply(Action::UpdatePart {
+        part: echo,
+        pattern: Some(swing),
+        instrument: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    app.open_part(part).unwrap();
     let rows = chain_rows(&app);
     assert_eq!(rows[1].1, "Swing 30% · 2 readers");
     assert_eq!(rows[0].1, "Notes");
@@ -259,7 +436,15 @@ fn a_shared_chain_row_says_how_many_things_read_it() {
 #[test]
 fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     let (mut app, part, motif) = pad_app();
-    app.execute_command("wrap Pad swing 30%").unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.3,
+        },
+        name: None,
+    })
+    .unwrap();
     let swing = app.project().parts[0].pattern;
 
     // Between the swing and the motif, written the way the control socket sends it. The
@@ -309,7 +494,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
 #[test]
 fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     let (mut app, _, motif) = pad_app();
-    app.execute_command("open \"Pad motif\"").unwrap();
+    app.apply(Action::SelectPattern { pattern: motif }).unwrap();
     app.press_keys(["d"]).unwrap();
     let form = app.authoring_view().unwrap();
     assert_eq!(form.field, DraftField::Name);
@@ -334,7 +519,7 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     );
 
     // A second one takes the next free name.
-    app.execute_command("open \"Pad motif\"").unwrap();
+    app.apply(Action::SelectPattern { pattern: motif }).unwrap();
     app.press_keys(["d", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
     let second = app.selected_pattern.unwrap();

@@ -21,8 +21,7 @@ All four machine-control surfaces share one request envelope (`HostRequest`) and
   }
   ```
   Exactly **one** operation field must be present per request:
-  - **`action`** — a typed `cadence_app::Action` (`#[serde(tag = "op", rename_all = "snake_case")]`), including `get_state`, `edit`, `transaction` (atomic up to `16_384` `Edit`s), `create_*` (`create_instrument` taking unified `SoundChoice::{template, preset, sampler, folder}`; `placed_part` taking a `PlacedSound`, which is either one of those for a new instrument or `{"instrument": ID}` to put the new lane on an instrument that exists), `wrap` / `unwrap` (add or remove a transform at a `ChainSite`, `{"part": ID}` or `{"pattern": ID}`; `wrap` replaces the main input of its `kind` with what the site reads and names the pattern when `name` is omitted), `set_param` (`ParamAddress::{rack, zone, module, cable, channel, send, effect}`), notes written as `Step` objects whose pitch is either `"degree"` with an optional `"accidental"` or a fixed `"midi"` note, `set_rack`, `rack_add_module`/`rack_remove_module`/`rack_rename_module`, `rack_connect_cable`/`rack_disconnect_cable`/`rack_set_cable_amount`, `rack_pin_control`/`rack_unpin_control`, `load_preset`, `set_macro`/`rename_macro`/`bind_macro`/`unbind_macro`/`clear_macro`, `live_value` (`{"target": ModulationTarget, "value": 0.0..=1.0}` rides a parameter that a curve drives, heard at once in place of the curve without editing the song; omit `value` to release it; `set_macro` and `set_param` always write the value in the song) and `release_live_values` (the `live` object of a full response lists them under `live_values`), `zone_*`, `launch`/`release`/`toggle_lane`/`stage`/`finish_staging`/`advance`, `bounce` (`BounceTarget::{new_sampler, rack_zone}`), `save`/`load`/`export` (plus `import_rbs` when built with `--features rbs`), and `command`.
-  - **`cmd`** — a Cadence Ex command string (dispatched identically to `Action::Command { line }`, pushing onto the interactive `u` undo stack).
+  - **`action`** — a typed `cadence_app::Action` (`#[serde(tag = "op", rename_all = "snake_case")]`), including `get_state`, `edit`, `transaction` (atomic up to `16_384` `Edit`s), `set_title`/`set_tempo`/`set_bars`/`set_key`/`set_timing`/`set_end_rule`, `create_*` (`create_instrument` taking unified `SoundChoice::{template, preset, sampler, folder}`; `placed_part` taking a `PlacedSound`, which is either one of those for a new instrument or `{"instrument": ID}` to put the new lane on an instrument that exists), `update_part`/`update_duck`/`update_placement`, `delete_*`, `wrap` / `unwrap` (add or remove a transform at a `ChainSite`, `{"part": ID}` or `{"pattern": ID}`; `wrap` replaces the main input of its `kind` with what the site reads and names the pattern when `name` is omitted), `set_param` (`ParamAddress::{rack, zone, module, cable, channel, send, effect}`), notes written as `Step` objects whose pitch is either `"degree"` with an optional `"accidental"` or a fixed `"midi"` note, `set_rack`, `rack_add_module`/`rack_remove_module`/`rack_rename_module`, `rack_connect_cable`/`rack_disconnect_cable`, `rack_pin_control`/`rack_unpin_control`, `load_preset`/`save_preset`/`reload_presets`, `set_macro`/`rename_macro`/`bind_macro`/`unbind_macro`/`clear_macro`, `add_part_param_link`/`remove_part_param_link`/`set_filter_env_source`, `live_value` (`{"target": ModulationTarget, "value": 0.0..=1.0}` rides a parameter that a curve drives, heard at once in place of the curve without editing the song; omit `value` to release it; `set_macro` and `set_param` always write the value in the song) and `release_live_values` (the `live` object of a full response lists them under `live_values`), `zone_*`, `launch`/`release`/`toggle_lane`/`keep_override`/`jump_section`/`stage`/`finish_staging`/`advance`, `bounce` (`BounceTarget::{new_sampler, rack_zone}`), `set_midi_profile`/`set_midi_pad_mode`/`set_midi_pickup`/`configure_audio_input`, and `save`/`save_bundle`/`load`/`export` (plus `import_rbs` when built with `--features rbs`).
   - **`keys`** — a zero-delimiter `cadence_app::KeySequence` array of `KeyStep` items dispatched live through `App` and `apply_outcome_with_hooks` (see §3). Responses include `keys_sent`, `quit`, `mode`, `workspace`, and `focused_deck`.
   - **`meters: true`** — returns real-time playback status, channel meters (`input_peak`, `input_peak_hold`, `output_peak`, `output_peak_hold`, `hot`, `clipped`), and Compressor/Limiter `effect_meters` (`device_id`, `gain_reduction_db`, `gr_hold_db`).
   - **`listen`** — structured audio capture (`ListenRequest::Bars` or `ListenRequest::Live`; see §2).
@@ -56,8 +55,7 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 | `cadence ctl meters` | `meters: true` | Real-time channel peaks/holds/`hot`/`clipped` + Comp/Limiter GR |
 | `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | `keys: KeySequence` | Dispatches discrete zero-delimiter strokes/chords/literal text through the live GUI controller and returns compact UI state (`mode`, `workspace`, `focused_deck`, `keys_sent`) |
 | `cadence ctl screenshot [--out PATH] [--width W] [--height H]` | `screenshot: { ... }` | Renders the live `FrameView` offscreen via `WindowGpu` (or `HeadlessGpu` when headless) to PNG (`<session_dir>/eye.png` by default); works even when the window is unfocused or occluded |
-| `cadence ctl cmd <LINE> [--expected-revision N] [--compact]` | `cmd: LINE` | Runs any Ex command on the running GUI (undoable via `u`) |
-| `cadence ctl action <JSON> [--expected-revision N] [--compact]` | `action: JSON` | Runs any typed `Action` JSON object |
+| `cadence ctl action <JSON> [--expected-revision N] [--compact]` | `action: JSON` | Runs any typed `Action` JSON object (undoable via `u`) |
 | `cadence ctl listen --bars A..B [--solo ...] [--sr HZ] [--out PATH]` | `listen: { mode: "bars", ... }` | Offline deterministic render of 1-based half-open `A..B` or inclusive `A..=B` (up to `MAX_LISTEN_BARS = 256`, default `24_000 Hz`, range `8_000..=192_000 Hz`) from current in-memory state; `--solo` accepts channel/lane/instrument names or IDs temporarily without mutating GUI flags; returns per-bar & overall peak/RMS/clip/channel/effect metrics |
 | `cadence ctl listen --live SECONDS [--sr HZ] [--out PATH]` | `listen: { mode: "live", ... }` | Captures `0.25..=30.0 s` of real-time speaker output from `AudioRuntime`'s lock-free SPSC stereo tap ring (`AUDIO_TAP_CAPACITY = 262_144` frames) on a background `cadence-live-listen` thread (`LiveListenJob`, guarded by atomic `live_tap_busy` + RAII `TapBusyGuard`), resamples via `dsp::resample_stereo`, writes 16-bit WAV atomically, and returns `{ path, sample_rate, source_sample_rate, frames, duration_sec, peak_db, rms_db, clipped, full_scale_samples, dropped_frames }` |
 
@@ -65,7 +63,7 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 
 `cadence mcp` exposes the `--ctl` protocol over standard newline-delimited JSON-RPC 2.0 stdio (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) with zero additional runtime dependencies, resolving the active `--ctl` socket dynamically per tool call:
 
-- `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returns structured JSON metadata plus an inline `image/png` base64 content block), `cadence_action`, `cadence_listen` (returns structured JSON telemetry plus an inline `audio/wav` base64 content block when `include_audio` is true, up to `16 MiB`), and `cadence_cmd`.
+- `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returns structured JSON metadata plus an inline `image/png` base64 content block), `cadence_action`, and `cadence_listen` (returns structured JSON telemetry plus an inline `audio/wav` base64 content block when `include_audio` is true, up to `16 MiB`).
 
 ---
 
@@ -78,15 +76,19 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 - **`{"text": "..."}`**: literal run of printable characters pressed in order with zero escaping.
 - **`{"key": "...", "kind": "press" | "repeat" | "release"}`**: explicit event kind sustaining held Jam notes until `release`.
 
-`--key-script FILE` (`src/host/script.rs`) replays deterministic keyboard sessions directly through `cadence-app`'s input router. Lines are JSON objects (blank lines and `#` comment lines are skipped):
+`--key-script FILE` (`src/host/script.rs`, `ScriptStep`) replays deterministic hybrid keyboard and typed-action sessions directly through `cadence-app`'s controller. Lines are JSON objects (blank lines and `#` comment lines are skipped; extra metadata fields such as `wait_ms` are ignored):
 
 ```json
-{"label": "Enter Jam and advance 2 bars", "keys": ["g", "j", "Space"], "advance": "2 bars", "expect": {"mode": "JAM", "playing": true, "/bpm": 136.0}}
+{"label": "Set tempo, enter Jam, and advance 2 bars", "action": {"op": "set_tempo", "bpm": 136.0}, "keys": ["g", "j", "Space"], "advance": "2 bars", "expect": {"mode": "JAM", "playing": true, "/bpm": 136.0}}
 ```
 
-- **`keys`** — deserialized directly as `cadence_app::KeySequence`. Note that `:` opens the Fuzzy Action Palette (`Mode::Palette`) whose top `▶ Run command:` passthrough slot executes recognized Ex command lines on `Enter`.
+Each step must specify at least one of `action`, `actions`, `keys`, `advance`, or `expect`, executed in strict order:
+
+- **`action`** *(optional)* — a single typed `cadence_app::Action` applied through `App::apply` and `apply_outcome`.
+- **`actions`** *(optional)* — an ordered array of typed `cadence_app::Action` values applied sequentially.
+- **`keys`** *(optional)* — a `cadence_app::KeySequence` replayed through the interactive modal router (`:` opens the Fuzzy Action Palette `Mode::Palette`).
 - **`advance`** *(optional)* — duration string parsed by `cadence_app::parse_duration` (e.g., `"2 bars"`, `"4 beats"`, `"16 steps"`) to advance the headless transport clock.
-- **`expect`** *(optional)* — map of assertions checked after `keys` and `advance`:
+- **`expect`** *(optional)* — map of assertions checked after `action`, `actions`, `keys`, and `advance`:
   - Plain keys match controller summary fields (`title`, `patterns`, `instruments`, `parts`, `lanes`, `placements`, `channels`, `sections`, `ducks`, `revision`, `dirty`, `ready`, `mode`, `draft_open`, `value_entry_open`, `step`, `playing`, `active`, `pending`, `lane_parts`, `workspace`).
   - Keys starting with `/` are evaluated as RFC 6901 JSON Pointers against the serialized `Project` JSON.
 
@@ -101,7 +103,7 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 - **Per-project `SessionDir` (`<platform_state_dir>/sessions/<stem>-<fnv1a64>/` or `--session-dir`):**
   - `lock` (`InstanceLock`): exclusive PID lock rejecting concurrent active editors while cleaning stale locks left by dead PIDs.
   - `recovery.json` (`MAX_RECOVERY_BYTES = 16 MiB`): periodic atomic autosave restored non-destructively via `--recover` (never overwrites the user's project file on disk).
-  - `takes/`: armed session take journals (explicitly armed via `tr` / `:take arm`, default OFF, or opt-in via `UserConfig::auto_record_takes`), pruned to `DEFAULT_UNKEPT_TAKES = 20`.
+  - `takes/`: armed session take journals (explicitly armed via `tr` / `Action::SetTakeArmed`, default OFF, or opt-in via `UserConfig::auto_record_takes`), pruned to `DEFAULT_UNKEPT_TAKES = 20`.
 
 ### Crash-Safe `.take.jsonl` Format (`crates/core/src/take.rs`)
 
@@ -166,7 +168,7 @@ For each unmuted `ChannelKind::Audio` channel of the source project:
 
 ## 6. Clean-Room ReBirth RB-338 `.rbs` Import Contract
 
-`crates/formats/src/rbs/` (`cadence-formats`, gated behind `feature = "rbs"`, enabled by default in the root `cadence` binary) implements a clean-room MIT binary parser and converter invoked via `--import-rbs FILE`, `--project FILE.rbs`, `:import-rbs`, or `FileHub`.
+`crates/formats/src/rbs/` (`cadence-formats`, gated behind `feature = "rbs"`, enabled by default in the root `cadence` binary) implements a clean-room MIT binary parser and converter invoked via `--import-rbs FILE`, `--project FILE.rbs`, `Action::ImportRbs`, or `FileHub`.
 
 - **Bounded inputs:** `MAX_RBS_BYTES = 16 MiB`, `TICKS_PER_BAR = 768`, `POS_PER_BAR = 32` (32nd-note automation resolution), `MAX_RBS_POS = 32_000` (1000 bars). `peek_rbs_header` reads title/version/BPM/mode metadata for File Hub previews without full decoding.
 - **Supported binary formats:**

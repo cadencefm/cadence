@@ -458,30 +458,17 @@ fn accepting_a_default_instrument_name_is_not_undone_by_sample_selection() {
 
 #[test]
 fn unified_sound_choice_and_rack_template_creation() {
-    use cadence_app::{Action, App};
+    use crate::common::write_synthetic_wav;
+    use cadence_app::{Action, App, PlacedSound};
+    use cadence_core::music::{Pitch, Step};
     use cadence_core::rack::RackTemplate;
     use cadence_core::sampler::SampleLibrary;
-
-    let write_wav = |path: &std::path::Path, freq_hz: f32| {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 44_100,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(path, spec).unwrap();
-        for n in 0..800usize {
-            let phase = n as f32 * freq_hz * std::f32::consts::TAU / 44_100.0;
-            w.write_sample((phase.sin() * 14_000.0) as i16).unwrap();
-        }
-        w.finalize().unwrap();
-    };
 
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("strings");
     std::fs::create_dir_all(&folder).unwrap();
-    write_wav(&folder.join("Strings_C3.wav"), 130.8);
-    write_wav(&folder.join("Strings_C4.wav"), 261.6);
+    write_synthetic_wav(&folder.join("Strings_C3.wav"), 44_100, 800, 130.8);
+    write_synthetic_wav(&folder.join("Strings_C4.wav"), 44_100, 800, 261.6);
 
     let p = Project::empty();
     let empty_presets = PresetCatalog::empty();
@@ -594,23 +581,59 @@ fn unified_sound_choice_and_rack_template_creation() {
         }
     );
 
-    // 5. Ex commands `:instrument` cover all Rack templates cleanly + `:part new` + JSON serde.
+    // 5. Typed `Action::CreateInstrument` & `Action::PlacedPart` cover all Rack templates, presets,
+    //    folder kits, and JSON serde round-tripping.
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
     let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
 
-    app.execute_command("instrument Lead synth pulse_lead")
+    for (name, sound) in [
+        ("Lead", SoundChoice::Preset("pulse-lead".into())),
+        ("BlankSamp", SoundChoice::Template(RackTemplate::Sampler)),
+        ("BlankKitInst", SoundChoice::Template(RackTemplate::Kit)),
+        ("BlankMod", SoundChoice::Template(RackTemplate::Modular)),
+        ("Kit909", SoundChoice::Preset("tr-909".into())),
+        (
+            "StrKit",
+            SoundChoice::Folder {
+                path: "./strings".into(),
+                label: "strings".into(),
+            },
+        ),
+    ] {
+        app.apply(Action::CreateInstrument {
+            name: name.into(),
+            sound,
+            channel: None,
+        })
         .unwrap();
-    app.execute_command("instrument BlankSamp sampler").unwrap();
-    app.execute_command("instrument BlankKitInst kit").unwrap();
-    app.execute_command("instrument BlankMod modular").unwrap();
-    app.execute_command("instrument Kit909 tr909").unwrap();
-    app.execute_command("instrument StrKit folder ./strings")
-        .unwrap();
-    app.execute_command("part new DrumPart edm_kit 0 . 0 .")
-        .unwrap();
-    app.execute_command("part new SampPart sampler 0 . . .")
-        .unwrap();
+    }
+    let hit = Step {
+        active: true,
+        pitch: Pitch::degree(1),
+        ..Step::default()
+    };
+    let rest = Step::default();
+    app.apply(Action::PlacedPart {
+        name: "DrumPart".into(),
+        sound: PlacedSound::New(SoundChoice::Preset("edm-kit".into())),
+        notes: vec![hit.clone(), rest.clone(), hit.clone(), rest.clone()],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    app.apply(Action::PlacedPart {
+        name: "SampPart".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
+        notes: vec![hit, rest.clone(), rest.clone(), rest],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
 
     let by_name = |name: &str| {
         app.project()

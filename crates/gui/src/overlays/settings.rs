@@ -216,7 +216,7 @@ pub(super) fn draw_settings(
     dl.text(
         hint_row,
         trim_label(
-            "j/k · w/b · Alt+h/l ,/. adjust · Enter exact · Alt+Bksp reset · a/x dir · F Finder · Ctrl+s save · Esc",
+            "j/k · w/b · e edit (h/l adjust, Bksp reset) · Enter exact · a/x dir · F Finder · Ctrl+s save · Esc",
             max_h,
         ),
         theme.font.small,

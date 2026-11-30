@@ -21,7 +21,7 @@ Once open:
 - Press **`Space`** to play from Bar 1, or jump directly to **`⌥1` Nave**, **`⌥2` Refraction**, **`⌥3` Resonance**, or **`⌥4` Stillness** on the next bar boundary.
 - Press **`gk`** to open the **Macros Deck** and perform **`M2 Glass Shimmer`**, **`M3 Echo Orbit`**, and **`M4 Cello Depth`** in real time while **`M1 Vault Bloom`** glides across its automated 32-bar arc.
 - Press **`gG`** to inspect the Signal Graph, including the dedicated `Glass` / `Chimes` silk EQs, `Tap` 5/16 delay, `Cathedral` 5.8s reverb, and 4-stage `Master` chain.
-- Press **`:open "Cathedral Bells"`** then **`gp`** to edit the inline `:mini` chimes.
+- Press **`:`** (Fuzzy Action Palette), type **`Cathedral Bells`**, and press **`Enter`** (then **`Enter`** in the Pattern deck) to edit the inline Mini-Notation chimes.
 
 ## Musical Structure (4 Sections × 8 Bars)
 

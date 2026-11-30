@@ -3,7 +3,7 @@ use crate::common::{
     DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
-use cadence_app::App;
+use cadence_app::{Action, App};
 use cadence_core::material::{
     Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
 };
@@ -232,10 +232,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         ];
         let mut rendered_frames = Vec::with_capacity(cases.len());
         for (idx, (id, filename)) in cases.into_iter().enumerate() {
-            if idx > 0 {
-                app.press_keys(["Esc"]).unwrap();
-            }
-            app.execute_command(&format!("fx {id}")).unwrap();
+            app.open_effect(id).unwrap();
             let fv = app.frame_view(&snap, STATUS);
             let ev = fv
                 .decks
@@ -259,9 +256,12 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         }
 
         // Bypassed EQ renders distinctly with BYPASSED badge.
-        app.press_keys(["Esc"]).unwrap();
-        app.execute_command(&format!("fx bypass {eq_id}")).unwrap();
-        app.execute_command(&format!("fx {eq_id}")).unwrap();
+        app.apply(Action::SetEffectBypass {
+            device: eq_id,
+            bypassed: true,
+        })
+        .unwrap();
+        app.open_effect(eq_id).unwrap();
         let px_byp = render_checked(
             gpu,
             "fx-09-eq-bypassed.png",
@@ -273,8 +273,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
 
         // Compact 1024×680 Limiter split-pane check (verifies HeadlessGpu::resize + zero clipping).
         gpu.resize(1024, 680);
-        app.press_keys(["Esc"]).unwrap();
-        app.execute_command(&format!("fx {limiter_id}")).unwrap();
+        app.open_effect(limiter_id).unwrap();
         render_checked(
             gpu,
             "fx-10-limiter-compact-1024x680.png",
@@ -353,18 +352,12 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         snap_44k.set_effect_meter(comp_hot_id, 4.2, 6.5);
 
         let mut app = App::new_in_memory(project, "fx-edge-cases.json".into()).unwrap();
-        for (idx, (id, filename)) in [
+        for (id, filename) in [
             (rev_mono_id, "fx-11-reverb-mono.png"),
             (comp_hot_id, "fx-12-comp-neg-makeup.png"),
             (filt_par_id, "fx-13-filter-44k-parallel.png"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if idx > 0 {
-                app.press_keys(["Esc"]).unwrap();
-            }
-            app.execute_command(&format!("fx {id}")).unwrap();
+        ] {
+            app.open_effect(id).unwrap();
             render_checked(
                 gpu,
                 filename,
@@ -374,13 +367,12 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
             );
         }
 
-        // Filter Groove Browser (`Pjjjj`) over Filter deck in Dark & Studio Light.
-        app.press_keys([cadence_app::KeyStep::text("Pjjjj")])
-            .unwrap();
+        // Filter Groove Browser over Filter deck in Dark & Studio Light.
+        app.open_groove_browser_view(filt_par_id).unwrap();
         let fv_groove = app.frame_view(&snap_44k, "Metal · 44.1 kHz");
         assert!(
             matches!(fv_groove.overlay, Some(OverlayView::GrooveBrowser(_))),
-            "expected GrooveBrowser overlay on P in Filter deck"
+            "expected GrooveBrowser overlay on Filter deck"
         );
         let px_grv_dark = render_checked(
             gpu,
@@ -476,8 +468,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         };
         let mut mode_app = App::new_in_memory(mode_proj, "fx-modes.json".into()).unwrap();
         let mut render_fx = |id: u64, name: &str| {
-            mode_app.press_keys(["Esc"]).unwrap();
-            mode_app.execute_command(&format!("fx {id}")).unwrap();
+            mode_app.open_effect(id).unwrap();
             render_checked(
                 gpu,
                 name,

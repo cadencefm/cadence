@@ -1,18 +1,15 @@
-//! Integration tests for universal `e` link menus, live driver pills, `Values` pattern
+//! Integration tests for universal `&` / `gl` link menus, live driver pills, `Values` pattern
 //! downstream consumer chips, `Detail::Part` P-lock CRUD, and `WorkflowKind::Modulation` targeting.
+use super::common::demo_app;
 use cadence_app::drafts::{DraftField, WorkflowContext, WorkflowDraft, WorkflowKind};
 use cadence_app::view::{ControlView, DeckView, PatternDeckView};
 use cadence_app::{Action, App, ControlTarget, Detail, MixerSlot, RackTab};
-use cadence_core::material::{ModulationTarget, Project};
+use cadence_core::material::ModulationTarget;
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
 use cadence_core::params::ParamAddress;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{ModuleParam, ZoneParam};
 use cadence_core::runtime::AudioSnapshot;
-
-fn demo_app() -> App {
-    App::new_in_memory(Project::demo(), "links-demo.json".into()).unwrap()
-}
 
 fn deck_controls(app: &App) -> Vec<ControlView> {
     let fv = app.frame_view(&AudioSnapshot::default(), "test");
@@ -39,7 +36,7 @@ fn pattern_view(app: &App) -> PatternDeckView {
 }
 
 #[test]
-fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
+fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     let mut app = demo_app();
     let saw_id = app.project().instruments[0].id;
     let lead_ch = app.project().mixer.channels[0].id;
@@ -53,7 +50,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         .expect("Delay insert in demo")
         .id;
 
-    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `e` -> bind to M2.
+    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `&` -> bind to M2.
     app.press_keys(["g", "i"]).unwrap();
     assert_eq!(app.detail, Detail::Instrument(saw_id));
     let cutoff_idx = app
@@ -75,7 +72,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
     app.control_cursor = cutoff_idx;
 
     app.press_keys([
-        cadence_app::KeyStep::text("e/Bind to Macro"),
+        cadence_app::KeyStep::text("&/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M2"),
@@ -107,9 +104,9 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         "expected gi LINKS row showing M2 + Cutoff"
     );
 
-    // 2. Press `e` on Cutoff again -> attach global Modulation!
+    // 2. Press `gl` on Cutoff again -> attach global Modulation!
     app.press_keys([
-        cadence_app::KeyStep::text("e/Attach global Modulation"),
+        cadence_app::KeyStep::text("gl/Attach global Modulation"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -125,9 +122,9 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         )
     }));
 
-    // 3. Press `e` on Cutoff -> Jump to driving Values pattern, inspect consumer chips, press `e` -> jump back!
+    // 3. Press `&` on Cutoff -> Jump to driving Values pattern, inspect consumer chips, press `&` -> jump back!
     app.press_keys([
-        cadence_app::KeyStep::text("e/Jump to pattern"),
+        cadence_app::KeyStep::text("&/Jump to pattern"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -139,7 +136,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         "Values pattern driving a modulation must show downstream consumer chips"
     );
     app.press_keys([
-        cadence_app::KeyStep::text("e/Saw"),
+        cadence_app::KeyStep::text("&/Saw"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -165,11 +162,11 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         .macro_control(1)
         .is_some_and(|m| m.bindings.is_empty()));
 
-    // 5. Verify `e` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
+    // 5. Verify `&` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
     app.rack_ui.tab = RackTab::Patchbay;
     let first_cab = app.instrument(saw_id).unwrap().rack.zones[0].cables[0].id;
     app.rack_ui.patchbay_cable_id = Some(first_cab);
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -188,16 +185,16 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         })
         .expect("Zone Gain control");
     app.control_cursor = zone_gain_idx;
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 6. Verify `e` from Mixer Fader/Pan -> binds Lead Gain to M3, and Detail::Channel shows `M3` pill!
+    // 6. Verify `&` from Mixer Fader/Pan -> binds Lead Gain to M3, and Detail::Channel shows `M3` pill!
     app.press_keys(["g", "m"]).unwrap();
     app.selected_channel = ChannelRef::Channel(lead_ch);
     app.view_state.mixer_slot = MixerSlot::Fader;
     app.press_keys([
-        cadence_app::KeyStep::text("e/Bind to Macro"),
+        cadence_app::KeyStep::text("&/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M3"),
@@ -229,8 +226,8 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         ch_gain.driver_pills
     );
 
-    // 7. Verify `e` from Detail::Effect (Delay Mix) -> binds to M4 and shows `M4` pill!
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    // 7. Verify `&` from Detail::Effect (Delay Mix) -> binds to M4 and shows `M4` pill!
+    app.open_effect(delay_id).unwrap();
     assert_eq!(app.detail, Detail::Effect(delay_id));
     let mix_idx = app
         .control_descriptors()
@@ -247,7 +244,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         .expect("Delay Mix control");
     app.control_cursor = mix_idx;
     app.press_keys([
-        cadence_app::KeyStep::text("e/Bind to Macro"),
+        cadence_app::KeyStep::text("&/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M4"),
@@ -266,7 +263,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
         mix_view.driver_pills
     );
 
-    // 8. Verify `e` on a Values pattern from Bank Material (`gb`) opens downstream consumers menu!
+    // 8. Verify `&` on a Values pattern from Bank Material (`gb`) opens downstream consumers menu!
     let val_pat_id = app
         .project()
         .modulations
@@ -282,7 +279,7 @@ fn universal_e_links_menu_driver_pills_and_values_consumers_across_decks() {
     app.press_keys(["g", "b"]).unwrap();
     app.view_state.bank_mode = cadence_app::BankMode::Material;
     app.selected_pattern = Some(val_pat_id);
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 }
@@ -294,8 +291,8 @@ fn detail_part_parameter_link_crud_driver_pills_and_undo() {
     let saw_id = app.part(part_id).unwrap().instrument;
     let initial_links = app.part(part_id).unwrap().parameter_links.len();
 
-    // Open Detail::Part via `:part`.
-    app.execute_command(&format!("part {part_id}")).unwrap();
+    // Open Detail::Part.
+    app.open_part(part_id).unwrap();
     assert_eq!(app.detail, Detail::Part(part_id));
 
     // 1. Press `a` -> choose Filter Cutoff -> choose `+ New Values pattern` (atomic 1-transaction create!).
@@ -317,8 +314,7 @@ fn detail_part_parameter_link_crud_driver_pills_and_undo() {
     let added_link = app.part(part_id).unwrap().parameter_links[initial_links].clone();
 
     // Unified `param_is_controlled` + driver pills must mark Cutoff controlled by `Link:Intro`!
-    app.execute_command(&format!("instrument {saw_id}"))
-        .unwrap();
+    app.open_instrument(saw_id).unwrap();
     let saw_controls = deck_controls(&app);
     let cutoff = saw_controls
         .iter()
@@ -332,8 +328,8 @@ fn detail_part_parameter_link_crud_driver_pills_and_undo() {
     );
 
     // 2. Return to Detail::Part, focus the P-lock row, test `Enter` jump to Values pattern,
-    //    `e` edit/unlink menu, and direct `x` unlink + single Undo!
-    app.execute_command(&format!("part {part_id}")).unwrap();
+    //    `&` edit/unlink menu, and direct `x` unlink + single Undo!
+    app.open_part(part_id).unwrap();
     let link_ctrl = app
         .control_descriptors()
         .iter()
@@ -350,11 +346,11 @@ fn detail_part_parameter_link_crud_driver_pills_and_undo() {
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_pattern, Some(added_link.pattern));
 
-    // Re-open Detail::Part, focus P-lock, open `e` menu -> Change target parameter -> Resonance.
-    app.execute_command(&format!("part {part_id}")).unwrap();
+    // Re-open Detail::Part, focus P-lock, open `&` menu -> Change target parameter -> Resonance.
+    app.open_part(part_id).unwrap();
     app.control_cursor = link_ctrl;
     app.press_keys([
-        cadence_app::KeyStep::text("e/Change target"),
+        cadence_app::KeyStep::text("&/Change target"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/Filter Resonance"),
@@ -554,7 +550,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     .unwrap();
 
     // 1. Inspect Detail::Effect LINKS rows: must emit typed ModulationLink and MacroBinding targets.
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
     assert_eq!(app.detail, Detail::Effect(delay_id));
     let mod_idx = app
         .control_descriptors()
@@ -580,14 +576,14 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         })
         .expect("Detail::Effect MacroBinding row");
 
-    // `e` opens Links menu on both Effect LINKS rows.
+    // `&` and `gl` open Links menu on both Effect LINKS rows.
     app.control_cursor = mod_idx;
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     app.control_cursor = mac_idx;
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["g", "l"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -599,20 +595,20 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     assert_eq!(app.view_state.macro_binding_cursor, Some(0));
 
     // `gs` and `Enter` on Effect ModulationLink jump cleanly to the driving Values pattern!
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
     app.control_cursor = mod_idx;
     app.press_keys(["g", "s"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_pattern, Some(val_pat));
 
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
     app.control_cursor = mod_idx;
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_pattern, Some(val_pat));
 
     // `x` unlinks both ModulationLink and MacroBinding cleanly on Detail::Effect.
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
     let mod_idx = app
         .control_descriptors()
         .iter()
@@ -683,9 +679,9 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Pan")));
     assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Send → Echo")));
 
-    // `e` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
+    // `&` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
     app.control_cursor = ch_macro_rows[1].0;
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -704,7 +700,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
 }
 
 #[test]
-fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
+fn macros_links_filter_env_links_multipart_plock_and_values_consumers() {
     let mut app = demo_app();
     let saw_id = app.project().instruments[0].id;
     let val_pat = app
@@ -721,13 +717,13 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
         .expect("Values pattern")
         .id;
 
-    // 1. Macros `e` on M1 dial header opens driving Modulation menu -> attach global mod to M1!
+    // 1. Macros `&` on M1 dial header opens driving Modulation menu -> attach global mod to M1!
     app.press_keys(["g", "k", "1"]).unwrap();
     assert!(app.macros_focused());
     assert_eq!(app.view_state.macro_cursor, 0);
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    let picker = app.picker_view().expect("Macros e picker");
+    let picker = app.picker_view().expect("Macros & links picker");
     assert!(
         picker
             .items
@@ -750,7 +746,7 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
     })
     .unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("e/Jump to pattern"),
+        cadence_app::KeyStep::text("&/Jump to pattern"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -758,8 +754,12 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_pattern, Some(val_pat));
 
-    // 2. FilterEnv `e` and `x`: add a Filter insert, bind custom env_pattern_id, test `e` menu & `x` unlink!
-    app.execute_command("fx add filter master").unwrap();
+    // 2. FilterEnv `&` and `x`: add a Filter insert, bind custom env_pattern_id, test `&` menu & `x` unlink!
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "filter".into(),
+    })
+    .unwrap();
     let filter_id = app
         .project()
         .mixer
@@ -768,23 +768,26 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
         .last()
         .expect("Filter on master")
         .id;
-    app.execute_command(&format!("fx {filter_id}")).unwrap();
+    app.open_effect(filter_id).unwrap();
     let env_src_idx = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == filter_id))
         .expect("FilterEnvSource row");
     app.control_cursor = env_src_idx;
-    // Pick custom Values pattern as Filter env source via `:param source <val_pat>`.
-    app.execute_command(&format!("param source {val_pat}"))
-        .unwrap();
+    // Bind custom Values pattern as Filter env source.
+    app.apply(Action::SetFilterEnvSource {
+        device: filter_id,
+        pattern: Some(val_pat),
+    })
+    .unwrap();
     assert!(matches!(
         app.effect(filter_id).unwrap().1.kind,
         EffectKind::Filter(fp) if fp.env_pattern_id == Some(val_pat)
     ));
-    // `e` opens FilterEnv links menu with Jump + Unlink options.
+    // `&` opens FilterEnv links menu with Jump + Unlink options.
     app.control_cursor = env_src_idx;
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let fp_picker = app.picker_view().unwrap();
     assert!(fp_picker
@@ -810,7 +813,7 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
     );
 
     // Direct `x` on FilterEnvSource unlinks cleanly back to Groove Bank!
-    app.execute_command(&format!("fx {filter_id}")).unwrap();
+    app.open_effect(filter_id).unwrap();
     app.control_cursor = env_src_idx;
     app.press_keys(["x"]).unwrap();
     assert!(matches!(
@@ -818,7 +821,7 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
         EffectKind::Filter(fp) if fp.env_pattern_id.is_none()
     ));
 
-    // 3. Multi-part `PickPartForParamLink`: ensure >= 2 parts target Saw, then `e` -> Attach Part P-lock!
+    // 3. Multi-part `PickPartForParamLink`: ensure >= 2 parts target Saw, then `&` -> Attach Part P-lock!
     let saw_parts_before = app
         .project()
         .parts
@@ -827,8 +830,14 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
         .count();
     if saw_parts_before < 2 {
         let first_notes = app.project().parts[0].pattern;
-        app.execute_command(&format!("part SawSecond {first_notes} {saw_id}"))
-            .unwrap();
+        app.apply(Action::CreatePart {
+            name: "SawSecond".into(),
+            pattern: first_notes,
+            instrument: saw_id,
+            transpose: None,
+            velocity_scale: None,
+        })
+        .unwrap();
     }
     let saw_parts: Vec<u64> = app
         .project()
@@ -841,8 +850,7 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
     let second_part = saw_parts[1];
     let second_part_name = app.part(second_part).unwrap().name.clone();
 
-    app.execute_command(&format!("instrument {saw_id}"))
-        .unwrap();
+    app.open_instrument(saw_id).unwrap();
     let cutoff_idx = app
         .control_descriptors()
         .iter()
@@ -857,9 +865,9 @@ fn macros_e_filter_env_links_multipart_plock_and_values_consumers() {
         })
         .expect("Cutoff control");
     app.control_cursor = cutoff_idx;
-    // `e` -> Set Part P-lock… -> PickPartForParamLink -> choose second part -> pick New Values pattern!
+    // `&` -> Set Part P-lock… -> PickPartForParamLink -> choose second part -> pick New Values pattern!
     app.press_keys([
-        cadence_app::KeyStep::text("e/Set Part P-lock"),
+        cadence_app::KeyStep::text("&/Set Part P-lock"),
         "Enter".into(),
         "Enter".into(),
         cadence_app::KeyStep::text(format!("/{second_part_name}")),
@@ -882,8 +890,7 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     let mut app = demo_app();
     let saw_id = app.project().instruments[0].id;
     // Duplicate zone so Saw has 2 zones (making zone deletion otherwise possible via `x`).
-    app.execute_command(&format!("instrument {saw_id}"))
-        .unwrap();
+    app.open_instrument(saw_id).unwrap();
     app.rack_ui.tab = RackTab::Zones;
     app.press_keys(["d"]).unwrap();
     let zones_before = app.instrument(saw_id).unwrap().rack.zones.len();

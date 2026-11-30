@@ -983,7 +983,7 @@ impl App {
     }
 
     /// Load an arbitrary Filter Groove Bank JSON file via `self.io` (shared by File Hub,
-    /// Finder Import, and `:groove-bank <path>`) and immediately refresh the live RT bank.
+    /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let resolved = self.resolve_groove_bank_path(path);
         let bytes = self
@@ -1011,7 +1011,7 @@ impl App {
         })
     }
 
-    /// Reload the active Filter Groove Bank from standard preset search roots (`:groove-bank reload`).
+    /// Reload the active Filter Groove Bank from standard preset search roots (`Action::ReloadGrooveBank`).
     pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
         let roots = self.filter_groove_search_roots();
         let reloaded = self.io.load_filter_grooves(&roots);

@@ -3,12 +3,14 @@ use super::*;
 
 mod alt;
 mod decks;
+mod edit;
 mod forms;
 mod insert;
 mod jam;
 mod keyboard;
 mod manipulate;
 mod normal;
+mod overlays;
 mod parse;
 mod prefixes;
 mod route;

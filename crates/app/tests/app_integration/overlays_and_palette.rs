@@ -13,9 +13,10 @@
 //!    `"preset"`, `"reverb"`, `"arm take"`, dynamic section/pattern/instrument entries), top-slot
 //!    command passthrough for `--key-script` & power users, and Jam mode clean return.
 
-use crate::common;
+use crate::common::{self, demo_app, hermetic_app};
 
 use cadence_app::view::OverlayView;
+use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, ControlTarget, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MixerSlot, RackTab,
 };
@@ -28,7 +29,7 @@ use cadence_core::mixer::{ChannelRef, EffectKind};
 use cadence_core::music::{EndRule, NAMED_SCALES};
 use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
-use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
+use cadence_core::rack::{ModuleKind, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
 use std::path::Path;
@@ -117,8 +118,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     let synth_id = app.project().instruments[0].id;
     let orig_patch = app.instrument(synth_id).unwrap().rack.clone();
     let orig_name = app.instrument(synth_id).unwrap().name.clone();
-    app.execute_command(&format!("instrument {orig_name}"))
-        .unwrap();
+    app.open_instrument(synth_id).unwrap();
 
     // 1. Open Preset Browser via `P` on Instrument deck -> unified `RACK` catalog with category tabs!
     app.press_keys(["P"]).unwrap();
@@ -240,7 +240,12 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     assert!(!app.dirty());
 
     // 6. Category filtering on Sampler & Kit tabs works cleanly across any Rack instrument!
-    app.execute_command("instrument TestSamp sampler").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "TestSamp".into(),
+        sound: SoundChoice::Template(RackTemplate::Sampler),
+        channel: None,
+    })
+    .unwrap();
     app.press_keys(["P", "l", "l"]).unwrap(); // All -> Synth -> Sampler
     let pb_samp = app.preset_browser_view().unwrap();
     assert_eq!(pb_samp.engine_label, "RACK");
@@ -249,7 +254,12 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     assert!(!pb_samp.items.iter().any(|i| i.name == "Bright Saw"));
     app.press_keys(["Esc"]).unwrap();
 
-    app.execute_command("instrument TestKit kit").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "TestKit".into(),
+        sound: SoundChoice::Template(RackTemplate::Kit),
+        channel: None,
+    })
+    .unwrap();
     app.press_keys([cadence_app::KeyStep::text("Pllll")])
         .unwrap(); // All -> Synth -> Sampler -> Drums -> Kit
     let pb_kit = app.preset_browser_view().unwrap();
@@ -260,8 +270,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     app.press_keys(["Esc"]).unwrap();
 
     // 7. `Ctrl+Shift+s` opens FileHub Save tab; row 3 is Save Active Instrument Preset!
-    app.execute_command(&format!("instrument {orig_name}"))
-        .unwrap();
+    app.open_instrument(synth_id).unwrap();
     app.press_keys(["Ctrl+Shift+S", "j", "j", "j"]).unwrap();
     assert_eq!(app.mode_name(), "FILES");
     let snap = AudioSnapshot::default();
@@ -437,10 +446,9 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
         .unwrap();
 
     let save_path = dir.path().join("kit-project.json");
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let mut app = App::new_with_library(project, save_path, lib).unwrap();
+    let mut app = hermetic_app(project, save_path);
     app.set_preset_catalog(PresetCatalog::from_roots(&[presets_dir]));
-    app.execute_command("instrument PercKit").unwrap();
+    app.open_instrument(kit_id).unwrap();
     assert!(!app.dirty());
     let rev0 = app.revision();
     let orig_project = app.project().clone();
@@ -580,7 +588,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
 
 #[test]
 fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut app = demo_app();
     let orig_title = app.project().title.clone();
     let orig_bpm = app.project().bpm;
     let orig_root = app.project().root_midi;
@@ -604,39 +612,41 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     .unwrap();
     assert_eq!(app.project().title, "Neon Horizon");
 
-    // 2. Row 1: Tempo (BPM) `j` -> `Alt+l` (+1), `Alt+L` (+10), exact `<Enter>142.5<Enter>`.
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    // 2. Row 1: Tempo (BPM) `j` -> `e` enters edit sub-mode (`l` +1, `L` +10, exact `<Enter>142.5<Enter>`).
+    app.press_keys(["j", "e"]).unwrap();
+    assert_eq!(app.mode_name(), "SONG PROPS · EDIT");
+    app.press_keys(["l"]).unwrap();
     assert!((app.project().bpm - (orig_bpm + 1.0)).abs() < 1e-6);
-    app.press_keys(["Alt+L"]).unwrap();
+    app.press_keys(["L"]).unwrap();
     assert!((app.project().bpm - (orig_bpm + 11.0)).abs() < 1e-6);
     // Repeat nudge coalesces into a single undo entry!
     let rev_before_repeat = app.revision();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     assert!((app.project().bpm - (orig_bpm + 13.0)).abs() < 1e-6);
     assert!(app.revision() > rev_before_repeat);
-    // Exact BPM via unified ValueInput returns cleanly to Song Properties!
+    // Exact BPM via unified ValueInput returns cleanly to Song Properties edit sub-mode!
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("142.5"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "SONG PROPS");
+    assert_eq!(app.mode_name(), "SONG PROPS · EDIT");
     assert!((app.project().bpm - 142.5).abs() < 1e-6);
 
-    // 3. Row 2: Key Root (`j` -> `Alt+l` +1 st, exact `<Enter>F#3<Enter>`).
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    // 3. Row 2: Key Root (`j` -> `l` +1 st, exact `<Enter>F#3<Enter>`).
+    app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().root_midi, orig_root + 1);
     app.press_keys(["Enter", "F", "#", "3", "Enter"]).unwrap();
     assert_eq!(app.project().root_midi, 54); // F#3 = MIDI 54
@@ -647,7 +657,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     let mut visited = std::collections::HashSet::new();
     for _ in 0..13 {
         visited.insert(app.project().scale.clone());
-        app.press_keys(["Alt+l"]).unwrap();
+        app.press_keys(["l"]).unwrap();
     }
     assert_eq!(
         visited.len(),
@@ -663,29 +673,29 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         );
     }
 
-    // 5. Past Harmony and Feel to Length (Bars): `Alt+l` (+1 bar), `Alt+L` (+8 bars).
-    app.press_keys(["j", "j", "j", "Alt+l"]).unwrap();
+    // 5. Past Harmony and Feel to Length (Bars): `l` (+1 bar), `L` (+8 bars).
+    app.press_keys(["j", "j", "j", "l"]).unwrap();
     assert_eq!(app.project().bars, orig_bars + 1);
-    app.press_keys(["Alt+L"]).unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.project().bars, orig_bars + 9);
 
     // 6. End Rule cycles Loop -> Stop -> Continue -> Loop!
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().end, orig_end.next());
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["l"]).unwrap();
     assert_eq!(app.project().end, orig_end.next().next());
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["l"]).unwrap();
     assert_eq!(app.project().end, orig_end);
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["l"]).unwrap();
     assert_eq!(app.project().end, EndRule::Stop);
 
     // 7. Live Timing (Launch Quantize, Edit Timing, Late Tolerance)!
     let orig_tol = app.project().timing.late_tolerance_steps;
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().timing.launch, Boundary::Bars { count: 2 });
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().timing.edits, EditTiming::Launch);
-    app.press_keys(["j", "Alt+l"]).unwrap();
+    app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, orig_tol + 1);
 
     // Undo/Redo work cleanly right inside Song Properties!
@@ -694,7 +704,9 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     app.press_keys(["U"]).unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, orig_tol + 1);
 
-    // Esc closes Song Properties directly back to NORMAL!
+    // First Esc leaves edit sub-mode to browse; second Esc closes Song Properties back to NORMAL.
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "SONG PROPS");
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_ne!(app.project().title, orig_title);
@@ -703,8 +715,15 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
 
 #[test]
 fn mini_notation_editor_live_validation_commit_and_cancel() {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    app.execute_command("mini Groove 8 c4 e4 g4 b4").unwrap();
+    let mut app = demo_app();
+    app.apply(Action::CreatePattern {
+        name: "Groove".into(),
+        kind: PatternKind::Mini {
+            code: "c4 e4 g4 b4".into(),
+            steps: 8,
+        },
+    })
+    .unwrap();
     app.press_keys(["g", "p"]).unwrap();
 
     // Both `i` and `Enter` open dedicated `Mode::MiniEditor`.
@@ -776,13 +795,11 @@ fn mini_notation_editor_live_validation_commit_and_cancel() {
 
 #[test]
 fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut app = demo_app();
 
     // 1. Rack Filter `Cutoff` via digit entry & exact units ("1.75khz") + live parse validation!
     let inst_id = app.project().instruments[0].id;
-    let inst_name = app.project().instruments[0].name.clone();
-    app.execute_command(&format!("instrument {inst_name}"))
-        .unwrap();
+    app.open_instrument(inst_id).unwrap();
     let cutoff_idx = app
         .control_descriptors()
         .iter()
@@ -831,12 +848,33 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     })
     .unwrap();
     let fx_id = app.project().mixer.channels[0].inserts.last().unwrap().id;
-    app.execute_command(&format!("fx open {fx_id}")).ok();
+    app.apply(Action::SelectEffect { device: fx_id }).unwrap();
+    let before_size = match app.effect(fx_id).unwrap().1.kind {
+        cadence_core::mixer::EffectKind::Reverb(r) => r.size,
+        other => panic!("expected Reverb effect, got {other:?}"),
+    };
+    assert!(
+        (before_size - 0.50).abs() > 0.01,
+        "Reverb default size should differ from 50% target, got {before_size}"
+    );
     app.press_keys(["Enter", "5", "0", "%", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
+    let after_size = match app.effect(fx_id).unwrap().1.kind {
+        cadence_core::mixer::EffectKind::Reverb(r) => r.size,
+        other => panic!("expected Reverb effect, got {other:?}"),
+    };
+    assert!(
+        (after_size - 0.50).abs() < 1e-3,
+        "Reverb size must update to 50% via ValueInput, got {after_size}"
+    );
 
     // 3. Rack structural Zone field (`LowMidi` -> "C2") via unified ValueInput on Zones tab!
-    app.execute_command("instrument Kit kit").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "Kit".into(),
+        sound: SoundChoice::Template(RackTemplate::Kit),
+        channel: None,
+    })
+    .unwrap();
     let kit_id = app.selected_instrument.unwrap();
     app.press_keys(["H"]).unwrap(); // Panel -> Zones
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
@@ -896,7 +934,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
 }
 
 #[test]
-fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
+fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     let dir = tempfile::tempdir().unwrap();
     let presets_dir = dir.path().join("presets");
     std::fs::create_dir_all(&presets_dir).unwrap();
@@ -909,8 +947,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
     .unwrap();
 
     let save_path = dir.path().join("demo.json");
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut app = hermetic_app(Project::demo(), save_path);
     app.set_preset_catalog(PresetCatalog::from_roots(&[presets_dir]));
 
     // 1. Open via `Ctrl+Shift+p`, fuzzy search `"song key"` -> opens Song Properties on Key Root!
@@ -922,12 +959,10 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
     assert_eq!(app.mode_name(), "PALETTE");
     let empty_pal = app.palette_view().expect("Palette view");
     assert!(!empty_pal.items.is_empty());
-    assert!(!empty_pal.command_passthrough);
 
     app.press_keys([cadence_app::KeyStep::text("song key")])
         .unwrap();
     let sk_pal = app.palette_view().unwrap();
-    assert!(!sk_pal.command_passthrough);
     assert!(
         sk_pal.items[0].label.contains("Key"),
         "top match should be Set Song Key & Scale, got {:?}",
@@ -938,14 +973,10 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 
-    // 2. Open via `:`, type `"preset"` -> fuzzy matches Browse Instrument Presets (NOT broken :preset)!
+    // 2. Open via `:`, type `"preset"` -> fuzzy matches Browse Instrument Presets!
     app.press_keys([cadence_app::KeyStep::text(":preset")])
         .unwrap();
     let pr_pal = app.palette_view().unwrap();
-    assert!(
-        !pr_pal.command_passthrough,
-        "0-arg `preset` must NOT hijack fuzzy matching with a broken Ex command"
-    );
     assert!(pr_pal.items[0].label.contains("Preset"));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
@@ -984,8 +1015,24 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
     assert!(app.takes.armed);
 
     // 5. Dynamic project section jump from Action Palette!
-    app.execute_command("section Motion length 4").unwrap();
-    app.execute_command("section Bridge 9 4").unwrap();
+    let motion_id = app
+        .project()
+        .sections
+        .iter()
+        .find(|s| s.name == "Motion")
+        .unwrap()
+        .id;
+    app.apply(Action::ResizeSection {
+        section: motion_id,
+        length_steps: 4 * 16,
+    })
+    .unwrap();
+    app.apply(Action::CreateSection {
+        name: "Bridge".into(),
+        start_step: 8 * 16,
+        length_steps: 4 * 16,
+    })
+    .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text(":jump bridge"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -997,28 +1044,18 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
         "Jump Section: Bridge must move arrange cursor to bar 9"
     );
 
-    // 6. Seamless Command Passthrough when user hasn't moved cursor off index 0!
-    app.press_keys([cadence_app::KeyStep::text(":bpm 136")])
+    // 6. Unmatched query closes Palette cleanly with an informative status (never runs Ex text).
+    let bpm_before = app.project().bpm;
+    app.press_keys([cadence_app::KeyStep::text(":zzzxxyy_no_such_action")])
         .unwrap();
-    let cmd_pal = app.palette_view().unwrap();
-    assert!(cmd_pal.command_passthrough);
-    assert!(cmd_pal.items[0].is_command);
-    assert!(cmd_pal.items[0].label.contains("bpm 136"));
+    let unmatched = app.palette_view().unwrap();
+    assert!(unmatched.items.is_empty());
     app.press_keys(["Enter"]).unwrap();
-    assert!((app.project().bpm - 136.0).abs() < 1e-6);
+    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.project().bpm, bpm_before);
+    assert!(app.status.contains("No matching action"));
 
-    app.press_keys([
-        cadence_app::KeyStep::text(":key D4 lydian"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
-    assert_eq!(app.project().root_midi, 62);
-    assert_eq!(
-        cadence_core::music::scale_label(&app.project().scale),
-        "Lydian"
-    );
-
-    // 7. Palette from Jam mode (`:` / `Ctrl+Shift+p`) returns cleanly to Jam on `Esc` and command run!
+    // 7. Palette from Jam mode (`:` / `Ctrl+Shift+p`) returns cleanly to Jam on `Esc`!
     app.press_keys(["g", "j"]).unwrap();
     assert!(app.is_jam());
     send_key(
@@ -1041,8 +1078,8 @@ fn fuzzy_action_palette_search_dynamic_items_and_command_passthrough() {
 }
 
 #[test]
-fn palette_command_arity_static_and_dynamic_entries() {
-    let mut app = App::new_in_memory(Project::demo(), "palette_parity.json".into()).unwrap();
+fn palette_static_and_dynamic_entries_cover_all_actions() {
+    let mut app = demo_app();
 
     // Ensure project has at least one modulation and one effect for dynamic Palette entries.
     let first_ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
@@ -1085,31 +1122,7 @@ fn palette_command_arity_static_and_dynamic_entries() {
     });
     let mut app = App::new_in_memory(p, "palette_parity.json".into()).unwrap();
 
-    // 1. Command arity: `clips` requires arg (`clear [all]`), while `midi`, `quantize`, `wav` allow 0-arg!
-    app.press_keys([cadence_app::KeyStep::text(":clips")])
-        .unwrap();
-    assert!(
-        !app.palette_view().unwrap().command_passthrough,
-        "0-arg `:clips` must NOT trigger command passthrough"
-    );
-    app.press_keys([cadence_app::KeyStep::text(" clear")])
-        .unwrap();
-    assert!(
-        app.palette_view().unwrap().command_passthrough,
-        "`:clips clear` MUST trigger command passthrough"
-    );
-    app.press_keys(["Esc"]).unwrap();
-
-    for zero_arg_cmd in ["midi", "quantize", "wav"] {
-        app.type_text(&format!(":{zero_arg_cmd}")).unwrap();
-        assert!(
-            app.palette_view().unwrap().command_passthrough,
-            "0-arg `:{zero_arg_cmd}` MUST trigger command passthrough"
-        );
-        app.press_keys(["Esc"]).unwrap();
-    }
-
-    // 2. Verify all required static & dynamic Palette labels exist and zero `:cmd` shortcuts leak!
+    // Verify all required static & dynamic Palette labels exist and zero `:cmd` shortcuts leak!
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     let all_items = app.palette_view().unwrap().items;
     let labels: Vec<&str> = all_items.iter().map(|i| i.label.as_str()).collect();

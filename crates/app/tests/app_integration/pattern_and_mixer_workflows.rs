@@ -1,24 +1,36 @@
 //! Integration tests for Pattern authoring across all 22 `PatternKind` variants,
 //! Rhythm/Values clipboard & `:value-mode`, `:mini` / `:len` guards, and complete
 //! Mixer/Section/Part/Placement/LiveTiming workflows.
+use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckView};
+use cadence_app::workflow::SoundChoice;
 use cadence_app::{
-    Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Request,
+    Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
+    Request,
 };
 use cadence_core::material::{
-    ArpMode, Boundary, EditTiming, ModulationTarget, PatternKind, Project, ValuePoint, ValueUnit,
+    ArpMode, Boundary, Edit, EditTiming, ModulationTarget, PatternKind, Project, ValuePoint,
+    ValueUnit,
 };
 use cadence_core::mixer::{ChannelKind, ChannelRef, EffectParam};
+use cadence_core::music::{ChordTone, Pitch, Step};
 use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
-fn demo_app() -> App {
-    App::new_in_memory(Project::demo(), "demo.json".into()).unwrap()
-}
-
-fn empty_app() -> App {
-    App::new_in_memory(Project::empty(), "empty.json".into()).unwrap()
+fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+    degrees
+        .iter()
+        .map(|deg| match deg {
+            Some(d) => Step {
+                active: true,
+                pitch: Pitch::degree(*d),
+                ..Step::default()
+            },
+            None => Step::default(),
+        })
+        .collect()
 }
 
 fn pattern_view(app: &mut App) -> PatternDeckView {
@@ -100,7 +112,32 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
         app.pattern(notes_id).unwrap().kind,
         PatternKind::Notes { ref steps } if steps.len() == 8
     ));
-    app.execute_command("note 1 0,2,4 80% 1").unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::SetNote {
+            pattern: notes_id,
+            step: 0,
+            value: Step {
+                active: true,
+                pitch: Pitch::degree(1),
+                velocity: 0.8,
+                gate: 1.0,
+                chord: vec![
+                    ChordTone {
+                        pitch: Pitch::degree(3),
+                        velocity: 0.8,
+                        gate: 1.0,
+                    },
+                    ChordTone {
+                        pitch: Pitch::degree(5),
+                        velocity: 0.8,
+                        gate: 1.0,
+                    },
+                ],
+                ..Step::default()
+            },
+        },
+    })
+    .unwrap();
 
     // Case-insensitive duplicate pattern name rejection in Draft.
     app.press_keys([
@@ -780,7 +817,15 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["g", "p"]).unwrap();
 
     // 1. Rhythm clipboard: yank 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
-    app.execute_command("pattern euclid Euc4 3 8 0").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Euc4".into(),
+        kind: PatternKind::Euclidean {
+            pulses: 3,
+            steps: 8,
+            rotation: 0,
+        },
+    })
+    .unwrap();
     let euc_id = app.selected_pattern.unwrap();
     let expected_first4: Vec<bool> = (0..4)
         .map(|s| match app.resolve_pattern(euc_id, s).unwrap() {
@@ -791,8 +836,13 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.cursor = 0;
     app.press_keys(["4", "y"]).unwrap();
 
-    app.execute_command("pattern rhythm LitRhy ........")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "LitRhy".into(),
+        kind: PatternKind::Rhythm {
+            steps: vec![false; 8],
+        },
+    })
+    .unwrap();
     let lit_rhy_id = app.selected_pattern.unwrap();
     let before_rev = app.revision();
     app.cursor = 2;
@@ -822,8 +872,37 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
 
     // 2. Values clipboard: span yank & paste clears stale points inside span + atomic undo + unit guard.
-    app.execute_command("pattern values Env 16 hold 0:0.2 2:0.9 8:0.5 9:0.7 10:0.4")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Env".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.2,
+                },
+                ValuePoint {
+                    step: 2,
+                    value: 0.9,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 0.5,
+                },
+                ValuePoint {
+                    step: 9,
+                    value: 0.7,
+                },
+                ValuePoint {
+                    step: 10,
+                    value: 0.4,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let env_id = app.selected_pattern.unwrap();
     app.cursor = 0;
     app.press_keys(["4", "y"]).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
@@ -854,17 +933,43 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
 
     // Unit mismatch guard: pasting Normalized clipboard into Degrees pattern fails cleanly.
-    app.execute_command("pattern degrees Degs 16 0:0 4:2")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Degs".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 4,
+                    value: 2.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let deg_id = app.selected_pattern.unwrap();
     assert!(app.press_keys(["P"]).is_err());
 
-    // 3. `:value-mode` Ex command + UI `mh`/`mr`/`mm` + undo!
-    assert!(app.execute_command("value-mode Degs ramp").is_err());
+    // 3. Action::SetValueMode + UI `mh`/`mr`/`mm` + undo!
+    assert!(app
+        .apply(Action::SetValueMode {
+            pattern: deg_id,
+            mode: ValueMode::Ramp,
+        })
+        .is_err());
 
-    // Explicit pattern name while focused on another pattern (`Degs`).
+    // Set value mode on Env while focused on another pattern (`Degs`).
     assert_eq!(app.selected_pattern, Some(deg_id));
-    app.execute_command("value-mode Env ramp").unwrap();
+    app.apply(Action::SetValueMode {
+        pattern: env_id,
+        mode: ValueMode::Ramp,
+    })
+    .unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -872,10 +977,13 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    // Default focused pattern + toggle.
     app.apply(Action::SelectPattern { pattern: env_id })
         .unwrap();
-    app.execute_command("value-mode hold").unwrap();
+    app.apply(Action::SetValueMode {
+        pattern: env_id,
+        mode: ValueMode::Hold,
+    })
+    .unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -883,7 +991,11 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.execute_command("value-mode toggle").unwrap();
+    app.apply(Action::SetValueMode {
+        pattern: env_id,
+        mode: ValueMode::Ramp,
+    })
+    .unwrap();
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -891,8 +1003,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    // UI fast toggle `mm`, explicit `mh`, `mr`, and undo!
-    app.press_keys(["m", "m"]).unwrap();
+    // UI fast toggle `mm`, explicit `mh`, `mr`, and undo inside Mode::Edit!
+    app.press_keys(["e", "m", "m"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -901,6 +1014,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         }
     ));
     app.press_keys(["m", "r"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -908,7 +1022,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["u", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
     assert!(matches!(
         app.pattern(env_id).unwrap().kind,
         PatternKind::Values {
@@ -968,15 +1083,18 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("ExtraCh audio created")
         .id;
 
-    // 2. Rename channel via UI `r` (`WorkflowKind::RenameChannel`) and via `:channel rename`.
+    // 2. Rename channel via UI `r` (`WorkflowKind::RenameChannel`) and via Action::RenameChannel.
     app.press_keys([
         cadence_app::KeyStep::text("rPercCh"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().name, "PercCh");
-    app.execute_command("channel rename PercCh AuxAudio")
-        .unwrap();
+    app.apply(Action::RenameChannel {
+        channel: extra_ch_id,
+        name: "AuxAudio".into(),
+    })
+    .unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().name, "AuxAudio");
 
     // 3. Add all 8 EffectKinds via UI `f` (`WorkflowKind::Effect`) across channels & verify Return auto-100% Mix.
@@ -1040,13 +1158,13 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
     app.control_cursor = fx0_ctrl_idx;
-    app.press_keys(["Alt+j"]).unwrap();
+    app.press_keys(["e", "J"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[1].id, fx0);
     assert!(matches!(
         app.control_descriptors()[app.control_cursor].target,
         ControlTarget::Effect(id) if id == fx0
     ));
-    app.press_keys(["Alt+k"]).unwrap();
+    app.press_keys(["K", "Esc"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[0].id, fx0);
 
     // 5. Move Effect across channels via `v` (`WorkflowKind::MoveEffect`) AND via `Detail::Effect` `EffectChannel`!
@@ -1073,7 +1191,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .any(|d| d.id == fx0));
 
     // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectChannel` inside EDIT + delete via `X`.
-    app.execute_command(&format!("fx {fx0}")).unwrap();
+    app.open_effect(fx0).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx0));
     let ch_ctrl = app
         .control_descriptors()
@@ -1082,7 +1200,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("EffectChannel control in Detail::Effect");
     app.control_cursor = ch_ctrl;
     let owner_before = app.effect(fx0).unwrap().0;
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["e", "l", "Esc"]).unwrap();
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
 
     // Attach a modulation to fx0, then press `X` in Detail::Effect — must prune modulation cleanly!
@@ -1208,17 +1326,18 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("DuckDepth control");
     app.control_cursor = depth_idx;
     let rev_before_duck_nudge = app.revision();
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT))
+    app.press_keys(["e"]).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
         .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
@@ -1230,7 +1349,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .unwrap()
         .depth;
     assert!((depth_after - 0.63).abs() < 1e-3);
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["u", "Esc"]).unwrap();
     let depth_undone = app
         .project()
         .ducks
@@ -1280,7 +1399,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     .unwrap();
     app.press_keys(["X"]).unwrap();
     assert!(
-        app.confirm_quit(),
+        app.in_confirm_mode(),
         "deleting a channel with inserts & routed child must open Mode::Confirm"
     );
     app.press_keys(["y"]).unwrap();
@@ -1297,10 +1416,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         ChannelRef::Channel(group_id)
     );
 
-    // 9. Case-insensitive `:delete` target kinds.
-    app.execute_command("delete DUCK DeepPump").unwrap();
+    // 9. Typed delete actions for Duck and Channel.
+    app.apply(Action::DeleteDuck { duck: duck_id }).unwrap();
     assert!(!app.project().ducks.iter().any(|d| d.id == duck_id));
-    app.execute_command("delete CHANNEL DrumBus").unwrap();
+    app.apply(Action::DeleteChannel { channel: group_id })
+        .unwrap();
     assert!(app.channel(group_id).is_none());
 }
 
@@ -1310,7 +1430,18 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
 
     // 1. Section UI workflows: end the demo's Motion at bar 8 so bar 9 is free, then
     // create via `n→t`, edit via `r` in Arrange, delete via `X` + Undo!
-    app.execute_command("section Motion length 4").unwrap();
+    let motion_id = app
+        .project()
+        .sections
+        .iter()
+        .find(|s| s.name == "Motion")
+        .unwrap()
+        .id;
+    app.apply(Action::ResizeSection {
+        section: motion_id,
+        length_steps: 4 * 16,
+    })
+    .unwrap();
     app.press_keys(["g", "a"]).unwrap();
     let sec_count_before = app.project().sections.len();
     app.press_keys([
@@ -1408,22 +1539,22 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
     app.control_cursor = phase_idx;
-    app.press_keys(["Alt+l"]).unwrap();
+    app.press_keys(["e", "l"]).unwrap();
     assert_ne!(app.placement(pl_id).unwrap().1.phase, phase_before);
 
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
     app.control_cursor = offset_idx;
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT))
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
         .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
@@ -1445,7 +1576,8 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         .unwrap()
         .subtitle
         .contains("PLACEMENT"));
-    app.press_keys(["Esc"]).unwrap();
+    app.press_keys(["Esc", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
 
     // 4. LiveTiming / Boundary::Cycle selector (`tq`, `tQ`, `tE`, Settings `g,`) + Chrome projection!
     let first_pat_id = app.project().patterns[0].id;
@@ -1507,40 +1639,44 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     assert_eq!(sv.rows[15].group, "ASSET DIRECTORIES");
     assert_eq!(sv.rows[16].group, "ASSET DIRECTORIES");
 
-    // Navigate to row 14 (Late Tolerance) and nudge +1 -> 2 steps directly via Alt+l!
-    app.press_keys([cadence_app::KeyStep::text("j".repeat(14)), "Alt+l".into()])
-        .unwrap();
+    // Navigate to row 14 (Late Tolerance), enter edit sub-mode (`e`), and nudge +1 -> 2 steps via `l`.
+    app.press_keys([
+        cadence_app::KeyStep::text("j".repeat(14)),
+        "e".into(),
+        "l".into(),
+    ])
+    .unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
         !app.settings_ui.config_dirty,
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
-    app.press_keys(["Esc"]).unwrap();
+    app.press_keys(["Esc", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
 }
 
 #[test]
-fn mini_overwrite_guard_seeded_degrees_view_and_resize_patterns() {
+fn seeded_degrees_view_and_resize_patterns() {
     let mut app = empty_app();
 
-    // 1. `:mini` rejects overwriting an existing non-Mini pattern.
-    app.execute_command("pattern notes KeepMe 0 2 4 7").unwrap();
-    assert!(
-        app.execute_command("mini KeepMe c4 e4 g4 b4").is_err(),
-        ":mini must refuse to overwrite an existing Notes pattern"
-    );
-    app.execute_command("mini ArpCode 8 c4 e4 g4 b4").unwrap();
-    app.execute_command("mini ArpCode 16 c4 e4 g4 b4").unwrap();
-    let mini_id = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "ArpCode")
-        .unwrap()
-        .id;
+    // 1. Create a Mini pattern and verify Action::ResizePattern works on Mini and Euclidean.
+    app.apply(Action::CreatePattern {
+        name: "ArpCode".into(),
+        kind: PatternKind::Mini {
+            code: "c4 e4 g4 b4".into(),
+            steps: 16,
+        },
+    })
+    .unwrap();
+    let mini_id = app.selected_pattern.unwrap();
 
-    // 2. Edit::ResizePattern (`:len`) works on Mini and Euclidean (clamping pulses/rotation).
-    app.selected_pattern = Some(mini_id);
-    app.execute_command("len 32").unwrap();
+    // 2. Action::ResizePattern works on Mini and Euclidean (clamping pulses/rotation).
+    app.apply(Action::ResizePattern {
+        pattern: mini_id,
+        length: 32,
+    })
+    .unwrap();
     assert_eq!(
         app.pattern(mini_id).unwrap().kind,
         PatternKind::Mini {
@@ -1549,8 +1685,15 @@ fn mini_overwrite_guard_seeded_degrees_view_and_resize_patterns() {
         }
     );
 
-    app.execute_command("pattern euclid EucBeat 11 16 12")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "EucBeat".into(),
+        kind: PatternKind::Euclidean {
+            pulses: 11,
+            steps: 16,
+            rotation: 12,
+        },
+    })
+    .unwrap();
     let euc_id = app
         .project()
         .patterns
@@ -1558,8 +1701,11 @@ fn mini_overwrite_guard_seeded_degrees_view_and_resize_patterns() {
         .find(|p| p.name == "EucBeat")
         .unwrap()
         .id;
-    app.selected_pattern = Some(euc_id);
-    app.execute_command("len 8").unwrap();
+    app.apply(Action::ResizePattern {
+        pattern: euc_id,
+        length: 8,
+    })
+    .unwrap();
     assert_eq!(
         app.pattern(euc_id).unwrap().kind,
         PatternKind::Euclidean {
@@ -1639,10 +1785,10 @@ fn mini_overwrite_guard_seeded_degrees_view_and_resize_patterns() {
 }
 
 #[test]
-fn typed_mixer_actions_delete_fx_or_macro_and_in_place_duck_command() {
+fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     let mut app = demo_app();
 
-    // 1. Typed mixer Actions: CreateChannel, RouteInstrument, MoveEffect (JSON Request), DeleteEffect, and `:delete fx|macro`.
+    // 1. Typed mixer Actions: CreateChannel, RouteInstrument, MoveEffect (JSON Request), DeleteEffect, and ClearMacro.
     app.apply(Action::CreateChannel {
         name: "SubBus".into(),
         kind: ChannelKind::Group,
@@ -1677,7 +1823,11 @@ fn typed_mixer_actions_delete_fx_or_macro_and_in_place_duck_command() {
     .unwrap();
     assert_eq!(app.instrument(inst_id).unwrap().channel, alt_audio_id);
 
-    app.execute_command("fx add drive master").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "drive".into(),
+    })
+    .unwrap();
     let fx_id = app.project().mixer.master.inserts.last().unwrap().id;
     let (reply, _) = app.execute_request(Request {
         id: Some("mv".into()),
@@ -1697,7 +1847,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_in_place_duck_command() {
         .iter()
         .any(|d| d.id == fx_id));
 
-    app.execute_command(&format!("delete fx {fx_id}")).unwrap();
+    app.apply(Action::DeleteEffect { device: fx_id }).unwrap();
     assert!(app.effect(fx_id).is_none());
     app.apply(Action::Undo).unwrap();
     assert!(app.effect(fx_id).is_some());
@@ -1705,21 +1855,38 @@ fn typed_mixer_actions_delete_fx_or_macro_and_in_place_duck_command() {
     app.apply(Action::DeleteEffect { device: fx_id }).unwrap();
     assert!(app.effect(fx_id).is_none());
 
-    app.execute_command("macro 1 name FilterSweep").unwrap();
+    app.apply(Action::RenameMacro {
+        index: 0,
+        name: "FilterSweep".into(),
+    })
+    .unwrap();
     assert!(app.project().macro_control(0).is_some());
-    app.execute_command("delete macro 1").unwrap();
+    app.apply(Action::ClearMacro { index: 0 }).unwrap();
     assert!(app.project().macro_control(0).is_none());
 
-    // 2. `:duck` edits existing duck in-place when matching `(source, target)` or name.
-    let src_name = app.project().parts[0].name.clone();
-    let dst_name = app.project().mixer.channels[1].name.clone();
+    // 2. CreateDuck + UpdateDuck edits an existing duck in-place cleanly.
+    let src_part = app.project().parts[0].id;
+    let dst_ch = ChannelRef::Channel(app.project().mixer.channels[1].id);
     let ducks_before = app.project().ducks.len();
-    app.execute_command(&format!("duck PumpA {src_name} {dst_name} 0.5 120"))
-        .unwrap();
+    app.apply(Action::CreateDuck {
+        name: "PumpA".into(),
+        source_part: src_part,
+        target: dst_ch,
+        depth: 0.5,
+        recovery_ms: 120.0,
+    })
+    .unwrap();
     assert_eq!(app.project().ducks.len(), ducks_before + 1);
     let duck_id = app.project().ducks.last().unwrap().id;
-    app.execute_command(&format!("duck PumpA {src_name} {dst_name} 0.85 200"))
-        .unwrap();
+    app.apply(Action::UpdateDuck {
+        duck: duck_id,
+        name: None,
+        source_part: None,
+        target: None,
+        depth: Some(0.85),
+        recovery_ms: Some(200.0),
+    })
+    .unwrap();
     assert_eq!(app.project().ducks.len(), ducks_before + 1);
     let updated_duck = app
         .project()
@@ -1782,7 +1949,11 @@ fn effect_rename_action_shortcuts_and_commands() {
     let ch0_id = app.project().mixer.channels[0].id;
     let ch0 = ChannelRef::Channel(ch0_id);
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.execute_command("fx add eq").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ch0,
+        kind: "eq".into(),
+    })
+    .unwrap();
     let fx_id = app.channel(ch0_id).unwrap().inserts.last().unwrap().id;
     let orig_name = app.effect(fx_id).unwrap().1.name.clone();
 
@@ -1810,19 +1981,8 @@ fn effect_rename_action_shortcuts_and_commands() {
         })
         .is_err());
 
-    // 2. `:rename fx`, `:rename effect`, and `:fx rename`.
-    app.execute_command(&format!("rename fx {fx_id} Air Shelf"))
-        .unwrap();
-    assert_eq!(app.effect(fx_id).unwrap().1.name, "Air Shelf");
-    app.execute_command(&format!("rename effect {fx_id} Mid Bite"))
-        .unwrap();
-    assert_eq!(app.effect(fx_id).unwrap().1.name, "Mid Bite");
-    app.execute_command(&format!("fx rename {fx_id} Tone Box"))
-        .unwrap();
-    assert_eq!(app.effect(fx_id).unwrap().1.name, "Tone Box");
-
-    // 3. `r` in Detail::Effect opens WorkflowKind::RenameEffect.
-    app.execute_command(&format!("fx {fx_id}")).unwrap();
+    // 2. `r` in Detail::Effect opens WorkflowKind::RenameEffect.
+    app.open_effect(fx_id).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rWarm EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1870,7 +2030,11 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     let ch0_id = app.project().mixer.channels[0].id;
     let ch0 = ChannelRef::Channel(ch0_id);
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.execute_command("fx add drive").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ch0,
+        kind: "drive".into(),
+    })
+    .unwrap();
     let fx_id = app.channel(ch0_id).unwrap().inserts.last().unwrap().id;
     let insert_idx = app.channel(ch0_id).unwrap().inserts.len() - 1;
 
@@ -2023,20 +2187,20 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         }
     );
 
-    // 3. A curve drives the Mod-only send, so nudging it rides it with a live value: no
-    //    ChannelSend is written and the focus stays where it is. Alt+Backspace releases it.
+    // 3. A curve drives the Mod-only send, so nudging it in Mode::Edit rides it with a live value:
+    //    no ChannelSend is written and the focus stays where it is. Backspace resets/releases it.
     let throw = ModulationTarget::Send {
         channel: ch0_ref,
         target: ret_mod_id,
     };
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
-    app.press_keys(["."]).unwrap();
+    app.press_keys(["e", "l"]).unwrap();
     assert_eq!(app.live.live_value(throw), Some(0.52));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);
     assert_eq!(app.view_state.mixer_slot, cadence_app::MixerSlot::Send(1));
-    app.press_keys(["Alt+Backspace"]).unwrap();
+    app.press_keys(["Backspace", "Esc"]).unwrap();
     assert_eq!(app.live.live_value(throw), None);
 
     //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
@@ -2095,11 +2259,45 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     use cadence_core::mixer::{EffectKind, FilterPatch};
 
-    let mut app = App::new_in_memory(Project::empty(), "filter-picker.json".into()).unwrap();
-    app.execute_command("pattern degrees HarmDeg 16 hold 0:0 8:2")
-        .unwrap();
-    app.execute_command("pattern values LongSweep 128 ramp 0:0.1 64:0.9")
-        .unwrap();
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "HarmDeg".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 2.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "LongSweep".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Normalized,
+            period: 128,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.1,
+                },
+                ValuePoint {
+                    step: 64,
+                    value: 0.9,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let long_id = app
         .project()
         .patterns
@@ -2108,7 +2306,11 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
         .unwrap()
         .id;
 
-    app.execute_command("fx add filter master").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "filter".into(),
+    })
+    .unwrap();
     let fx_id = app.project().mixer.master.inserts[0].id;
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
@@ -2160,7 +2362,11 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     let mut app = demo_app();
     let ch0_id = app.project().mixer.channels[0].id;
     let ch0_ref = ChannelRef::Channel(ch0_id);
-    app.execute_command("channel group SubBus").unwrap();
+    app.apply(Action::CreateChannel {
+        name: "SubBus".into(),
+        kind: ChannelKind::Group,
+    })
+    .unwrap();
     let bus_id = app
         .project()
         .mixer
@@ -2196,10 +2402,15 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     );
 
     // 2. Create a Duck on ch0 and test exact ValueInput on DuckDepth & DuckRecovery in Detail::Channel.
-    let src_name = app.project().parts[0].name.clone();
-    let ch0_name = app.channel(ch0_id).unwrap().name.clone();
-    app.execute_command(&format!("duck Pump {src_name} {ch0_name} 0.4 100"))
-        .unwrap();
+    let src_part = app.project().parts[0].id;
+    app.apply(Action::CreateDuck {
+        name: "Pump".into(),
+        source_part: src_part,
+        target: ch0_ref,
+        depth: 0.4,
+        recovery_ms: 100.0,
+    })
+    .unwrap();
     let duck_id = app.project().ducks.last().unwrap().id;
 
     let depth_row = app
@@ -2287,20 +2498,43 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
 #[test]
 fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     let mut app = empty_app();
-    app.execute_command("pattern notes Hats 0 . 0 .").unwrap();
-    app.execute_command("derive Loose chance Hats 70%").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Hats".into(),
+        kind: PatternKind::Notes {
+            steps: note_steps(&[Some(1), None, Some(1), None]),
+        },
+    })
+    .unwrap();
+    let hats = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Loose".into(),
+        kind: PatternKind::Chance {
+            source: hats,
+            probability: 0.70,
+            seed: 1,
+        },
+    })
+    .unwrap();
     let loose = app.selected_pattern.unwrap();
 
-    // The header names the parameter, and the hints offer the adjust keys.
+    // The header names the parameter, Normal hints advertise `e edit`, and Mode::Edit hints offer `h/l H/L parameter`.
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
     assert!(app
         .frame_view(&AudioSnapshot::default(), "ready")
         .chrome
         .hints
         .iter()
-        .any(|(keys, what)| keys == ",/. </>" && what == "adjust"));
+        .any(|(keys, what)| keys == "e" && what == "edit"));
+    app.press_keys(["e"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+    assert!(app
+        .frame_view(&AudioSnapshot::default(), "ready")
+        .chrome
+        .hints
+        .iter()
+        .any(|(keys, what)| keys == "h/l H/L" && what == "parameter"));
 
-    // `,` moves it one fine step; held repeats join the same undo entry.
+    // `h` moves it one fine step down; held repeats join the same undo entry.
     let key = |app: &mut App, c: char, kind: KeyEventKind| {
         app.handle_key(KeyEvent::new_with_kind(
             KeyCode::Char(c),
@@ -2309,59 +2543,104 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
         ))
         .unwrap()
     };
-    key(&mut app, ',', KeyEventKind::Press);
-    key(&mut app, ',', KeyEventKind::Repeat);
-    key(&mut app, ',', KeyEventKind::Repeat);
+    key(&mut app, 'h', KeyEventKind::Press);
+    key(&mut app, 'h', KeyEventKind::Repeat);
+    key(&mut app, 'h', KeyEventKind::Repeat);
     let probability = |app: &App| match app.pattern(loose).unwrap().kind {
         PatternKind::Chance { probability, .. } => probability,
         ref other => panic!("expected Chance, got {other:?}"),
     };
     assert!((probability(&app) - 0.55).abs() < 1e-6);
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 55%");
-    app.execute_command("undo").unwrap();
+    app.press_keys(["u"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
     assert!((probability(&app) - 0.70).abs() < 1e-6);
 
-    // `>` is the coarse step, and the parameter stops at its bound.
-    key(&mut app, '>', KeyEventKind::Press);
+    // `L` is the coarse step up, and the parameter stops at its bound.
+    key(&mut app, 'L', KeyEventKind::Press);
     assert!((probability(&app) - 0.85).abs() < 1e-6);
-    key(&mut app, '>', KeyEventKind::Press);
-    key(&mut app, '>', KeyEventKind::Press);
+    key(&mut app, 'L', KeyEventKind::Press);
+    key(&mut app, 'L', KeyEventKind::Press);
     assert!((probability(&app) - 1.0).abs() < 1e-6);
     let revision = app.revision();
-    key(&mut app, '>', KeyEventKind::Press);
+    key(&mut app, 'L', KeyEventKind::Press);
     assert_eq!(
         app.revision(),
         revision,
         "a nudge at the bound changes nothing"
     );
+    app.press_keys(["Esc"]).unwrap();
 
     // A pattern that uses it shows the parameter on its source chip.
-    app.execute_command("derive Kit stack Loose Hats").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Kit".into(),
+        kind: PatternKind::Stack {
+            parts: vec![loose, hats],
+        },
+    })
+    .unwrap();
     let kit = pattern_view(&mut app);
     assert_eq!(kit.kind_label, "Stack");
     assert_eq!(kit.sources[0].name, "Loose");
     assert_eq!(kit.sources[0].kind_label, "Chance 100%");
     assert_eq!(kit.sources[1].kind_label, "Notes");
 
-    // Kinds without a scalar parameter ignore the adjust keys.
+    // Kinds without a scalar parameter omit `e edit` in Normal hints and ignore adjust keys in Edit.
+    assert!(!app
+        .frame_view(&AudioSnapshot::default(), "ready")
+        .chrome
+        .hints
+        .iter()
+        .any(|(keys, what)| keys == "e" && what == "edit"));
+    app.press_keys(["e"]).unwrap();
     let revision = app.revision();
-    key(&mut app, '.', KeyEventKind::Press);
+    key(&mut app, 'l', KeyEventKind::Press);
     assert_eq!(app.revision(), revision);
+    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
-fn derive_command_redefines_a_derived_pattern_in_place_and_never_overwrites_a_source() {
+fn derived_pattern_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
     let mut app = empty_app();
-    app.execute_command("pattern notes Hats 0 . 0 .").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Hats".into(),
+        kind: PatternKind::Notes {
+            steps: note_steps(&[Some(1), None, Some(1), None]),
+        },
+    })
+    .unwrap();
     let hats = app.selected_pattern.unwrap();
-    app.execute_command("derive Fast fast Hats 2").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Fast".into(),
+        kind: PatternKind::TimeScale {
+            source: hats,
+            num: 2,
+            den: 1,
+        },
+    })
+    .unwrap();
     let fast = app.selected_pattern.unwrap();
-    app.execute_command("derive Kit stack Fast Hats").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Kit".into(),
+        kind: PatternKind::Stack {
+            parts: vec![fast, hats],
+        },
+    })
+    .unwrap();
     let kit = app.selected_pattern.unwrap();
     let count = app.project().patterns.len();
 
-    // Same name, new parameter: the pattern keeps its identity and its consumers.
-    app.execute_command("derive Fast fast Hats 3").unwrap();
+    // Redefining a derived pattern in place via Edit::PutPattern preserves ID and downstream consumers.
+    let mut updated = app.pattern(fast).unwrap().clone();
+    updated.kind = PatternKind::TimeScale {
+        source: hats,
+        num: 3,
+        den: 1,
+    };
+    app.apply(Action::Edit {
+        edit: Edit::PutPattern { pattern: updated },
+    })
+    .unwrap();
     assert_eq!(app.project().patterns.len(), count);
     assert_eq!(
         app.pattern(fast).unwrap().kind,
@@ -2378,42 +2657,63 @@ fn derive_command_redefines_a_derived_pattern_in_place_and_never_overwrites_a_so
         }
     );
 
-    // The operation itself may change.
-    app.execute_command("derive Fast chance Hats 50%").unwrap();
+    // The operation itself may change and undo cleanly.
+    let mut chance = app.pattern(fast).unwrap().clone();
+    chance.kind = PatternKind::Chance {
+        source: hats,
+        probability: 0.5,
+        seed: 1,
+    };
+    app.apply(Action::Edit {
+        edit: Edit::PutPattern { pattern: chance },
+    })
+    .unwrap();
     assert!(matches!(
         app.pattern(fast).unwrap().kind,
         PatternKind::Chance { source, .. } if source == hats
     ));
-    app.execute_command("undo").unwrap();
+    app.apply(Action::Undo).unwrap();
     assert!(matches!(
         app.pattern(fast).unwrap().kind,
         PatternKind::TimeScale { num: 3, .. }
     ));
 
     // A redefinition that would make the pattern depend on itself is refused and changes nothing.
-    assert!(app.execute_command("derive Fast stack Kit Hats").is_err());
+    let mut cyclic = app.pattern(fast).unwrap().clone();
+    cyclic.kind = PatternKind::Stack {
+        parts: vec![kit, hats],
+    };
+    assert!(app
+        .apply(Action::Edit {
+            edit: Edit::PutPattern { pattern: cyclic },
+        })
+        .is_err());
     assert!(matches!(
         app.pattern(fast).unwrap().kind,
         PatternKind::TimeScale { num: 3, .. }
-    ));
-
-    // A source pattern is never replaced by a derivation of the same name.
-    let err = app
-        .execute_command("derive Hats reverse Fast")
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("not a derived pattern"), "{err}");
-    assert!(matches!(
-        app.pattern(hats).unwrap().kind,
-        PatternKind::Notes { .. }
     ));
 }
 
 #[test]
 fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material() {
     let mut app = empty_app();
-    app.execute_command("pattern notes Other 0 . . .").unwrap();
-    app.execute_command("part new Pad synth 0 . 2 .").unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Other".into(),
+        kind: PatternKind::Notes {
+            steps: note_steps(&[Some(1), None, None, None]),
+        },
+    })
+    .unwrap();
+    app.apply(Action::PlacedPart {
+        name: "Pad".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&[Some(1), None, Some(3), None]),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     let pad_motif = app
         .project()
         .patterns
@@ -2421,8 +2721,14 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
         .find(|p| p.name == "Pad motif")
         .unwrap()
         .id;
-    app.execute_command("derive PadSwing swing \"Pad motif\" 30%")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "PadSwing".into(),
+        kind: PatternKind::Swing {
+            source: pad_motif,
+            amount: 0.30,
+        },
+    })
+    .unwrap();
 
     // Nothing points at the new derivation yet, and the Bank says so.
     app.press_keys(["g", "b"]).unwrap();

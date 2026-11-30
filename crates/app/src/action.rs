@@ -1,6 +1,18 @@
 //! Typed actions: the one path every input takes into the session.
 use super::*;
 
+/// Deserialize an optional nullable field so omitted -> `None`, explicit `null` -> `Some(None)`,
+/// and a string value -> `Some(Some(value))`.
+fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Offline destructive WAV operations executed on the Sample deck (always writing a new
 /// portable WAV under `samples/` and committing via Undo so the source file is never clobbered).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +70,18 @@ pub enum Action {
     },
     InspectAssets,
     ReloadSamples,
+    ReloadPresets,
+    LoadGrooveBank {
+        path: PathBuf,
+    },
+    ReloadGrooveBank,
+    SaveBundle {
+        dir: PathBuf,
+    },
+    SavePreset {
+        instrument: Id,
+        path: PathBuf,
+    },
     Inspect {
         #[serde(default)]
         pattern: Option<Id>,
@@ -152,6 +176,12 @@ pub enum Action {
     SelectChannel {
         channel: ChannelRef,
     },
+    SelectEffect {
+        device: Id,
+    },
+    SelectPart {
+        part: Id,
+    },
     SetParam {
         address: ParamAddress,
         value: f32,
@@ -226,6 +256,53 @@ pub enum Action {
     DeleteInstrument {
         instrument: Id,
     },
+    DeletePattern {
+        pattern: Id,
+    },
+    DeletePart {
+        part: Id,
+    },
+    DeleteLane {
+        lane: Id,
+    },
+    DeletePlacement {
+        placement: Id,
+    },
+    DeleteSection {
+        section: Id,
+    },
+    DeleteModulation {
+        modulation: Id,
+    },
+    DeleteDuck {
+        duck: Id,
+    },
+    /// Update one or more properties of an existing part.
+    UpdatePart {
+        part: Id,
+        #[serde(default)]
+        pattern: Option<Id>,
+        #[serde(default)]
+        instrument: Option<Id>,
+        #[serde(default)]
+        transpose: Option<i16>,
+        #[serde(default)]
+        velocity_scale: Option<f32>,
+    },
+    /// Update one or more properties of an existing sidechain duck.
+    UpdateDuck {
+        duck: Id,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        source_part: Option<Id>,
+        #[serde(default)]
+        target: Option<ChannelRef>,
+        #[serde(default)]
+        depth: Option<f32>,
+        #[serde(default)]
+        recovery_ms: Option<f32>,
+    },
     CreateChannel {
         name: String,
         kind: ChannelKind,
@@ -291,6 +368,164 @@ pub enum Action {
         name: String,
         start_step: u32,
         length_steps: u32,
+    },
+    /// Place another instance of an existing section starting at `start_step`.
+    PlaceSection {
+        section: Id,
+        start_step: u32,
+    },
+    /// Remove a placed section instance from the song without deleting the section definition.
+    UnplaceSection {
+        instance: Id,
+    },
+    /// Move a placed section instance (along with its instance-only overrides) to `start_step`.
+    MoveSectionInstance {
+        instance: Id,
+        start_step: u32,
+    },
+    /// Rename an existing section definition.
+    RenameSection {
+        section: Id,
+        name: String,
+    },
+    /// Resize an existing section definition in steps (must be a non-zero length).
+    ResizeSection {
+        section: Id,
+        length_steps: u32,
+    },
+    /// Set or clear a section's key override (`None` inherits the song key).
+    SetSectionKey {
+        section: Id,
+        #[serde(default)]
+        key: Option<cadence_core::material::Key>,
+    },
+    /// Set or clear a section's harmony pattern override (`None` inherits song harmony).
+    SetSectionHarmony {
+        section: Id,
+        #[serde(default)]
+        harmony: Option<Id>,
+    },
+    /// Capture what the song plays at `at_step` (or under the Arrange cursor) into `section`.
+    CaptureSection {
+        section: Id,
+        #[serde(default)]
+        at_step: Option<u32>,
+    },
+    /// Write one instance of `section` back to the song as ordinary placements and remove the instance.
+    DetachSection {
+        section: Id,
+        #[serde(default)]
+        at_step: Option<u32>,
+    },
+    /// Make a section block (explicit `placement` or the selected block) this instance's own override.
+    OwnSectionBlock {
+        #[serde(default)]
+        placement: Option<Id>,
+    },
+    /// Remove an instance-only override block so the section's shared block plays again.
+    RevertSectionBlock {
+        placement: Id,
+    },
+    /// Open placement-relative local exceptions in the Pattern deck for `placement` (or selection).
+    OpenLocalScope {
+        #[serde(default)]
+        placement: Option<Id>,
+    },
+    /// Update one or more properties of an existing placement or section block.
+    UpdatePlacement {
+        placement: Id,
+        #[serde(default)]
+        start_step: Option<u32>,
+        #[serde(default)]
+        length_steps: Option<u32>,
+        #[serde(default)]
+        part: Option<Id>,
+        #[serde(default)]
+        phase: Option<cadence_core::material::ItemPhase>,
+        #[serde(default)]
+        offset_steps: Option<i32>,
+    },
+    /// Set the song tempo in BPM.
+    SetTempo {
+        bpm: f64,
+    },
+    /// Set the song arrangement length in bars.
+    SetBars {
+        bars: u32,
+    },
+    /// Set the song musical key (tonic MIDI note and scale interval semitones).
+    SetKey {
+        root_midi: u8,
+        scale: Vec<i8>,
+    },
+    /// Rename the song title.
+    SetTitle {
+        title: String,
+    },
+    /// Update one or more project live-timing settings (launch boundary, edit timing, late tolerance).
+    SetTiming {
+        #[serde(default)]
+        launch: Option<cadence_core::material::Boundary>,
+        #[serde(default)]
+        edits: Option<cadence_core::material::EditTiming>,
+        #[serde(default)]
+        late_tolerance_steps: Option<u32>,
+    },
+    /// Set interpolation mode (`Hold` or `Ramp`) on a normalized `Values` pattern.
+    SetValueMode {
+        pattern: Id,
+        mode: ValueMode,
+    },
+    /// Resize a literal `Notes`, `Rhythm`, or `Values` pattern to `length` steps.
+    ResizePattern {
+        pattern: Id,
+        length: u32,
+    },
+    /// Set or clear a Filter effect's rhythmic envelope pattern source (`None` uses the Groove Bank).
+    SetFilterEnvSource {
+        device: Id,
+        #[serde(default)]
+        pattern: Option<Id>,
+    },
+    /// Bind a normalized `Values` pattern to a per-note instrument parameter on a part.
+    AddPartParamLink {
+        part: Id,
+        param: String,
+        source: Id,
+    },
+    /// Remove a per-note parameter link from a part.
+    RemovePartParamLink {
+        part: Id,
+        param: String,
+    },
+    /// Set or clear the song's harmony pattern (`None` clears song harmony).
+    SetSongHarmony {
+        #[serde(default)]
+        pattern: Option<Id>,
+    },
+    /// Set or clear the song's feel/swing amount (`None` resets to straight).
+    SetSongFeel {
+        #[serde(default)]
+        amount: Option<f32>,
+    },
+    /// Set what playback does when it reaches the end of the song.
+    SetEndRule {
+        rule: cadence_core::music::EndRule,
+    },
+    /// Toggle between linear song playback and looping the remembered/selected region.
+    ToggleLoop,
+    /// Exit any active loop and return to linear song playback.
+    DisableLoop,
+    /// Clear remembered loop brackets and return to linear song playback.
+    ClearLoop,
+    /// Activate a loop covering `[start_step, start_step + length_steps)`.
+    SetLoopRegion {
+        start_step: u32,
+        length_steps: u32,
+    },
+    /// Activate a loop covering the next placed instance of `section`.
+    LoopSection {
+        section: Id,
     },
     CreateModulation {
         name: String,
@@ -424,6 +659,17 @@ pub enum Action {
     /// Load a saved `.take.jsonl` performance file into the Take deck (`gt`) via `HostIo`.
     LoadTake {
         path: PathBuf,
+    },
+    /// Keep active live overrides into the arrangement (`None` = all overriding lanes, `Some(lane)` = that lane).
+    KeepOverride {
+        #[serde(default)]
+        lane: Option<Id>,
+    },
+    /// Jump song or loop playback to the next placed instance of `section` (optionally at an explicit boundary).
+    JumpSection {
+        section: Id,
+        #[serde(default)]
+        at: Option<cadence_core::material::Boundary>,
     },
     /// Keep an inclusive 1-based bar range from the active/last take into the arrangement.
     KeepRange {
@@ -592,6 +838,33 @@ pub enum Action {
     CancelAudioRecord,
     /// Cycle software input monitoring (`Off` -> `Auto (Armed)` -> `On`).
     CycleInputMonitor,
+    /// Switch the active built-in MIDI controller profile (`generic`, `standard_cc`, `minilab3_daw`).
+    SetMidiProfile {
+        profile: String,
+    },
+    /// Set the hardware MIDI pad performance mode (`Notes`, `Sections`, or `Mutes`).
+    SetMidiPadMode {
+        mode: cadence_core::midi_map::MidiPadMode,
+    },
+    /// Enable or disable soft MIDI parameter pickup (value catch-up).
+    SetMidiPickup {
+        enabled: bool,
+    },
+    /// Configure live audio input device, channel routing mode, latency trim, and software monitoring.
+    ConfigureAudioInput {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        device: Option<Option<String>>,
+        #[serde(default)]
+        mode: Option<cadence_core::runtime::AudioInputMode>,
+        #[serde(default)]
+        latency_ms: Option<f32>,
+        #[serde(default)]
+        monitor: Option<cadence_core::runtime::InputMonitorMode>,
+    },
     /// Set an assignable Project Macro (`0..8`) normalized value (`0.0..=1.0`).
     SetMacro {
         index: u8,
@@ -627,10 +900,6 @@ pub enum Action {
     /// Clear/remove a Project Macro slot (`0..8`).
     ClearMacro {
         index: u8,
-    },
-    /// Execute a Cadence Ex command line (same parser & undo stack as interactive `:cmd`).
-    Command {
-        line: String,
     },
 }
 

@@ -21,7 +21,7 @@ pub use protocol::{
     ScreenshotCapture, ScreenshotRequest,
 };
 pub use recording::HostRecorder;
-pub use script::replay_key_script;
+pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
 use anyhow::{anyhow, Context, Result};
 use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};

@@ -1,32 +1,15 @@
 //! End-to-end integration tests for Bank row-oriented Launchpad CRUD, Pattern/Part/Arrange
-//! editing & deletion workflows, Follow suspension on Tier 3/4 keys, Live transport controls,
+//! editing & deletion workflows, Follow suspension on Edit-mode sculpting, Live transport controls,
 //! Take deck file flows, and File Hub project/import/export semantics.
+use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{
-    Action, App, Detail, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
+    Action, Detail, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
 };
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{PatternKind, PhaseMode, Project};
 use cadence_core::music::StepCondition;
 use cadence_core::params::ValueMode;
-use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
-use std::path::PathBuf;
-
-fn hermetic_app(project: Project, path: PathBuf) -> App {
-    let lib = SampleLibrary::from_roots(&[], Some(&path));
-    App::new_with_library(project, path, lib).unwrap()
-}
-
-fn snap_view(app: &App) -> cadence_app::view::FrameView {
-    let snap = AudioSnapshot {
-        playing: app.playing(),
-        absolute_step: app.transport_step(),
-        sample_rate: 48_000,
-        ..AudioSnapshot::default()
-    };
-    app.frame_view(&snap, "Test · 48 kHz")
-}
 
 #[test]
 fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
@@ -156,30 +139,33 @@ fn pattern_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     assert!(step0_before.active);
     assert_eq!(step0_before.condition, StepCondition::ALWAYS);
 
-    app.press_keys(["c"]).unwrap();
+    app.press_keys(["e", "c"]).unwrap();
     let step0_fwd = match &app.pattern(motif_id).unwrap().kind {
         PatternKind::Notes { steps } => steps[0].condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_fwd, StepCondition::ALWAYS.cycle(1));
 
-    app.press_keys(["C"]).unwrap();
+    app.press_keys(["C", "Esc"]).unwrap();
     let step0_back = match &app.pattern(motif_id).unwrap().kind {
         PatternKind::Notes { steps } => steps[0].condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_back, StepCondition::ALWAYS);
 
-    // 2. `Backspace` in `EditScope::Placement` re-inherits the focused step cleanly.
+    // 2. `Backspace` in `EditScope::Placement` Edit mode re-inherits the focused step cleanly.
     let pl_id = app.project().lanes[0].placements[0].id;
-    app.execute_command(&format!("local {pl_id}")).unwrap();
+    app.apply(Action::OpenLocalScope {
+        placement: Some(pl_id),
+    })
+    .unwrap();
     assert_eq!(app.scope, EditScope::Placement(pl_id));
     app.press_keys(["0"]).unwrap();
     // Create two local exceptions at steps 0 and 1.
-    app.press_keys(["Alt+k", "l", "Alt+k"]).unwrap();
+    app.press_keys(["e", "k", "Esc", "l", "e", "k"]).unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.exceptions.len(), 2);
 
-    // `Backspace` on step 1 removes only step 1's exception while staying in Placement scope.
+    // `Backspace` in Edit mode on step 1 removes only step 1's exception while staying in Placement scope.
     app.press_keys(["Backspace"]).unwrap();
     assert_eq!(app.scope, EditScope::Placement(pl_id));
     let remaining = &app.placement(pl_id).unwrap().1.exceptions;
@@ -187,7 +173,7 @@ fn pattern_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     assert_eq!(remaining[0].step, 0);
 
     // Pressing `Backspace` again on an already-inherited step keeps scope cleanly.
-    app.press_keys(["Backspace"]).unwrap();
+    app.press_keys(["Backspace", "Esc"]).unwrap();
     assert_eq!(app.scope, EditScope::Placement(pl_id));
 
     // 3. `X` on `Detail::Placement` clears all remaining local exceptions (undoable with `u`).
@@ -270,17 +256,26 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
         other => panic!("expected literal Values, got {other:?}"),
     }
 
-    // 3. `:rename pattern|part|lane` Ex commands update names cleanly.
+    // 3. Typed rename Actions update pattern, part, and lane names cleanly.
     let part0_id = app.project().parts[0].id;
     let lane0_id = app.project().lanes[0].id;
-    app.execute_command(&format!("rename pattern {motif_id} RenamedMotif"))
-        .unwrap();
+    app.apply(Action::RenamePattern {
+        pattern: motif_id,
+        name: "RenamedMotif".into(),
+    })
+    .unwrap();
     assert_eq!(app.pattern(motif_id).unwrap().name, "RenamedMotif");
-    app.execute_command(&format!("rename part {part0_id} MainIntro"))
-        .unwrap();
+    app.apply(Action::RenamePart {
+        part: part0_id,
+        name: "MainIntro".into(),
+    })
+    .unwrap();
     assert_eq!(app.part(part0_id).unwrap().name, "MainIntro");
-    app.execute_command(&format!("rename lane {lane0_id} LeadRow"))
-        .unwrap();
+    app.apply(Action::RenameLane {
+        lane: lane0_id,
+        name: "LeadRow".into(),
+    })
+    .unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().name, "LeadRow");
 
     // 4. `f` standalone Fork and `I` Mode::Inspect from `gp`.
@@ -378,7 +373,7 @@ fn confirm_delete_for_pattern_part_and_lane_cascades_and_undoes_atomically() {
     assert!(app.part(part_id).is_some());
 
     // 3. Delete Lane from Arrange (`ga`) when NO section is under cursor (`X` -> `y`).
-    app.execute_command("bars 24").unwrap();
+    app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["g", "a", "$"]).unwrap(); // Move past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.project().lanes.len();
     let del_lane_id = app.selected_lane.unwrap();
@@ -434,8 +429,8 @@ fn detail_part_rebind_rename_exact_values_and_lane_rename_reorder() {
         .unwrap();
     assert!((app.part(part0).unwrap().velocity_scale - 0.75).abs() < 1e-4);
 
-    // 2. Arrange `r` when no section is under cursor renames focused Lane; `Alt+j` reorders Lane!
-    app.execute_command("bars 24").unwrap();
+    // 2. Arrange `r` when no section is under cursor renames focused Lane; `j` in Edit mode reorders Lane!
+    app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["g", "a", "$"]).unwrap();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
@@ -447,22 +442,22 @@ fn detail_part_rebind_rename_exact_values_and_lane_rename_reorder() {
     .unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().name, "SynthLead");
 
-    // On empty bar past placements, `Alt+j` moves lane 0 down to row 1 via Edit::ReorderLane.
-    app.press_keys(["Alt+j"]).unwrap();
+    // On empty bar past placements, `j` in Edit mode moves lane 0 down to row 1 via Edit::ReorderLane.
+    app.press_keys(["e", "j", "Esc"]).unwrap();
     assert_eq!(app.project().lanes[0].id, lane1_id);
     assert_eq!(app.project().lanes[1].id, lane0_id);
 
-    // On Bank Parts, `Alt+k` moves focused lane back up to row 0!
-    app.press_keys(["g", "b", "Alt+k"]).unwrap();
+    // On Bank Parts, `k` in Edit mode moves focused lane back up to row 0!
+    app.press_keys(["g", "b", "e", "k", "Esc"]).unwrap();
     assert_eq!(app.project().lanes[0].id, lane0_id);
 }
 
 #[test]
-fn follow_suspends_on_modeless_tier3_tier4_and_live_transport_cue_and_cancel_all() {
+fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("follow_and_live.json"));
 
-    // 1. Follow suspends cleanly on Tier 4 `,` and Tier 3 `Alt+k` on Pattern canvas.
+    // 1. Follow suspends cleanly on Edit-mode velocity (`.`) and pitch (`k`) sculpting on Pattern canvas.
     let motif_id = app
         .project()
         .patterns
@@ -472,24 +467,28 @@ fn follow_suspends_on_modeless_tier3_tier4_and_live_transport_cue_and_cancel_all
         .id;
     app.apply(Action::SelectPattern { pattern: motif_id })
         .unwrap();
-    app.press_keys([cadence_app::KeyStep::text("gp ")]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("gp e")])
+        .unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
     app.press_keys(["."]).unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "Tier 4 `.` scalar adjustment on Pattern must suspend Follow"
+        "Edit-mode `.` velocity adjustment on Pattern must suspend Follow"
     );
 
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.press_keys(["Alt+k"]).unwrap();
+    app.press_keys(["k"]).unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "Tier 3 `Alt+k` pitch edit on Pattern must suspend Follow"
+        "Edit-mode `k` pitch edit on Pattern must suspend Follow"
     );
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
 
     // 2. Normal `Backspace` cancels a queued lane launch AND `tX` cancels all pending live changes.
     let pending_base = app.live_state_json()["pending"].as_array().unwrap().len();
@@ -561,7 +560,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     // Record a short take so Save Take has data.
     app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     app.press_keys(["t", "r", "Home", "g", "t"]).unwrap();
     assert!(app.take_focused());

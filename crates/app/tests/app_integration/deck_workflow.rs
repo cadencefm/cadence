@@ -1,18 +1,62 @@
+use super::common::{demo_app, empty_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::{Action, App, ControlTarget, Detail, EditScope, Focus, RackTab, Workspace};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{
+    Action, App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace,
+};
 use cadence_core::{
-    material::{Edit, Project},
-    params::InstrumentParam,
+    material::{Edit, LanePart, PatternKind, Project, ValuePoint, ValueUnit},
+    music::{Pitch, Step},
+    params::{InstrumentParam, ParamAddress, ValueMode},
+    rack::RackTemplate,
     runtime::TransportIntent,
 };
 
+fn note_steps(degrees: &[i16]) -> Vec<Step> {
+    degrees
+        .iter()
+        .map(|&d| Step {
+            active: true,
+            pitch: Pitch::degree(d),
+            ..Step::default()
+        })
+        .collect()
+}
+
 fn app() -> App {
-    let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
-    app.execute_command("part new One init 0 2 4 6 7").unwrap();
-    app.execute_command("part new Two synth 0 1 2 3 4 5 6")
+    let mut app = empty_app();
+    app.apply(Action::PlacedPart {
+        name: "One".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&[1, 3, 5, 7, 8]),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    app.apply(Action::PlacedPart {
+        name: "Two".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&[1, 2, 3, 4, 5, 6, 7]),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let one_motif = pattern_id(&app, "One motif");
+    app.apply(Action::SelectPattern { pattern: one_motif })
         .unwrap();
-    app.execute_command("open \"One motif\"").unwrap();
     app
+}
+fn pattern_id(app: &App, name: &str) -> u64 {
+    app.project()
+        .patterns
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap()
+        .id
 }
 fn instrument(app: &App, name: &str) -> u64 {
     app.project()
@@ -96,7 +140,8 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     assert_eq!(a.selected_channel, cadence_core::mixer::ChannelRef::Master);
     a.press_keys(["g", "g"]).unwrap();
     assert_eq!(a.selected_channel, a.channels()[0]);
-    a.execute_command("instrument \"One sound\"").unwrap();
+    let one = instrument(&a, "One sound");
+    a.open_instrument(one).unwrap();
     a.press_keys(["G"]).unwrap();
     assert_eq!(a.control_cursor, a.control_descriptors().len() - 1);
     a.press_keys(["g", "g"]).unwrap();
@@ -112,7 +157,8 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     let mut a = app();
     let before = a.project().clone();
     let revision = a.revision();
-    a.execute_command("instrument \"One sound\"").unwrap();
+    let one = instrument(&a, "One sound");
+    a.open_instrument(one).unwrap();
     let target = a.detail;
     assert!(matches!(target, Detail::Instrument(_)));
     assert_eq!(a.focus(), Focus::Inspector);
@@ -160,10 +206,10 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     a.press_keys(["Ctrl+w", "x"]).unwrap();
     assert!(!a.view_state.deck_visible);
     assert!(
-        a.execute_command("param cutoff 400").is_err(),
-        "a closed deck's controls must not accept invisible edits"
+        !a.deck_active() && !a.deck_focused(),
+        "closing the deck detaches inspector focus"
     );
-    a.execute_command("deck on").unwrap();
+    a.apply(Action::SetDeck { visible: true }).unwrap();
     assert!(a.deck_active());
     assert_eq!(a.detail, target);
     a.press_keys(["Ctrl+w", "Esc"]).unwrap();
@@ -215,7 +261,20 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         })
         .all(|id| id == one));
     a.apply(Action::SetDeck { visible: true }).unwrap();
-    a.execute_command("param cutoff 2.4khz").unwrap();
+    let cutoff_idx = a
+        .control_descriptors()
+        .iter()
+        .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
+        .expect("Cutoff control on pinned instrument deck");
+    a.select_control(cutoff_idx);
+    a.press_keys([
+        cadence_app::KeyStep::stroke("e"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("2.4khz"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Esc"),
+    ])
+    .unwrap();
     let rack = &a.project().instrument(one).unwrap().rack;
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", rack, false).unwrap();
     assert!((rack.read_param_native(cutoff_param).unwrap() - 2400.0).abs() < 0.1);
@@ -321,17 +380,27 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     a.apply(Action::SelectInstrument { instrument: one })
         .unwrap();
     a.apply(Action::PinDeck { pinned: true }).unwrap();
-    a.execute_command(&format!("local {placement}")).unwrap();
+    a.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
     assert_eq!(a.scope, EditScope::Placement(placement));
     assert_eq!(a.detail, Detail::Instrument(one));
     assert!(a.deck_active());
     a.press_keys(["g", "s"]).unwrap();
     assert_eq!(a.scope, EditScope::Definition);
     assert_eq!(a.detail, Detail::Instrument(one));
-    a.execute_command("instrument Unused init").unwrap();
+    a.apply(Action::CreateInstrument {
+        name: "Unused".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
     let unused = instrument(&a, "Unused");
-    a.execute_command("deck pin").unwrap();
-    a.execute_command("open \"One motif\"").unwrap();
+    a.apply(Action::PinDeck { pinned: true }).unwrap();
+    let one_motif = pattern_id(&a, "One motif");
+    a.apply(Action::SelectPattern { pattern: one_motif })
+        .unwrap();
     a.apply(Action::Edit {
         edit: Edit::RemoveInstrument { id: unused },
     })
@@ -373,7 +442,10 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     ] {
         let mut a = app();
         let placement = a.project().lanes[0].placements[0].id;
-        a.execute_command(&format!("local {placement}")).unwrap();
+        a.apply(Action::OpenLocalScope {
+            placement: Some(placement),
+        })
+        .unwrap();
         a.cursor = 37;
         let before = a.project().clone();
         let revision = a.revision();
@@ -399,11 +471,17 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     }
     let mut a = app();
     let placement = a.project().lanes[1].placements[0].id;
-    a.execute_command(&format!("local {placement}")).unwrap();
+    a.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
     a.press_keys(["Tab", "g", "g"]).unwrap();
     assert_eq!(a.scope, EditScope::Definition);
     assert_eq!(a.selected_pattern_object().unwrap().name, "One motif");
-    a.execute_command(&format!("local {placement}")).unwrap();
+    a.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
     a.press_keys([cadence_app::KeyStep::text("/no matches anywhere")])
         .unwrap();
     assert_eq!(a.scope, EditScope::Definition);
@@ -414,21 +492,68 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
 }
 
 #[test]
-fn derived_source_navigation_works_directly_with_jk_enter_and_tab_cycles_decks() {
+fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events() {
     let mut a = app();
-    a.execute_command("pattern degrees Harmony 16 0:0 8:2")
-        .unwrap();
+    let one_motif = pattern_id(&a, "One motif");
+    a.apply(Action::CreatePattern {
+        name: "Harmony".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 32,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 2.0,
+                },
+                ValuePoint {
+                    step: 20,
+                    value: -1.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let harmony = a.selected_pattern.unwrap();
-    a.execute_command("derive Moving add 'One motif' Harmony")
-        .unwrap();
+    a.apply(Action::CreatePattern {
+        name: "Moving".into(),
+        kind: PatternKind::AddDegrees {
+            notes: one_motif,
+            values: harmony,
+        },
+    })
+    .unwrap();
     let moving = a.selected_pattern.unwrap();
     let revision = a.revision();
-    // Derived pattern immediately shows source 0 selected; j moves to source 1, Enter opens it!
-    a.press_keys(["j", "Enter"]).unwrap();
+    // Derived pattern immediately shows source 0 selected; j/k do not move horizontal chips,
+    // while L/H cycle SOURCES chips and Enter opens the selected source.
+    a.press_keys(["j"]).unwrap();
+    assert_eq!(a.source_cursor, 0);
+    a.press_keys(["L", "Enter"]).unwrap();
     assert_eq!(a.selected_pattern, Some(harmony));
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.selected_pattern, Some(moving));
     assert_eq!(a.source_cursor, 1);
+    a.press_keys(["H"]).unwrap();
+    assert_eq!(a.source_cursor, 0);
+    // {/} jump prev/next bar across pattern views; w/b step across evaluated active events.
+    assert_eq!(a.cursor, 0);
+    a.press_keys(["}"]).unwrap();
+    assert_eq!(a.cursor, 16);
+    a.press_keys(["{"]).unwrap();
+    assert_eq!(a.cursor, 0);
+    a.press_keys(["w"]).unwrap();
+    assert!(a.cursor > 0, "w must jump to next evaluated active step");
+    let jumped = a.cursor;
+    a.press_keys(["b"]).unwrap();
+    assert!(
+        a.cursor < jumped,
+        "b must jump back to previous evaluated active step"
+    );
     assert_eq!(a.revision(), revision);
     // Tab cycles directly out to the next deck instead of trapping inside a hidden source bar.
     a.press_keys(["Tab"]).unwrap();
@@ -441,19 +566,11 @@ fn derived_source_navigation_works_directly_with_jk_enter_and_tab_cycles_decks()
 #[test]
 fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail() {
     use cadence_app::layout::{DeckKind, Target};
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    let id = |a: &App, name: &str| {
-        a.project()
-            .patterns
-            .iter()
-            .find(|p| p.name == name)
-            .unwrap()
-            .id
-    };
-    let moving = id(&a, "Moving lead");
+    let mut a = demo_app();
+    let moving = pattern_id(&a, "Moving lead");
     // Arrange, the Bank and Output start pinned; nothing is working yet.
     assert!(a.layout().working().is_none());
-    a.execute_command("open \"Moving lead\"").unwrap();
+    a.apply(Action::SelectPattern { pattern: moving }).unwrap();
     a.press_keys(["Ctrl+w", "p"]).unwrap();
     assert!(a
         .layout()
@@ -464,7 +581,7 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
     let source = a.layout().working().unwrap().target;
     assert_eq!(
         source,
-        Target::Pattern(id(&a, "Motif")),
+        Target::Pattern(pattern_id(&a, "Motif")),
         "gs opens the first source"
     );
     assert!(
@@ -482,7 +599,7 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
 
 #[test]
 fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut a = demo_app();
     a.press_keys(["g", "a"]).unwrap();
     // Bass lane: one placement from bar 5.
     a.press_keys([
@@ -552,7 +669,7 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         let p = a.placement(id).unwrap().1;
         (p.start_step, p.length_steps)
     };
-    // Reshape Placement Start and Length directly via Tier 3 (`Alt+H` = -16 steps) on the Placement deck.
+    // Reshape Placement Start and Length directly via Edit mode (`H` = -16 steps) on the Placement deck.
     let start_idx = a
         .control_descriptors()
         .iter()
@@ -564,9 +681,9 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .position(|c| c.label == "Length")
         .unwrap();
     a.control_cursor = start_idx;
-    a.press_keys(["Alt+H"]).unwrap();
+    a.press_keys(["e", "H"]).unwrap();
     a.control_cursor = len_idx;
-    a.press_keys(["Alt+H"]).unwrap();
+    a.press_keys(["H", "Esc"]).unwrap();
     let p = a.placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start - 16, length - 16));
     a.press_keys(["x"]).unwrap();
@@ -580,7 +697,7 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
 fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     use cadence_core::rack::ModuleParam;
 
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut a = demo_app();
     a.press_keys(["g", "i"]).unwrap();
     assert!(a.deck_focused());
     assert!(matches!(a.detail, Detail::Instrument(_)));
@@ -625,13 +742,17 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         .expect("Sub module Level control visible");
     a.control_cursor = sub_level_idx;
 
-    // Set Sub Level to 0% and verify direct Alt+h/l step 1% and Alt+H/L step 5%.
-    a.execute_command("param sub.level 0").unwrap();
+    // Set Sub Level to 0% and verify Edit-mode h/l step 1% and H/L step 5%.
     let sub_param = InstrumentParam::Module {
         zone: 1,
         module: 3,
         param: ModuleParam::Level,
     };
+    a.apply(Action::SetParam {
+        address: ParamAddress::from_instrument(inst_id, sub_param),
+        value: 0.0,
+    })
+    .unwrap();
     let read_sub = |app: &App| {
         app.instrument(inst_id)
             .unwrap()
@@ -639,21 +760,23 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(sub_param)
             .unwrap()
     };
-    a.press_keys(["Alt+l"]).unwrap();
-    assert_eq!(a.mode_name(), "NORMAL", "Alt+l stays modeless in NORMAL");
-    assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["Alt+l"]).unwrap();
-    assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["Alt+h"]).unwrap();
-    assert!(
-        a.deck_focused(),
-        "Alt+h adjusts slider without leaving deck"
+    a.press_keys(["e", "l"]).unwrap();
+    assert_eq!(
+        a.mode_name(),
+        "EDIT",
+        "e enters EDIT mode on Instrument deck"
     );
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["Alt+L"]).unwrap();
-    assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
-    a.press_keys(["Alt+H"]).unwrap();
+    a.press_keys(["l"]).unwrap();
+    assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
+    a.press_keys(["h"]).unwrap();
+    assert!(a.deck_focused(), "h adjusts slider without leaving deck");
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
+    a.press_keys(["L"]).unwrap();
+    assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
+    a.press_keys(["H"]).unwrap();
+    assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
+    a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
 
     // Step back to VCO A (pill 1) and check cents snapping from -1.5 ct in EDIT mode.
@@ -673,12 +796,16 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         })
         .expect("VCO A Fine control visible");
     a.control_cursor = fine_idx;
-    a.execute_command("param vco_a.fine -1.5").unwrap();
     let fine_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
         param: ModuleParam::Fine,
     };
+    a.apply(Action::SetParam {
+        address: ParamAddress::from_instrument(inst_id, fine_param),
+        value: -1.5,
+    })
+    .unwrap();
     let read_fine = |app: &App| {
         app.instrument(inst_id)
             .unwrap()
@@ -686,21 +813,24 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(fine_param)
             .unwrap()
     };
-    a.press_keys(["Alt+l"]).unwrap();
+    a.press_keys(["e", "l"]).unwrap();
     assert!((read_fine(&a) - (-1.0)).abs() < 1e-5);
-    a.press_keys(["Alt+l"]).unwrap();
+    a.press_keys(["l"]).unwrap();
     assert!((read_fine(&a) - 0.0).abs() < 1e-5);
-    a.press_keys(["Alt+l"]).unwrap();
+    a.press_keys(["l"]).unwrap();
     assert!((read_fine(&a) - 1.0).abs() < 1e-5);
-    a.press_keys(["Alt+L"]).unwrap();
+    a.press_keys(["L"]).unwrap();
     assert!((read_fine(&a) - 11.0).abs() < 1e-5);
 
-    // Enter opens unified ValueInput exact entry; Esc returns to NORMAL on the deck.
+    // Enter opens unified ValueInput exact entry; Esc returns to EDIT, second Esc to NORMAL.
     a.press_keys(["Enter"]).unwrap();
     assert_eq!(a.mode_name(), "VALUE ENTRY");
     let vi = a.value_input_view().expect("ValueInput view");
     assert!(vi.title.to_ascii_lowercase().contains("fine"));
     assert_eq!(vi.input, "");
+    a.press_keys(["Esc"]).unwrap();
+    assert_eq!(a.mode_name(), "EDIT");
+    assert!(a.deck_focused());
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
     assert!(a.deck_focused());
@@ -711,10 +841,28 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     use cadence_app::layout::DeckKind;
     use cadence_app::BankMode;
 
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut a = demo_app();
 
     // 1. Bank Launchpad (gb): hjkl navigates lanes/parts, Enter launches, x releases, v switches to Material.
-    a.execute_command("lane Lead add Intro").unwrap();
+    let lead_lane = a
+        .project()
+        .lanes
+        .iter()
+        .find(|l| l.name == "Lead")
+        .unwrap()
+        .id;
+    let intro_part = a
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name == "Intro")
+        .unwrap()
+        .id;
+    a.apply(Action::AddLanePart {
+        lane: lead_lane,
+        entry: LanePart::new(intro_part),
+    })
+    .unwrap();
     a.press_keys(["g", "b"]).unwrap();
     assert_eq!(a.view_state.bank_mode, BankMode::Parts);
     a.press_keys(["Enter"]).unwrap();
@@ -747,7 +895,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     assert!(a.deck_visible_kind(DeckKind::Bank));
 
     // 3. ' ("from here") forks edited pattern & splits straddling placements from cursor bar in 1 undo!
-    let mut b = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut b = demo_app();
     let baseline = b.project().clone();
     let harmony_id = b
         .project()
@@ -761,7 +909,14 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     b.selected_pattern = Some(harmony_id);
     b.press_keys(["'"]).unwrap();
     assert!(b.from_here);
-    b.execute_command("value Harmony 1 4").unwrap();
+    b.apply(Action::Edit {
+        edit: Edit::SetValue {
+            pattern: harmony_id,
+            step: 0,
+            value: Some(4.0),
+        },
+    })
+    .unwrap();
     assert!(!b.from_here, "from_here disarms automatically after edit");
     assert!(
         b.project().patterns.len() > baseline.patterns.len(),
@@ -777,7 +932,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     assert_eq!(b.project(), &baseline);
 
     // 4. Take deck (gt): arm take, navigate bars, mark range, keep range with k!
-    let mut c = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut c = demo_app();
     c.apply(Action::SetTakeArmed { armed: true }).unwrap();
     c.apply(Action::Play { playing: true }).unwrap();
     c.advance(16);
@@ -801,13 +956,35 @@ fn rack_tab_hints_and_replace_pattern_picker_filtering() {
     use cadence_app::view::OverlayView;
     use cadence_core::runtime::AudioSnapshot;
 
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut app = demo_app();
 
     // 1. Replace pattern picker (`r` on a Placement) filters strictly to PatternType::Notes.
-    app.execute_command("pattern values NonNotesVal 16 ramp 0:0.1 8:0.9")
-        .unwrap();
-    app.execute_command("pattern rhythm NonNotesRhy 1 . . .")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "NonNotesVal".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.1,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 0.9,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "NonNotesRhy".into(),
+        kind: PatternKind::Rhythm {
+            steps: vec![true, false, false, false],
+        },
+    })
+    .unwrap();
     app.press_keys(["g", "a", "Enter", "r"]).unwrap();
     let fv_pick = app.frame_view(&AudioSnapshot::default(), "silent");
     match fv_pick.overlay {
@@ -825,8 +1002,12 @@ fn rack_tab_hints_and_replace_pattern_picker_filtering() {
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Tab-aware Detail::Instrument hints across Panel, Patchbay, and Zones.
-    app.execute_command("instrument HintSynth synth init")
-        .unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "HintSynth".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
     let panel_hints = app.hints();
     assert!(panel_hints.iter().any(|(k, v)| *k == "H/L" && *v == "tab"));

@@ -964,7 +964,7 @@ impl App {
             ));
         } else {
             self.status =
-                "Filter Env uses Groove Bank · press P for Groove Browser or Alt+h/l to select pattern"
+                "Filter Env uses Groove Bank · press P for Groove Browser or e edit (h/l) to select pattern"
                     .into();
             return Ok(Outcome::default());
         }

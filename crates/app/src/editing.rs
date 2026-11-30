@@ -395,7 +395,7 @@ impl App {
         )
     }
 
-    /// Move ONLY the selected voice's pitch (`Alt+j/k`, coarse with `Alt+J/K`): a scale degree
+    /// Move ONLY the selected voice's pitch in `Mode::Edit` (`j`/`k`, octave with `J`/`K`): a scale degree
     /// or seven for a degree note, a semitone or an octave for a fixed note.
     pub(crate) fn edit_selected_voice_pitch(
         &mut self,
@@ -500,7 +500,7 @@ impl App {
         Ok(out)
     }
 
-    /// Adjust ONLY the selected voice's gate length (`Alt+h/l` ±0.25, `Alt+H/L` ±1.0).
+    /// Adjust ONLY the selected voice's gate length in `Mode::Edit` (`h`/`l` ±0.25, `H`/`L` ±1.0).
     pub(crate) fn edit_selected_voice_gate(
         &mut self,
         delta_steps: f32,
@@ -530,7 +530,7 @@ impl App {
         Ok(out)
     }
 
-    /// Adjust ONLY the selected voice's velocity (`,/.` ±5%, `</>` ±15%).
+    /// Adjust ONLY the selected voice's velocity in `Mode::Edit` (`,/.` ±5%, `</>` ±15%).
     pub(crate) fn edit_selected_voice_velocity(
         &mut self,
         delta: f32,

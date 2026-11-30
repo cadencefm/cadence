@@ -173,4 +173,82 @@ impl App {
             ..Outcome::default()
         })
     }
+
+    pub(super) fn apply_jump_section(
+        &mut self,
+        section: Id,
+        at: Option<cadence_core::material::Boundary>,
+    ) -> Result<Outcome> {
+        let Some(boundary) = at else {
+            return self.trigger_section_jump_by_id(section, None);
+        };
+        if self.staging.is_some() {
+            return self.trigger_section_jump_by_id(section, None);
+        }
+        let section_name = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?
+            .name
+            .clone();
+        let target = self.next_instance_of(section).with_context(|| {
+            format!("Section '{section_name}' is not placed on the song · place it via the Palette")
+        })?;
+        let mut out = Outcome::default();
+        if self.is_solo_auditioning() {
+            let stopped = self.stop_audition()?;
+            out.live_notes_off.extend(stopped.live_notes_off);
+            out.changed |= stopped.changed;
+        }
+        let looping = self.playing_loop().is_some();
+        let start = u64::from(target.start_step);
+        let len = u64::from(target.length_steps);
+        if looping {
+            self.transport.loop_region = Some(target.region());
+        }
+        let now = self.transport.next_step;
+        if !self.transport.playing {
+            self.live.cancel_pending_timeline();
+            self.arrange_ui.step = target.start_step;
+            self.select_at_cursor();
+            let segment = cadence_core::timeline::Segment::new(
+                now,
+                start,
+                looping.then_some((start, len)),
+                self.end_rule(),
+            );
+            self.live.set_segment(segment);
+            if let Some(take) = &mut self.takes.active {
+                take.record_segment(now, segment, &format!("section {}", target.name));
+            }
+            self.transport.step = now;
+            self.transport.next_step = now;
+            self.live.next_step = now;
+            self.refresh_audio()?;
+            self.status = format!("{} · Space plays it", target.name);
+            out.changed = true;
+            out.transport.push(TransportIntent::Seek { step: now });
+            return Ok(out);
+        }
+        let step_at = self.live.boundary(self.doc.project(), boundary)?.max(now);
+        let segment = cadence_core::timeline::Segment::new(
+            step_at,
+            start,
+            looping.then_some((start, len)),
+            self.end_rule(),
+        );
+        self.live.enqueue(
+            step_at,
+            cadence_core::live::Change::Timeline { segment },
+            format!("section {}", target.name),
+        );
+        let landed = self.live.land_due();
+        self.record_landed(landed);
+        self.refresh_audio()?;
+        let bar = self.song_position(step_at) / 16 + 1;
+        self.status = format!("{} at bar {bar}", target.name);
+        out.changed = true;
+        Ok(out)
+    }
 }

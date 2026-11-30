@@ -350,31 +350,6 @@ fn tool_definitions() -> Value {
                 "required": ["mode"],
                 "additionalProperties": false
             }
-        },
-        {
-            "name": "cadence_cmd",
-            "description": "Execute a Cadence Ex command line on the live GUI session.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "cmd": {
-                        "type": "string",
-                        "description": "Ex command line (e.g. \"bpm 128\")."
-                    },
-                    "expected_revision": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "Optional optimistic revision guard."
-                    },
-                    "compact": {
-                        "type": "boolean",
-                        "description": "Return compact telemetry instead of full project JSON (default true).",
-                        "default": true
-                    }
-                },
-                "required": ["cmd"],
-                "additionalProperties": false
-            }
         }
     ])
 }
@@ -544,21 +519,6 @@ fn execute_tool_call(
                     ..HostRequest::default()
                 }
             }
-            "cadence_cmd" => {
-                let cmd = args
-                    .get("cmd")
-                    .and_then(Value::as_str)
-                    .context("cadence_cmd requires string 'cmd'")?
-                    .to_owned();
-                let expected_revision = args.get("expected_revision").and_then(Value::as_u64);
-                let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
-                HostRequest {
-                    expected_revision,
-                    compact,
-                    cmd: Some(cmd),
-                    ..HostRequest::default()
-                }
-            }
             other => bail!("Unknown MCP tool '{other}'"),
         };
 
@@ -715,7 +675,6 @@ mod tests {
                 "cadence_screenshot",
                 "cadence_action",
                 "cadence_listen",
-                "cadence_cmd",
             ]
         );
         assert_eq!(lines[3]["id"], 4);

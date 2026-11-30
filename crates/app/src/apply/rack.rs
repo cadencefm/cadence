@@ -498,12 +498,18 @@ impl App {
             .active_instrument()
             .or(self.selected_instrument)
             .context("Select an instrument to save an InstrumentPreset")?;
+        let _ = self.apply_save_preset(inst_id, path.to_path_buf())?;
+        Ok(())
+    }
+
+    pub(super) fn apply_save_preset(&mut self, instrument: Id, path: PathBuf) -> Result<Outcome> {
         let name = self
-            .instrument(inst_id)
-            .context("Selected instrument is missing")?
+            .instrument(instrument)
+            .context("Instrument missing")?
             .name
             .clone();
-        self.save_instrument_preset_to_path(inst_id, &name, None, path)
+        self.save_instrument_preset_to_path(instrument, &name, None, &path)?;
+        Ok(Outcome::default())
     }
 
     /// Single source of truth materializing any `SoundChoice` into a validated `RackPatch`.

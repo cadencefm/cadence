@@ -17,9 +17,12 @@ pub fn normalize_shifted_key(mut key: KeyEvent) -> KeyEvent {
                 ';' => Some(':'),
                 '[' => Some('{'),
                 ']' => Some('}'),
+                '\\' => Some('|'),
                 '`' => Some('~'),
                 '1' => Some('!'),
+                '3' => Some('#'),
                 '4' => Some('$'),
+                '7' => Some('&'),
                 c if c.is_ascii_lowercase() => Some(c.to_ascii_uppercase()),
                 _ => None,
             };
@@ -163,7 +166,14 @@ pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
         KeyCode::Enter => out.push_str("Enter"),
         KeyCode::Esc => out.push_str("Esc"),
         KeyCode::Backspace => out.push_str("Backspace"),
-        KeyCode::Tab | KeyCode::BackTab => out.push_str("Tab"),
+        KeyCode::Tab => out.push_str("Tab"),
+        KeyCode::BackTab => {
+            if modifiers == KeyModifiers::SHIFT {
+                out.push_str("Tab");
+            } else {
+                out.push_str("BackTab");
+            }
+        }
         KeyCode::Up => out.push_str("Up"),
         KeyCode::Down => out.push_str("Down"),
         KeyCode::Left => out.push_str("Left"),
@@ -269,5 +279,159 @@ mod tests {
         let serialized = serde_json::to_string(&seq).unwrap();
         let reparsed: KeySequence = serde_json::from_str(&serialized).unwrap();
         assert_eq!(reparsed, seq);
+    }
+
+    #[test]
+    fn format_and_parse_round_trip_all_keycodes_and_modifier_masks() {
+        let modifier_masks = [
+            KeyModifiers::NONE,
+            KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ];
+
+        // All non-Char KeyCode variants across all 8 modifier combinations.
+        let named_codes = [
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Backspace,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ];
+
+        for &code in &named_codes {
+            for &mods in &modifier_masks {
+                let formatted = format_key_stroke(code, mods);
+                let parsed = parse_key_stroke(&formatted).unwrap_or_else(|e| {
+                    panic!("Failed to parse formatted ({code:?}, {mods:?}) -> {formatted:?}: {e:#}")
+                });
+                // Canonical normalizations:
+                // - `Shift+Tab` parses as `(BackTab, SHIFT)`
+                // - Bare `BackTab` parses as `(BackTab, SHIFT)`
+                // - `BackTab` always implies `SHIFT`
+                let (expected_code, expected_mods) = match (code, mods) {
+                    (KeyCode::Tab, m) if m == KeyModifiers::SHIFT => {
+                        (KeyCode::BackTab, KeyModifiers::SHIFT)
+                    }
+                    (KeyCode::BackTab, m) => (KeyCode::BackTab, m | KeyModifiers::SHIFT),
+                    other => other,
+                };
+                assert_eq!(
+                    (parsed.code, parsed.modifiers),
+                    (expected_code, expected_mods),
+                    "Round-trip mismatch for ({code:?}, {mods:?}) via {formatted:?}"
+                );
+                // Re-formatting the canonical result must be a strict fixed point.
+                let canonical_formatted = format_key_stroke(parsed.code, parsed.modifiers);
+                let reparsed = parse_key_stroke(&canonical_formatted).unwrap();
+                assert_eq!(reparsed, parsed);
+            }
+        }
+
+        // Representative printable characters (letters, digits, space, punctuation) across all masks.
+        let chars = [
+            'a', 'z', 'A', 'Z', '0', '9', ' ', '+', '-', '=', ',', '.', '<', '>', '/', '?', ';',
+            ':', '[', ']', '{', '}', '\\', '|', '`', '~', '!', '#', '$', '&', '\'',
+        ];
+        for ch in chars {
+            for &mods in &modifier_masks {
+                let formatted = format_key_stroke(KeyCode::Char(ch), mods);
+                let parsed = parse_key_stroke(&formatted).unwrap_or_else(|e| {
+                    panic!("Failed to parse formatted (Char({ch:?}), {mods:?}) -> {formatted:?}: {e:#}")
+                });
+                let mut expected_ch = ch;
+                let mut expected_mods = mods;
+                if !mods.is_empty() {
+                    if mods.contains(KeyModifiers::SHIFT) && ch.is_ascii_lowercase() {
+                        expected_ch = ch.to_ascii_uppercase();
+                    } else if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && (ch.is_ascii_uppercase() || matches!(ch, '?' | '<'))
+                    {
+                        expected_mods |= KeyModifiers::SHIFT;
+                    }
+                }
+                assert_eq!(
+                    (parsed.code, parsed.modifiers),
+                    (KeyCode::Char(expected_ch), expected_mods),
+                    "Char round-trip mismatch for ({ch:?}, {mods:?}) via {formatted:?}"
+                );
+                let canonical_formatted = format_key_stroke(parsed.code, parsed.modifiers);
+                let reparsed = parse_key_stroke(&canonical_formatted).unwrap();
+                assert_eq!(reparsed, parsed);
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_shifted_key_covers_entire_punctuation_and_alpha_table() {
+        let punctuation = [
+            ('/', '?'),
+            ('=', '+'),
+            (',', '<'),
+            ('.', '>'),
+            (';', ':'),
+            ('[', '{'),
+            (']', '}'),
+            ('\\', '|'),
+            ('`', '~'),
+            ('1', '!'),
+            ('3', '#'),
+            ('4', '$'),
+            ('7', '&'),
+        ];
+        for (raw, shifted) in punctuation {
+            let out = normalize_shifted_key(KeyEvent::new(KeyCode::Char(raw), KeyModifiers::SHIFT));
+            assert_eq!(
+                out.code,
+                KeyCode::Char(shifted),
+                "Shift+{raw:?} must normalize to {shifted:?}"
+            );
+            // Without SHIFT, character is untouched.
+            let plain =
+                normalize_shifted_key(KeyEvent::new(KeyCode::Char(raw), KeyModifiers::NONE));
+            assert_eq!(plain.code, KeyCode::Char(raw));
+            // With CONTROL or ALT alongside SHIFT, character is NOT rewritten.
+            for extra in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                let chord = normalize_shifted_key(KeyEvent::new(
+                    KeyCode::Char(raw),
+                    KeyModifiers::SHIFT | extra,
+                ));
+                assert_eq!(
+                    chord.code,
+                    KeyCode::Char(raw),
+                    "({raw:?}, SHIFT | {extra:?}) must not rewrite"
+                );
+            }
+        }
+
+        // All 26 lowercase letters normalize to uppercase under bare SHIFT.
+        for c in 'a'..='z' {
+            let out = normalize_shifted_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT));
+            assert_eq!(out.code, KeyCode::Char(c.to_ascii_uppercase()));
+        }
+
+        // Unmapped characters and non-Char keys remain unchanged.
+        for code in [
+            KeyCode::Char(' '),
+            KeyCode::Char('-'),
+            KeyCode::Char('0'),
+            KeyCode::Enter,
+            KeyCode::Tab,
+        ] {
+            let ev = KeyEvent::new(code, KeyModifiers::SHIFT);
+            assert_eq!(normalize_shifted_key(ev), ev);
+        }
     }
 }

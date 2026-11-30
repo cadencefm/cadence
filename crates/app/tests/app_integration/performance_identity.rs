@@ -1,8 +1,9 @@
 use cadence_app::keys::{KeyCode, KeyEvent, KeyModifiers};
-use cadence_app::{Action, App};
+use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
-    material::{Edit, PatternKind, Project},
-    music::Step,
+    material::{PatternKind, Project},
+    music::{Pitch, Step},
+    rack::RackTemplate,
 };
 fn app() -> App {
     let mut a = App::new_with_library(
@@ -11,12 +12,25 @@ fn app() -> App {
         cadence_core::sampler::SampleLibrary::from_roots_only(&[], None),
     )
     .unwrap();
-    a.execute_command("part new Tone init 0").unwrap();
+    a.apply(Action::PlacedPart {
+        name: "Tone".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: vec![Step {
+            active: true,
+            pitch: Pitch::degree(1),
+            ..Step::default()
+        }],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     a
 }
 fn hold_note(a: &mut App) {
     if !a.is_jam() {
-        a.press_keys(["g", "j"]).unwrap();
+        a.set_jam_mode(true);
     }
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
@@ -77,10 +91,7 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     assert!(load
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
-    a.apply(Action::Edit {
-        edit: Edit::SetTempo { bpm: 140.0 },
-    })
-    .unwrap();
+    a.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     let ordinary = a.apply(Action::Undo).unwrap();
     assert!(!ordinary.project_boundary);
     hold_note(&mut a);

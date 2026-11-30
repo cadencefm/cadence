@@ -1,5 +1,5 @@
 //! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`) GPU modal overlay.
-//! Categorized live-filtered actions with shortcut pills + power-user Ex command passthrough.
+//! Categorized live-filtered actions with shortcut pills.
 use super::{overlay_frame, scroll_window_centered};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
@@ -7,7 +7,6 @@ use cadence_app::PaletteView;
 
 fn category_color(category: &str, theme: &Theme) -> Color {
     match category {
-        "CMD" => theme.accent.warning_key,
         "SONG" | "AUTHOR" | "PATTERN" => theme.accent.routing,
         "SOUND" | "FX" | "INSTRUMENT" => theme.accent.modulation,
         "TRANSPORT" | "SECTION" => theme.accent.playhead,
@@ -17,16 +16,11 @@ fn category_color(category: &str, theme: &Theme) -> Color {
 }
 
 pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView, theme: &Theme) {
-    let frame_accent = if view.command_passthrough && view.cursor == 0 {
-        theme.accent.warning_key
-    } else {
-        theme.accent.focus
-    };
     let inner = overlay_frame(
         dl,
         rect,
         "ACTION PALETTE  ·  : / Ctrl+Shift+p",
-        frame_accent,
+        theme.accent.focus,
         theme,
     );
     dl.push_clip(inner);
@@ -34,41 +28,28 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     let (input_row, rest) = inner.split_top(38.0);
     let (list_area, footer) = rest.split_bottom(24.0);
 
-    // Search / command input box.
+    // Search input box.
     let box_rect = Rect::new(input_row.x, input_row.y, input_row.w, 32.0);
-    let box_accent = if view.command_passthrough && view.cursor == 0 {
-        theme.accent.warning_key
-    } else {
-        theme.accent.focus
-    };
     dl.panel(
         box_rect,
         theme.surface.recessed,
-        box_accent,
+        theme.accent.focus,
         theme.radii.pill,
         1.5,
         0.22,
     );
-    let count_text = if view.command_passthrough {
-        format!(
-            "CMD · {} match{}",
-            view.total_matches,
-            if view.total_matches == 1 { "" } else { "es" }
-        )
-    } else {
-        format!(
-            "{} action{}",
-            view.total_matches,
-            if view.total_matches == 1 { "" } else { "s" }
-        )
-    };
+    let count_text = format!(
+        "{} action{}",
+        view.total_matches,
+        if view.total_matches == 1 { "" } else { "s" }
+    );
     let cw_small = theme.char_width(theme.font.small);
     let count_w = (count_text.chars().count() as f32 * cw_small + 16.0).clamp(76.0, 150.0);
     let (text_rect, count_rect) = box_rect.inset(10.0, 0.0).split_right(count_w);
     if view.query.is_empty() {
         dl.text(
             text_rect,
-            "> Type an action, deck, FX, section, or Ex command…",
+            "> Type an action, deck, FX, section, or object…",
             theme.font.body,
             false,
             theme.text.muted,
@@ -91,11 +72,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
         count_text,
         theme.font.small,
         true,
-        if view.command_passthrough {
-            theme.accent.warning_key
-        } else {
-            theme.text.muted
-        },
+        theme.text.muted,
         TextAlign::Right,
     );
 
@@ -105,10 +82,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     if view.items.is_empty() {
         dl.text(
             Rect::new(list_box.x + 8.0, list_box.y + 12.0, list_box.w - 16.0, 22.0),
-            format!(
-                "No matching actions for '{}' · press Enter to try as Ex command",
-                view.query
-            ),
+            format!("No matching actions for '{}'", view.query),
             theme.font.small,
             false,
             theme.text.muted,
@@ -124,19 +98,10 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
             let cat_col = category_color(item.category, theme);
 
             if item.selected {
-                let sel_accent = if item.is_command {
-                    theme.accent.warning_key
-                } else {
-                    theme.accent.focus
-                };
                 dl.panel(
                     row,
-                    if item.is_command {
-                        theme.accent.warning_key.with_alpha(0.16)
-                    } else {
-                        theme.surface.selection
-                    },
-                    sel_accent,
+                    theme.surface.selection,
+                    theme.accent.focus,
                     theme.radii.badge,
                     1.2,
                     0.18,
@@ -193,20 +158,14 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
             let content_x = cat_rect.right() + 10.0;
             let content_right = row.right() - sc_gutter - 14.0;
             let content_w = (content_right - content_x).max(0.0);
-            let label_w = if item.is_command {
-                content_w
-            } else {
-                (content_w * 0.48).clamp(180.0, 290.0)
-            };
+            let label_w = (content_w * 0.48).clamp(180.0, 290.0);
             let max_lbl = ((label_w - 4.0) / cw_small).max(8.0) as usize;
             dl.text(
                 Rect::new(content_x, row.y, label_w, row.h),
                 trim_label(&item.label, max_lbl),
                 theme.font.small,
-                item.selected || item.is_command,
-                if item.is_command {
-                    theme.accent.warning_key
-                } else if item.selected {
+                item.selected,
+                if item.selected {
                     theme.accent.focus
                 } else {
                     theme.text.primary
@@ -214,20 +173,18 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                 TextAlign::Left,
             );
 
-            if !item.is_command {
-                let det_x = content_x + label_w + 8.0;
-                let det_w = (content_right - det_x).max(0.0);
-                if det_w > 40.0 {
-                    let max_det = (det_w / cw_small).max(6.0) as usize;
-                    dl.text(
-                        Rect::new(det_x, row.y, det_w, row.h),
-                        trim_label(&item.detail, max_det),
-                        theme.font.small - 0.5,
-                        false,
-                        theme.text.muted,
-                        TextAlign::Left,
-                    );
-                }
+            let det_x = content_x + label_w + 8.0;
+            let det_w = (content_right - det_x).max(0.0);
+            if det_w > 40.0 {
+                let max_det = (det_w / cw_small).max(6.0) as usize;
+                dl.text(
+                    Rect::new(det_x, row.y, det_w, row.h),
+                    trim_label(&item.detail, max_det),
+                    theme.font.small - 0.5,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
             }
         }
     }
@@ -240,7 +197,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     );
     dl.text(
         Rect::new(footer.x, footer.y + 4.0, footer.w, footer.h - 4.0),
-        "type fuzzy search or Ex command  ·  ↑/↓ Ctrl+n/p Tab select  ·  Enter run  ·  Ctrl+u clear  ·  Esc close",
+        "type fuzzy search  ·  ↑/↓ Ctrl+n/p Tab select  ·  Enter run  ·  Ctrl+u clear  ·  Esc close",
         theme.font.small,
         true,
         theme.accent.warning_key,

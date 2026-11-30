@@ -2,7 +2,7 @@
 
 **60-bar arrangement (62-bar recorded take) · 136 BPM · D natural minor · ~1:49**
 
-*Fivefold Current* played live over its own arrangement from the computer keyboard. The song loops one section at a time. The number row moves it to the next section, and each move lands cleanly at the end of the current pass. Lane keys launch clap builds and a noise riser over the arrangement and release them again. In the breakdown, an edit to the shared 64-step harmony lands on the next bar and shifts the acid lead, stereo air layer, and rolling bass together — and its `:undo` lands on a bar too.
+*Fivefold Current* played live over its own arrangement from the computer keyboard. The song loops one section at a time. The number row moves it to the next section, and each move lands cleanly at the end of the current pass. Lane keys launch clap builds and a noise riser over the arrangement and release them again. In the breakdown, an edit to the shared 64-step harmony lands on the next bar and shifts the acid lead, stereo air layer, and rolling bass together — and its undo lands on a bar too.
 
 [The project](project.json) · [The recorded take](takes/set.take.jsonl) · [Setup keys](setup.keys.jsonl) · [Performance keys](perform.keys.jsonl) · [Compose script](compose.py)
 
@@ -28,7 +28,7 @@ target/release/cadence --project examples/fivefold-live/project.json --sample-ro
 
 ## The project
 
-Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Lift / Noise` part to `restart` phase on the `Lift` lane (`i1`) and sets `:quantize edits launch` so song edits during playback land on the next bar boundary.
+Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Lift / Noise` part to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `tE` interactively) so song edits during playback land on the next bar boundary.
 
 The number row addresses the sections:
 
@@ -70,13 +70,13 @@ Each lane holds its arrangement parts in song order (plus any configured phase o
 | 16 | `u3` `i1` `4` | Sixteenths clap build and noise lift for the last bar; Prism queued |
 | 17 | `uu` `ii` | Prism arrives and the build and lift are released |
 | 25 | `5` | Unfold: the breakdown exposes the 64-step harmony |
-| 28 | `:value "Harmonic Current" 33 4` | The third quarter of every harmonic cycle lifts two degrees across lead, air, and bass at once |
+| 28 | `set_value` (`Harmonic Current` step 33 → `+4`) | The third quarter of every harmonic cycle lifts two degrees across lead, air, and bass at once |
 | 33 | `6` | Current: rolling bass under the edited harmony |
 | 36, 38 | `e` Alt-m, `e` Alt-m | The stereo air layer drops out for two bars, then returns |
 | 41 | `7` | Crest: full-energy climax with clap throws |
-| 44 | `:undo` | The harmony edit is undone cleanly on the bar |
+| 44 | `undo` (`Ctrl+z` / `u`) | The harmony edit is undone cleanly on the bar |
 | 49 | `8` | Landing: withdraws to acid cell, kick, and bass |
-| 57 | `9` | Afterglow: one pass of delay and reverb tails, then `:take save` writes [takes/set.take.jsonl](takes/set.take.jsonl) |
+| 57 | `9` | Afterglow: one pass of delay and reverb tails, then `save_take` writes [takes/set.take.jsonl](takes/set.take.jsonl) |
 
 ## Performance Macros (`M1`–`M4`)
 

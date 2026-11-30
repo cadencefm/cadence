@@ -28,6 +28,7 @@ pub enum ControlTarget {
         binding: usize,
     },
     Placement(Id),
+    PlacementScope(Id),
     PlacementStart(Id),
     PlacementLength(Id),
     PlacementPhase(Id),
@@ -347,7 +348,7 @@ impl App {
     }
 
     /// All project patterns eligible as a Filter rhythmic envelope trigger source,
-    /// matching `Project::validate()` and `:param source` (all non-Degree patterns,
+    /// matching `Project::validate()` and `Action::SetFilterEnvSource` (all non-Degree patterns,
     /// including `period > 64` whose compiled envelope clamps cleanly to 64 steps).
     pub(crate) fn filter_env_pattern_candidates(&self) -> Vec<Id> {
         self.doc
@@ -1144,6 +1145,21 @@ impl App {
                             ControlTarget::Instrument(b.instrument),
                         ));
                     }
+                    if let Some(block) = self.block(id) {
+                        if let Some(placed) = self.placed_section_of(block.home) {
+                            let scope_label = match block.home {
+                                Home::Instance(_) => format!("this {} (‡)", placed.name),
+                                Home::Section(_) => format!("every {} (§)", placed.name),
+                                Home::Song => String::new(),
+                            };
+                            result.push(text(
+                                "SECTION",
+                                "Scope",
+                                scope_label,
+                                ControlTarget::PlacementScope(id),
+                            ));
+                        }
+                    }
                     result.push(text(
                         "TIMING",
                         "Starts",
@@ -1187,145 +1203,6 @@ impl App {
             Detail::None => {}
         }
         result
-    }
-    pub(super) fn set_parameter_text(&mut self, name: &str, value: &str) -> Result<Outcome> {
-        if let Some(address) = self.parse_dotted_zone_param(name, false) {
-            let native = self.parse_param_native(address, value)?;
-            return self.apply(Action::SetParam {
-                address,
-                value: native,
-            });
-        }
-        if self.sample_deck_focused() && cadence_core::rack::RackParam::parse(name).is_none() {
-            if let Some((inst_id, zone_id, mod_id)) = self.focused_sample_target() {
-                if let Some(param) = cadence_core::rack::ModuleParam::parse_for_kind(
-                    name,
-                    cadence_core::rack::ModuleKindTag::Sampler,
-                ) {
-                    let address = ParamAddress::from_instrument(
-                        inst_id,
-                        InstrumentParam::Module {
-                            zone: zone_id,
-                            module: mod_id,
-                            param,
-                        },
-                    );
-                    let native = self.parse_param_native(address, value)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
-                }
-            }
-        }
-        let target_detail = if self.deck_active() {
-            self.detail
-        } else if self.sample_deck_focused() {
-            self.focused_sample_target()
-                .map(|(inst_id, _, _)| Detail::Instrument(inst_id))
-                .context("Open the instrument, sample, effect or channel deck before entering its parameter")?
-        } else if self.mixer_canvas_focused() {
-            Detail::Channel(self.selected_channel)
-        } else {
-            bail!(
-                "Open the instrument, sample, effect or channel deck before entering its parameter"
-            );
-        };
-        match target_detail {
-            Detail::Instrument(id) => {
-                let instrument = self.instrument(id).context("Instrument missing")?;
-                let parsed = InstrumentParam::parse_for_rack(name, &instrument.rack, false)
-                    .context(
-                        "Unknown Rack parameter (use pin label, MODULE.PARAM, ZONE.MODULE.PARAM, cN, or rack gain|pan|tune|cutoff|resonance)",
-                    )?;
-                let address = ParamAddress::from_instrument(id, parsed);
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            Detail::Effect(id) => {
-                if matches!(name, "source" | "env_source" | "trigger") {
-                    let trimmed = value.trim();
-                    let lower = trimmed.to_ascii_lowercase();
-                    let next_pat = if matches!(lower.as_str(), "factory" | "bank" | "none" | "off")
-                    {
-                        None
-                    } else if let Ok(pid) = trimmed.parse::<u64>() {
-                        ensure!(self.pattern(pid).is_some(), "Pattern #{pid} not found");
-                        Some(pid)
-                    } else if let Some(pat) = self
-                        .doc
-                        .project()
-                        .patterns
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(trimmed))
-                        .or_else(|| {
-                            self.doc
-                                .project()
-                                .patterns
-                                .iter()
-                                .find(|p| p.name.to_ascii_lowercase().contains(&lower))
-                        })
-                    {
-                        Some(pat.id)
-                    } else {
-                        bail!("Source expects 'factory' or a project pattern name/id");
-                    };
-                    return self.set_filter_env_source(id, next_pat);
-                }
-                let (_, dev) = self.effect(id).context("Effect missing")?;
-                let param = dev.parse_param(name).context("Unknown effect parameter")?;
-                let address = ParamAddress::Effect { device: id, param };
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            Detail::Channel(channel) => {
-                let lower = name.trim().to_ascii_lowercase();
-                if let Some(target_raw) = lower.strip_prefix("send:") {
-                    let target = self.channel_id(target_raw)?;
-                    let address = ParamAddress::Send { channel, target };
-                    let native = self.parse_param_native(address, value)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
-                }
-                if lower == "send" {
-                    let mut parts = value.split_whitespace();
-                    let target_raw = parts
-                        .next()
-                        .context("Usage: :param send <RETURN> <AMOUNT>")?;
-                    let amount_raw = parts
-                        .next()
-                        .context("Usage: :param send <RETURN> <AMOUNT>")?;
-                    ensure!(
-                        parts.next().is_none(),
-                        "Usage: :param send <RETURN> <AMOUNT>"
-                    );
-                    let target = self.channel_id(target_raw)?;
-                    let address = ParamAddress::Send { channel, target };
-                    let native = self.parse_param_native(address, amount_raw)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
-                }
-                let param = param_ops::parse_channel_param(name)
-                    .context("Channel parameters: gain|level|trim, pan, send:<RETURN>")?;
-                let address = ParamAddress::Channel { channel, param };
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            _ => bail!("Open an instrument, effect, or channel before entering its parameter"),
-        }
     }
     fn macro_binding_link_control(
         &self,
@@ -1448,6 +1325,16 @@ impl App {
             ControlTarget::ChannelOutput(id) => self.cycle_channel_output(id, direction),
             ControlTarget::Zone { instrument, field } => {
                 self.nudge_zone_control(instrument, field, direction, coarse, coalesce)
+            }
+            ControlTarget::PlacementScope(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home {
+                    Home::Section(_) => self.apply(Action::OwnSectionBlock {
+                        placement: Some(id),
+                    }),
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Song => Ok(Outcome::default()),
+                }
             }
             ControlTarget::PlacementStart(id) => {
                 let shift = i64::from(direction) * if coarse { 16 } else { 4 };
@@ -1637,7 +1524,7 @@ impl App {
         )
     }
 
-    /// Reset the currently focused object-deck control to its default value (`Alt+Backspace`).
+    /// Reset the currently focused object-deck control to its default value (`Backspace` in `Mode::Edit`).
     pub(super) fn reset_focused_control(&mut self) -> Result<Outcome> {
         let Some(control) = self.control_descriptors().get(self.control_cursor).cloned() else {
             return Ok(Outcome::default());
@@ -1655,6 +1542,13 @@ impl App {
                 part.velocity_scale = 1.0;
                 let label = format!("Reset {} velocity → 100%", part.name);
                 self.commit(vec![Edit::PutPart { part }], label)
+            }
+            ControlTarget::PlacementScope(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home {
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Section(_) | Home::Song => Ok(Outcome::default()),
+                }
             }
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;

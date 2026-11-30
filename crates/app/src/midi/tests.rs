@@ -15,8 +15,8 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
         _ => panic!("expected param control"),
     };
 
-    // 1. Arm MIDI Learn with `M`, send CC 74 on ch 0 -> binds immediately!
-    app.press_keys(["M"]).unwrap();
+    // 1. Arm MIDI Learn, send CC 74 on ch 0 -> binds immediately!
+    app.toggle_midi_learn();
     assert_eq!(
         app.midi.learn,
         Some(MidiTarget::Param {
@@ -76,15 +76,19 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     assert!(sweep_out.changed);
     assert!((app.read_param_normalized(target_addr).unwrap() - before).abs() > 0.05);
 
-    // 4. Arm `M` then press `x` -> unlearns!
-    app.press_keys(["M", "x"]).unwrap();
+    // 4. Unlearn the focused parameter mapping.
+    app.unlearn_midi_target(None);
     assert!(app.config.midi_mappings.is_empty());
 }
 
 #[test]
 fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let out = app.execute_command("midi profile minilab3_daw").unwrap();
+    let out = app
+        .apply(Action::SetMidiProfile {
+            profile: "minilab3_daw".into(),
+        })
+        .unwrap();
     assert_eq!(
         app.active_midi_feedback_protocol(),
         FeedbackProtocol::ArturiaDaw
@@ -139,7 +143,10 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
     )));
 
     // Pad Mode: Sections -> Pad 2 (Note 37 ch 10) selects section 2!
-    app.execute_command("midi pads sections").unwrap();
+    app.apply(Action::SetMidiPadMode {
+        mode: cadence_core::midi_map::MidiPadMode::Sections,
+    })
+    .unwrap();
     let pad_out = app
         .handle_midi(MidiMessage::NoteOn {
             channel: 9,
@@ -164,8 +171,8 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     app.select_pattern(note_pat_id).unwrap();
     app.cursor = 0;
 
-    // Enable MIDI record via `R`.
-    app.press_keys(["R"]).unwrap();
+    // Enable MIDI record.
+    app.toggle_midi_record();
     assert!(app.midi.record);
 
     // Stopped: step entry writes step 0 and advances cursor to 1!
@@ -257,7 +264,7 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
 
     // 3. Armed & playing live CC recording resets strip.gain = 1.0, records 0..1 scale, and displays %.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys(["R"]).unwrap();
+    app.toggle_midi_record();
     let out_rec = app
         .handle_midi(MidiMessage::Control {
             channel: 0,
@@ -276,14 +283,42 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
 fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     use cadence_core::material::ModulationTarget;
     use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
+    use cadence_core::rack::{ModuleKind, ModuleParam};
 
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let curve = app.project().pattern(7).unwrap().name.clone();
-    app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
-        .unwrap();
-    app.execute_command(&format!("mod Sweep macro 1 {curve}"))
-        .unwrap();
+    let saw = app
+        .project()
+        .instruments
+        .iter()
+        .find(|i| i.name == "Saw")
+        .expect("demo Saw instrument");
+    let saw_id = saw.id;
+    let zone_id = saw.rack.zones[0].id;
+    let filter_mod_id = saw.rack.zones[0]
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Saw filter module")
+        .id;
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: saw_id,
+            zone: zone_id,
+            module: filter_mod_id,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.0,
+        max: 1.0,
+    })
+    .unwrap();
     let target = ModulationTarget::Macro { index: 0 };
+    app.apply(Action::CreateModulation {
+        name: "Sweep".into(),
+        target,
+        pattern: 7,
+    })
+    .unwrap();
     app.config.midi_pickup = false;
     app.config.midi_mappings.push(MidiMapping {
         id: 601,
@@ -319,7 +354,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // Recording the knob writes the curve, so the live value steps aside to let it be heard.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys(["R"]).unwrap();
+    app.toggle_midi_record();
     app.handle_midi(knob(64)).unwrap();
     assert_eq!(app.live.live_value(target), None);
     assert!(app.revision() > revision);

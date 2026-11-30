@@ -1010,7 +1010,7 @@ fn draw_toolbar(
         );
         dl.text(
             edit_rect.inset(4.0, 0.0),
-            "[e] EDIT",
+            "[E] EDIT",
             theme.font.small - 0.5,
             true,
             theme.accent.routing,

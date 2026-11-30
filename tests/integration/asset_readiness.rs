@@ -1,7 +1,14 @@
 use crate::common;
 
-use cadence_app::{load_project, Action, App};
-use cadence_core::{material::Project, rack::module_sample_key, sampler::SampleLibrary};
+use cadence_app::{load_project, workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_core::{
+    material::Project,
+    mixer::{ChannelParam, ChannelRef},
+    music::{Pitch, Step},
+    params::{ParamAddress, RackParam},
+    rack::{module_sample_key, RackTemplate},
+    sampler::SampleLibrary,
+};
 use std::{fs, path::Path, process::Command};
 
 fn sampled_project(path: &str) -> Project {
@@ -11,8 +18,21 @@ fn sampled_project(path: &str) -> Project {
         SampleLibrary::from_roots_only(&[], None),
     )
     .unwrap();
-    app.execute_command("part new Tone sampler 0 . . .")
-        .unwrap();
+    let hit = Step {
+        active: true,
+        pitch: Pitch::degree(1),
+        ..Step::default()
+    };
+    app.apply(Action::PlacedPart {
+        name: "Tone".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
+        notes: vec![hit, Step::default(), Step::default(), Step::default()],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     let id = app.project().instruments[0].id;
     let mut rack = app.project().instruments[0].rack.clone();
     for (_, _, smp) in rack.sampler_modules_mut() {
@@ -207,31 +227,38 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
 
 #[test]
 fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone_paths() {
-    use cadence_app::{KeyCode, KeyEvent, KeyModifiers};
-
-    // 1. Hot-path knob & fader edits do not trigger SampleBank resync.
+    // 1. Hot-path synth parameter & mixer fader edits do not trigger SampleBank resync.
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-    let synth_name = app
+    let synth_id = app
         .project()
         .instruments
         .iter()
         .find(|i| !i.rack.has_samplers())
         .unwrap()
-        .name
-        .clone();
-    app.execute_command(&format!("instrument \"{synth_name}\""))
-        .unwrap();
-    app.press_keys(["i"]).unwrap();
+        .id;
     let out_synth = app
-        .handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+        .apply(Action::SetParam {
+            address: ParamAddress::Rack {
+                instrument: synth_id,
+                param: RackParam::Cutoff,
+            },
+            value: 1_200.0,
+        })
         .unwrap();
+    assert!(out_synth.changed, "Instrument param edit must mutate state");
     assert!(!out_synth.samples_changed);
-    app.press_keys(["Esc", "g", "m", "i"]).unwrap();
+
     let out_fader = app
-        .handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+        .apply(Action::SetParam {
+            address: ParamAddress::Channel {
+                channel: ChannelRef::Master,
+                param: ChannelParam::Gain,
+            },
+            value: 0.65,
+        })
         .unwrap();
+    assert!(out_fader.changed, "Mixer fader edit must mutate gain");
     assert!(!out_fader.samples_changed);
-    app.press_keys(["Esc"]).unwrap();
 
     // 2. Save As across directories re-relativizes Rack zone Sampler paths cleanly.
     let dir = tempfile::tempdir().unwrap();
@@ -246,15 +273,39 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
     let orig_path = sub_a.join("orig.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&orig_path));
     let mut save_app = App::new_with_library(Project::demo(), orig_path, lib).unwrap();
-    save_app.execute_command("new kit KitRel").unwrap();
-    save_app.execute_command("instrument KitRel").unwrap();
-    save_app.execute_command("zone add Snare 38").unwrap();
     save_app
-        .execute_command("zone sample ../samples/snare.wav")
+        .apply(Action::CreateInstrument {
+            name: "KitRel".into(),
+            sound: SoundChoice::Template(RackTemplate::Kit),
+            channel: None,
+        })
+        .unwrap();
+    let kit_id = save_app
+        .project()
+        .instruments
+        .iter()
+        .find(|i| i.name == "KitRel")
+        .unwrap()
+        .id;
+    save_app
+        .apply(Action::ZoneAdd {
+            instrument: Some(kit_id),
+            name: Some("Snare".into()),
+            midi: Some(38),
+            sample_path: None,
+        })
+        .unwrap();
+    save_app
+        .apply(Action::ZoneSetSample {
+            instrument: Some(kit_id),
+            path: "../samples/snare.wav".into(),
+        })
         .unwrap();
     let save_path = sub_b.join("saved_kit.json");
     save_app
-        .execute_command(&format!("w \"{}\"", save_path.display()))
+        .apply(Action::Save {
+            path: save_path.clone(),
+        })
         .unwrap();
     let raw_json = fs::read_to_string(&save_path).unwrap();
     assert!(

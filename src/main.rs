@@ -20,7 +20,7 @@ use std::{
     name = "cadence",
     version,
     about = "A GPU-accelerated, keyboard-driven modal musical instrument",
-    long_about = "A modal musical workspace with independent patterns, retained derivations, parts, arrangement lanes, and a native mixer. Literal and composed material share the same editor and command interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
+    long_about = "A modal musical workspace with independent patterns, retained derivations, parts, arrangement lanes, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
 )]
 struct Args {
     #[command(subcommand)]
@@ -192,17 +192,6 @@ enum CtlCommand {
     },
     /// Fetch live mixer channel peaks/headroom/clip flags and Compressor/Limiter GR meters.
     Meters,
-    /// Execute a Cadence Ex command line on the live GUI session (pushed onto `u` undo stack).
-    Cmd {
-        /// Ex command line (e.g. `"bpm 132"`, `"param cutoff 1200"`, `"param TR-808.BD.cutoff 1200"`).
-        line: String,
-        /// Fail with a revision conflict if the live GUI revision does not match.
-        #[arg(long = "expected-revision")]
-        expected_revision: Option<u64>,
-        /// Return compact telemetry instead of the full project JSON dump.
-        #[arg(long)]
-        compact: bool,
-    },
     /// Execute a typed JSON `Action` on the live GUI session.
     Action {
         /// JSON object representing a typed `cadence_app::Action` (e.g. `'{"op":"play","playing":true}'`).
@@ -319,16 +308,6 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
         },
         CtlCommand::Meters => HostRequest {
             meters: true,
-            ..HostRequest::default()
-        },
-        CtlCommand::Cmd {
-            line,
-            expected_revision,
-            compact,
-        } => HostRequest {
-            expected_revision,
-            compact,
-            cmd: Some(line),
             ..HostRequest::default()
         },
         CtlCommand::Action {
@@ -847,7 +826,7 @@ fn run() -> Result<()> {
     }
 
     if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler part(s) unavailable; affected parts are silent. Use :assets to inspect or repair.", app.sample_issues().len());
+        eprintln!("{} sampler part(s) unavailable; affected parts are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
     app.set_audio_inventory(engine.enumerate_inventory());

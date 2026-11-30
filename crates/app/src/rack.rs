@@ -1,11 +1,11 @@
 //! Eurorack Modular Rack controller: 3-tab Instrument Deck state (`Panel`, `Patchbay`, `Zones`),
-//! 2D Patchbay navigation, module/cable/pin workflows, and `:mod` / `:patch` / `:unpatch` / `:pin` / `:unpin` commands.
+//! 2D Patchbay navigation, and module/cable/pin workflows.
 use super::*;
 use crate::layout::{DeckKind, Target};
 use cadence_core::rack::{
-    cable_default_amount, compile_zone_graph, format_cable_amount, parse_cable_amount, InPort,
-    ModuleKindTag, PanelPin, PatchCable, RackModule, RackPatch, RackZone, MAX_CABLES_PER_ZONE,
-    MAX_MODULES_PER_ZONE, MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, PATCHBAY_COLUMNS,
+    cable_default_amount, compile_zone_graph, format_cable_amount, InPort, ModuleKindTag, PanelPin,
+    PatchCable, RackModule, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, PATCHBAY_COLUMNS,
 };
 
 cadence_core::define_choice_enum! {
@@ -186,7 +186,7 @@ impl App {
             self.control_cursor = 0;
             self.rack_ui.patchbay_cable_id = None;
             let name = pills[pos].name.clone();
-            self.status = format!("Panel · {name} · j/k controls · Alt+h/l ,/. adjust · p pin");
+            self.status = format!("Panel · {name} · j/k controls · e edit · & links · p pin");
         }
     }
 
@@ -298,15 +298,15 @@ impl App {
         }
         self.status = match self.rack_ui.tab {
             RackTab::Panel => {
-                "Rack · Panel · h/l module · j/k param · Alt+h/l ,/. adjust · a add · x remove · p pin"
+                "Rack · Panel · h/l module · j/k param · e edit · & links · a add · x remove · p pin"
                     .into()
             }
             RackTab::Patchbay => {
-                "Rack · Patchbay · hjkl move · w/b cable · Alt+h/l ,/. amt · c patch · x cut · Enter panel"
+                "Rack · Patchbay · hjkl move · w/b cable · e edit amt · c patch · x cut · Enter panel"
                     .into()
             }
             RackTab::Zones => {
-                "Rack · Zones · h/l zone · j/k param · Alt+h/l ,/. adjust · a add · d dup · x remove · B sample"
+                "Rack · Zones · h/l zone · j/k param · e edit · & links · a add · d dup · x remove · B sample"
                     .into()
             }
         };
@@ -330,13 +330,13 @@ impl App {
         self.control_cursor = 0;
         let pill = &pills[next];
         self.status = format!(
-            "Panel · [{}] {} · j/k param · Alt+h/l ,/. adjust · p pin",
+            "Panel · [{}] {} · j/k param · e edit · & links · p pin",
             pill.badge, pill.name
         );
     }
 
     /// Cycle attached cables on the focused Patchbay module (`[`/`]` or `w`/`b`).
-    fn cycle_patchbay_cable(&mut self, instrument_id: Id, delta: isize) {
+    pub(crate) fn cycle_patchbay_cable(&mut self, instrument_id: Id, delta: isize) {
         let Some(zone) = self.active_rack_zone(instrument_id).cloned() else {
             return;
         };
@@ -388,64 +388,22 @@ impl App {
             .unwrap_or(false);
         let fb = if is_fb { " [z-1]" } else { "" };
         format!(
-            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb} · Alt+h/l or ,/. adjust · c repatch · Enter exact · x cut",
+            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb} · e edit amt · c repatch · Enter exact · x cut",
             c.to_port.slug()
         )
     }
 
-    /// `NORMAL`-mode keyboard dispatch for the Eurorack Instrument Deck (`Detail::Instrument(id)`).
-    /// Returns `Some(result)` when consumed by Rack UX, `None` to fall through to global keys.
-    pub(crate) fn handle_rack_deck_key(
-        &mut self,
-        instrument_id: Id,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
-        match key.code {
-            KeyCode::Char('H') => {
-                self.step_rack_tab(-1);
-                return Some(Ok(Outcome::default()));
-            }
-            KeyCode::Char('L') => {
-                self.step_rack_tab(1);
-                return Some(Ok(Outcome::default()));
-            }
-            KeyCode::Char('A') => {
-                return Some(self.audition_instrument_preview(instrument_id));
-            }
-            KeyCode::Char('o') => {
-                return Some(self.open_graph_route_instrument_picker(instrument_id));
-            }
-            KeyCode::Char('X') => {
-                return Some(self.request_delete_instrument(instrument_id));
-            }
-            KeyCode::Char('r') => {
-                return Some(self.rename_focused_rack_item(instrument_id));
-            }
-            KeyCode::Char('W') => {
-                return Some(
-                    if let Some((inst, zone, module)) =
-                        self.sampler_target_for_instrument(instrument_id)
-                    {
-                        self.open_sample_deck_for(inst, zone, module)
-                    } else {
-                        self.status =
-                            "Add a Sampler module first (press a or B) to open Waveform deck"
-                                .into();
-                        Ok(Outcome::default())
-                    },
-                );
-            }
-            _ => {}
-        }
-        match self.rack_ui.tab {
-            RackTab::Panel => self.handle_rack_panel_key(instrument_id, key, count),
-            RackTab::Patchbay => self.handle_rack_patchbay_key(instrument_id, key, count),
-            RackTab::Zones => self.handle_rack_zones_key(instrument_id, key, count),
+    /// Open the Sample / Waveform deck for a Sampler module inside `instrument_id` (`W`).
+    pub(crate) fn rack_open_waveform(&mut self, instrument_id: Id) -> Result<Outcome> {
+        if let Some((inst, zone, module)) = self.sampler_target_for_instrument(instrument_id) {
+            self.open_sample_deck_for(inst, zone, module)
+        } else {
+            self.status = "Add a Sampler module first (press a or B) to open Waveform deck".into();
+            Ok(Outcome::default())
         }
     }
 
-    fn rename_focused_rack_item(&mut self, instrument_id: Id) -> Result<Outcome> {
+    pub(crate) fn rename_focused_rack_item(&mut self, instrument_id: Id) -> Result<Outcome> {
         match self.rack_ui.tab {
             RackTab::Patchbay => {
                 if let Some(zone) = self.active_rack_zone(instrument_id).cloned() {
@@ -498,25 +456,27 @@ impl App {
         }
     }
 
-    fn handle_rack_panel_key(
-        &mut self,
-        instrument_id: Id,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
-        match key.code {
-            KeyCode::Char('h' | '[') | KeyCode::Left => {
-                self.step_rack_panel_pill(instrument_id, -(count as isize));
-                Some(Ok(Outcome::default()))
+    /// Pin/unpin the focused parameter or cable to the Rack Quick Panel (`p`).
+    pub(crate) fn rack_toggle_pin_active(&mut self, instrument_id: Id) -> Result<Outcome> {
+        match self.rack_ui.tab {
+            RackTab::Panel => self.rack_toggle_pin_focused(instrument_id),
+            RackTab::Patchbay => {
+                let Some(zone_id) = self.active_rack_zone(instrument_id).map(|z| z.id) else {
+                    return Ok(Outcome::default());
+                };
+                self.rack_toggle_pin_patchbay_cable(instrument_id, zone_id)
             }
-            KeyCode::Char('l' | ']') | KeyCode::Right => {
-                self.step_rack_panel_pill(instrument_id, count as isize);
-                Some(Ok(Outcome::default()))
+            RackTab::Zones => {
+                if matches!(
+                    self.selected_control().map(|c| c.target),
+                    Some(ControlTarget::Param(_))
+                ) {
+                    self.rack_toggle_pin_focused(instrument_id)
+                } else {
+                    self.status = "Focus a parameter row to pin to Quick Panel".into();
+                    Ok(Outcome::default())
+                }
             }
-            KeyCode::Char('a') => Some(self.open_rack_add_module_picker(instrument_id)),
-            KeyCode::Char('x') => Some(self.delete_focused_panel_module(instrument_id)),
-            KeyCode::Char('p') => Some(self.rack_toggle_pin_focused(instrument_id)),
-            _ => None,
         }
     }
 
@@ -555,214 +515,171 @@ impl App {
         self.update_patchbay_status(zone);
     }
 
-    fn handle_rack_patchbay_key(
-        &mut self,
-        instrument_id: Id,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
-        let zone = self.active_rack_zone(instrument_id)?.clone();
+    pub(crate) fn rack_patchbay_move_col(&mut self, instrument_id: Id, delta: isize) {
+        let Some(zone) = self.active_rack_zone(instrument_id).cloned() else {
+            return;
+        };
         let cols = patchbay_columns(&zone);
-        let focused_mod = self.clamp_patchbay_state(&zone);
-
-        match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
-                let mut next_col = self.rack_ui.patchbay_col;
-                for step in (0..self.rack_ui.patchbay_col).rev() {
-                    if !cols[step].is_empty() {
-                        next_col = step;
-                        break;
-                    }
+        let _ = self.clamp_patchbay_state(&zone);
+        let mut next_col = self.rack_ui.patchbay_col;
+        if delta < 0 {
+            for step in (0..self.rack_ui.patchbay_col).rev() {
+                if !cols[step].is_empty() {
+                    next_col = step;
+                    break;
                 }
-                if next_col != self.rack_ui.patchbay_col {
-                    self.rack_ui.patchbay_col = next_col;
-                    self.rack_ui.patchbay_row = self
-                        .rack_ui
-                        .patchbay_row
-                        .min(cols[next_col].len().saturating_sub(1));
-                    self.rack_ui.patchbay_cable_id = None;
-                }
-                self.update_patchbay_status(&zone);
-                Some(Ok(Outcome::default()))
             }
-            KeyCode::Char('l') | KeyCode::Right => {
-                let mut next_col = self.rack_ui.patchbay_col;
-                for (step, col_vec) in cols.iter().enumerate().skip(self.rack_ui.patchbay_col + 1) {
-                    if !col_vec.is_empty() {
-                        next_col = step;
-                        break;
-                    }
+        } else if delta > 0 {
+            for (step, col_vec) in cols.iter().enumerate().skip(self.rack_ui.patchbay_col + 1) {
+                if !col_vec.is_empty() {
+                    next_col = step;
+                    break;
                 }
-                if next_col != self.rack_ui.patchbay_col {
-                    self.rack_ui.patchbay_col = next_col;
-                    self.rack_ui.patchbay_row = self
-                        .rack_ui
-                        .patchbay_row
-                        .min(cols[next_col].len().saturating_sub(1));
-                    self.rack_ui.patchbay_cable_id = None;
-                }
-                self.update_patchbay_status(&zone);
-                Some(Ok(Outcome::default()))
             }
-            KeyCode::Char('j') | KeyCode::Down => {
-                let len = cols[self.rack_ui.patchbay_col].len();
-                if len > 0 {
-                    let next = (self.rack_ui.patchbay_row + count).min(len - 1);
-                    if next != self.rack_ui.patchbay_row {
-                        self.rack_ui.patchbay_row = next;
-                        self.rack_ui.patchbay_cable_id = None;
-                    }
-                }
-                self.update_patchbay_status(&zone);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                let next = self.rack_ui.patchbay_row.saturating_sub(count);
-                if next != self.rack_ui.patchbay_row {
-                    self.rack_ui.patchbay_row = next;
-                    self.rack_ui.patchbay_cable_id = None;
-                }
-                self.update_patchbay_status(&zone);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('[' | 'b') => {
-                self.cycle_patchbay_cable(instrument_id, -1);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char(']' | 'w') => {
-                self.cycle_patchbay_cable(instrument_id, 1);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('a') => Some(self.open_rack_add_module_picker(instrument_id)),
-            KeyCode::Char('c') => {
-                if let Some(cid) = self.rack_ui.patchbay_cable_id {
-                    return Some(self.open_rack_repatch_cable_picker(instrument_id, zone.id, cid));
-                }
-                let Some(mod_id) = focused_mod else {
-                    return Some(Ok(Outcome::default()));
-                };
-                Some(self.open_rack_connect_cable_picker(instrument_id, zone.id, mod_id))
-            }
-            KeyCode::Char('C') => {
-                if let Some(cid) = self.rack_ui.patchbay_cable_id {
-                    let addr = ParamAddress::Cable {
-                        instrument: instrument_id,
-                        zone: zone.id,
-                        cable: cid,
-                    };
-                    return Some(self.begin_param_value_input(addr, String::new()));
-                }
-                let Some(mod_id) = focused_mod else {
-                    return Some(Ok(Outcome::default()));
-                };
-                let attached = module_attached_cables(&zone, mod_id);
-                if attached.is_empty() {
-                    self.status = "No cables attached to this module · press c to patch".into();
-                    return Some(Ok(Outcome::default()));
-                }
-                if attached.len() == 1 {
-                    let cid = attached[0];
-                    self.rack_ui.patchbay_cable_id = Some(cid);
-                    let addr = ParamAddress::Cable {
-                        instrument: instrument_id,
-                        zone: zone.id,
-                        cable: cid,
-                    };
-                    return Some(self.begin_param_value_input(addr, String::new()));
-                }
-                Some(self.open_rack_select_cable_picker(instrument_id, zone.id, &attached))
-            }
-            KeyCode::Char('p') => Some(self.rack_toggle_pin_patchbay_cable(instrument_id, zone.id)),
-            KeyCode::Char('x') => {
-                if let Some(cid) = self.rack_ui.patchbay_cable_id {
-                    self.rack_ui.patchbay_cable_id = None;
-                    return Some(self.apply(Action::RackDisconnectCable {
-                        instrument: instrument_id,
-                        zone: zone.id,
-                        cable: cid,
-                    }));
-                }
-                let Some(mod_id) = focused_mod else {
-                    return Some(Ok(Outcome::default()));
-                };
-                Some(self.apply(Action::RackRemoveModule {
-                    instrument: instrument_id,
-                    zone: zone.id,
-                    module: mod_id,
-                }))
-            }
-            KeyCode::Enter => {
-                if let Some(cid) = self.rack_ui.patchbay_cable_id {
-                    let addr = ParamAddress::Cable {
-                        instrument: instrument_id,
-                        zone: zone.id,
-                        cable: cid,
-                    };
-                    return Some(self.begin_param_value_input(addr, String::new()));
-                }
-                if let Some(mod_id) = focused_mod {
-                    self.focus_rack_module_panel(instrument_id, mod_id);
-                }
-                Some(Ok(Outcome::default()))
-            }
-            _ => None,
         }
+        if next_col != self.rack_ui.patchbay_col {
+            self.rack_ui.patchbay_col = next_col;
+            self.rack_ui.patchbay_row = self
+                .rack_ui
+                .patchbay_row
+                .min(cols[next_col].len().saturating_sub(1));
+            self.rack_ui.patchbay_cable_id = None;
+        }
+        self.update_patchbay_status(&zone);
     }
 
-    fn handle_rack_zones_key(
+    pub(crate) fn rack_patchbay_move_row(&mut self, instrument_id: Id, delta: isize) {
+        let Some(zone) = self.active_rack_zone(instrument_id).cloned() else {
+            return;
+        };
+        let cols = patchbay_columns(&zone);
+        let _ = self.clamp_patchbay_state(&zone);
+        let len = cols[self.rack_ui.patchbay_col].len();
+        if delta > 0 && len > 0 {
+            let next = (self.rack_ui.patchbay_row + delta as usize).min(len - 1);
+            if next != self.rack_ui.patchbay_row {
+                self.rack_ui.patchbay_row = next;
+                self.rack_ui.patchbay_cable_id = None;
+            }
+        } else if delta < 0 {
+            let next = self
+                .rack_ui
+                .patchbay_row
+                .saturating_sub(delta.unsigned_abs());
+            if next != self.rack_ui.patchbay_row {
+                self.rack_ui.patchbay_row = next;
+                self.rack_ui.patchbay_cable_id = None;
+            }
+        }
+        self.update_patchbay_status(&zone);
+    }
+
+    pub(crate) fn rack_patchbay_connect(&mut self, instrument_id: Id) -> Option<Result<Outcome>> {
+        let zone = self.active_rack_zone(instrument_id)?.clone();
+        let focused_mod = self.clamp_patchbay_state(&zone);
+        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+            return Some(self.open_rack_repatch_cable_picker(instrument_id, zone.id, cid));
+        }
+        let Some(mod_id) = focused_mod else {
+            return Some(Ok(Outcome::default()));
+        };
+        Some(self.open_rack_connect_cable_picker(instrument_id, zone.id, mod_id))
+    }
+
+    pub(crate) fn rack_patchbay_edit_cable_amount(
         &mut self,
         instrument_id: Id,
-        key: KeyEvent,
-        count: usize,
     ) -> Option<Result<Outcome>> {
+        let zone = self.active_rack_zone(instrument_id)?.clone();
+        let focused_mod = self.clamp_patchbay_state(&zone);
+        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+            let addr = ParamAddress::Cable {
+                instrument: instrument_id,
+                zone: zone.id,
+                cable: cid,
+            };
+            return Some(self.begin_param_value_input(addr, String::new()));
+        }
+        let Some(mod_id) = focused_mod else {
+            return Some(Ok(Outcome::default()));
+        };
+        let attached = module_attached_cables(&zone, mod_id);
+        if attached.is_empty() {
+            self.status = "No cables attached to this module · press c to patch".into();
+            return Some(Ok(Outcome::default()));
+        }
+        if attached.len() == 1 {
+            let cid = attached[0];
+            self.rack_ui.patchbay_cable_id = Some(cid);
+            let addr = ParamAddress::Cable {
+                instrument: instrument_id,
+                zone: zone.id,
+                cable: cid,
+            };
+            return Some(self.begin_param_value_input(addr, String::new()));
+        }
+        Some(self.open_rack_select_cable_picker(instrument_id, zone.id, &attached))
+    }
+
+    pub(crate) fn rack_patchbay_delete_focused(
+        &mut self,
+        instrument_id: Id,
+    ) -> Option<Result<Outcome>> {
+        let zone = self.active_rack_zone(instrument_id)?.clone();
+        let focused_mod = self.clamp_patchbay_state(&zone);
+        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+            self.rack_ui.patchbay_cable_id = None;
+            return Some(self.apply(Action::RackDisconnectCable {
+                instrument: instrument_id,
+                zone: zone.id,
+                cable: cid,
+            }));
+        }
+        let Some(mod_id) = focused_mod else {
+            return Some(Ok(Outcome::default()));
+        };
+        Some(self.apply(Action::RackRemoveModule {
+            instrument: instrument_id,
+            zone: zone.id,
+            module: mod_id,
+        }))
+    }
+
+    pub(crate) fn rack_patchbay_enter(&mut self, instrument_id: Id) -> Option<Result<Outcome>> {
+        let zone = self.active_rack_zone(instrument_id)?.clone();
+        let focused_mod = self.clamp_patchbay_state(&zone);
+        if let Some(cid) = self.rack_ui.patchbay_cable_id {
+            let addr = ParamAddress::Cable {
+                instrument: instrument_id,
+                zone: zone.id,
+                cable: cid,
+            };
+            return Some(self.begin_param_value_input(addr, String::new()));
+        }
+        if let Some(mod_id) = focused_mod {
+            self.focus_rack_module_panel(instrument_id, mod_id);
+        }
+        Some(Ok(Outcome::default()))
+    }
+
+    pub(crate) fn rack_zones_step(&mut self, instrument_id: Id, delta: isize) {
         let zone_count = self
             .instrument(instrument_id)
             .map_or(0, |i| i.rack.zones.len());
-        match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
-                if zone_count > 0 {
-                    let cur = self.rack_ui.zone_cursor.min(zone_count - 1);
-                    self.rack_ui.zone_cursor = cur.saturating_sub(count);
-                    self.rack_ui.panel_slot = 0;
-                    self.rack_ui.patchbay_cable_id = None;
-                    let len = self.control_descriptors().len();
-                    self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
-                    self.update_zone_tab_status(instrument_id);
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                if zone_count > 0 {
-                    let cur = self.rack_ui.zone_cursor.min(zone_count - 1);
-                    self.rack_ui.zone_cursor = (cur + count).min(zone_count - 1);
-                    self.rack_ui.panel_slot = 0;
-                    self.rack_ui.patchbay_cable_id = None;
-                    let len = self.control_descriptors().len();
-                    self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
-                    self.update_zone_tab_status(instrument_id);
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('a') => Some(self.open_rack_add_zone_picker(instrument_id)),
-            KeyCode::Char('d') => Some(self.apply(Action::ZoneDuplicate {
-                instrument: Some(instrument_id),
-                name: None,
-            })),
-            KeyCode::Char('x') => Some(self.delete_active_rack_zone(instrument_id)),
-            KeyCode::Char('p') => {
-                if matches!(
-                    self.selected_control().map(|c| c.target),
-                    Some(ControlTarget::Param(_))
-                ) {
-                    Some(self.rack_toggle_pin_focused(instrument_id))
-                } else {
-                    self.status = "Focus a parameter row to pin to Quick Panel".into();
-                    Some(Ok(Outcome::default()))
-                }
-            }
-            KeyCode::Enter => Some(self.open_current()),
-            _ => None,
+        if zone_count == 0 {
+            return;
         }
+        let cur = self.rack_ui.zone_cursor.min(zone_count - 1);
+        self.rack_ui.zone_cursor = if delta < 0 {
+            cur.saturating_sub(delta.unsigned_abs())
+        } else {
+            (cur + delta as usize).min(zone_count - 1)
+        };
+        self.rack_ui.panel_slot = 0;
+        self.rack_ui.patchbay_cable_id = None;
+        let len = self.control_descriptors().len();
+        self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+        self.update_zone_tab_status(instrument_id);
     }
 
     fn update_patchbay_status(&mut self, zone: &RackZone) {
@@ -791,7 +708,7 @@ impl App {
             let idx = self.active_zone_index(&inst.rack);
             if let Some(z) = inst.rack.zones.get(idx) {
                 self.status = format!(
-                    "Zone {}/{}: {} ({}–{}, root {}) · h/l zone · j/k ctrl · Alt+h/l adjust · a add · d dup · x del",
+                    "Zone {}/{}: {} ({}–{}, root {}) · h/l zone · j/k ctrl · e edit · a add · d dup · x del",
                     idx + 1,
                     inst.rack.zones.len(),
                     z.name,
@@ -803,7 +720,7 @@ impl App {
         }
     }
 
-    /// Nudge the currently selected Patchbay cable amount (`Alt+h/l`, `,/.`, etc.).
+    /// Nudge the currently selected Patchbay cable amount (`h`/`l` fine, `H`/`L` coarse in `Mode::Edit`).
     pub(crate) fn nudge_patchbay_cable(
         &mut self,
         instrument_id: Id,
@@ -826,7 +743,7 @@ impl App {
         self.nudge_param(addr, direction, coarse, coalesce)
     }
 
-    /// Reset the currently selected Patchbay cable back to its port default (`Alt+Backspace`).
+    /// Reset the currently selected Patchbay cable back to its port default (`Backspace` in `Mode::Edit`).
     pub(crate) fn reset_patchbay_cable(&mut self, instrument_id: Id) -> Result<Outcome> {
         let Some(cable_id) = self.rack_ui.patchbay_cable_id else {
             return Ok(Outcome::default());
@@ -842,7 +759,7 @@ impl App {
     }
 
     /// Toggle pinning the selected Patchbay cable to the Quick Panel (`p` on Patchbay).
-    fn rack_toggle_pin_patchbay_cable(
+    pub(crate) fn rack_toggle_pin_patchbay_cable(
         &mut self,
         instrument_id: Id,
         zone_id: u16,
@@ -880,7 +797,7 @@ impl App {
         })
     }
 
-    /// Reorder the active Quick Panel pin (`Alt+j/k` when focused on the Quick pill).
+    /// Reorder the active Quick Panel pin (`J`/`K` in `Mode::Edit` when focused on the Quick pill).
     pub(crate) fn reorder_panel_pin(&mut self, instrument_id: Id, delta: isize) -> Result<Outcome> {
         let Some((_, None)) = self.active_panel_pill(instrument_id) else {
             return Ok(Outcome::default());
@@ -931,7 +848,7 @@ impl App {
         Ok(out)
     }
 
-    /// Reorder the active Rack zone (`Alt+j/k` on the Zones tab).
+    /// Reorder the active Rack zone (`J`/`K` in `Mode::Edit` on the Zones tab).
     pub(crate) fn reorder_rack_zone(&mut self, instrument_id: Id, delta: isize) -> Result<Outcome> {
         let inst = self
             .instrument(instrument_id)
@@ -959,7 +876,7 @@ impl App {
         Ok(out)
     }
 
-    fn delete_focused_panel_module(&mut self, instrument_id: Id) -> Result<Outcome> {
+    pub(crate) fn delete_focused_panel_module(&mut self, instrument_id: Id) -> Result<Outcome> {
         let Some((_, module_opt)) = self.active_panel_pill(instrument_id) else {
             return Ok(Outcome::default());
         };
@@ -1420,290 +1337,6 @@ impl App {
         }
         Ok(out)
     }
-
-    // --- Ex commands: `:mod add|del|rename`, `:patch`, `:unpatch`, `:pin`, `:unpin` ---
-
-    pub(crate) fn require_active_rack_and_zone(&self) -> Result<(Id, u16)> {
-        let inst_id = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .context("Select or open a Rack instrument first")?;
-        let inst = self.instrument(inst_id).context("Instrument missing")?;
-        let zone = inst
-            .rack
-            .zones
-            .get(self.active_zone_index(&inst.rack))
-            .context("Rack has no zones")?;
-        Ok((inst_id, zone.id))
-    }
-
-    pub(crate) fn rack_mod_subcommand(&mut self, args: &[String]) -> Result<Outcome> {
-        let sub = args[0].to_ascii_lowercase();
-        let (inst_id, zone_id) = self.require_active_rack_and_zone()?;
-        match sub.as_str() {
-            "add" => {
-                ensure!(
-                    args.len() >= 2,
-                    "Usage: :mod add <vco|sampler|noise|env|lfo|filter|vca|drive|lofi|resonator> [NAME]"
-                );
-                let kind = ModuleKindTag::parse(&args[1]).with_context(|| {
-                    "Unknown module kind · use vco, sampler, noise, env, lfo, filter, vca, drive, lofi, or resonator"
-                })?;
-                let name = if args.len() >= 3 {
-                    Some(args[2..].join(" "))
-                } else {
-                    None
-                };
-                self.apply(Action::RackAddModule {
-                    instrument: inst_id,
-                    zone: zone_id,
-                    kind,
-                    name,
-                })
-            }
-            "del" | "rm" | "remove" => {
-                ensure!(args.len() == 2, "Usage: :mod del <ID_OR_NAME>");
-                let zone = self
-                    .instrument(inst_id)
-                    .and_then(|i| i.rack.zone(zone_id))
-                    .context("Zone missing")?;
-                let mod_id = zone
-                    .resolve_module_id(&args[1])
-                    .with_context(|| format!("Unknown module '{}'", args[1]))?;
-                self.apply(Action::RackRemoveModule {
-                    instrument: inst_id,
-                    zone: zone_id,
-                    module: mod_id,
-                })
-            }
-            "rename" => {
-                ensure!(
-                    args.len() >= 3,
-                    "Usage: :mod rename <ID_OR_NAME> <NEW_NAME>"
-                );
-                let zone = self
-                    .instrument(inst_id)
-                    .and_then(|i| i.rack.zone(zone_id))
-                    .context("Zone missing")?;
-                let mod_id = zone
-                    .resolve_module_id(&args[1])
-                    .with_context(|| format!("Unknown module '{}'", args[1]))?;
-                let new_name = args[2..].join(" ");
-                self.apply(Action::RackRenameModule {
-                    instrument: inst_id,
-                    zone: zone_id,
-                    module: mod_id,
-                    name: new_name,
-                })
-            }
-            _ => bail!(
-                "Usage: :mod add <kind> [name] | :mod del <id|name> | :mod rename <id|name> <new_name>"
-            ),
-        }
-    }
-
-    pub(crate) fn patch_command(&mut self, args: &[String]) -> Result<Outcome> {
-        ensure!(
-            (2..=3).contains(&args.len()),
-            "Usage: :patch <FROM> <TO[.PORT]> [AMOUNT]"
-        );
-        let (inst_id, zone_id) = self.require_active_rack_and_zone()?;
-        let zone = self
-            .instrument(inst_id)
-            .and_then(|i| i.rack.zone(zone_id))
-            .context("Zone missing")?
-            .clone();
-        let from_id = zone
-            .resolve_module_id(&args[0])
-            .with_context(|| format!("Unknown source module '{}'", args[0]))?;
-        let from_mod = zone.module(from_id).context("Source module missing")?;
-        let (to_tok, explicit_port) = match args[1].rsplit_once('.') {
-            Some((m, p)) => (m, Some(p)),
-            None => (args[1].as_str(), None),
-        };
-        let to_id = zone
-            .resolve_module_id(to_tok)
-            .with_context(|| format!("Unknown target module '{to_tok}'"))?;
-        let to_mod = zone.module(to_id).context("Target module missing")?;
-        let to_port = match explicit_port {
-            Some(p) => InPort::parse(p).with_context(|| {
-                format!("Unknown input port '{p}' (use in, cv, pitch, fm, pw, trig)")
-            })?,
-            None => to_mod
-                .kind
-                .tag()
-                .default_in_port(from_mod.kind.tag())
-                .with_context(|| {
-                    format!(
-                        "Module '{}' ({}) has no input ports",
-                        to_mod.name,
-                        to_mod.kind.tag().label()
-                    )
-                })?,
-        };
-        let amount = match args.get(2) {
-            Some(raw) => parse_cable_amount(to_mod.kind.tag(), to_port, raw)?,
-            None => cable_default_amount(to_mod.kind.tag(), to_port),
-        };
-        self.apply(Action::RackConnectCable {
-            instrument: inst_id,
-            zone: zone_id,
-            from_module: from_id,
-            to_module: to_id,
-            to_port,
-            amount,
-        })
-    }
-
-    pub(crate) fn unpatch_command(&mut self, args: &[String]) -> Result<Outcome> {
-        ensure!(
-            (1..=2).contains(&args.len()),
-            "Usage: :unpatch <CABLE_ID | FROM TO[.PORT]>"
-        );
-        let (inst_id, zone_id) = self.require_active_rack_and_zone()?;
-        let zone = self
-            .instrument(inst_id)
-            .and_then(|i| i.rack.zone(zone_id))
-            .context("Zone missing")?
-            .clone();
-        let cable_id = if args.len() == 1 {
-            let trimmed = args[0].trim().trim_start_matches(['c', 'C', '#']);
-            let id = trimmed
-                .parse::<u16>()
-                .with_context(|| format!("Expected cable ID (e.g. c1), got '{}'", args[0]))?;
-            ensure!(
-                zone.cable(id).is_some(),
-                "Cable c{id} not found in active zone"
-            );
-            id
-        } else {
-            let from_id = zone
-                .resolve_module_id(&args[0])
-                .with_context(|| format!("Unknown source module '{}'", args[0]))?;
-            let (to_tok, explicit_port) = match args[1].rsplit_once('.') {
-                Some((m, p)) => (m, Some(p)),
-                None => (args[1].as_str(), None),
-            };
-            let to_id = zone
-                .resolve_module_id(to_tok)
-                .with_context(|| format!("Unknown target module '{to_tok}'"))?;
-            let port_filter = explicit_port
-                .map(|p| InPort::parse(p).with_context(|| format!("Unknown input port '{p}'")))
-                .transpose()?;
-            zone.cables
-                .iter()
-                .find(|c| {
-                    c.from_module == from_id
-                        && c.to_module == to_id
-                        && port_filter.is_none_or(|pf| c.to_port == pf)
-                })
-                .map(|c| c.id)
-                .with_context(|| format!("No cable matching '{}' → '{}'", args[0], args[1]))?
-        };
-        self.apply(Action::RackDisconnectCable {
-            instrument: inst_id,
-            zone: zone_id,
-            cable: cable_id,
-        })
-    }
-
-    pub(crate) fn pin_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let (inst_id, _) = self.require_active_rack_and_zone()?;
-        if args.is_empty() {
-            return self.rack_toggle_pin_focused(inst_id);
-        }
-        let inst = self.instrument(inst_id).context("Instrument missing")?;
-        if let Some(target) = InstrumentParam::parse_for_rack(&args[0], &inst.rack, false) {
-            let label = if args.len() >= 2 {
-                args[1..].join(" ")
-            } else {
-                self.default_pin_label(&inst.rack, target)
-            };
-            if let Some(existing) = inst.rack.panel_pins.iter().position(|p| p.target == target) {
-                return self.apply(Action::RackUnpinControl {
-                    instrument: inst_id,
-                    index: existing,
-                });
-            }
-            return self.apply(Action::RackPinControl {
-                instrument: inst_id,
-                pin: PanelPin { target, label },
-            });
-        }
-        // Otherwise treat args as a custom label for the currently focused control!
-        let ctrl = self
-            .control_descriptors()
-            .get(self.control_cursor)
-            .cloned()
-            .context("Focus a Rack parameter or pass :pin <PARAM> [LABEL]")?;
-        let ControlTarget::Param(addr) = ctrl.target else {
-            bail!("Focus a Rack parameter or pass :pin <PARAM> [LABEL]");
-        };
-        let Some((id, target)) = addr.as_instrument() else {
-            bail!("Focused control does not belong to a Rack");
-        };
-        let label = args.join(" ");
-        self.apply(Action::RackPinControl {
-            instrument: id,
-            pin: PanelPin { target, label },
-        })
-    }
-
-    pub(crate) fn unpin_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let (inst_id, _) = self.require_active_rack_and_zone()?;
-        let inst = self.instrument(inst_id).context("Instrument missing")?;
-        ensure!(
-            !inst.rack.panel_pins.is_empty(),
-            "Quick Panel has no pinned controls"
-        );
-        let index = if args.is_empty() {
-            if let Some(ControlTarget::Param(addr)) = self
-                .control_descriptors()
-                .get(self.control_cursor)
-                .map(|c| c.target.clone())
-            {
-                if let Some((id, target)) = addr.as_instrument() {
-                    if id == inst_id {
-                        if let Some(idx) =
-                            inst.rack.panel_pins.iter().position(|p| p.target == target)
-                        {
-                            return self.apply(Action::RackUnpinControl {
-                                instrument: inst_id,
-                                index: idx,
-                            });
-                        }
-                    }
-                }
-            }
-            inst.rack.panel_pins.len() - 1
-        } else {
-            let tok = args[0].trim();
-            if let Ok(one_based) = tok.parse::<usize>() {
-                one_based
-                    .checked_sub(1)
-                    .filter(|&i| i < inst.rack.panel_pins.len())
-                    .with_context(|| {
-                        format!("Pin index must be 1..={}", inst.rack.panel_pins.len())
-                    })?
-            } else if let Some(target) = InstrumentParam::parse_for_rack(tok, &inst.rack, false) {
-                inst.rack
-                    .panel_pins
-                    .iter()
-                    .position(|p| p.target == target)
-                    .with_context(|| format!("Parameter '{tok}' is not pinned"))?
-            } else {
-                inst.rack
-                    .panel_pins
-                    .iter()
-                    .position(|p| p.label.eq_ignore_ascii_case(tok))
-                    .with_context(|| format!("No pinned control matching '{tok}'"))?
-            }
-        };
-        self.apply(Action::RackUnpinControl {
-            instrument: inst_id,
-            index,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -1769,18 +1402,22 @@ mod tests {
     }
 
     #[test]
-    fn rack_creation_and_modular_ex_commands_roundtrip_with_undo() {
-        let mut app = App::new_in_memory(Project::demo(), "rack-ex.json".into()).unwrap();
+    fn rack_creation_and_modular_actions_roundtrip_with_undo() {
+        let mut app = App::new_in_memory(Project::demo(), "rack-actions.json".into()).unwrap();
 
-        // 1. `:new synth|sampler|kit|rack|modular [name]` create unified Rack instruments.
-        for (cmd, expected_name, tmpl) in [
-            ("new synth LeadX", "LeadX", RackTemplate::Synth),
-            ("new sampler SmpX", "SmpX", RackTemplate::Sampler),
-            ("new kit KitX", "KitX", RackTemplate::Kit),
-            ("new rack RackX", "RackX", RackTemplate::Modular),
-            ("new modular ModX", "ModX", RackTemplate::Modular),
+        // 1. Creating unified Rack instruments from each template.
+        for (expected_name, tmpl) in [
+            ("LeadX", RackTemplate::Synth),
+            ("SmpX", RackTemplate::Sampler),
+            ("KitX", RackTemplate::Kit),
+            ("RackX", RackTemplate::Modular),
         ] {
-            app.execute_command(cmd).unwrap();
+            app.apply(Action::CreateInstrument {
+                name: expected_name.into(),
+                sound: workflow::SoundChoice::Template(tmpl),
+                channel: None,
+            })
+            .unwrap();
             let inst = app
                 .project()
                 .instruments
@@ -1790,26 +1427,67 @@ mod tests {
             assert_eq!(inst.rack, RackPatch::from_template(tmpl));
         }
 
-        // Focus `LeadX` for modular authoring commands.
-        app.execute_command("instrument LeadX").unwrap();
-        let lead_id = app.active_instrument().unwrap();
+        // Focus `LeadX` for modular authoring actions.
+        let lead_id = app
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.name == "LeadX")
+            .unwrap()
+            .id;
+        app.open_instrument(lead_id).unwrap();
+        let zone0_id = app.instrument(lead_id).unwrap().rack.zones[0].id;
         let initial_mods = app.instrument(lead_id).unwrap().rack.zones[0].modules.len();
 
-        // 2. `:mod add|rename|del` + Undo / Redo.
-        app.execute_command("mod add vco \"Sub Osc\"").unwrap();
+        // 2. Module add / rename / remove + Undo.
+        app.apply(Action::RackAddModule {
+            instrument: lead_id,
+            zone: zone0_id,
+            kind: ModuleKindTag::Vco,
+            name: Some("Sub Osc".into()),
+        })
+        .unwrap();
         assert_eq!(
             app.instrument(lead_id).unwrap().rack.zones[0].modules.len(),
             initial_mods + 1
         );
-        app.execute_command("mod rename \"Sub Osc\" \"Harm Osc\"")
-            .unwrap();
+        let sub_osc_id = app.instrument(lead_id).unwrap().rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| m.name == "Sub Osc")
+            .unwrap()
+            .id;
+        app.apply(Action::RackRenameModule {
+            instrument: lead_id,
+            zone: zone0_id,
+            module: sub_osc_id,
+            name: "Harm Osc".into(),
+        })
+        .unwrap();
         assert!(app.instrument(lead_id).unwrap().rack.zones[0]
             .modules
             .iter()
             .any(|m| m.name == "Harm Osc"));
-        app.execute_command("mod add drive").unwrap();
-        app.execute_command("mod add lofi").unwrap();
-        app.execute_command("mod del \"Harm Osc\"").unwrap();
+        app.apply(Action::RackAddModule {
+            instrument: lead_id,
+            zone: zone0_id,
+            kind: ModuleKindTag::Drive,
+            name: None,
+        })
+        .unwrap();
+        app.apply(Action::RackAddModule {
+            instrument: lead_id,
+            zone: zone0_id,
+            kind: ModuleKindTag::LoFi,
+            name: None,
+        })
+        .unwrap();
+        app.apply(Action::RackRemoveModule {
+            instrument: lead_id,
+            zone: zone0_id,
+            module: sub_osc_id,
+        })
+        .unwrap();
         assert!(!app.instrument(lead_id).unwrap().rack.zones[0]
             .modules
             .iter()
@@ -1820,9 +1498,17 @@ mod tests {
             .iter()
             .any(|m| m.name == "Harm Osc"));
 
-        // 3. `:patch` & `:unpatch` including feedback cable using ASCII `"z-1"` (never `"z⁻¹"`).
-        // Default Synth zone has VCO (#1) -> Filter (#2). Patching Filter -> VCO.fm_in creates feedback!
-        app.execute_command("patch 2 1.fm_in 50%").unwrap();
+        // 3. Patch & unpatch including feedback cable using ASCII `"z-1"` (never `"z⁻¹"`).
+        // Default Synth zone has VCO (#1) -> Filter (#2). Patching Filter -> VCO.fm_in creates feedback.
+        app.apply(Action::RackConnectCable {
+            instrument: lead_id,
+            zone: zone0_id,
+            from_module: 2,
+            to_module: 1,
+            to_port: InPort::FmIn,
+            amount: 0.5,
+        })
+        .unwrap();
         let rv = instrument_rack_view(&app);
         assert!(rv.patchbay.has_feedback);
         assert_eq!(rv.patchbay.feedback_badge, "z-1");
@@ -1841,37 +1527,104 @@ mod tests {
         assert!(!fb_cable.label.contains("z⁻¹"));
         let fb_id = fb_cable.cable_id;
 
-        // `:unpatch` by cable ID and by FROM TO.
-        app.execute_command(&format!("unpatch c{fb_id}")).unwrap();
+        app.apply(Action::RackDisconnectCable {
+            instrument: lead_id,
+            zone: zone0_id,
+            cable: fb_id,
+        })
+        .unwrap();
         assert!(app.instrument(lead_id).unwrap().rack.zones[0]
             .cable(fb_id)
             .is_none());
-        app.execute_command("patch 2 1.fm_in 35%").unwrap();
-        app.execute_command("unpatch 2 1.fm_in").unwrap();
         assert!(!instrument_rack_view(&app).patchbay.has_feedback);
 
-        // 4. `:pin` & `:unpin`.
+        // 4. Pin & unpin controls.
         let before_pins = app.instrument(lead_id).unwrap().rack.panel_pins.len();
-        app.execute_command("pin z1.m1.tune \"Osc Pitch\"").unwrap();
+        app.apply(Action::RackPinControl {
+            instrument: lead_id,
+            pin: PanelPin {
+                target: InstrumentParam::Module {
+                    zone: zone0_id,
+                    module: 1,
+                    param: ModuleParam::Tune,
+                },
+                label: "Osc Pitch".into(),
+            },
+        })
+        .unwrap();
         assert_eq!(
             app.instrument(lead_id).unwrap().rack.panel_pins.len(),
             before_pins + 1
         );
-        app.execute_command("unpin \"Osc Pitch\"").unwrap();
+        let pin_idx = app
+            .instrument(lead_id)
+            .unwrap()
+            .rack
+            .panel_pins
+            .iter()
+            .position(|p| p.label == "Osc Pitch")
+            .unwrap();
+        app.apply(Action::RackUnpinControl {
+            instrument: lead_id,
+            index: pin_idx,
+        })
+        .unwrap();
         assert_eq!(
             app.instrument(lead_id).unwrap().rack.panel_pins.len(),
             before_pins
         );
 
-        // 5. `:zone` full parity on ANY Rack instrument!
-        app.execute_command("zone add Kick 36").unwrap();
+        // 5. Zone CRUD & continuous parameter actions on any Rack instrument.
+        app.apply(Action::ZoneAdd {
+            instrument: Some(lead_id),
+            name: Some("Kick".into()),
+            midi: Some(36),
+            sample_path: None,
+        })
+        .unwrap();
         assert_eq!(app.instrument(lead_id).unwrap().rack.zones.len(), 2);
-        app.execute_command("zone range 36 40 36").unwrap();
-        app.execute_command("zone vel 10% 90%").unwrap();
-        app.execute_command("zone choke 1").unwrap();
-        app.execute_command("zone name \"Sub Kick\"").unwrap();
-        app.execute_command("zone set gain -3dB").unwrap();
-        app.execute_command("zone set pan R25").unwrap();
+        app.apply(Action::ZoneSetRange {
+            instrument: Some(lead_id),
+            low_midi: 36,
+            high_midi: 40,
+            root_midi: Some(36),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetVelocity {
+            instrument: Some(lead_id),
+            low_vel: 0.1,
+            high_vel: 0.9,
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetChoke {
+            instrument: Some(lead_id),
+            choke_group: Some(1),
+        })
+        .unwrap();
+        app.apply(Action::ZoneRename {
+            instrument: Some(lead_id),
+            name: "Sub Kick".into(),
+        })
+        .unwrap();
+        let z1_id = app.instrument(lead_id).unwrap().rack.zones[1].id;
+        app.apply(Action::SetParam {
+            address: ParamAddress::Zone {
+                instrument: lead_id,
+                zone: z1_id,
+                param: ZoneParam::Gain,
+            },
+            value: -3.0,
+        })
+        .unwrap();
+        app.apply(Action::SetParam {
+            address: ParamAddress::Zone {
+                instrument: lead_id,
+                zone: z1_id,
+                param: ZoneParam::Pan,
+            },
+            value: 0.25,
+        })
+        .unwrap();
         let z = &app.instrument(lead_id).unwrap().rack.zones[1];
         assert_eq!(z.name, "Sub Kick");
         assert_eq!((z.low_midi, z.high_midi, z.root_midi), (36, 40, 36));
@@ -1880,9 +1633,16 @@ mod tests {
         assert!((z.gain_db - (-3.0)).abs() < 0.05);
         assert!((z.pan - 0.25).abs() < 0.02);
 
-        app.execute_command("zone dup Snare").unwrap();
+        app.apply(Action::ZoneDuplicate {
+            instrument: Some(lead_id),
+            name: Some("Snare".into()),
+        })
+        .unwrap();
         assert_eq!(app.instrument(lead_id).unwrap().rack.zones.len(), 3);
-        app.execute_command("zone del").unwrap();
+        app.apply(Action::ZoneRemove {
+            instrument: Some(lead_id),
+        })
+        .unwrap();
         assert_eq!(app.instrument(lead_id).unwrap().rack.zones.len(), 2);
     }
 
@@ -1984,14 +1744,15 @@ mod tests {
             .cable(sel_cid)
             .unwrap()
             .amount;
-        app.press_keys(["Alt+l"]).unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        app.press_keys(["e", "l"]).unwrap();
+        assert_eq!(app.input.mode, Mode::Edit);
         let amt_after = app.instrument(inst_id).unwrap().rack.zones[0]
             .cable(sel_cid)
             .unwrap()
             .amount;
         assert_ne!(amt_before, amt_after);
-        app.press_keys(["x"]).unwrap();
+        app.press_keys(["x", "Esc"]).unwrap();
+        assert_eq!(app.input.mode, Mode::Normal);
         assert!(app.instrument(inst_id).unwrap().rack.zones[0]
             .cable(sel_cid)
             .is_none());
@@ -2038,15 +1799,24 @@ mod tests {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
         // Start with a fresh Synth Rack (zero Sampler modules!).
-        app.execute_command("new synth SynthToSample").unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "SynthToSample".into(),
+            sound: workflow::SoundChoice::Template(RackTemplate::Synth),
+            channel: None,
+        })
+        .unwrap();
         let inst_id = app.active_instrument().unwrap();
         assert!(app.instrument(inst_id).unwrap().rack.zones[0]
             .modules
             .iter()
             .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))));
 
-        // Assign via `:sample` (shared SPOT with Sample Browser `B`!)
-        app.execute_command("sample samples/pad_c3.wav").unwrap();
+        // Assign via Action::ZoneSetSample (shared SPOT with Sample Browser `B`!)
+        app.apply(Action::ZoneSetSample {
+            instrument: Some(inst_id),
+            path: "samples/pad_c3.wav".into(),
+        })
+        .unwrap();
 
         let inst = app.instrument(inst_id).unwrap();
         let zone = &inst.rack.zones[0];
@@ -2476,16 +2246,6 @@ mod tests {
             RackTab::Panel,
             "L from Zones tab must switch to Panel tab"
         );
-
-        // 5. Invalid bounce zone error advertises 1-based z1 (never stale z0).
-        let err = app
-            .execute_command("bounce zone 1 bogus_zone_xyz")
-            .expect_err("bogus bounce zone must fail");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("use z1") && !msg.contains("z0"),
-            "bounce zone error must advertise 1-based z1, got: {msg}"
-        );
     }
 
     #[test]
@@ -2506,7 +2266,7 @@ mod tests {
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
         let inst_id = app.doc.project().instruments[0].id;
         app.open_instrument(inst_id).unwrap();
-        app.press_keys(["L", "L"]).unwrap();
+        app.set_rack_tab(RackTab::Zones);
         assert_eq!(app.rack_ui.tab, RackTab::Zones);
 
         // 1. VOICE params + Root Note are exposed directly as first-class ControlTarget::Param!
@@ -2527,7 +2287,7 @@ mod tests {
                 "Zones tab must expose ZoneParam::{expected_param:?} as ControlTarget::Param"
             );
         }
-        // Nudge RootMidi via ControlTarget::Param and reset via Alt+Backspace.
+        // Nudge RootMidi via ControlTarget::Param in Edit mode and reset via Backspace.
         let root_idx = ctrls
             .iter()
             .position(|c| {
@@ -2542,13 +2302,12 @@ mod tests {
             .unwrap();
         app.control_cursor = root_idx;
         let orig_root = app.instrument(inst_id).unwrap().rack.zones[0].root_midi;
-        app.press_keys(["."]).unwrap();
+        app.press_keys(["e", "l"]).unwrap();
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[0].root_midi,
             orig_root + 1
         );
-        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
-            .unwrap();
+        app.press_keys(["Backspace", "Esc"]).unwrap();
         assert_eq!(app.instrument(inst_id).unwrap().rack.zones[0].root_midi, 60);
 
         // 2. `a` opens `"Add Zone…"` picker supporting Blank Sampler (1), Synth Pad (2), Blank Modular (3),
@@ -2582,15 +2341,14 @@ mod tests {
         assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(app.instrument(inst_id).unwrap().rack.zones.len(), 5);
 
-        // 3. `d` duplicates active zone right next to it, and `Alt+k` / `Alt+j` reorders zones.
+        // 3. `d` duplicates active zone right next to it, and `J`/`K` in Edit mode reorders zones.
         let z_before_dup = app.instrument(inst_id).unwrap().rack.zones[app.rack_ui.zone_cursor].id;
         app.press_keys(["d"]).unwrap();
         assert_eq!(app.instrument(inst_id).unwrap().rack.zones.len(), 6);
         let dup_idx = app.rack_ui.zone_cursor;
         let dup_id = app.instrument(inst_id).unwrap().rack.zones[dup_idx].id;
         assert_ne!(dup_id, z_before_dup);
-        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT))
-            .unwrap();
+        app.press_keys(["e", "K", "Esc"]).unwrap();
         assert_eq!(app.rack_ui.zone_cursor, dup_idx - 1);
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[dup_idx - 1].id,
@@ -2632,8 +2390,14 @@ mod tests {
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
 
         // 1. Blank Modular has empty panel_pins, yet pill 0 ("Rack") keeps all 5 RackParam controls accessible!
-        app.execute_command("instrument ModBlank modular").unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "ModBlank".into(),
+            sound: workflow::SoundChoice::Template(RackTemplate::Modular),
+            channel: None,
+        })
+        .unwrap();
         let mod_id = app.selected_instrument.unwrap();
+        let mod_zone_id = app.instrument(mod_id).unwrap().rack.zones[0].id;
         app.open_instrument(mod_id).unwrap();
         assert!(app.instrument(mod_id).unwrap().rack.panel_pins.is_empty());
         let rv = instrument_rack_view(&app);
@@ -2662,8 +2426,20 @@ mod tests {
         );
 
         // 3. `B` targets the currently focused Sampler module on Panel (when 2 Sampler modules exist)!
-        app.execute_command("mod add sampler SampA").unwrap();
-        app.execute_command("mod add sampler SampB").unwrap();
+        app.apply(Action::RackAddModule {
+            instrument: mod_id,
+            zone: mod_zone_id,
+            kind: ModuleKindTag::Sampler,
+            name: Some("SampA".into()),
+        })
+        .unwrap();
+        app.apply(Action::RackAddModule {
+            instrument: mod_id,
+            zone: mod_zone_id,
+            kind: ModuleKindTag::Sampler,
+            name: Some("SampB".into()),
+        })
+        .unwrap();
         let samp_b_id = app.instrument(mod_id).unwrap().rack.zones[0]
             .modules
             .iter()
@@ -2680,7 +2456,7 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
 
-        // 4. Contextual `r` rename on Panel module pill, Quick Pin label, `Alt+j/k` pin reorder, and pinned badge!
+        // 4. Contextual `r` rename on Panel module pill, Quick Pin label, `J/K` pin reorder in Edit mode, and pinned badge!
         let lead_id = app.doc.project().instruments[0].id;
         app.open_instrument(lead_id).unwrap();
         app.rack_ui.panel_slot = 0;
@@ -2701,9 +2477,8 @@ mod tests {
             app.instrument(lead_id).unwrap().rack.panel_pins[0].target,
             pin0_target
         );
-        // `Alt+j` reorders Quick pin 0 -> index 1 and tracks control_cursor!
-        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT))
-            .unwrap();
+        // `J` in Edit mode reorders Quick pin 0 -> index 1 and tracks control_cursor!
+        app.press_keys(["e", "J", "Esc"]).unwrap();
         assert_eq!(
             app.instrument(lead_id).unwrap().rack.panel_pins[1].label,
             "MagicCut"
@@ -2762,7 +2537,7 @@ mod tests {
 
         // 5. Patchbay: duplicate cables filtered out of `c` connect picker, AND `c` on a selected cable
         //    re-patches destination preserving exact cable ID, Quick Panel pins, and Macro bindings!
-        app.press_keys(["L"]).unwrap();
+        app.set_rack_tab(RackTab::Patchbay);
         assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
         let z0 = app.instrument(lead_id).unwrap().rack.zones[0].clone();
         let existing_cable = z0.cables[0];
@@ -2825,8 +2600,20 @@ mod tests {
         );
 
         // 6. `o` on `gi` opens audio-channel route picker directly!
-        app.execute_command("channel Audio AltBus").unwrap();
-        let alt_bus_id = app.channel_id("AltBus").unwrap();
+        app.apply(Action::CreateChannel {
+            name: "AltBus".into(),
+            kind: cadence_core::mixer::ChannelKind::Audio,
+        })
+        .unwrap();
+        let alt_bus_id = app
+            .doc
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .find(|c| c.name == "AltBus")
+            .unwrap()
+            .id;
         app.open_instrument(lead_id).unwrap();
         app.press_keys(["o"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");

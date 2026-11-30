@@ -1,7 +1,8 @@
 //! Project and `TAKE_VERSION` format closure tests: strict schema validation,
 //! `LiveFlags` outside undo, `LanePart` invariants, single-newline save hygiene,
 //! and strict rejection of mismatched versions, missing required fields, and unknown fields.
-use cadence_app::{load_document, Action, App};
+use crate::common::{demo_app, hermetic_app};
+use cadence_app::{load_document, Action};
 use cadence_core::{
     material::{
         parse_document_json, write_document_json, Edit, LanePart, LiveFlags, PhaseMode, Placement,
@@ -16,8 +17,7 @@ use serde_json::{json, Value};
 fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.json");
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&path));
-    let mut app = App::new_with_library(Project::demo(), path.clone(), lib).unwrap();
+    let mut app = hermetic_app(Project::demo(), path.clone());
     let lead = app.project().lanes[0].id;
     let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
 
@@ -36,7 +36,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     assert!(app.dirty(), "flags mark document dirty for save");
 
     // Material edit + undo preserves live flags.
-    app.execute_command("bpm 144").unwrap();
+    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
     assert_eq!(app.revision(), rev0 + 1);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bpm, 136.0);
@@ -84,7 +84,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
 
 #[test]
 fn launching_parts_never_bumps_revision_and_lane_part_lifecycle_holds() {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut app = demo_app();
     let lead = app.project().lanes[0].id;
     let part = app.project().lanes[0].parts[0];
     let rev = app.revision();

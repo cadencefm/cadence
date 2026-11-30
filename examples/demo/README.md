@@ -28,7 +28,7 @@ Once open:
 - Press **`gm`** to inspect the 32-bit float **Mixer Console** (`0 dB` hairline, `+6 dB` headroom, sidechain ducks, and GR meters), or **`gG`** then **`zz`** for the entire 5-column **Signal Graph**!
 - Press **`gb`** then **`zz`** for the full-screen 9-lane Ableton-style **Launchpad Matrix** — launch `Drop Supersaw`, `Arp 32nd Lift`, `Kit Build`, `Kit Climax`, `Climax Lead`, `Build Riser`, or `Drop Impact` over the song!
 - Press **`gj`** (or **`Ctrl+Shift+j`**) to enter **Jam Mode**, press **`q`** to pop open the Lead lane layer, or play melodies on `z–,`!
-- Press **`:open "Bell Mini"`** then **`gp`** to edit the inline `:mini` counter-melody!
+- Press **`:`** (Fuzzy Action Palette), type **`Bell Mini`**, and press **`Enter`** (then **`Enter`** in the Pattern deck) to edit the inline Mini-Notation counter-melody!
 
 ## Musical Structure (8 Sections × 8 Bars)
 

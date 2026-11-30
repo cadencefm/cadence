@@ -1,7 +1,7 @@
 //! Dedicated Sample / Waveform Deck (`gw`, `DeckKind::Sample`):
 //! non-destructive crop/loop editing, zero-crossing snapping, transient & equal-grid slicing,
-//! active-slice auditioning, one-step Slice-to-Rack-Kit conversion, lossless RIFF WAV metadata
-//! write-back, and `:slice` / `:sample write-meta` Ex commands.
+//! active-slice auditioning, one-step Slice-to-Rack-Kit conversion, and lossless RIFF WAV metadata
+//! write-back.
 use super::*;
 use crate::document::CoalesceKey;
 use crate::layout::{Deck, DeckKind, Target};
@@ -334,7 +334,7 @@ impl App {
             "FREE"
         };
         self.status = format!(
-            "Sample · {time_str} (f{cursor}){slice_hint} · {snap} · [/] crop · s split · d/D slice · A play · K kit"
+            "Sample · {time_str} (f{cursor}){slice_hint} · {snap} · e edit · E wav ops · A play · K kit"
         );
     }
 
@@ -463,147 +463,111 @@ impl App {
         self.update_sample_deck_status(inst, zone, module);
     }
 
-    /// `NORMAL`-mode key dispatch when `DeckKind::Sample` is focused.
-    /// Strict 4-tier keyboard grammar: `h`/`j`/`k`/`l`/`H`/`L`/`w`/`b` ONLY navigate & select.
-    pub(crate) fn handle_sample_deck_key(
-        &mut self,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
-        let (inst, zone, module) = self.focused_sample_target()?;
-        let loaded = self.loaded_sample_for(inst, zone, module);
-        let frames = loaded.as_ref().map_or(0, |s| s.frames);
-
-        let scrub = |app: &mut App, dir: isize, coarse: bool| -> Outcome {
-            if frames == 0 {
-                app.status = "No sample loaded · press B to browse samples".into();
-                return Outcome::default();
-            }
-            let (vs, ve) = sample_deck_window(
-                app.sample_ui.cursor_frame,
-                frames,
-                app.sample_ui.zoom,
-                app.sample_ui.view_start_frame.get(),
-            );
-            let vis = ve.saturating_sub(vs).max(1);
-            let base = if coarse {
-                (vis / 10).max(1)
-            } else {
-                (vis / 100).max(1)
-            };
-            let delta = base.saturating_mul(count.max(1));
-            app.sample_ui.cursor_frame = if dir < 0 {
-                app.sample_ui.cursor_frame.saturating_sub(delta)
-            } else {
-                app.sample_ui
-                    .cursor_frame
-                    .saturating_add(delta)
-                    .min(frames - 1)
-            };
-            let (nvs, _) =
-                sample_deck_window(app.sample_ui.cursor_frame, frames, app.sample_ui.zoom, vs);
-            app.sample_ui.view_start_frame.set(nvs);
-            app.update_sample_deck_status(inst, zone, module);
-            Outcome::default()
+    /// Scrub the Sample deck cursor (`h`/`l` fine, `H`/`L` coarse) without mutating project state.
+    pub(crate) fn scrub_sample_deck(&mut self, dir: isize, coarse: bool, count: usize) {
+        let Some((inst, zone, module)) = self.focused_sample_target() else {
+            return;
         };
-
-        match key.code {
-            // Tier 1 navigation — strictly non-mutating
-            KeyCode::Char('h') | KeyCode::Left => Some(Ok(scrub(self, -1, false))),
-            KeyCode::Char('l') | KeyCode::Right => Some(Ok(scrub(self, 1, false))),
-            KeyCode::Char('H') => Some(Ok(scrub(self, -1, true))),
-            KeyCode::Char('L') => Some(Ok(scrub(self, 1, true))),
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.sample_ui.toolbar_field =
-                    self.sample_ui.toolbar_field.step(count.max(1) as isize);
-                self.status = format!(
-                    "Sample control: {} · Alt+h/l ,/. adjust · Enter exact",
-                    self.sample_ui.toolbar_field.label()
-                );
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.sample_ui.toolbar_field =
-                    self.sample_ui.toolbar_field.step(-(count.max(1) as isize));
-                self.status = format!(
-                    "Sample control: {} · Alt+h/l ,/. adjust · Enter exact",
-                    self.sample_ui.toolbar_field.label()
-                );
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('w') => {
-                Some(Ok(self.jump_sample_marker(inst, zone, module, true, count)))
-            }
-            KeyCode::Char('b') => {
-                Some(Ok(self.jump_sample_marker(inst, zone, module, false, count)))
-            }
-            KeyCode::Char('0') => {
-                self.navigate_sample_deck_edge(false);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('$' | 'G') => {
-                self.navigate_sample_deck_edge(true);
-                Some(Ok(Outcome::default()))
-            }
-
-            // Crop & Loop boundaries
-            KeyCode::Char('[') => Some(self.set_sample_crop_from_cursor(inst, zone, module, false)),
-            KeyCode::Char(']') => Some(self.set_sample_crop_from_cursor(inst, zone, module, true)),
-            KeyCode::Char('{') => Some(self.set_sample_loop_from_cursor(inst, zone, module, false)),
-            KeyCode::Char('}') => Some(self.set_sample_loop_from_cursor(inst, zone, module, true)),
-            KeyCode::Char('m') => Some(self.cycle_sample_loop_mode(inst, zone, module)),
-            KeyCode::Char('v') => {
-                self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
-                self.status = if self.sample_ui.snap_zero {
-                    "Zero-crossing snap: ON".into()
-                } else {
-                    "Zero-crossing snap: OFF (free sample-accurate placement)".into()
-                };
-                Some(Ok(Outcome::default()))
-            }
-
-            // Slicing verbs
-            KeyCode::Char('s') => Some(self.split_sample_at_cursor(inst, zone, module)),
-            KeyCode::Char('x') => Some(self.delete_sample_slice_at_cursor(inst, zone, module)),
-            KeyCode::Char('X') => Some(self.clear_sample_slices(inst, zone, module)),
-            KeyCode::Char('d') => Some(self.auto_slice_transients(inst, zone, module)),
-            KeyCode::Char('D') => Some(self.auto_slice_grid(inst, zone, module)),
-            KeyCode::Char('r') => Some(self.begin_rename_active_slice(inst, zone, module)),
-
-            // Audition, Browser, Offline WAV Edit, Slice-to-Kit, RIFF write-back
-            KeyCode::Char('A') => Some(self.audition_active_sample_slice(inst, zone, module)),
-            KeyCode::Char('B') => Some(self.begin_sample_browser(BrowserTarget::AssignModule {
-                instrument: inst,
-                zone_id: zone,
-                module_id: Some(module),
-            })),
-            KeyCode::Char('e') => Some(self.open_sample_edit_picker(inst, zone, module)),
-            KeyCode::Char('T') => Some(self.apply(Action::ProcessSample {
-                instrument: inst,
-                zone,
-                module,
-                edit: SampleEditOp::Trim,
-            })),
-            KeyCode::Char('N') => Some(self.apply(Action::ProcessSample {
-                instrument: inst,
-                zone,
-                module,
-                edit: SampleEditOp::Normalize {
-                    target_dbfs: DEFAULT_NORMALIZE_TARGET_DBFS,
-                },
-            })),
-            KeyCode::Char('K') => Some(self.open_slice_to_kit_picker(inst, zone, module)),
-            KeyCode::Char('W') => Some(self.apply(Action::WriteSampleRiffMetadata {
-                instrument: inst,
-                zone,
-                module,
-            })),
-            KeyCode::Enter => Some(self.handle_sample_deck_enter(inst, zone, module)),
-            _ => None,
+        let frames = self
+            .loaded_sample_for(inst, zone, module)
+            .map_or(0, |s| s.frames);
+        if frames == 0 {
+            self.status = "No sample loaded · press B to browse samples".into();
+            return;
         }
+        let (vs, ve) = sample_deck_window(
+            self.sample_ui.cursor_frame,
+            frames,
+            self.sample_ui.zoom,
+            self.sample_ui.view_start_frame.get(),
+        );
+        let vis = ve.saturating_sub(vs).max(1);
+        let base = if coarse {
+            (vis / 10).max(1)
+        } else {
+            (vis / 100).max(1)
+        };
+        let delta = base.saturating_mul(count.max(1));
+        self.sample_ui.cursor_frame = if dir < 0 {
+            self.sample_ui.cursor_frame.saturating_sub(delta)
+        } else {
+            self.sample_ui
+                .cursor_frame
+                .saturating_add(delta)
+                .min(frames - 1)
+        };
+        let (nvs, _) =
+            sample_deck_window(self.sample_ui.cursor_frame, frames, self.sample_ui.zoom, vs);
+        self.sample_ui.view_start_frame.set(nvs);
+        self.update_sample_deck_status(inst, zone, module);
     }
 
-    fn jump_sample_marker(
+    pub(crate) fn step_sample_toolbar(&mut self, delta: isize) {
+        if self.focused_sample_target().is_none() {
+            return;
+        }
+        self.sample_ui.toolbar_field = self.sample_ui.toolbar_field.step(delta);
+        self.status = format!(
+            "Sample control: {} · e edit · Enter exact",
+            self.sample_ui.toolbar_field.label()
+        );
+    }
+
+    pub(crate) fn toggle_sample_zero_snap(&mut self) {
+        if self.focused_sample_target().is_none() {
+            return;
+        }
+        self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
+        self.status = if self.sample_ui.snap_zero {
+            "Zero-crossing snap: ON".into()
+        } else {
+            "Zero-crossing snap: OFF (free sample-accurate placement)".into()
+        };
+    }
+
+    pub(crate) fn sample_deck_browse_assign(&mut self) -> Result<Outcome> {
+        let Some((inst, zone, module)) = self.focused_sample_target() else {
+            return self.browse_samples();
+        };
+        self.begin_sample_browser(BrowserTarget::AssignModule {
+            instrument: inst,
+            zone_id: zone,
+            module_id: Some(module),
+        })
+    }
+
+    pub(crate) fn sample_deck_trim(&mut self) -> Option<Result<Outcome>> {
+        let (inst, zone, module) = self.focused_sample_target()?;
+        Some(self.apply(Action::ProcessSample {
+            instrument: inst,
+            zone,
+            module,
+            edit: SampleEditOp::Trim,
+        }))
+    }
+
+    pub(crate) fn sample_deck_normalize(&mut self) -> Option<Result<Outcome>> {
+        let (inst, zone, module) = self.focused_sample_target()?;
+        Some(self.apply(Action::ProcessSample {
+            instrument: inst,
+            zone,
+            module,
+            edit: SampleEditOp::Normalize {
+                target_dbfs: DEFAULT_NORMALIZE_TARGET_DBFS,
+            },
+        }))
+    }
+
+    pub(crate) fn sample_deck_write_riff(&mut self) -> Option<Result<Outcome>> {
+        let (inst, zone, module) = self.focused_sample_target()?;
+        Some(self.apply(Action::WriteSampleRiffMetadata {
+            instrument: inst,
+            zone,
+            module,
+        }))
+    }
+
+    pub(crate) fn jump_sample_marker(
         &mut self,
         inst: Id,
         zone: u16,
@@ -661,7 +625,7 @@ impl App {
         Outcome::default()
     }
 
-    fn set_sample_crop_from_cursor(
+    pub(crate) fn set_sample_crop_from_cursor(
         &mut self,
         inst: Id,
         zone: u16,
@@ -714,7 +678,7 @@ impl App {
         }
     }
 
-    fn set_sample_loop_from_cursor(
+    pub(crate) fn set_sample_loop_from_cursor(
         &mut self,
         inst: Id,
         zone: u16,
@@ -777,7 +741,12 @@ impl App {
         }
     }
 
-    fn cycle_sample_loop_mode(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
+    pub(crate) fn cycle_sample_loop_mode(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?
@@ -800,7 +769,12 @@ impl App {
         })
     }
 
-    fn split_sample_at_cursor(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
+    pub(crate) fn split_sample_at_cursor(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?
@@ -839,7 +813,7 @@ impl App {
         })
     }
 
-    fn delete_sample_slice_at_cursor(
+    pub(crate) fn delete_sample_slice_at_cursor(
         &mut self,
         inst: Id,
         zone: u16,
@@ -880,7 +854,12 @@ impl App {
         Ok(out)
     }
 
-    fn clear_sample_slices(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
+    pub(crate) fn clear_sample_slices(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?;
@@ -977,7 +956,12 @@ impl App {
         Ok(out)
     }
 
-    fn begin_rename_active_slice(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
+    pub(crate) fn begin_rename_active_slice(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?
@@ -1003,7 +987,7 @@ impl App {
         self.begin_sample_slice_label_input(inst, zone, module, slice_index, current)
     }
 
-    fn audition_active_sample_slice(
+    pub(crate) fn audition_active_sample_slice(
         &mut self,
         inst: Id,
         zone: u16,
@@ -1038,7 +1022,12 @@ impl App {
         })
     }
 
-    fn handle_sample_deck_enter(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
+    pub(crate) fn handle_sample_deck_enter(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
         if self.loaded_sample_for(inst, zone, module).is_none() {
             return self.begin_sample_browser(BrowserTarget::AssignModule {
                 instrument: inst,
@@ -1084,7 +1073,7 @@ impl App {
         }
     }
 
-    /// Tier 3 (`Alt+h/l`) and Tier 4 (`,/.` & `</>`) direct adjustment on the Sample deck.
+    /// Scalar adjustment (`h`/`l` fine, `H`/`L` coarse in `Mode::Edit`) on the Sample deck.
     pub(crate) fn nudge_sample_deck(
         &mut self,
         dir: i8,
@@ -1268,7 +1257,7 @@ impl App {
         )
     }
 
-    /// Universal reset (`Alt+Backspace`) on the Sample deck.
+    /// Universal reset (`Backspace` in `Mode::Edit`) on the Sample deck.
     pub(crate) fn reset_sample_deck_focused(&mut self) -> Result<Outcome> {
         let Some((inst, zone, module)) = self.focused_sample_target() else {
             return Ok(Outcome::default());
@@ -1807,175 +1796,6 @@ impl App {
         })
     }
 
-    /// Execute `:slice <subcommand>` Ex commands.
-    pub(crate) fn execute_slice_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let usage = "Usage: :slice auto [sens] [min_gap_ms] | grid <N> | add [frame] [label] | rename <idx> <label> | del <idx> | clear | kit [replace] [nopattern]";
-        ensure!(!args.is_empty(), "{usage}");
-        let (inst, zone, module) = self
-            .resolve_sample_deck_target()
-            .context("No Sampler instrument in project")?;
-        let sub = args[0].to_ascii_lowercase();
-        match sub.as_str() {
-            "auto" | "transients" | "detect" => {
-                if let Some(s) = args.get(1) {
-                    let v: f32 = s
-                        .trim_end_matches('%')
-                        .parse()
-                        .context("Invalid sensitivity")?;
-                    let norm = if s.ends_with('%') || v > 1.0 {
-                        v / 100.0
-                    } else {
-                        v
-                    };
-                    self.sample_ui.sensitivity = norm.clamp(0.05, 1.0);
-                }
-                if let Some(g) = args.get(2) {
-                    let ms: f32 = g
-                        .trim_end_matches("ms")
-                        .parse()
-                        .context("Invalid min gap ms")?;
-                    self.sample_ui.min_gap_ms = ms.clamp(10.0, 500.0);
-                }
-                self.auto_slice_transients(inst, zone, module)
-            }
-            "grid" | "equal" => {
-                ensure!(args.len() == 2, "Usage: :slice grid <2..=32>");
-                let divs: usize = args[1].parse().context("Grid divisions must be 2..=32")?;
-                ensure!((2..=32).contains(&divs), "Grid divisions must be 2..=32");
-                self.sample_ui.grid_divisions = divs;
-                self.auto_slice_grid(inst, zone, module)
-            }
-            "add" | "split" => {
-                let smp = self
-                    .sampler_module_at(inst, zone, module)
-                    .context("Sampler missing")?
-                    .clone();
-                let sample = self
-                    .loaded_sample_for(inst, zone, module)
-                    .context("Sample is not loaded")?;
-                let frame = if let Some(tok) = args.get(1) {
-                    if let Some(ms) = tok.strip_suffix("ms") {
-                        let v: f64 = ms.parse().context("Invalid ms offset")?;
-                        ((v / 1000.0) * f64::from(sample.sample_rate))
-                            .round()
-                            .max(0.0) as usize
-                    } else if let Some(s) = tok.strip_suffix('s') {
-                        let v: f64 = s.parse().context("Invalid seconds offset")?;
-                        (v * f64::from(sample.sample_rate)).round().max(0.0) as usize
-                    } else {
-                        tok.parse::<usize>().context("Invalid frame index")?
-                    }
-                } else {
-                    self.sample_ui.cursor_frame
-                };
-                let label = if args.len() >= 3 {
-                    let joined = args[2..].join(" ");
-                    let trimmed = joined.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.chars().take(48).collect())
-                } else {
-                    None
-                };
-                let mut slices = smp.slices.clone();
-                ensure!(
-                    slices.len() < MAX_SAMPLE_SLICES,
-                    "Maximum of {MAX_SAMPLE_SLICES} slices reached"
-                );
-                slices.push(SampleSlice {
-                    frame: frame.min(sample.frames.saturating_sub(1)),
-                    label,
-                });
-                self.apply(Action::SetSamplerSlices {
-                    instrument: inst,
-                    zone,
-                    module,
-                    slices,
-                })
-            }
-            "rename" | "label" => {
-                ensure!(
-                    args.len() >= 3,
-                    "Usage: :slice rename <1-based-index> <label>"
-                );
-                let one_based: usize = args[1].parse().context("Slice index must be 1..=64")?;
-                ensure!(one_based >= 1, "Slice index is 1-based");
-                let smp = self
-                    .sampler_module_at(inst, zone, module)
-                    .context("Sampler missing")?
-                    .clone();
-                let idx = one_based - 1;
-                ensure!(
-                    idx < smp.slices.len(),
-                    "Slice {one_based} out of range (1..={})",
-                    smp.slices.len()
-                );
-                let mut slices = smp.slices.clone();
-                let raw = args[2..].join(" ");
-                let trimmed = raw.trim();
-                slices[idx].label =
-                    (!trimmed.is_empty()).then(|| trimmed.chars().take(48).collect());
-                self.apply(Action::SetSamplerSlices {
-                    instrument: inst,
-                    zone,
-                    module,
-                    slices,
-                })
-            }
-            "del" | "delete" | "rm" => {
-                ensure!(args.len() == 2, "Usage: :slice del <1-based-index>");
-                let one_based: usize = args[1].parse().context("Slice index must be 1..=64")?;
-                ensure!(one_based >= 1, "Slice index is 1-based");
-                let smp = self
-                    .sampler_module_at(inst, zone, module)
-                    .context("Sampler missing")?
-                    .clone();
-                let idx = one_based - 1;
-                ensure!(
-                    idx < smp.slices.len(),
-                    "Slice {one_based} out of range (1..={})",
-                    smp.slices.len()
-                );
-                let mut slices = smp.slices.clone();
-                slices.remove(idx);
-                self.apply(Action::SetSamplerSlices {
-                    instrument: inst,
-                    zone,
-                    module,
-                    slices,
-                })
-            }
-            "clear" => self.apply(Action::SetSamplerSlices {
-                instrument: inst,
-                zone,
-                module,
-                slices: Vec::new(),
-            }),
-            "kit" => {
-                let mut replace_existing = false;
-                let mut create_pattern = true;
-                for flag in &args[1..] {
-                    match flag.to_ascii_lowercase().as_str() {
-                        "replace" => replace_existing = true,
-                        "nopattern" | "no-pattern" | "kit-only" => create_pattern = false,
-                        "pattern" => create_pattern = true,
-                        other => {
-                            bail!("Unknown :slice kit option '{other}' (use replace, nopattern)")
-                        }
-                    }
-                }
-                self.apply(Action::SliceToRackKit {
-                    instrument: inst,
-                    zone,
-                    module,
-                    replace_existing,
-                    create_pattern,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })
-            }
-            _ => bail!("{usage}"),
-        }
-    }
-
     /// Execute `Action::ProcessSample`: apply an offline WAV transform (`Trim`, `Normalize`,
     /// `Reverse`, `FadeIn`, `FadeOut`), write a brand-new portable WAV under `samples/` via
     /// `HostIo::write_atomic`, and switch the `SamplerModule` in ONE atomic undoable commit
@@ -2202,95 +2022,5 @@ impl App {
         self.status = format!("{label} (u undoes)");
         out.samples_changed = true;
         Ok(out)
-    }
-
-    /// Execute `:sample trim | normalize [DBFS] | reverse | fade-in [DUR] | fade-out [DUR]`.
-    pub(crate) fn execute_sample_edit_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let (inst, zone, module) = self
-            .resolve_sample_deck_target()
-            .context("No Sampler instrument in project")?;
-        let sub = args
-            .first()
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let parse_opt_duration_ms = |tok: &str| -> Result<f32> {
-            let trimmed = tok.trim().to_ascii_lowercase();
-            let ms = if let Some(v) = trimmed.strip_suffix("ms") {
-                v.trim().parse::<f32>().context("Invalid ms duration")?
-            } else if let Some(v) = trimmed.strip_suffix('s') {
-                v.trim()
-                    .parse::<f32>()
-                    .context("Invalid seconds duration")?
-                    * 1000.0
-            } else {
-                trimmed
-                    .parse::<f32>()
-                    .context("Duration expects ms (e.g. 50ms) or seconds (e.g. 0.25s)")?
-            };
-            ensure!(ms.is_finite() && ms > 0.0, "Fade duration must be > 0 ms");
-            Ok(ms)
-        };
-        let edit = match sub.as_str() {
-            "trim" => {
-                ensure!(args.len() == 1, "Usage: :sample trim");
-                SampleEditOp::Trim
-            }
-            "normalize" | "norm" => {
-                ensure!(args.len() <= 2, "Usage: :sample normalize [DBFS]");
-                let target_dbfs = if let Some(raw) = args.get(1) {
-                    let cleaned = raw
-                        .trim()
-                        .trim_end_matches("dbfs")
-                        .trim_end_matches("dBFS")
-                        .trim_end_matches("db")
-                        .trim_end_matches("dB");
-                    let v: f32 = cleaned
-                        .parse()
-                        .context("Normalize target expects dBFS (e.g. -0.5 or -1.0)")?;
-                    ensure!(
-                        v.is_finite()
-                            && (MIN_NORMALIZE_TARGET_DBFS..=MAX_NORMALIZE_TARGET_DBFS).contains(&v),
-                        "Normalize target must be between {MIN_NORMALIZE_TARGET_DBFS} and {MAX_NORMALIZE_TARGET_DBFS} dBFS"
-                    );
-                    v
-                } else {
-                    DEFAULT_NORMALIZE_TARGET_DBFS
-                };
-                SampleEditOp::Normalize { target_dbfs }
-            }
-            "reverse" | "rev" => {
-                ensure!(args.len() == 1, "Usage: :sample reverse");
-                SampleEditOp::Reverse
-            }
-            "fade-in" | "fadein" => {
-                ensure!(args.len() <= 2, "Usage: :sample fade-in [MS|SECS]");
-                let duration_ms = args.get(1).map(|s| parse_opt_duration_ms(s)).transpose()?;
-                SampleEditOp::FadeIn { duration_ms }
-            }
-            "fade-out" | "fadeout" => {
-                ensure!(args.len() <= 2, "Usage: :sample fade-out [MS|SECS]");
-                let duration_ms = args.get(1).map(|s| parse_opt_duration_ms(s)).transpose()?;
-                SampleEditOp::FadeOut { duration_ms }
-            }
-            _ => bail!("Usage: :sample PATH | deck | write-meta | trim | normalize [DBFS] | reverse | fade-in [DUR] | fade-out [DUR]"),
-        };
-        self.apply(Action::ProcessSample {
-            instrument: inst,
-            zone,
-            module,
-            edit,
-        })
-    }
-
-    /// Execute `:sample write-meta` Ex command.
-    pub(crate) fn execute_sample_write_meta_command(&mut self) -> Result<Outcome> {
-        let (inst, zone, module) = self
-            .resolve_sample_deck_target()
-            .context("No Sampler instrument in project")?;
-        self.apply(Action::WriteSampleRiffMetadata {
-            instrument: inst,
-            zone,
-            module,
-        })
     }
 }

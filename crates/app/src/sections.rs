@@ -280,7 +280,7 @@ impl App {
         ensure!(self.section(id).is_some(), "Section missing");
         let target = self.next_instance_of(id).with_context(|| {
             format!(
-                "Section '{}' is not placed on the song · :section NAME place BAR",
+                "Section '{}' is not placed on the song · place it via the Palette",
                 self.section(id).map_or("", |section| section.name.as_str())
             )
         })?;
@@ -465,12 +465,23 @@ impl App {
         }
     }
 
-    /// Make the section's block under the cursor this instance's own: a copy of it as an
-    /// override, so that the keys change this instance and no other.
-    pub(crate) fn own_block_at_cursor(&mut self) -> Result<Outcome> {
+    /// An instance-owned override block under the Arrange cursor, with its instance.
+    pub(crate) fn instance_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
+        let block = self.block(self.selected_placement?)?;
+        match block.home {
+            Home::Instance(at) => Some((block, at)),
+            Home::Song | Home::Section(_) => None,
+        }
+    }
+
+    /// Make a section's block (`placement`, or the selected block) this instance's own: a copy
+    /// of it as an override, so that edits change this instance and no other.
+    pub(crate) fn own_section_block(&mut self, placement: Option<Id>) -> Result<Outcome> {
+        let target_id = placement
+            .or(self.selected_placement)
+            .context("No section block selected")?;
         let block = self
-            .selected_placement
-            .and_then(|id| self.block(id))
+            .block(target_id)
             .filter(|block| block.home != Home::Song)
             .context("No section block under the cursor")?;
         let placed = self
@@ -479,16 +490,79 @@ impl App {
         let Home::Section(at) = block.home else {
             bail!("This block is already this {}'s own", placed.name);
         };
+        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(target_id);
+        let prev_cursor = self.control_cursor;
         let mut own = block.placement.clone();
         own.id = self.doc.fresh_ids(1)?[0];
+        let own_id = own.id;
         let label = format!(
-            "{} is this {}'s own here · the keys change this one only · x gives it the section's again",
+            "{} is this {}'s own here · edits stay on this instance · Scope or x reverts to every {}",
             self.part_name(own.part),
+            placed.name,
             placed.name
         );
         let edit = self.put_placement_in(Home::Instance(at), block.lane, own)?;
         let out = self.commit(vec![edit], label)?;
-        self.select_at_cursor();
+        if detail_focused {
+            self.selected_placement = Some(own_id);
+            self.show_detail(Detail::Placement(own_id));
+            let len = self.control_descriptors().len();
+            self.control_cursor = prev_cursor.min(len.saturating_sub(1));
+        } else {
+            self.select_at_cursor();
+        }
+        Ok(out)
+    }
+
+    /// Remove an instance-owned override block (`placement`) so the section's shared block plays
+    /// here again. Keeps the Placement deck focused on the revealed shared block when open.
+    pub(crate) fn revert_section_block(&mut self, placement: Id) -> Result<Outcome> {
+        let block = self.block(placement).context("Placement missing")?;
+        let Home::Instance(at) = block.home else {
+            bail!("This block is already shared across the section");
+        };
+        let placed = self
+            .placed_section_of(block.home)
+            .context("Section missing")?;
+        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(placement);
+        let prev_cursor = self.control_cursor;
+        let lane = block.lane;
+        let start_step = block.placement.start_step;
+        let part_name = self.part_name(block.placement.part);
+        let status = format!(
+            "Reverted this {}'s {} · every {} plays here again · u restores it",
+            placed.name, part_name, placed.name
+        );
+        let out = self.commit(
+            vec![Edit::RemovePlacement { id: placement }],
+            status.clone(),
+        )?;
+        // Find the revealed block on this lane at this step (normally the underlying section item).
+        let revealed = self
+            .doc
+            .project()
+            .sheets()
+            .lane(lane)
+            .iter()
+            .find(|played| {
+                played.from <= start_step
+                    && start_step < played.until
+                    && played.instance.is_some_and(|inst| inst.id == at.id)
+            })
+            .map(|played| played.placement.id);
+        if detail_focused {
+            if let Some(next_id) = revealed {
+                self.selected_placement = Some(next_id);
+                self.show_detail(Detail::Placement(next_id));
+                let len = self.control_descriptors().len();
+                self.control_cursor = prev_cursor.min(len.saturating_sub(1));
+            } else {
+                self.select_at_cursor();
+            }
+        } else {
+            self.select_at_cursor();
+        }
+        self.status = status;
         Ok(out)
     }
 
@@ -511,9 +585,9 @@ impl App {
     pub(crate) fn block_reach(&self, home: Home) -> Option<String> {
         let name = self.placed_section_of(home)?.name;
         Some(if matches!(home, Home::Instance(_)) {
-            format!("This block is this {name}'s own · changes stay here · x gives it the section's again")
+            format!("This block is this {name}'s own · changes stay here · Scope or x reverts to every {name}")
         } else {
-            format!("This block is {name}'s · changes reach every {name} · :section {name} own makes it this one's")
+            format!("This block is {name}'s · changes reach every {name} · Scope row makes it this one's")
         })
     }
 
@@ -568,9 +642,8 @@ impl App {
             (Some(placed), _) => placed.start_step,
             (None, Some(step)) => step,
             (None, None) => bail!(
-                "'{}' is not placed · :section {} capture BAR says which bars it becomes",
+                "'{}' is not placed · move to a bar and redefine it from the Palette",
                 definition.name,
-                definition.name
             ),
         };
         let end = start + definition.length_steps;

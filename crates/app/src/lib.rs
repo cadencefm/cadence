@@ -39,7 +39,6 @@ mod arrangement;
 mod bounce;
 mod browser;
 mod clipboard;
-mod commands;
 mod controls;
 mod decks;
 mod devices;
@@ -52,6 +51,7 @@ mod groove_browser;
 mod hints;
 pub mod host_io;
 mod input;
+mod keymap;
 pub mod keys;
 pub mod layout;
 mod links_ui;
@@ -97,6 +97,7 @@ pub use hints::TUTORIAL;
 pub use host_io::{CoreHostIo, DirEntryInfo, HostIo, MemoryHostIo};
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
+pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use mini_editor::MiniEditorView;
 pub use palette::{PaletteItemView, PaletteView};
@@ -108,13 +109,14 @@ pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
     StartRecordingOpts,
 };
-pub use song_props::{SongPropRowView, SongPropertiesView};
+pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
 pub use state::{
     ArrangeUiState, AssetCatalogs, HelpUiState, MidiState, RackUiState, SampleDeckUiState,
     SampleToolbarField, SettingsUiState, TakeSession, ViewState,
 };
 pub use transport::Transport;
 pub use value_editor::{ValueCursorView, ValueInputView};
+pub use view::HelpTab;
 pub use zones::ZoneControl;
 
 use browser::BrowserTarget;
@@ -212,6 +214,8 @@ enum ConfirmAction {
 #[derive(Clone, Debug, PartialEq)]
 enum Mode {
     Normal,
+    /// Home-row direct sculpting mode (`e` on any editable deck, `Esc` returns to `Normal`).
+    Edit,
     /// Piano-keyboard Pattern step entry (`i` on editable Notes: `z-,`, `1-8`, `.`).
     Insert,
     Authoring,
@@ -539,7 +543,7 @@ pub struct App {
     back: Vec<Navigation>,
     last_edit: Option<Vec<Edit>>,
     preview_patch: RackPatch,
-    /// Persisted global user preferences (`g,` or `:settings`).
+    /// Persisted global user preferences (`g,` or `Ctrl+,`).
     pub config: cadence_core::config::UserConfig,
 
     // ── Live Transport, Compiled Score, Staging & Status ──
@@ -681,7 +685,7 @@ impl App {
             live,
             audio_score,
             staging: None,
-            status: "Enter open · Alt+hjkl / ,. adjust · g decks · gj jam · ? guide".into(),
+            status: "Enter open · e edit · & links · g decks · gj jam · ? guide".into(),
             from_here: false,
             last_export_summary: None,
             devices: AudioDevicesState::default(),
@@ -945,6 +949,14 @@ impl App {
     }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
         match self.input.mode {
+            Mode::Edit => view::UiModeKind::Edit,
+            Mode::Settings if self.settings_ui.editing_values => view::UiModeKind::Edit,
+            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
+                view::UiModeKind::Edit
+            }
+            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
+                view::UiModeKind::Edit
+            }
             Mode::Normal | Mode::Insert => view::UiModeKind::Normal,
             Mode::Jam | Mode::Stage => view::UiModeKind::Jam,
             _ => view::UiModeKind::Overlay,
@@ -959,7 +971,7 @@ impl App {
     pub fn show_tutorial(&self) -> bool {
         self.input.mode == Mode::Tutorial
     }
-    pub fn confirm_quit(&self) -> bool {
+    pub fn in_confirm_mode(&self) -> bool {
         matches!(self.input.mode, Mode::Confirm(_))
     }
     pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
@@ -1505,7 +1517,7 @@ impl App {
         self.settings_ui.persist_on_change = persist;
     }
 
-    /// Update contextual footer key hints visibility (shared by Settings, Action Palette, and `:tips`).
+    /// Update contextual footer key hints visibility (shared by Settings and Action Palette).
     pub(crate) fn set_key_hints_visible(&mut self, visible: bool) {
         self.view_state.tips = visible;
         self.config.show_key_hints = visible;
@@ -1585,7 +1597,7 @@ impl App {
         self.input.resume_mode = None;
     }
 
-    /// Single authoritative dirty-checked quit flow shared by `:q`, Action Palette,
+    /// Single authoritative dirty-checked quit flow shared by `Ctrl+q`, Action Palette,
     /// OS window close (`CloseRequested`), and macOS `Cmd+Q` / `Cmd+W`.
     pub fn request_quit(&mut self) -> Outcome {
         let mut out = if self.has_preview_browser() {
@@ -1766,7 +1778,7 @@ impl App {
         self.settings_ui.config_dirty = true;
     }
 
-    /// Reset the currently focused core row in Settings back to its authoritative default (`Alt+Backspace`).
+    /// Reset the currently focused core row in Settings back to its authoritative default (`Backspace` in Settings edit sub-mode).
     pub(crate) fn reset_focused_setting(&mut self) {
         use cadence_core::follow::FollowMode;
         use cadence_core::music::{named_scale, note_name, scale_label};

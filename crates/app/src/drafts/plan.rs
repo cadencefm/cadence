@@ -531,7 +531,7 @@ impl WorkflowDraft {
                     parse_normalized(&self.duck_depth)?;
                 }
                 DraftField::DuckRecovery => {
-                    let ms = crate::commands::parse_ms(&self.duck_recovery)?;
+                    let ms = crate::param_ops::parse_ms(&self.duck_recovery)?;
                     ensure!(
                         (10.0..=2000.0).contains(&ms),
                         "Duck recovery must be 10..2000 ms"
@@ -733,7 +733,7 @@ impl WorkflowDraft {
                     .context("Choose a sidechain trigger part")?,
                 target: self.duck_target,
                 depth: parse_normalized(&self.duck_depth)?,
-                recovery_ms: crate::commands::parse_ms(&self.duck_recovery)?,
+                recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
             },
             WorkflowKind::EditDuck(id) => WorkflowPlan::Duck {
                 id: Some(id),
@@ -743,7 +743,7 @@ impl WorkflowDraft {
                     .context("Choose a sidechain trigger part")?,
                 target: self.duck_target,
                 depth: parse_normalized(&self.duck_depth)?,
-                recovery_ms: crate::commands::parse_ms(&self.duck_recovery)?,
+                recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
             },
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
                 let edit_id = match self.kind {

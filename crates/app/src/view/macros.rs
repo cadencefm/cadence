@@ -183,18 +183,63 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Action;
     use cadence_core::material::Project;
+    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::params::ParamAddress;
+    use cadence_core::rack::{ModuleKind, ModuleParam};
 
     #[test]
     fn macro_binding_min_and_max_display_use_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "macros-unit.json".into()).unwrap();
-        let ch_name = app.project().mixer.channels[0].name.clone();
-        app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
-            .unwrap();
-        app.execute_command(&format!("macro 1 bind channel {ch_name} gain 0.0 1.0"))
-            .unwrap();
-        app.execute_command(&format!("macro 1 bind channel {ch_name} pan 0.0 1.0"))
-            .unwrap();
+        let saw = app
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.name == "Saw")
+            .expect("demo Saw instrument");
+        let saw_id = saw.id;
+        let zone_id = saw.rack.zones[0].id;
+        let filter_mod_id = saw.rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            .expect("Saw filter module")
+            .id;
+        let ch_ref = ChannelRef::Channel(app.project().mixer.channels[0].id);
+
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Module {
+                instrument: saw_id,
+                zone: zone_id,
+                module: filter_mod_id,
+                param: ModuleParam::Cutoff,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Channel {
+                channel: ch_ref,
+                param: ChannelParam::Gain,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Channel {
+                channel: ch_ref,
+                param: ChannelParam::Pan,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
         let view = app.build_macros_view(&AudioSnapshot::default());
         let bindings = &view.slots[0].bindings;
         assert_eq!(bindings.len(), 3);

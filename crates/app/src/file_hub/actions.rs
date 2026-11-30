@@ -131,7 +131,7 @@ impl App {
         Ok(())
     }
 
-    /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and `:midi profile-load`),
+    /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and Devices),
     /// persisting `config.midi_profile_path` cleanly for future sessions.
     pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let bytes = self
@@ -418,24 +418,31 @@ impl App {
         key: KeyEvent,
     ) -> Result<Outcome> {
         const ROWS: usize = 6;
-        match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
+        let Some(binding) = crate::keymap::resolve_file_hub_save_binding(key.code) else {
+            return Ok(Outcome::default());
+        };
+        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
+            return Ok(Outcome::default());
+        }
+        use crate::keymap::FileHubSaveVerb;
+        match binding.verb {
+            FileHubSaveVerb::PrevTab => {
                 hub.tab = hub.tab.cycle(-1);
                 hub.cursor = 0;
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('l') | KeyCode::Right => {
+            FileHubSaveVerb::NextTab => {
                 hub.tab = hub.tab.cycle(1);
                 hub.cursor = 0;
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('j') | KeyCode::Down => {
+            FileHubSaveVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(ROWS - 1);
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            FileHubSaveVerb::PrevRow => {
                 hub.cursor = hub.cursor.saturating_sub(1);
             }
-            KeyCode::Char('e') => {
+            FileHubSaveVerb::EditPath => {
                 hub.editing_field = match hub.cursor {
                     1 => Some(hub.save_as_path.clone()),
                     2 => Some(hub.bundle_dir.clone()),
@@ -445,7 +452,7 @@ impl App {
                     _ => None,
                 };
             }
-            KeyCode::Enter => match hub.cursor {
+            FileHubSaveVerb::RunRow => match hub.cursor {
                 0 => {
                     let path = if self.doc.is_untitled() {
                         PathBuf::from(&hub.save_as_path)
@@ -481,7 +488,6 @@ impl App {
                 }
                 _ => {}
             },
-            _ => {}
         }
         Ok(Outcome::default())
     }
@@ -492,70 +498,73 @@ impl App {
         key: KeyEvent,
     ) -> Result<Outcome> {
         const ROWS: usize = 5;
+        let sub_mode = if hub.editing_export {
+            crate::keymap::OverlaySubMode::Edit
+        } else {
+            crate::keymap::OverlaySubMode::Browse
+        };
+        let Some(binding) = crate::keymap::resolve_file_hub_export_binding(sub_mode, key.code)
+        else {
+            return Ok(Outcome::default());
+        };
+        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
+            return Ok(Outcome::default());
+        }
         let adjust_row = |hub: &mut FileHubState, dir: isize, title: &str| match hub.cursor {
             0 => hub.toggle_export_mode(title),
             1 => hub.export_scope = hub.export_scope.cycle(dir),
             2 => hub.cycle_export_sample_rate(dir),
             _ => {}
         };
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            let dir = match key.code {
-                KeyCode::Char('h' | 'H') | KeyCode::Left => Some(-1isize),
-                KeyCode::Char('l' | 'L') | KeyCode::Right => Some(1isize),
-                _ => None,
-            };
-            if let Some(dir) = dir {
-                let title = self.doc.project().title.clone();
-                adjust_row(hub, dir, &title);
-            }
-            return Ok(Outcome::default());
-        }
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+        use crate::keymap::FileHubExportVerb;
+        match binding.verb {
+            FileHubExportVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(ROWS - 1);
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            FileHubExportVerb::PrevRow => {
                 hub.cursor = hub.cursor.saturating_sub(1);
             }
-            KeyCode::Char('h') | KeyCode::Left => {
+            FileHubExportVerb::PrevTab => {
                 hub.tab = hub.tab.cycle(-1);
                 hub.cursor = 0;
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char('l') | KeyCode::Right => {
+            FileHubExportVerb::NextTab => {
                 hub.tab = hub.tab.cycle(1);
                 hub.cursor = 0;
                 self.refresh_file_hub_entries(hub);
             }
-            KeyCode::Char(',' | '<') => {
-                let title = self.doc.project().title.clone();
-                adjust_row(hub, -1, &title);
-            }
-            KeyCode::Char('.' | '>') => {
-                let title = self.doc.project().title.clone();
-                adjust_row(hub, 1, &title);
-            }
-            KeyCode::Char('+' | '=') => {
-                hub.export_scope = ExportScopeKind::CustomBars;
-                hub.export_custom_bars = (hub.export_custom_bars + 4).min(1024);
-            }
-            KeyCode::Char('-') => {
-                hub.export_scope = ExportScopeKind::CustomBars;
-                hub.export_custom_bars = hub.export_custom_bars.saturating_sub(4).max(1);
-            }
-            KeyCode::Char('e') => {
+            FileHubExportVerb::EnterEditOrPath => {
                 if hub.cursor == 3 {
                     hub.editing_field = Some(hub.export_dest.clone());
+                } else {
+                    hub.editing_export = true;
+                    self.status =
+                        "FILES · EDIT · h/l cycle option · j/k row · Enter render · Esc browse"
+                            .into();
                 }
             }
-            KeyCode::Enter => match hub.cursor {
-                0 => hub.toggle_export_mode(&self.doc.project().title),
-                1 => hub.export_scope = hub.export_scope.cycle(1),
-                2 => hub.cycle_export_sample_rate(1),
-                3 => {
-                    hub.editing_field = Some(hub.export_dest.clone());
+            FileHubExportVerb::AdjustOption(dir) => {
+                let title = self.doc.project().title.clone();
+                adjust_row(hub, dir, &title);
+            }
+            FileHubExportVerb::AdjustCustomBars(delta) => {
+                hub.export_scope = ExportScopeKind::CustomBars;
+                if delta > 0 {
+                    hub.export_custom_bars = (hub.export_custom_bars + delta as u32).min(1024);
+                } else {
+                    hub.export_custom_bars = hub
+                        .export_custom_bars
+                        .saturating_sub(delta.unsigned_abs())
+                        .max(1);
                 }
-                4 => {
+            }
+            FileHubExportVerb::ActivateOrRender => {
+                if hub.cursor == 3 {
+                    hub.editing_export = false;
+                    hub.editing_field = Some(hub.export_dest.clone());
+                } else if hub.cursor == 4 {
+                    hub.editing_export = false;
                     let export = self.build_export_request(
                         PathBuf::from(&hub.export_dest),
                         hub.export_mode,
@@ -568,10 +577,11 @@ impl App {
                         export: Some(export),
                         ..Outcome::default()
                     });
+                } else {
+                    let title = self.doc.project().title.clone();
+                    adjust_row(hub, 1, &title);
                 }
-                _ => {}
-            },
-            _ => {}
+            }
         }
         Ok(Outcome::default())
     }

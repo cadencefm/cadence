@@ -15,7 +15,7 @@ Four principles follow from that.
 1. **Identity is universal and names are optional.** Everything musical can be pointed at from the moment it exists. A name is a label for finding something again, not a condition of using it.
 2. **Things point at things.** No object exists only to join two others. A lane has an instrument, a placement points at a node, and a transform points at its inputs.
 3. **One rule decides what plays and one decides its context.** What plays is decided by sheets stacked over the arrangement. Context is inherited by time or by membership.
-4. **Whatever can be set can be driven, and every operation is available on every surface.** Sound parameters and musical parameters share one address space. Keys, Ex commands and the control socket expose the same operations.
+4. **Whatever can be set can be driven, and every operation is available on every surface.** Sound parameters and musical parameters share one address space. Keys, the Action Palette, and typed JSON actions over the control socket expose the same operations.
 
 ---
 
@@ -368,7 +368,7 @@ A parameter that varies over time is a pure function of time, so evaluation is s
 
 ## 9. Operations
 
-Every edit is one of these moves. Keys, Ex commands and the control socket each expose all of them.
+Every edit is one of these moves. Keys, the Action Palette, and typed JSON actions over the control socket each expose all of them.
 
 | Operation | What it does |
 | --- | --- |

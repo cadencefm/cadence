@@ -298,9 +298,48 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     write_script(
         &script,
         &[
-            json!({"keys":[{"text":":pattern notes Motif 0 2 4 7 6"},"Enter"],"expect":{"patterns":1,"instruments":0}}),
-            json!({"keys":[{"text":":pattern degrees Harmony 64 0:0 24:-2 32:2 56:-1"},"Enter",{"text":":derive Moving add Motif Harmony"},"Enter"],"expect":{"patterns":3}}),
-            json!({"keys":[{"text":":instrument Lead reese"},"Enter",{"text":":part Part Moving Lead"},"Enter",{"text":":lane Sequence"},"Enter",{"text":":place Part Sequence 1 4 song"},"Enter"],"expect":{"parts":1,"placements":1,"ready":true}}),
+            json!({
+                "label": "Create a 5-step motif via modal keys",
+                "keys": [{"text": "gpnnMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
+                "expect": {"patterns": 1, "instruments": 0}
+            }),
+            json!({
+                "label": "Add independent 64-step harmony and retained derivation",
+                "actions": [
+                    {
+                        "op": "create_pattern",
+                        "name": "Harmony",
+                        "kind": {
+                            "type": "values",
+                            "unit": "degrees",
+                            "period": 64,
+                            "mode": "hold",
+                            "points": [
+                                {"step": 0, "value": 0.0},
+                                {"step": 24, "value": -2.0},
+                                {"step": 32, "value": 2.0},
+                                {"step": 56, "value": -1.0}
+                            ]
+                        }
+                    },
+                    {
+                        "op": "create_pattern",
+                        "name": "Moving",
+                        "kind": {"type": "add_degrees", "notes": 1, "values": 2}
+                    }
+                ],
+                "expect": {"patterns": 3}
+            }),
+            json!({
+                "label": "Bind Moving to a synth instrument and place it on a lane",
+                "actions": [
+                    {"op": "create_instrument", "name": "Lead", "sound": {"preset": "reese"}},
+                    {"op": "create_part", "name": "Part", "pattern": 3, "instrument": 4},
+                    {"op": "create_lane", "name": "Sequence"},
+                    {"op": "place", "part": 6, "lane": 7, "start_step": 0, "length_steps": 64, "phase": "song"}
+                ],
+                "expect": {"parts": 1, "placements": 1, "ready": true}
+            }),
         ],
     );
     let output = cadence(directory.path())
@@ -318,7 +357,10 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     assert_eq!(project.compile().unwrap().bars() * 16, project.bars * 16);
     write_script(
         &script,
-        &[json!({"keys":[{"text":":pattern notes A 0"},"Enter"],"expect":{"patterns":99}})],
+        &[json!({
+            "keys": [{"text": "gpnnA"}, "Enter", "1", "Enter"],
+            "expect": {"patterns": 99}
+        })],
     );
     let output = cadence(directory.path())
         .arg("--empty")
@@ -403,9 +445,14 @@ fn empty_project_resolves_relative_samples_at_its_save_origin() {
     let script = directory.path().join("relative.jsonl");
     write_script(
         &script,
-        &[
-            json!({"keys":[{"text":":sampler Hat ./samples/local.wav"},"Enter"],"expect":{"ready":true}}),
-        ],
+        &[json!({
+            "action": {
+                "op": "create_instrument",
+                "name": "Hat",
+                "sound": {"sampler": {"path": "./samples/local.wav"}}
+            },
+            "expect": {"ready": true}
+        })],
     );
     let result = cadence(directory.path())
         .args(["--empty", "--sample-roots-only", "--key-script"])
@@ -440,6 +487,20 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
         load_project(&output).unwrap()
     );
     assert_eq!(responses(&result).last().unwrap()["ready"], true);
+
+    for script in ["deck.keys.jsonl", "transport.keys.jsonl"] {
+        let replay = cadence(folder.path())
+            .arg("--project")
+            .arg(&source)
+            .arg("--sample-roots-only")
+            .arg("--key-script")
+            .arg(root.join("examples/material-lab").join(script))
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert_success(&replay);
+        assert_eq!(responses(&replay).last().unwrap()["ready"], true);
+    }
 }
 
 #[test]
@@ -864,7 +925,7 @@ fn the_shared_ground_script_rebuilds_its_checked_in_project() {
 }
 
 #[test]
-fn shipped_key_sessions_rebuild_the_checked_in_authored_documents() {
+fn shipped_build_scripts_rebuild_the_checked_in_authored_documents() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let temp = tempdir().unwrap();
     let folder = repo.join("examples/material-lab");
@@ -874,8 +935,8 @@ fn shipped_key_sessions_rebuild_the_checked_in_authored_documents() {
         .args([
             "--empty",
             "--sample-roots-only",
-            "--key-script",
-            "build.keys.jsonl",
+            "--script",
+            "build.jsonl",
             "--check",
             "--output",
         ])

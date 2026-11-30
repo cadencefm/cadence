@@ -1,4 +1,4 @@
-//! Pure live audio input recording controller (`t a` / `t A` / `t i` / `:rec`).
+//! Pure live audio input recording controller (`t a` / `t A` / `t i`).
 //!
 //! `cadence-app` stays strictly pure (no `cadence-engine` or OS audio I/O):
 //! `start_audio_recording` emits `Outcome::recording_command` (`RecordingHostCommand::Arm`)
@@ -10,10 +10,7 @@ use crate::bounce::{BounceTarget, SampleLandingSpec};
 use crate::*;
 use cadence_core::live::position_label;
 use cadence_core::music::note_name;
-use cadence_core::runtime::{
-    AudioInputMode, AudioInputStatus, AudioSnapshot, CaptureArmSpec, CapturePhase,
-    InputMonitorMode, MAX_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_LATENCY_TRIM_MS,
-};
+use cadence_core::runtime::{AudioInputStatus, AudioSnapshot, CaptureArmSpec, CapturePhase};
 
 cadence_core::define_choice_enum! {
     /// Timing strategy for live audio input capture.
@@ -151,7 +148,7 @@ impl App {
         Ok(self.release_held())
     }
 
-    /// Direct toggle (`t a` / `:rec`):
+    /// Direct toggle (`t a`):
     /// - `Idle` → arm/start immediately with smart defaults
     /// - `Armed` → disarm cleanly
     /// - `Recording` → stop & finalize into a 24-bit WAV
@@ -184,7 +181,7 @@ impl App {
         );
         ensure!(
             self.config.audio_input_device.is_some(),
-            "No audio input selected · open Devices · Audio (Ctrl+d) or run :rec input <DEVICE>"
+            "No audio input selected · open Devices · Audio (Ctrl+d) to select an input"
         );
         if let Some(bars) = opts.bars {
             ensure!(
@@ -370,7 +367,7 @@ impl App {
 
         self.status = match mode {
             RecordingMode::Free => {
-                format!("● Recording {instrument_name} (free) · t a or :rec stop finishes")
+                format!("● Recording {instrument_name} (free) · t a finishes")
             }
             RecordingMode::CountIn => format!(
                 "○ Count-in armed for {instrument_name} · punches in at {} · t a cancels",
@@ -621,131 +618,6 @@ impl App {
             now.saturating_add(target_song_step - cur_song)
         } else {
             now.saturating_add(song_len.saturating_sub(cur_song) + target_song_step)
-        }
-    }
-
-    /// Execute `:rec` / `:record` Ex command.
-    ///
-    /// Forms:
-    /// - `:rec` — smart toggle (arm/start or stop)
-    /// - `:rec stop` — stop and finalize recording
-    /// - `:rec cancel` — cancel without writing WAV
-    /// - `:rec free [NAME]` — free-time recording without starting transport
-    /// - `:rec countin [BARS] [NAME]` — 1-bar count-in recording
-    /// - `:rec bars N [NAME]` — record fixed `N` bars
-    /// - `:rec zone [INST] [ZONE|NOTE] [NAME]` — record into a Rack zone
-    /// - `:rec monitor [off|auto|on]` — set/cycle software input monitoring
-    /// - `:rec mode [stereo|left|right]` — set input channel routing
-    /// - `:rec input [DEVICE|none]` — select or clear audio input device
-    /// - `:rec latency <MS>` — set manual latency compensation trim (`-250..=250`)
-    pub(super) fn record_command(&mut self, args: &[String]) -> Result<Outcome> {
-        if args.is_empty() {
-            return self.toggle_audio_recording();
-        }
-        let sub = args[0].to_ascii_lowercase();
-        match sub.as_str() {
-            "stop" | "finish" => self.stop_audio_recording(),
-            "cancel" | "abort" | "disarm" => self.cancel_audio_recording(),
-            "dialog" | "open" => self.open_record_dialog(),
-            "start" | "arm" => {
-                let name = (args.len() > 1).then(|| args[1..].join(" "));
-                self.start_audio_recording(StartRecordingOpts {
-                    name,
-                    ..StartRecordingOpts::default()
-                })
-            }
-            "free" => {
-                let name = (args.len() > 1).then(|| args[1..].join(" "));
-                self.start_audio_recording(StartRecordingOpts {
-                    mode: Some(RecordingMode::Free),
-                    place_in_arrange: Some(false),
-                    name,
-                    ..StartRecordingOpts::default()
-                })
-            }
-            "countin" | "count-in" => {
-                let (bars, name_slice) = match args.get(1).and_then(|s| s.parse::<usize>().ok()) {
-                    Some(n) => (Some(n), &args[2..]),
-                    None => (None, &args[1..]),
-                };
-                let name = (!name_slice.is_empty()).then(|| name_slice.join(" "));
-                self.start_audio_recording(StartRecordingOpts {
-                    mode: Some(RecordingMode::CountIn),
-                    bars,
-                    name,
-                    ..StartRecordingOpts::default()
-                })
-            }
-            "bars" => {
-                let n = args
-                    .get(1)
-                    .context("Usage: :rec bars <1..=64> [NAME]")?
-                    .parse::<usize>()
-                    .context("Bar count must be a positive integer")?;
-                let name = (args.len() > 2).then(|| args[2..].join(" "));
-                self.start_audio_recording(StartRecordingOpts {
-                    bars: Some(n),
-                    name,
-                    ..StartRecordingOpts::default()
-                })
-            }
-            "zone" => {
-                let target = self.resolve_sample_zone_target(&args[1..], "rec", "Rec")?;
-                self.start_audio_recording(StartRecordingOpts {
-                    target: Some(target),
-                    place_in_arrange: Some(false),
-                    ..StartRecordingOpts::default()
-                })
-            }
-            "monitor" | "mon" => {
-                if let Some(raw) = args.get(1) {
-                    let mode = InputMonitorMode::parse(raw)
-                        .context("Usage: :rec monitor [off|auto|on]")?;
-                    Ok(self.set_audio_input_monitor_choice(mode))
-                } else {
-                    self.cycle_input_monitor()
-                }
-            }
-            "mode" | "ch" | "channels" => {
-                let raw = args
-                    .get(1)
-                    .context("Usage: :rec mode <stereo|left|right>")?;
-                let mode = AudioInputMode::parse(raw)
-                    .context("Input mode must be stereo, left (ch1), or right (ch2)")?;
-                Ok(self.set_audio_input_mode_choice(mode))
-            }
-            "input" | "dev" | "device" => {
-                if args.len() < 2 {
-                    self.open_devices_deck(DevicesTab::Audio);
-                    return Ok(Outcome::default());
-                }
-                let joined = args[1..].join(" ");
-                let next =
-                    if joined.eq_ignore_ascii_case("none") || joined.eq_ignore_ascii_case("off") {
-                        None
-                    } else {
-                        Some(joined)
-                    };
-                Ok(self.set_audio_input_choice(next))
-            }
-            "latency" | "trim" => {
-                let raw = args
-                    .get(1)
-                    .context("Usage: :rec latency <MS> (-250..=250)")?;
-                let ms = crate::commands::parse_ms(raw)?;
-                ensure!(
-                    (MIN_AUDIO_LATENCY_TRIM_MS..=MAX_AUDIO_LATENCY_TRIM_MS).contains(&ms),
-                    "Latency trim must be {MIN_AUDIO_LATENCY_TRIM_MS}..={MAX_AUDIO_LATENCY_TRIM_MS} ms"
-                );
-                Ok(self.set_audio_latency_trim_ms(ms))
-            }
-            _ => {
-                let name = Some(args.join(" "));
-                self.start_audio_recording(StartRecordingOpts {
-                    name,
-                    ..StartRecordingOpts::default()
-                })
-            }
         }
     }
 }

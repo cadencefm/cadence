@@ -7,6 +7,9 @@ mod rack;
 mod session;
 mod transport;
 
+#[cfg(test)]
+mod tests;
+
 /// Single point of truth for resolving an explicit preset file path directly or relative to `asset_base`.
 pub(crate) fn resolve_preset_file_path_with(
     io: &dyn HostIo,
@@ -47,6 +50,11 @@ impl App {
             }
             Action::InspectAssets => Ok(self.apply_inspect_assets()),
             Action::ReloadSamples => Ok(self.apply_reload_samples()),
+            Action::ReloadPresets => Ok(self.apply_reload_presets()),
+            Action::LoadGrooveBank { path } => self.load_filter_groove_bank_from_path(&path),
+            Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
+            Action::SaveBundle { dir } => self.apply_save_bundle(dir),
+            Action::SavePreset { instrument, path } => self.apply_save_preset(instrument, path),
             Action::Inspect { pattern } => Ok(Outcome {
                 inspection: Some(self.inspect(pattern)),
                 ..Outcome::default()
@@ -66,6 +74,14 @@ impl App {
             }
             Action::SelectChannel { channel } => {
                 self.open_channel(channel)?;
+                Ok(Outcome::default())
+            }
+            Action::SelectEffect { device } => {
+                self.open_effect(device)?;
+                Ok(Outcome::default())
+            }
+            Action::SelectPart { part } => {
+                self.open_part(part)?;
                 Ok(Outcome::default())
             }
             Action::Edit { edit } => {
@@ -193,6 +209,28 @@ impl App {
                 self.apply_reorder_lane(lane, target_index)
             }
             Action::DeleteInstrument { instrument } => self.apply_delete_instrument(instrument),
+            Action::DeletePattern { pattern } => self.delete_pattern_safe(pattern),
+            Action::DeletePart { part } => self.delete_part_safe(part),
+            Action::DeleteLane { lane } => self.delete_lane_safe(lane),
+            Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
+            Action::DeleteSection { section } => self.delete_section_confirmed(section),
+            Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
+            Action::DeleteDuck { duck } => self.apply_delete_duck(duck),
+            Action::UpdatePart {
+                part,
+                pattern,
+                instrument,
+                transpose,
+                velocity_scale,
+            } => self.apply_update_part(part, pattern, instrument, transpose, velocity_scale),
+            Action::UpdateDuck {
+                duck,
+                name,
+                source_part,
+                target,
+                depth,
+                recovery_ms,
+            } => self.apply_update_duck(duck, name, source_part, target, depth, recovery_ms),
             Action::CreateChannel { name, kind } => self.apply_create_channel(name, kind),
             Action::RenameChannel { channel, name } => self.apply_rename_channel(channel, name),
             Action::DeleteChannel { channel } => self.delete_channel_safe(channel),
@@ -233,6 +271,11 @@ impl App {
             Action::DiscardTake => self.discard_take_action(),
             Action::SaveTake { path } => self.save_take_action(path),
             Action::LoadTake { path } => self.load_take_action(path),
+            Action::KeepOverride { lane } => match lane {
+                Some(lane) => self.keep_override(lane),
+                None => self.keep_all_overrides(),
+            },
+            Action::JumpSection { section, at } => self.apply_jump_section(section, at),
             Action::KeepRange { start_bar, end_bar } => self.keep_take_range(start_bar, end_bar),
             Action::Stage => self.start_staging(),
             Action::FinishStaging { choice } => self.finish_staging(choice),
@@ -249,6 +292,80 @@ impl App {
                 start_step,
                 length_steps,
             } => self.apply_create_section(name, start_step, length_steps),
+            Action::PlaceSection {
+                section,
+                start_step,
+            } => self.apply_place_section(section, start_step),
+            Action::UnplaceSection { instance } => self.apply_unplace_section(instance),
+            Action::MoveSectionInstance {
+                instance,
+                start_step,
+            } => self.apply_move_section_instance(instance, start_step),
+            Action::RenameSection { section, name } => self.apply_rename_section(section, name),
+            Action::ResizeSection {
+                section,
+                length_steps,
+            } => self.apply_resize_section(section, length_steps),
+            Action::SetSectionKey { section, key } => self.apply_set_section_key(section, key),
+            Action::SetSectionHarmony { section, harmony } => {
+                self.apply_set_section_harmony(section, harmony)
+            }
+            Action::CaptureSection { section, at_step } => self.capture_section(section, at_step),
+            Action::DetachSection { section, at_step } => self.detach_section(section, at_step),
+            Action::OwnSectionBlock { placement } => self.own_section_block(placement),
+            Action::RevertSectionBlock { placement } => self.revert_section_block(placement),
+            Action::OpenLocalScope { placement } => self.apply_open_local_scope(placement),
+            Action::UpdatePlacement {
+                placement,
+                start_step,
+                length_steps,
+                part,
+                phase,
+                offset_steps,
+            } => self.apply_update_placement(
+                placement,
+                start_step,
+                length_steps,
+                part,
+                phase,
+                offset_steps,
+            ),
+            Action::SetTempo { bpm } => self.apply_set_tempo(bpm),
+            Action::SetBars { bars } => self.apply_set_bars(bars),
+            Action::SetKey { root_midi, scale } => self.apply_set_key(root_midi, scale),
+            Action::SetTitle { title } => self.apply_set_title(title),
+            Action::SetTiming {
+                launch,
+                edits,
+                late_tolerance_steps,
+            } => self.apply_set_timing(launch, edits, late_tolerance_steps),
+            Action::SetValueMode { pattern, mode } => self.set_value_mode(pattern, Some(mode)),
+            Action::ResizePattern { pattern, length } => self.apply_resize_pattern(pattern, length),
+            Action::SetFilterEnvSource { device, pattern } => {
+                self.set_filter_env_source(device, pattern)
+            }
+            Action::AddPartParamLink {
+                part,
+                param,
+                source,
+            } => self.apply_add_part_param_link(part, param, source),
+            Action::RemovePartParamLink { part, param } => {
+                self.apply_remove_part_param_link(part, param)
+            }
+            Action::SetSongHarmony { pattern } => self.set_song_harmony(pattern),
+            Action::SetSongFeel { amount } => self.set_song_feel(amount, false),
+            Action::SetEndRule { rule } => self.set_end_rule(rule),
+            Action::ToggleLoop => self.toggle_song_loop(),
+            Action::DisableLoop => self.disable_loop(),
+            Action::ClearLoop => self.clear_loop_region(),
+            Action::SetLoopRegion {
+                start_step,
+                length_steps,
+            } => {
+                ensure!(length_steps > 0, "A loop is at least 1 bar long");
+                self.activate_loop((start_step, start_step.saturating_add(length_steps)))
+            }
+            Action::LoopSection { section } => self.apply_loop_section(section),
             Action::CreateModulation {
                 name,
                 target,
@@ -427,6 +544,15 @@ impl App {
             Action::StopAudioRecord => self.stop_audio_recording(),
             Action::CancelAudioRecord => self.cancel_audio_recording(),
             Action::CycleInputMonitor => self.cycle_input_monitor(),
+            Action::SetMidiProfile { profile } => self.apply_set_midi_profile(profile),
+            Action::SetMidiPadMode { mode } => Ok(self.set_midi_pad_mode_choice(mode)),
+            Action::SetMidiPickup { enabled } => Ok(self.set_midi_pickup_choice(enabled)),
+            Action::ConfigureAudioInput {
+                device,
+                mode,
+                latency_ms,
+                monitor,
+            } => self.apply_configure_audio_input(device, mode, latency_ms, monitor),
             Action::SetMacro { index, value } => self.apply_set_macro(index, value),
             Action::LiveValue { target, value } => self.apply_live_value(target, value),
             Action::ReleaseLiveValues => self.release_live_values(),
@@ -439,7 +565,6 @@ impl App {
             } => self.apply_bind_macro(index, target, min, max),
             Action::UnbindMacro { index, binding } => self.apply_unbind_macro(index, binding),
             Action::ClearMacro { index } => self.apply_clear_macro(index),
-            Action::Command { line } => self.execute_command(line.trim_start_matches(':')),
         }
     }
 }

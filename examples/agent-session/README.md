@@ -19,9 +19,9 @@ To drive a running Cadence GUI session from scripts or an AI/agent co-producer (
 # Launch GUI session with Unix control socket enabled
 cadence --empty --ctl
 
-# Inspect compact state, run typed actions or Ex commands, and listen to stereo audio
+# Inspect compact state, run typed actions or modal keys, and listen to stereo audio
 cadence ctl state --compact
-cadence ctl cmd "bpm 128" --compact
+cadence ctl action '{"op":"set_tempo","bpm":128.0}' --compact
 cadence ctl action '{"op":"play","playing":true}' --compact
 cadence ctl meters
 cadence ctl listen --bars 1..5 --out /tmp/preview.wav

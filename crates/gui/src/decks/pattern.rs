@@ -494,6 +494,8 @@ fn draw_notes_roll(
         let literal_editable = view.editable_literal || view.is_placement_scope;
         let mode_col = if view.insert_mode {
             theme.accent.playhead
+        } else if view.edit_mode {
+            theme.accent.edit
         } else {
             theme.accent.focus
         };
@@ -501,7 +503,7 @@ fn draw_notes_roll(
         let readout = match &view.voice_readout {
             Some(r) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
             None if literal_editable => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  o add note · i step insert",
+                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
                 view.cursor + 1,
                 view.period
             ),
@@ -511,7 +513,7 @@ fn draw_notes_roll(
                 view.period
             ),
             None if !view.sources.is_empty() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  j/k source · Enter/gs open · F freeze",
+                "STEP {:02}/{:02}  ·  Rest  ·  H/L source · Enter/gs open · F freeze",
                 view.cursor + 1,
                 view.period
             ),
@@ -523,6 +525,8 @@ fn draw_notes_roll(
         };
         let (pill_lbl, pill_w) = if view.insert_mode {
             ("STEP INSERT", 92.0)
+        } else if view.edit_mode {
+            ("EDIT", 56.0)
         } else if literal_editable {
             ("SELECT", 68.0)
         } else if view.mini_code.is_some() {
@@ -565,6 +569,8 @@ fn draw_notes_roll(
     );
     let active_cur_col = if view.insert_mode {
         theme.accent.playhead
+    } else if view.edit_mode {
+        theme.accent.edit
     } else {
         theme.accent.focus
     };
@@ -746,6 +752,8 @@ fn draw_notes_roll(
                     }
                     let (border_col, border_w, glow) = if v.selected && view.insert_mode {
                         (theme.accent.playhead, 2.0, 0.32)
+                    } else if v.selected && view.edit_mode {
+                        (theme.accent.edit, 2.0, theme.glow.edit_border.max(0.28))
                     } else if v.selected {
                         (theme.accent.focus, 2.0, theme.glow.focus_border.max(0.28))
                     } else if sibling_on_cursor {
@@ -1028,7 +1036,7 @@ fn draw_value_curve(
             };
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · Alt+j/k adjust · Enter exact · m mode",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · e edit (j/k val, h/l slide, m mode) · Enter exact",
                     view.cursor + 1
                 ),
                 "VALUES",
@@ -1190,6 +1198,7 @@ mod tests {
             page_steps: 16,
             cursor: 0,
             insert_mode: false,
+            edit_mode: false,
             selected_voice: 0,
             voice_readout: None,
             focused: true,
@@ -1260,7 +1269,8 @@ mod tests {
         let theme = Theme::cadence_dark();
         let area = Rect::new(0.0, 0.0, 960.0, 360.0);
 
-        // 1. Literal Notes definition shows `o add note · i step insert`.
+        // 1. Literal Notes definition shows `e edit · i step insert` and switches pill to `EDIT`
+        //    when `edit_mode` is active.
         let literal = base_pattern_view(
             "Notes",
             "SHARED DEFINITION",
@@ -1275,9 +1285,16 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note · i step insert")));
+            .any(|t| t.text.contains("e edit · i step insert")));
+        assert!(dl_lit.base.texts.iter().any(|t| t.text == "SELECT"));
 
-        // 2. Mini pattern hides `o add note · i step insert` and shows `Enter edit mini`.
+        let mut literal_edit = literal;
+        literal_edit.edit_mode = true;
+        let mut dl_edit = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_edit, area, &literal_edit, UiModeKind::Edit, &theme);
+        assert!(dl_edit.base.texts.iter().any(|t| t.text == "EDIT"));
+
+        // 2. Mini pattern hides `e edit · i step insert` and shows `Enter edit mini`.
         let mut mini = base_pattern_view(
             "Mini",
             "SHARED DEFINITION",
@@ -1293,7 +1310,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note")));
+            .any(|t| t.text.contains("e edit · i step insert")));
         assert!(dl_mini
             .base
             .texts
@@ -1301,7 +1318,7 @@ mod tests {
             .any(|t| t.text.contains("Enter edit mini")));
         assert!(dl_mini.base.texts.iter().any(|t| t.text == "Enter · edit"));
 
-        // 3. Derived Transpose pattern hides `o add note · i step insert` and shows source cue.
+        // 3. Derived Transpose pattern hides `e edit · i step insert` and shows `H/L source`.
         let mut derived = base_pattern_view(
             "Transpose",
             "SHARED DEFINITION",
@@ -1322,14 +1339,14 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note")));
+            .any(|t| t.text.contains("e edit · i step insert")));
         assert!(dl_drv
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("Enter/gs open")));
+            .any(|t| t.text.contains("H/L source") && t.text.contains("Enter/gs open")));
 
-        // 4. Placement local-occurrence scope retains `o add note · i step insert` even for derived patterns
+        // 4. Placement local-occurrence scope retains `e edit · i step insert` even for derived patterns
         //    and relies on typed `is_placement_scope`, not display strings.
         let placed = base_pattern_view(
             "Transpose",
@@ -1345,7 +1362,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note · i step insert")));
+            .any(|t| t.text.contains("e edit · i step insert")));
     }
 
     #[test]
@@ -1410,7 +1427,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("(authored)") && t.text.contains("Alt+j/k adjust")));
+            .any(|t| t.text.contains("(authored)") && t.text.contains("e edit")));
         assert!(dl_lit.base.texts.iter().any(|t| t.text == "VALUES"));
 
         let mut derived_vals = base_pattern_view(

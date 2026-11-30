@@ -271,7 +271,7 @@ pub(super) fn draw_song_properties(
     } else {
         dl.text(
             Rect::new(footer.x, footer.y + 10.0, footer.w, 20.0),
-            "j/k row  ·  w/b group  ·  Alt+h/l ,/. adjust  ·  Enter exact/rename  ·  Alt+Bksp reset  ·  u/U undo  ·  Esc close",
+            "j/k row  ·  w/b group  ·  e edit (h/l adjust, Bksp reset)  ·  Enter exact/rename  ·  u/U undo  ·  Esc close",
             theme.font.small,
             true,
             theme.accent.warning_key,

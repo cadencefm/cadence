@@ -30,6 +30,7 @@ pub struct PatternDeckView {
     pub page_steps: usize,
     pub cursor: usize,
     pub insert_mode: bool,
+    pub edit_mode: bool,
     pub selected_voice: usize,
     pub voice_readout: Option<String>,
     pub focused: bool,
@@ -207,6 +208,7 @@ impl App {
                 page_steps: 16,
                 cursor: 0,
                 insert_mode: false,
+                edit_mode: false,
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
@@ -662,6 +664,7 @@ impl App {
             page_steps,
             cursor,
             insert_mode: focused && self.input.mode == Mode::Insert,
+            edit_mode: focused && self.input.mode == Mode::Edit,
             selected_voice,
             voice_readout,
             focused,
@@ -926,14 +929,21 @@ mod tests {
     use super::*;
     use crate::host_io::MemoryHostIo;
     use crate::view::DeckView;
-    use cadence_core::material::Project;
+    use crate::Action;
+    use cadence_core::material::{Project, ValuePoint};
     use cadence_core::runtime::AudioSnapshot;
     use std::path::PathBuf;
     use std::sync::Arc;
 
     fn open_pattern_view(app: &mut App, name: &str) -> PatternDeckView {
-        app.execute_command(&format!("open {name}")).unwrap();
-        app.press_keys(["g", "p"]).unwrap();
+        let pattern = app
+            .project()
+            .patterns
+            .iter()
+            .find(|p| p.name == name)
+            .expect("named pattern")
+            .id;
+        app.apply(Action::SelectPattern { pattern }).unwrap();
         let snap = AudioSnapshot::default();
         let frame = app.frame_view(&snap, "");
         frame
@@ -954,16 +964,71 @@ mod tests {
             Arc::new(MemoryHostIo::new("/workspace")),
         )
         .unwrap();
-        app.execute_command("pattern values Sweep 16 ramp 0:0.0 8:1.0 12:0.5")
-            .unwrap();
-        app.execute_command("derive ShiftedSweep shift Sweep 4")
-            .unwrap();
-        app.execute_command("derive RevSweep reverse Sweep")
-            .unwrap();
-        app.execute_command("pattern seed SeedNorm 16 42 0.1 0.9")
-            .unwrap();
-        app.execute_command("pattern seed-degrees SeedDeg 16 7 -9 9")
-            .unwrap();
+        app.apply(Action::CreatePattern {
+            name: "Sweep".into(),
+            kind: PatternKind::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Ramp,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    ValuePoint {
+                        step: 8,
+                        value: 1.0,
+                    },
+                    ValuePoint {
+                        step: 12,
+                        value: 0.5,
+                    },
+                ],
+            },
+        })
+        .unwrap();
+        let sweep_id = app
+            .project()
+            .patterns
+            .iter()
+            .find(|p| p.name == "Sweep")
+            .unwrap()
+            .id;
+        app.apply(Action::CreatePattern {
+            name: "ShiftedSweep".into(),
+            kind: PatternKind::Shift {
+                source: sweep_id,
+                steps: 4,
+            },
+        })
+        .unwrap();
+        app.apply(Action::CreatePattern {
+            name: "RevSweep".into(),
+            kind: PatternKind::Reverse { source: sweep_id },
+        })
+        .unwrap();
+        app.apply(Action::CreatePattern {
+            name: "SeedNorm".into(),
+            kind: PatternKind::SeededValues {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                seed: 42,
+                min: 0.1,
+                max: 0.9,
+            },
+        })
+        .unwrap();
+        app.apply(Action::CreatePattern {
+            name: "SeedDeg".into(),
+            kind: PatternKind::SeededValues {
+                unit: ValueUnit::Degrees,
+                period: 16,
+                seed: 7,
+                min: -9.0,
+                max: 9.0,
+            },
+        })
+        .unwrap();
 
         for name in ["ShiftedSweep", "RevSweep", "SeedNorm", "SeedDeg"] {
             let pv = open_pattern_view(&mut app, name);

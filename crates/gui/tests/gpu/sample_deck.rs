@@ -1,10 +1,12 @@
-use crate::common::{render_checked, with_gpu, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS};
-use cadence_app::layout::DeckKind;
+use crate::common::{
+    instrument_id_named, render_checked, with_gpu, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+};
 use cadence_app::view::DeckView;
-use cadence_app::App;
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{Action, App, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::material::Project;
-use cadence_core::rack::SampleLoopMode;
+use cadence_core::rack::{RackTemplate, SampleLoopMode};
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, AudioInputTelemetry, AudioSnapshot, CapturePhase,
     InputMonitorMode,
@@ -81,12 +83,32 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.execute_command("sampler BreakLoop samples/funk_break_120.wav")
-            .unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "BreakLoop".into(),
+            sound: SoundChoice::Sampler {
+                path: Some("samples/funk_break_120.wav".into()),
+                label: Some("funk_break_120".into()),
+            },
+            channel: None,
+        })
+        .unwrap();
         assert!(app.ready());
 
-        app.press_keys([cadence_app::KeyStep::text("gw0ww")])
-            .unwrap();
+        let break_id = instrument_id_named(&app, "BreakLoop");
+        let (zone_id, mod_id) = {
+            let (z, _, m, _) = app
+                .instrument(break_id)
+                .unwrap()
+                .rack
+                .sampler_modules()
+                .next()
+                .expect("BreakLoop sampler module");
+            (z, m)
+        };
+        let slice2_frame = (44_100 * 2) / 4;
+
+        app.open_sample_deck_view().unwrap();
+        app.sample_ui.cursor_frame = slice2_frame;
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
         let snap = AudioSnapshot {
@@ -115,8 +137,23 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         render_checked(gpu, "sample-01-split-dark.png", &fv_split, &dark, 0.20);
 
         // 2. Zoomed deck + horizontal zoom + cropped end (Dark & Light)
-        app.press_keys([cadence_app::KeyStep::text("zz==$h]0ww")])
-            .unwrap();
+        app.set_zoomed(true);
+        app.zoom_view(1);
+        app.zoom_view(1);
+        app.apply(Action::SetSamplerRegion {
+            instrument: break_id,
+            zone: zone_id,
+            module: mod_id,
+            sample_start: None,
+            sample_end: Some(44_100 * 2 - 4_000),
+            loop_mode: None,
+            loop_start: None,
+            loop_end: None,
+            loop_xfade_ms: None,
+        })
+        .unwrap();
+        app.sample_ui.cursor_frame = slice2_frame;
+        app.sample_ui.view_start_frame.set(0);
         let fv_zoomed = app.frame_view(&snap, STATUS);
         let sv_z = fv_zoomed
             .decks
@@ -133,8 +170,13 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         assert_ne!(px_dark, px_light);
 
         // 3. Empty Sampler state
-        app.execute_command("sampler BlankSlot blank").unwrap();
-        app.press_keys(["g", "w"]).unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "BlankSlot".into(),
+            sound: SoundChoice::Template(RackTemplate::Sampler),
+            channel: None,
+        })
+        .unwrap();
+        app.open_sample_deck_view().unwrap();
         let fv_empty = app.frame_view(&snap, STATUS);
         let sv_empty = fv_empty
             .decks
@@ -161,33 +203,23 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
         app.config.audio_input_device = Some("Focusrite Scarlett 4i4".into());
         app.config.audio_input_monitor = InputMonitorMode::Auto;
-        app.execute_command("sampler BreakLoop samples/funk_break_120.wav")
-            .unwrap();
-        app.press_keys([cadence_app::KeyStep::text("gwzz")])
-            .unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "BreakLoop".into(),
+            sound: SoundChoice::Sampler {
+                path: Some("samples/funk_break_120.wav".into()),
+                label: Some("funk_break_120".into()),
+            },
+            channel: None,
+        })
+        .unwrap();
+        app.open_sample_deck_view().unwrap();
+        app.set_zoomed(true);
 
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
 
-        // 1. Offline Sample Edit picker (`e`)
-        let base_snap = AudioSnapshot {
-            sample_rate: 48_000,
-            ..AudioSnapshot::default()
-        };
-        app.press_keys(["e"]).unwrap();
-        let fv_picker = app.frame_view(&base_snap, STATUS);
-        assert!(fv_picker.overlay.is_some());
-        render_checked(
-            gpu,
-            "sample-05-edit-picker-dark.png",
-            &fv_picker,
-            &dark,
-            0.20,
-        );
-        app.press_keys(["Esc"]).unwrap();
-
-        // 2. Armed Live Recording Monitor (oscilloscope + L/R meters)
-        app.press_keys(["t", "a"]).unwrap();
+        // 1. Armed Live Recording Monitor (oscilloscope + L/R meters)
+        app.apply(Action::ToggleAudioRecord).unwrap();
         let live_scope: Vec<f32> = (0..256)
             .map(|i| {
                 let t = i as f32 / 256.0;
@@ -227,7 +259,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             0.15,
         );
 
-        // 3. Active Recording Monitor (growing crimson LivePeakRecorder envelope + inset LIVE IN scope)
+        // 2. Active Recording Monitor (growing crimson LivePeakRecorder envelope + inset LIVE IN scope)
         rec_snap.input.capture_phase = CapturePhase::Recording;
         rec_snap.input.captured_frames = 115_200;
         rec_snap.input.peak = [0.76, 0.68];
@@ -265,5 +297,23 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         let px_rec_light =
             render_checked(gpu, "sample-08-recording-light.png", &fv_rec, &light, 0.18);
         assert_ne!(px_rec_dark, px_rec_light);
+
+        // 3. Offline Sample Edit picker overlay (over idle Sample deck)
+        app.apply(Action::CancelAudioRecord).unwrap();
+        app.apply(Action::Stop).unwrap();
+        let base_snap = AudioSnapshot {
+            sample_rate: 48_000,
+            ..AudioSnapshot::default()
+        };
+        app.open_sample_edit_picker_view().unwrap();
+        let fv_picker = app.frame_view(&base_snap, STATUS);
+        assert!(fv_picker.overlay.is_some());
+        render_checked(
+            gpu,
+            "sample-05-edit-picker-dark.png",
+            &fv_picker,
+            &dark,
+            0.20,
+        );
     });
 }

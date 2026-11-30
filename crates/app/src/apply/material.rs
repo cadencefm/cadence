@@ -411,30 +411,322 @@ impl App {
         Ok(out)
     }
 
+    /// The edit that makes the song long enough to hold `end_step`, if it is not already.
+    pub(crate) fn grow_song_to(&self, end_step: u32) -> Vec<Edit> {
+        let bars = end_step.div_ceil(16) as usize;
+        if bars > self.doc.project().bars {
+            vec![Edit::SetBars { bars }]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn apply_create_section(
         &mut self,
         name: String,
         start_step: u32,
         length_steps: u32,
     ) -> Result<Outcome> {
+        let clean = crate::drafts::form::validate_printable_name("Section", &name, 120)?;
+        ensure!(
+            !self
+                .doc
+                .project()
+                .sections
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(&clean)),
+            "Section '{clean}' exists"
+        );
         let ids = self.doc.fresh_ids(2)?;
-        let label = format!("Created section {name} and placed it");
-        self.commit(
-            vec![
-                Edit::PutSection {
-                    section: Section::new(ids[0], name, length_steps),
-                },
-                Edit::PutInstance {
-                    instance: SectionInstance {
-                        id: ids[1],
-                        section: ids[0],
-                        start_step,
-                        overrides: Vec::new(),
-                    },
-                },
-            ],
-            label,
-        )
+        let label = format!("Created section {clean} and placed it");
+        let mut edits = self.grow_song_to(start_step.saturating_add(length_steps));
+        edits.push(Edit::PutSection {
+            section: Section::new(ids[0], clean, length_steps),
+        });
+        edits.push(Edit::PutInstance {
+            instance: SectionInstance {
+                id: ids[1],
+                section: ids[0],
+                start_step,
+                overrides: Vec::new(),
+            },
+        });
+        self.commit(edits, label)
+    }
+
+    pub(super) fn apply_place_section(
+        &mut self,
+        section_id: Id,
+        start_step: u32,
+    ) -> Result<Outcome> {
+        let section = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        let id = self.doc.fresh_ids(1)?[0];
+        let instance = SectionInstance::new(id, section.id, start_step);
+        let label = format!("Placed {} at bar {}", section.name, start_step / 16 + 1);
+        let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
+        edits.push(Edit::PutInstance { instance });
+        self.commit(edits, label)
+    }
+
+    pub(super) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
+        let project = self.doc.project();
+        let instance = project
+            .instances
+            .iter()
+            .find(|i| i.id == instance_id)
+            .context("Section instance missing")?
+            .clone();
+        let section = project
+            .section(instance.section)
+            .context("Section missing")?;
+        let name = section.name.clone();
+        let left = project.instances_of(section.id).len().saturating_sub(1);
+        let label = format!(
+            "Took {name} off bar {} · {left} left{}",
+            instance.start_step / 16 + 1,
+            if instance.overrides.is_empty() {
+                ""
+            } else {
+                " · what it played of its own went with it · u restores it"
+            }
+        );
+        self.commit(vec![Edit::RemoveInstance { id: instance_id }], label)
+    }
+
+    pub(super) fn apply_move_section_instance(
+        &mut self,
+        instance_id: Id,
+        start_step: u32,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let instance = project
+            .instances
+            .iter()
+            .find(|i| i.id == instance_id)
+            .context("Section instance missing")?
+            .clone();
+        let section = project
+            .section(instance.section)
+            .context("Section missing")?
+            .clone();
+        let moved = SectionInstance {
+            start_step,
+            ..instance
+        };
+        let label = format!("Moved {} to bar {}", section.name, start_step / 16 + 1);
+        let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
+        edits.push(Edit::PutInstance { instance: moved });
+        self.commit(edits, label)
+    }
+
+    fn commit_section_update(&mut self, section: Section, label: String) -> Result<Outcome> {
+        let last_end = self
+            .doc
+            .project()
+            .instances_of(section.id)
+            .last()
+            .map_or(0, |instance| {
+                instance.start_step.saturating_add(section.length_steps)
+            });
+        let mut edits = self.grow_song_to(last_end);
+        edits.push(Edit::PutSection { section });
+        self.commit(edits, label)
+    }
+
+    pub(super) fn apply_rename_section(&mut self, section_id: Id, name: String) -> Result<Outcome> {
+        let trimmed = crate::drafts::form::validate_printable_name("Section", &name, 120)?;
+        ensure!(
+            !self
+                .doc
+                .project()
+                .sections
+                .iter()
+                .any(|s| s.id != section_id && s.name.eq_ignore_ascii_case(&trimmed)),
+            "Section '{trimmed}' exists"
+        );
+        let mut section = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        let old = section.name.clone();
+        section.name = trimmed.clone();
+        self.commit_section_update(section, format!("Renamed section {old} → {trimmed}"))
+    }
+
+    pub(super) fn apply_resize_section(
+        &mut self,
+        section_id: Id,
+        length_steps: u32,
+    ) -> Result<Outcome> {
+        ensure!(length_steps > 0, "Section length must be at least 1 bar");
+        let mut section = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        section.length_steps = length_steps;
+        let label = format!(
+            "Resized {} → {} bars",
+            section.name,
+            length_steps.div_ceil(16)
+        );
+        self.commit_section_update(section, label)
+    }
+
+    pub(super) fn apply_set_section_key(
+        &mut self,
+        section_id: Id,
+        key: Option<cadence_core::material::Key>,
+    ) -> Result<Outcome> {
+        let mut section = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        section.key = key;
+        let label = match &section.key {
+            Some(k) => format!(
+                "{} key → {} {}",
+                section.name,
+                cadence_core::music::note_name(k.root_midi),
+                cadence_core::music::scale_label(&k.scale)
+            ),
+            None => format!("{} key → Song", section.name),
+        };
+        self.commit_section_update(section, label)
+    }
+
+    pub(super) fn apply_set_section_harmony(
+        &mut self,
+        section_id: Id,
+        harmony: Option<Id>,
+    ) -> Result<Outcome> {
+        if let Some(pid) = harmony {
+            ensure!(self.pattern(pid).is_some(), "Pattern missing");
+        }
+        let mut section = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        section.harmony = harmony;
+        let label = match harmony.and_then(|pid| self.pattern(pid)) {
+            Some(pat) => format!("{} harmony → {}", section.name, pat.name),
+            None => format!("{} harmony → Song", section.name),
+        };
+        self.commit_section_update(section, label)
+    }
+
+    pub(super) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
+        let name = self
+            .doc
+            .project()
+            .section(section_id)
+            .context("Section missing")?
+            .name
+            .clone();
+        let placed = self
+            .next_instance_of(section_id)
+            .with_context(|| format!("Section '{name}' is not placed on the song"))?;
+        self.activate_loop(placed.region())
+    }
+
+    pub(super) fn apply_open_local_scope(&mut self, placement: Option<Id>) -> Result<Outcome> {
+        let id = placement
+            .or(self.selected_placement)
+            .context("Select a placement")?;
+        ensure!(self.placement(id).is_some(), "Placement missing");
+        self.push_back();
+        self.set_placement_context(id)?;
+        self.show_workspace(Workspace::Pattern);
+        self.scope = EditScope::Placement(id);
+        self.cursor = 0;
+        self.clamp_note_voice();
+        self.status = "Placement-relative exceptions · shared sources remain linked".into();
+        Ok(Outcome::default())
+    }
+
+    pub(super) fn apply_update_placement(
+        &mut self,
+        placement_id: Id,
+        start_step: Option<u32>,
+        length_steps: Option<u32>,
+        part: Option<Id>,
+        phase: Option<cadence_core::material::ItemPhase>,
+        offset_steps: Option<i32>,
+    ) -> Result<Outcome> {
+        let block = self.block(placement_id).context("Placement missing")?;
+        let has_geom = start_step.is_some() || length_steps.is_some() || part.is_some();
+        let has_clock = phase.is_some() || offset_steps.is_some();
+        if !has_geom && !has_clock {
+            return Ok(Outcome::default());
+        }
+        let next_phase = phase.unwrap_or(block.phase);
+        let next_offset = offset_steps.unwrap_or(block.offset_steps);
+        let edit = if !has_geom {
+            self.put_placement_clock(placement_id, next_phase, next_offset)?
+        } else {
+            let mut p = block.placement.clone();
+            if let Some(s) = start_step {
+                p.start_step = s;
+            }
+            if let Some(len) = length_steps {
+                p.length_steps = len;
+            }
+            if let Some(pid) = part {
+                ensure!(self.part(pid).is_some(), "Part missing");
+                p.part = pid;
+            }
+            let mut edit = self.put_placement(block.lane, p)?;
+            if has_clock {
+                ensure!(
+                    block.home.phases().contains(&next_phase),
+                    "A placement on the song reads the song's clock or restarts · phase is song or restart"
+                );
+                match &mut edit {
+                    Edit::PutPlacement { placement, .. } => {
+                        placement.phase = if next_phase == ItemPhase::Restart {
+                            PhaseMode::Restart
+                        } else {
+                            PhaseMode::Song
+                        };
+                        placement.offset_steps = next_offset;
+                    }
+                    Edit::PutSection { section } => {
+                        if let Some(item) = section.items.iter_mut().find(|i| i.id == placement_id)
+                        {
+                            item.phase = next_phase;
+                            item.offset_steps = next_offset;
+                        }
+                    }
+                    Edit::PutInstance { instance } => {
+                        if let Some(item) =
+                            instance.overrides.iter_mut().find(|i| i.id == placement_id)
+                        {
+                            item.phase = next_phase;
+                            item.offset_steps = next_offset;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            edit
+        };
+        let label = format!(
+            "Updated {}",
+            self.block_name(block.home, part.unwrap_or(block.placement.part))
+        );
+        self.commit(vec![edit], label)
     }
 
     pub(super) fn apply_create_modulation(
@@ -828,6 +1120,269 @@ impl App {
         self.normalize_focus();
         self.select_at_cursor();
         Ok(out)
+    }
+
+    pub(super) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
+        let label = match self.block(id) {
+            Some(block) => format!(
+                "Removed {} · u restores",
+                self.block_name(block.home, block.placement.part)
+            ),
+            None => "Removed placement · u restores".into(),
+        };
+        let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
+        if self.detail == Detail::Placement(id) {
+            self.detail = Detail::None;
+        }
+        self.normalize_focus();
+        self.select_at_cursor();
+        Ok(out)
+    }
+
+    pub(super) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
+        let name = self
+            .doc
+            .project()
+            .modulations
+            .iter()
+            .find(|m| m.id == id)
+            .context("Modulation missing")?
+            .name
+            .clone();
+        self.commit(
+            vec![Edit::RemoveModulation { id }],
+            format!("Deleted modulation '{name}' · u restores"),
+        )
+    }
+
+    pub(super) fn apply_delete_duck(&mut self, id: Id) -> Result<Outcome> {
+        let name = self
+            .doc
+            .project()
+            .ducks
+            .iter()
+            .find(|d| d.id == id)
+            .context("Duck missing")?
+            .name
+            .clone();
+        self.commit(
+            vec![Edit::RemoveDuck { id }],
+            format!("Deleted duck '{name}' · u restores"),
+        )
+    }
+
+    pub(super) fn apply_update_part(
+        &mut self,
+        part_id: Id,
+        pattern: Option<Id>,
+        instrument: Option<Id>,
+        transpose: Option<i16>,
+        velocity_scale: Option<f32>,
+    ) -> Result<Outcome> {
+        let mut part = self.part(part_id).context("Part missing")?.clone();
+        if pattern.is_none()
+            && instrument.is_none()
+            && transpose.is_none()
+            && velocity_scale.is_none()
+        {
+            return Ok(Outcome::default());
+        }
+        if let Some(pid) = pattern {
+            ensure!(self.pattern(pid).is_some(), "Pattern missing");
+            part.pattern = pid;
+        }
+        if let Some(iid) = instrument {
+            ensure!(self.instrument(iid).is_some(), "Instrument missing");
+            part.instrument = iid;
+        }
+        if let Some(tr) = transpose {
+            ensure!(
+                cadence_core::material::TRANSPOSE_SEMITONES.contains(&tr),
+                "Part transpose must be -96..=96 semitones"
+            );
+            part.transpose = tr;
+        }
+        if let Some(vel) = velocity_scale {
+            ensure!(
+                vel.is_finite() && (0.0..=1.0).contains(&vel),
+                "Part velocity_scale must be 0.0..=1.0"
+            );
+            part.velocity_scale = vel;
+        }
+        let label = format!("Updated part '{}'", part.name);
+        self.commit(vec![Edit::PutPart { part }], label)
+    }
+
+    pub(super) fn apply_update_duck(
+        &mut self,
+        duck_id: Id,
+        name: Option<String>,
+        source_part: Option<Id>,
+        target: Option<ChannelRef>,
+        depth: Option<f32>,
+        recovery_ms: Option<f32>,
+    ) -> Result<Outcome> {
+        let mut duck = self
+            .doc
+            .project()
+            .ducks
+            .iter()
+            .find(|d| d.id == duck_id)
+            .context("Duck missing")?
+            .clone();
+        if name.is_none()
+            && source_part.is_none()
+            && target.is_none()
+            && depth.is_none()
+            && recovery_ms.is_none()
+        {
+            return Ok(Outcome::default());
+        }
+        if let Some(new_name) = name {
+            duck.name = new_name;
+        }
+        if let Some(sp) = source_part {
+            ensure!(self.part(sp).is_some(), "Part missing");
+            duck.source_part = sp;
+        }
+        if let Some(ch) = target {
+            ensure!(self.strip(ch).is_some(), "Channel missing");
+            duck.target = ch;
+        }
+        if let Some(d) = depth {
+            duck.depth = d;
+        }
+        if let Some(r) = recovery_ms {
+            duck.recovery_ms = r;
+        }
+        let label = format!("Updated duck '{}'", duck.name);
+        self.commit(vec![Edit::PutDuck { duck }], label)
+    }
+
+    fn resolve_part_param_target(
+        &self,
+        part: &Part,
+        param: &str,
+        error_label: &'static str,
+    ) -> Result<InstrumentParam> {
+        let instrument = self
+            .instrument(part.instrument)
+            .context("Instrument missing")?;
+        instrument_parameter(param, &instrument.rack)
+            .or_else(|| {
+                self.parse_dotted_zone_param(param, true)
+                    .and_then(|addr| addr.as_instrument())
+                    .filter(|(inst_id, _)| *inst_id == part.instrument)
+                    .map(|(_, p)| p)
+            })
+            .context(error_label)
+    }
+
+    pub(super) fn apply_add_part_param_link(
+        &mut self,
+        part_id: Id,
+        param: String,
+        source: Id,
+    ) -> Result<Outcome> {
+        let mut part = self.part(part_id).context("Part missing")?.clone();
+        let target = self.resolve_part_param_target(&part, &param, "Unknown per-note parameter")?;
+        let source_name = self
+            .pattern(source)
+            .context("Pattern missing")?
+            .name
+            .clone();
+        part.parameter_links.retain(|l| l.target != target);
+        part.parameter_links.push(material::ParameterLink {
+            target,
+            pattern: source,
+        });
+        let label = format!("Linked {} · {param} ← {source_name}", part.name);
+        self.commit(vec![Edit::PutPart { part }], label)
+    }
+
+    pub(super) fn apply_remove_part_param_link(
+        &mut self,
+        part_id: Id,
+        param: String,
+    ) -> Result<Outcome> {
+        let mut part = self.part(part_id).context("Part missing")?.clone();
+        let target = self.resolve_part_param_target(&part, &param, "Unknown parameter")?;
+        part.parameter_links.retain(|link| link.target != target);
+        let label = format!("Unlinked {} · {param}", part.name);
+        self.commit(vec![Edit::PutPart { part }], label)
+    }
+
+    pub(super) fn apply_set_tempo(&mut self, bpm: f64) -> Result<Outcome> {
+        self.commit(vec![Edit::SetTempo { bpm }], format!("Tempo {bpm:.1} BPM"))
+    }
+
+    pub(super) fn apply_set_bars(&mut self, bars: u32) -> Result<Outcome> {
+        self.commit(
+            vec![Edit::SetBars {
+                bars: bars as usize,
+            }],
+            format!("Song length {bars} bars"),
+        )
+    }
+
+    pub(super) fn apply_set_key(&mut self, root_midi: u8, scale: Vec<i8>) -> Result<Outcome> {
+        let label = format!(
+            "Key {} {}",
+            cadence_core::music::note_name(root_midi),
+            cadence_core::music::scale_label(&scale)
+        );
+        self.commit(vec![Edit::SetKey { root_midi, scale }], label)
+    }
+
+    pub(super) fn apply_set_title(&mut self, title: String) -> Result<Outcome> {
+        let label = format!("Song title {title}");
+        self.commit(vec![Edit::RenameProject { title }], label)
+    }
+
+    pub(super) fn apply_set_timing(
+        &mut self,
+        launch: Option<cadence_core::material::Boundary>,
+        edits: Option<cadence_core::material::EditTiming>,
+        late_tolerance_steps: Option<u32>,
+    ) -> Result<Outcome> {
+        if launch.is_none() && edits.is_none() && late_tolerance_steps.is_none() {
+            return Ok(Outcome::default());
+        }
+        let mut timing = self.doc.project().timing;
+        if let Some(boundary) = launch {
+            timing.launch = boundary;
+        }
+        if let Some(edit_timing) = edits {
+            timing.edits = edit_timing;
+        }
+        if let Some(steps) = late_tolerance_steps {
+            timing.late_tolerance_steps = steps;
+        }
+        let label = format!(
+            "Live timing · launch {} · edits {} · late tolerance {} steps",
+            timing.launch.label(self.doc.project()),
+            match timing.edits {
+                cadence_core::material::EditTiming::Now => "now",
+                cadence_core::material::EditTiming::Launch => "follow launch",
+            },
+            timing.late_tolerance_steps
+        );
+        self.commit(vec![Edit::SetLiveTiming { timing }], label)
+    }
+
+    pub(super) fn apply_resize_pattern(&mut self, pattern: Id, length: u32) -> Result<Outcome> {
+        let name = self
+            .pattern(pattern)
+            .context("Pattern missing")?
+            .name
+            .clone();
+        self.commit(
+            vec![Edit::ResizePattern {
+                pattern,
+                length: length as usize,
+            }],
+            format!("Resized '{name}' → {length} steps"),
+        )
     }
 }
 

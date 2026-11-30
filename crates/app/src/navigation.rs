@@ -523,7 +523,7 @@ impl App {
         self.arrange_ui.step = start;
         Ok(())
     }
-    pub(super) fn open_instrument(&mut self, id: Id) -> Result<()> {
+    pub fn open_instrument(&mut self, id: Id) -> Result<()> {
         ensure!(self.instrument(id).is_some(), "Instrument missing");
         let prev = match self.detail {
             Detail::Instrument(cur) => Some(cur),
@@ -539,20 +539,231 @@ impl App {
         }
         Ok(())
     }
-    pub(super) fn open_channel(&mut self, c: ChannelRef) -> Result<()> {
-        ensure!(self.strip(c).is_some(), "Channel missing");
+    pub fn open_channel(&mut self, channel: ChannelRef) -> Result<()> {
+        ensure!(self.strip(channel).is_some(), "Channel missing");
         self.push_back();
-        self.selected_channel = c;
-        self.show_detail(Detail::Channel(c));
+        self.selected_channel = channel;
+        self.show_detail(Detail::Channel(channel));
         Ok(())
     }
-    pub(super) fn open_effect(&mut self, id: Id) -> Result<()> {
-        let (owner, _) = self.effect(id).context("Effect missing")?;
+    pub fn open_effect(&mut self, device: Id) -> Result<()> {
+        let (owner, _) = self.effect(device).context("Effect missing")?;
         self.push_back();
         self.selected_channel = owner;
-        self.show_detail(Detail::Effect(id));
+        self.show_detail(Detail::Effect(device));
         self.control_cursor = 0;
         Ok(())
+    }
+    pub fn open_part(&mut self, id: Id) -> Result<()> {
+        let (pattern, instrument) = {
+            let part = self.part(id).context("Part missing")?;
+            (part.pattern, part.instrument)
+        };
+        self.push_back();
+        self.selected_part = Some(id);
+        self.selected_pattern = Some(pattern);
+        self.selected_instrument = Some(instrument);
+        self.show_detail(Detail::Part(id));
+        self.control_cursor = 0;
+        Ok(())
+    }
+    pub fn open_placement(&mut self, id: Id) -> Result<()> {
+        self.select_placement(id)
+    }
+
+    // ── Public Deck, Focus, Mode & Overlay View Helpers ──
+
+    pub fn open_deck(&mut self, deck: DeckKind) -> Result<Outcome> {
+        self.focus_docked_deck(deck)
+    }
+
+    pub fn set_zoomed(&mut self, zoomed: bool) {
+        self.layout.set_zoom(zoomed);
+        self.sync_view();
+    }
+
+    pub fn toggle_zoom(&mut self) {
+        self.toggle_deck_zoom();
+    }
+
+    pub fn set_rack_tab(&mut self, tab: RackTab) {
+        self.rack_ui.tab = tab;
+        self.control_cursor = 0;
+        self.reset_midi_pickup();
+        self.status = format!("Rack tab: {}", tab.label());
+    }
+
+    pub fn set_rack_panel_slot(&mut self, slot: usize) {
+        self.rack_ui.panel_slot = slot;
+        self.control_cursor = 0;
+        if let Some(rack) = self
+            .detail_instrument()
+            .or(self.selected_instrument)
+            .and_then(|id| self.instrument(id))
+            .map(|i| i.rack.clone())
+        {
+            self.clamp_rack_state(&rack);
+        }
+        self.reset_midi_pickup();
+    }
+
+    pub fn set_graph_mode(&mut self, mode: GraphMode) {
+        self.view_state.graph_mode = mode;
+        self.status = match mode {
+            GraphMode::Signal => "Signal Graph · sound routing".into(),
+            GraphMode::Composition => "Composition Graph · material relationships".into(),
+        };
+    }
+
+    pub fn set_bank_mode(&mut self, mode: BankMode) {
+        self.view_state.bank_mode = mode;
+        if mode == BankMode::Parts {
+            self.sync_bank_part_selection();
+        }
+        self.status = match mode {
+            BankMode::Parts => "Bank · Parts".into(),
+            BankMode::Material => "Bank · Material".into(),
+        };
+    }
+
+    pub fn open_devices_tab(&mut self, tab: DevicesTab) {
+        self.open_devices_deck(tab);
+        self.normalize_focus();
+    }
+
+    pub fn open_sample_deck_view(&mut self) -> Result<Outcome> {
+        self.open_sample_deck()
+    }
+
+    pub fn open_settings_view(&mut self) {
+        self.open_settings_overlay();
+    }
+
+    pub fn open_help_view(&mut self, tab: Option<HelpTab>, scroll: usize) {
+        self.help_ui.searching = false;
+        self.help_ui.query.clear();
+        if let Some(tab) = tab {
+            self.help_ui.tab = HelpTab::ALL.iter().position(|&t| t == tab).unwrap_or(0);
+        }
+        let max_scroll = self.help_entry_count().saturating_sub(1);
+        self.help_ui.overlay_scroll = scroll.min(max_scroll);
+        self.input.mode = Mode::Help;
+    }
+
+    pub fn open_song_properties_view(&mut self, row: SongPropRow, edit_title: bool) {
+        self.open_song_properties(row, edit_title);
+    }
+
+    pub fn open_preset_browser_view(&mut self) -> Result<Outcome> {
+        self.open_preset_browser()
+    }
+
+    pub fn open_groove_browser_view(&mut self, device: Id) -> Result<Outcome> {
+        self.open_groove_browser_for(device)
+    }
+
+    pub fn open_mini_editor_view(&mut self) -> Result<Outcome> {
+        self.open_active_mini_editor()
+    }
+
+    pub fn open_palette_view(&mut self, query: impl Into<String>) {
+        self.open_palette(query.into(), None);
+    }
+
+    pub fn open_sample_edit_picker_view(&mut self) -> Result<Outcome> {
+        let (inst, zone, module) = self
+            .focused_sample_target()
+            .or_else(|| {
+                self.active_instrument()
+                    .or(self.selected_instrument)
+                    .and_then(|id| self.sampler_target_for_instrument(id))
+            })
+            .context("Select an instrument with a Sampler module first")?;
+        self.open_sample_edit_picker(inst, zone, module)
+    }
+
+    pub fn set_edit_mode(&mut self, enabled: bool) -> Result<Outcome> {
+        if enabled {
+            match self.input.mode {
+                Mode::Settings => {
+                    self.settings_ui.editing_values = true;
+                    Ok(Outcome::default())
+                }
+                Mode::SongProperties => {
+                    if let Some(sp) = self.modal.song_props_mut() {
+                        sp.editing_values = true;
+                    }
+                    Ok(Outcome::default())
+                }
+                Mode::Edit => Ok(Outcome::default()),
+                _ => {
+                    let scope = self.normal_scope();
+                    self.enter_edit_mode(scope)
+                }
+            }
+        } else {
+            match self.input.mode {
+                Mode::Edit => {
+                    self.input.mode = Mode::Normal;
+                    self.input.count = None;
+                    self.status = "Normal mode".into();
+                }
+                Mode::Settings => {
+                    self.settings_ui.editing_values = false;
+                }
+                Mode::SongProperties => {
+                    if let Some(sp) = self.modal.song_props_mut() {
+                        sp.editing_values = false;
+                    }
+                }
+                _ => {}
+            }
+            Ok(Outcome::default())
+        }
+    }
+
+    pub fn set_jam_mode(&mut self, enabled: bool) -> Outcome {
+        if enabled {
+            self.enter_jam()
+        } else if self.is_jam() {
+            self.leave_jam()
+        } else {
+            Outcome::default()
+        }
+    }
+
+    pub fn set_step_insert_mode(&mut self) -> Result<Outcome> {
+        self.enter_step_insert()
+    }
+
+    pub fn select_control(&mut self, idx: usize) {
+        let count = self.control_descriptors().len();
+        self.control_cursor = idx.min(count.saturating_sub(1));
+    }
+
+    pub fn set_mixer_slot(&mut self, slot: MixerSlot) {
+        self.view_state.mixer_slot = slot;
+        self.clamp_mixer_slot();
+    }
+
+    pub fn set_macro_slot(&mut self, slot: usize) {
+        self.view_state.macro_cursor = slot.min(cadence_core::macros::MAX_PROJECT_MACROS - 1);
+        self.view_state.macro_binding_cursor = None;
+        self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
+    }
+
+    pub fn set_arrange_cursor(&mut self, lane: Option<Id>, step: u32) {
+        self.suspend_follow();
+        if let Some(lane_id) = lane {
+            if self.lane(lane_id).is_some() {
+                self.selected_lane = Some(lane_id);
+            }
+        }
+        let max_step = (self.doc.project().bars as u32)
+            .saturating_mul(16)
+            .saturating_sub(1);
+        self.arrange_ui.step = step.min(max_step);
+        self.select_at_cursor();
     }
     pub(super) fn move_selection(&mut self, delta: isize) {
         match self.focused_deck_kind() {
@@ -692,17 +903,11 @@ impl App {
                 }
                 ControlTarget::Instrument(id) => self.open_instrument(id)?,
                 ControlTarget::Output(id) => self.open_channel(ChannelRef::Channel(id))?,
-                ControlTarget::Effect(id) => {
-                    self.push_back();
-                    self.show_detail(Detail::Effect(id));
-                }
+                ControlTarget::Effect(id) => self.open_effect(id)?,
                 ControlTarget::EffectChannel(id) => {
                     return self.begin_workflow(WorkflowKind::MoveEffect(id));
                 }
-                ControlTarget::Part(id) => {
-                    self.push_back();
-                    self.show_detail(Detail::Part(id));
-                }
+                ControlTarget::Part(id) => self.open_part(id)?,
                 ControlTarget::Placement(id) => {
                     self.push_back();
                     self.set_placement_context(id)?;
@@ -772,6 +977,7 @@ impl App {
                 ControlTarget::Mute(_)
                 | ControlTarget::Solo(_)
                 | ControlTarget::Bypass(_)
+                | ControlTarget::PlacementScope(_)
                 | ControlTarget::PlacementPhase(_) => {
                     return self.nudge_control(1, false, false);
                 }

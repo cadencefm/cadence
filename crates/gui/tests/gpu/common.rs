@@ -1,7 +1,9 @@
 use cadence_app::view::FrameView;
-use cadence_core::material::{ModulationTarget, Project};
+use cadence_app::App;
+use cadence_core::material::{Id, ModulationTarget, Project};
 use cadence_core::mixer::{ChannelParam, ChannelRef};
-use cadence_core::params::ParamAddress;
+use cadence_core::music::{Pitch, Step};
+use cadence_core::params::{InstrumentParam, ParamAddress};
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
@@ -242,6 +244,84 @@ impl Drop for TempTestDir {
     }
 }
 
+/// Build literal note `Step` entries from zero-based scale degrees (`None` = rest).
+pub fn degree_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+    degrees
+        .iter()
+        .map(|&deg| match deg {
+            None => Step::default(),
+            Some(d) => Step {
+                active: true,
+                pitch: Pitch::degree(d + 1),
+                velocity: 0.8,
+                gate: 0.75,
+                ..Step::default()
+            },
+        })
+        .collect()
+}
+
+pub fn instrument_id_named(app: &App, name: &str) -> Id {
+    app.project()
+        .instruments
+        .iter()
+        .find(|i| i.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("instrument '{name}' missing"))
+        .id
+}
+
+pub fn channel_id_named(app: &App, name: &str) -> Id {
+    app.project()
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("channel '{name}' missing"))
+        .id
+}
+
+pub fn pattern_id_named(app: &App, name: &str) -> Id {
+    app.project()
+        .patterns
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("pattern '{name}' missing"))
+        .id
+}
+
+pub fn part_id_named(app: &App, name: &str) -> Id {
+    app.project()
+        .parts
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("part '{name}' missing"))
+        .id
+}
+
+pub fn section_id_named(app: &App, name: &str) -> Id {
+    app.project()
+        .sections
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("section '{name}' missing"))
+        .id
+}
+
+/// Resolve an automatable Rack instrument parameter address by instrument and parameter name.
+pub fn instrument_param_addr(app: &App, instrument_name: &str, param_name: &str) -> ParamAddress {
+    let inst = app
+        .project()
+        .instruments
+        .iter()
+        .find(|i| i.name.eq_ignore_ascii_case(instrument_name))
+        .unwrap_or_else(|| panic!("instrument '{instrument_name}' missing"));
+    let param =
+        InstrumentParam::parse_for_rack(param_name, &inst.rack, true).unwrap_or_else(|| {
+            panic!("automatable parameter '{param_name}' missing on '{instrument_name}'")
+        });
+    ParamAddress::from_instrument(inst.id, param)
+}
+
 #[test]
 fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation() {
     use cadence_core::macros::{MacroBinding, MacroControl};
@@ -394,4 +474,55 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         .iter()
         .all(|m| !matches!(m.target, ModulationTarget::ChannelGain { .. })));
     assert!(project.macros[0].bindings.is_empty());
+}
+
+#[test]
+fn gpu_render_suite_uses_typed_actions_without_ex_commands_or_raw_key_dispatch() {
+    let gpu_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gpu");
+    let forbidden_anywhere = [
+        concat!(".execute_", "command("),
+        concat!("Action::", "Command"),
+        concat!(".handle_", "key("),
+        concat!(".type_", "text("),
+    ];
+    let key_free_files = [
+        "arrange_and_graph.rs",
+        "common.rs",
+        "fx.rs",
+        "mixer_and_metering.rs",
+        "sample_deck.rs",
+        "shaders.rs",
+        "staging_macros_devices.rs",
+    ];
+    let press_keys_token = concat!(".press_", "keys(");
+
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&gpu_dir).expect("read crates/gui/tests/gpu") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 filename");
+        let source = std::fs::read_to_string(&path).expect("read gpu test file");
+        for needle in forbidden_anywhere {
+            assert!(
+                !source.contains(needle),
+                "{name} must not call `{needle}`; drive GPU render fixtures through typed Actions and App view helpers"
+            );
+        }
+        if key_free_files.contains(&name) {
+            assert!(
+                !source.contains(press_keys_token),
+                "{name} must not call `{press_keys_token}`; use typed Actions and App view helpers"
+            );
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= key_free_files.len(),
+        "expected all GPU test modules to be inspected"
+    );
 }

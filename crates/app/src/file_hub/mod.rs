@@ -1,4 +1,4 @@
-//! Tabbed Project & File Hub (`gf`, `Ctrl+Shift+o`, `Ctrl+Shift+s`, `Ctrl+Shift+e`, `:files`):
+//! Tabbed Project & File Hub (`gf`, `Ctrl+Shift+o`, `Ctrl+Shift+s`, `Ctrl+Shift+e`):
 //! Quick Open (New/Recent/Examples/Takes), dedicated Browse directory manager,
 //! Save & Portable Bundle exporter, `.rbs` & Preset importer, and Master / Per-Channel
 //! Stems WAV exporter — 100% pure data (native OS dialogs stay behind `HostBridge` via
@@ -193,6 +193,7 @@ pub(crate) struct FileHubState {
     pub query: String,
     pub searching: bool,
     pub editing_field: Option<String>,
+    pub editing_export: bool,
     pub save_as_path: String,
     pub bundle_dir: String,
     pub preset_path: String,
@@ -282,6 +283,7 @@ impl App {
             query: String::new(),
             searching: false,
             editing_field: None,
+            editing_export: false,
             save_as_path,
             bundle_dir,
             preset_path,
@@ -313,6 +315,7 @@ impl App {
         hub.tab = tab;
         hub.query.clear();
         hub.searching = false;
+        hub.editing_export = false;
         self.refresh_file_hub_entries(hub);
         hub.cursor = if tab == FileHubTab::Browse {
             browse::first_dir_entry_cursor(&hub.entries)
@@ -546,6 +549,11 @@ impl App {
         let max_row = row_count.saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
+                if hub.editing_export {
+                    hub.editing_export = false;
+                    self.status = "File Hub · Export browse".into();
+                    return Ok(Outcome::default());
+                }
                 if !hub.query.is_empty() {
                     hub.query.clear();
                     self.refresh_file_hub_entries(hub);
@@ -646,16 +654,16 @@ mod tests {
             .unwrap();
         assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
 
-        // 2. Switch to Export Audio tab with `5`, toggle Master+Stems, cycle rate to 96k, render!
+        // 2. Switch to Export Audio tab with `5`, enter Export edit mode (`e`), toggle Master+Stems, cycle rate to 96k, render!
         app.press_keys(["5"]).unwrap();
         assert_eq!(app.modal.file_hub().unwrap().tab, FileHubTab::Export);
-        app.press_keys(["Alt+l"]).unwrap(); // Toggle Master+Stems on row 0 via Tier 3
+        app.press_keys(["e", "l"]).unwrap(); // Enter Export edit mode and toggle Master+Stems on row 0
         assert_eq!(
             app.modal.file_hub().unwrap().export_mode,
             ExportMode::MasterAndStems
         );
-        app.press_keys(["j", "j"]).unwrap(); // Move to Sample Rate (row 2)
-        app.press_keys(["."]).unwrap(); // 48_000 -> 96_000 via Tier 4
+        app.press_keys(["j", "j"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
+        app.press_keys(["l"]).unwrap(); // 48_000 -> 96_000
         assert_eq!(app.modal.file_hub().unwrap().export_sample_rate, 96_000);
         app.press_keys(["j", "j"]).unwrap(); // Move to Render Now (row 4)
         let exp_out = app
@@ -665,10 +673,12 @@ mod tests {
         assert_eq!(req.mode, ExportMode::MasterAndStems);
         assert_eq!(req.sample_rate, 96_000);
 
-        // 3. `:bundle` creates portable bundle directory + records recent project!
+        // 3. Action::SaveBundle creates portable bundle directory + records recent project!
         let bundle_dir = dir.path().join("export-bundle");
-        app.execute_command(&format!("bundle {}", bundle_dir.display()))
-            .unwrap();
+        app.apply(Action::SaveBundle {
+            dir: bundle_dir.clone(),
+        })
+        .unwrap();
         assert!(bundle_dir.join("project.json").is_file());
         assert!(!app.config.recent_projects.is_empty());
 
@@ -703,8 +713,7 @@ mod tests {
             .first()
             .expect("demo instrument")
             .clone();
-        app.execute_command(&format!("instrument \"{}\"", inst.name))
-            .unwrap();
+        app.open_instrument(inst.id).unwrap();
 
         // `Ctrl+Shift+s` opens File Hub Save tab; `jjj` focuses row 3 (Save Active Instrument Preset).
         app.press_keys(["Ctrl+Shift+S", "j", "j", "j"]).unwrap();
@@ -763,7 +772,7 @@ mod tests {
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
         // Make document dirty so any accidental fallthrough to `load_or_confirm_project`
         // would close FileHub and open `Mode::Confirm(ConfirmAction::Open(_))`.
-        app.execute_command("bpm 133").unwrap();
+        app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
         assert!(app.dirty(), "project must be dirty before opening FileHub");
 
         // 1. Selecting corrupt `.preset.json` inside FileHub Browse tab returns real error & stays in FileHub.
@@ -1115,15 +1124,20 @@ mod tests {
         .unwrap();
 
         // Add a Filter effect so Groove Browser can open cleanly.
-        let ch_name = app.project().mixer.channels[0].name.clone();
-        app.execute_command(&format!("fx add filter {ch_name}"))
-            .unwrap();
+        let ch_id = app.project().mixer.channels[0].id;
+        app.apply(Action::AddEffect {
+            channel: ChannelRef::Channel(ch_id),
+            kind: "filter".into(),
+        })
+        .unwrap();
         assert_eq!(app.assets.filter_grooves.len(), 1);
         assert_eq!(app.assets.filter_grooves.preset(0).name, "00 Default Pulse");
 
-        // 1. `:groove-bank <relative-path>` loads custom bank, updates RT bank & GrooveBrowser source label.
+        // 1. Action::LoadGrooveBank loads custom bank, updates RT bank & GrooveBrowser source label.
         let out = app
-            .execute_command("groove-bank banks/acid_house.grooves.json")
+            .apply(Action::LoadGrooveBank {
+                path: PathBuf::from("banks/acid_house.grooves.json"),
+            })
             .unwrap();
         assert!(out.changed);
         assert_eq!(app.assets.filter_grooves.len(), 2);
@@ -1156,13 +1170,13 @@ mod tests {
         }
         app.press_keys(["Esc"]).unwrap();
 
-        // 3. `:groove-bank reload` restores the search-root `presets/filter_grooves.json` bank.
-        app.execute_command("groove-bank reload").unwrap();
+        // 3. Action::ReloadGrooveBank restores the search-root `presets/filter_grooves.json` bank.
+        app.apply(Action::ReloadGrooveBank).unwrap();
         assert_eq!(app.assets.filter_grooves.len(), 1);
         assert_eq!(app.assets.filter_grooves.preset(0).name, "00 Default Pulse");
 
-        // 4. Bare `:groove-bank` opens File Hub picker; navigating Browse -> banks/acid_house.grooves.json auto-closes.
-        app.execute_command("groove-bank").unwrap();
+        // 4. Opening File Hub groove bank picker -> navigating Browse -> banks/acid_house.grooves.json auto-closes.
+        app.open_file_hub_for_groove_bank_load();
         assert_eq!(app.input.mode, Mode::FileHub);
         app.press_keys(["2"]).unwrap(); // Browse tab
         let banks_idx = app
@@ -1200,7 +1214,7 @@ mod tests {
 
         // 6. Corrupt explicit `*.grooves.json` while project is dirty returns Err, stays in FileHub (never ConfirmAction::Open),
         //    and preserves the active bank.
-        app.execute_command("bpm 131").unwrap();
+        app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();
         assert!(app.dirty());
         app.open_file_hub(FileHubTab::Browse);
         let bad_idx = app

@@ -1,5 +1,5 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
-//! markers, loop indicators, and range selection for `:keep A B` / `Alt+c`.
+//! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
 use crate::App;
 use cadence_core::take::TakeChange;
 

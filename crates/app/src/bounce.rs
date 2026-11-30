@@ -1,4 +1,4 @@
-//! Pure resampling / bounce-to-sampler orchestration (`:bounce` / `BounceRequest`).
+//! Pure resampling / bounce-to-sampler orchestration (`tb` / `BounceRequest`).
 //!
 //! `cadence-app` stays strictly pure (no `cadence-engine` dependency): `prepare_bounce`
 //! compiles the isolated or range `ScoreWindow` into a `BounceRequest` on `Outcome`,
@@ -60,7 +60,7 @@ pub struct BounceRequest {
     pub source_lane: Option<Id>,
 }
 
-/// Pure specification for landing a newly written stereo WAV (from `:bounce` or live
+/// Pure specification for landing a newly written stereo WAV (from bounce or live
 /// audio recording) into a `Sampler` Rack, optional trigger `Part`, optional arranged
 /// `Placement`, or target `RackZone` via ONE atomic `Document::commit`.
 #[derive(Clone, Debug)]
@@ -83,10 +83,7 @@ pub(crate) fn slugify_bounce(name: &str) -> String {
 }
 
 pub(crate) fn parse_bar_range(args: &[String]) -> Result<(usize, usize, usize)> {
-    ensure!(
-        !args.is_empty(),
-        "Usage: :bounce bars START..END [NAME] [--part]"
-    );
+    ensure!(!args.is_empty(), "Bar range expects START..END (e.g. 1..2)");
     let token = args[0].trim();
     if let Some((a, b)) = token
         .split_once("..=")
@@ -205,217 +202,6 @@ impl App {
             create_part: false,
             target,
         })
-    }
-
-    pub(crate) fn resolve_sample_zone_target(
-        &self,
-        zone_args: &[String],
-        verb: &str,
-        default_label: &str,
-    ) -> Result<BounceTarget> {
-        if zone_args.is_empty() {
-            let inst_id = self
-                .active_instrument()
-                .or(self.selected_instrument)
-                .with_context(|| format!("Select or name an instrument for :{verb} zone"))?;
-            let inst = self.instrument(inst_id).context("Instrument missing")?;
-            let zone_index = (!inst.rack.zones.is_empty())
-                .then(|| inst.rack.clamp_zone_index(self.rack_ui.zone_cursor));
-            return Ok(BounceTarget::RackZone {
-                instrument: inst_id,
-                zone_index,
-                midi: zone_index.is_none().then_some(60),
-                zone_name: None,
-            });
-        }
-        let (inst_id, zone_tok, extra_name) = if zone_args.len() == 1 {
-            let inst_id = self
-                .active_instrument()
-                .or(self.selected_instrument)
-                .with_context(|| format!("Specify :{verb} zone <INSTRUMENT> <ZONE|NOTE|NAME>"))?;
-            (inst_id, zone_args[0].as_str(), None)
-        } else {
-            let inst_id = self.instrument_id(&zone_args[0])?;
-            let extra = (zone_args.len() > 2).then(|| zone_args[2..].join(" "));
-            (inst_id, zone_args[1].as_str(), extra)
-        };
-        let inst = self.instrument(inst_id).context("Instrument missing")?;
-        if let Some(idx) = inst.rack.find_zone(zone_tok) {
-            return Ok(BounceTarget::RackZone {
-                instrument: inst_id,
-                zone_index: Some(idx),
-                midi: None,
-                zone_name: extra_name,
-            });
-        }
-        if let Some(midi) = parse_zone_midi_token(zone_tok) {
-            if let Some(idx) = inst
-                .rack
-                .zones
-                .iter()
-                .position(|z| z.low_midi <= midi && midi <= z.high_midi)
-            {
-                return Ok(BounceTarget::RackZone {
-                    instrument: inst_id,
-                    zone_index: Some(idx),
-                    midi: Some(midi),
-                    zone_name: extra_name,
-                });
-            }
-            return Ok(BounceTarget::RackZone {
-                instrument: inst_id,
-                zone_index: None,
-                midi: Some(midi),
-                zone_name: extra_name
-                    .or_else(|| Some(format!("{default_label} {}", note_name(midi)))),
-            });
-        }
-        bail!(
-            "Zone '{zone_tok}' not found on '{}' (use z1, 1..={}, zone name, or MIDI note e.g. C3)",
-            inst.name,
-            inst.rack.zones.len()
-        )
-    }
-
-    fn resolve_bounce_zone_target(&self, zone_args: &[String]) -> Result<BounceTarget> {
-        self.resolve_sample_zone_target(zone_args, "bounce", "Bounce")
-    }
-
-    /// Execute `:bounce [part|pattern|bars A..B|BARS] [zone <INSTRUMENT> <ZONE|NOTE|NAME>] [NAME] [--part]`.
-    pub(super) fn bounce_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let mut create_part = false;
-        let mut pos = Vec::with_capacity(args.len());
-        for arg in args {
-            if arg == "--part" || arg == "-p" {
-                create_part = true;
-            } else {
-                pos.push(arg.clone());
-            }
-        }
-        let (scope_pos, target) =
-            if let Some(z_idx) = pos.iter().position(|a| a.eq_ignore_ascii_case("zone")) {
-                let target = self.resolve_bounce_zone_target(&pos[z_idx + 1..])?;
-                (&pos[..z_idx], Some(target))
-            } else {
-                (pos.as_slice(), None)
-            };
-        if scope_pos.is_empty() {
-            return self.apply(Action::Bounce {
-                scope: None,
-                name: None,
-                create_part,
-                target,
-            });
-        }
-        let first = scope_pos[0].to_ascii_lowercase();
-        match first.as_str() {
-            "part" => {
-                let (part_id, name_slice) = if scope_pos.len() >= 2 {
-                    if let Ok(id) = self.part_id(&scope_pos[1]) {
-                        (id, &scope_pos[2..])
-                    } else if let Some(id) = self.focused_part_id() {
-                        (id, &scope_pos[1..])
-                    } else {
-                        bail!("Part '{}' not found (or select a part first)", scope_pos[1]);
-                    }
-                } else {
-                    (
-                        self.focused_part_id()
-                            .context("Select or name a part to bounce")?,
-                        &scope_pos[1..],
-                    )
-                };
-                let name = (!name_slice.is_empty()).then(|| name_slice.join(" "));
-                self.apply(Action::Bounce {
-                    scope: Some(BounceScope::Part(part_id)),
-                    name,
-                    create_part,
-                    target,
-                })
-            }
-            "pattern" => {
-                let (pattern_id, name_slice) = if scope_pos.len() >= 2 {
-                    if let Ok(id) = self.pattern_id(&scope_pos[1]) {
-                        (id, &scope_pos[2..])
-                    } else if let Some(id) = self.selected_pattern {
-                        (id, &scope_pos[1..])
-                    } else {
-                        bail!(
-                            "Pattern '{}' not found (or select a pattern first)",
-                            scope_pos[1]
-                        );
-                    }
-                } else {
-                    (
-                        self.selected_pattern
-                            .context("Select or name a pattern to bounce")?,
-                        &scope_pos[1..],
-                    )
-                };
-                let name = (!name_slice.is_empty()).then(|| name_slice.join(" "));
-                self.apply(Action::Bounce {
-                    scope: Some(BounceScope::Pattern(pattern_id)),
-                    name,
-                    create_part,
-                    target,
-                })
-            }
-            "bars" | "range" => {
-                let (start_bar, end_bar, consumed) = parse_bar_range(&scope_pos[1..])?;
-                let name_slice = &scope_pos[1 + consumed..];
-                let name = (!name_slice.is_empty()).then(|| name_slice.join(" "));
-                self.apply(Action::Bounce {
-                    scope: Some(BounceScope::Range { start_bar, end_bar }),
-                    name,
-                    create_part,
-                    target,
-                })
-            }
-            _ if target.is_some() => {
-                // Allow concise `:bounce 2 zone Kit BD` or `:bounce 1..4 zone Kit C2`.
-                if let Ok(count) = scope_pos[0].parse::<usize>() {
-                    ensure!(
-                        scope_pos.len() == 1 && count >= 1,
-                        "Usage: :bounce [BARS|START..END] zone <INSTRUMENT> <ZONE|NOTE|NAME>"
-                    );
-                    let start_bar = ((self.arrange_ui.step / 16) as usize + 1)
-                        .clamp(1, self.doc.project().bars.max(1));
-                    let end_bar = (start_bar + count - 1).min(self.doc.project().bars.max(1));
-                    return self.apply(Action::Bounce {
-                        scope: Some(BounceScope::Range { start_bar, end_bar }),
-                        name: None,
-                        create_part,
-                        target,
-                    });
-                }
-                if let Ok((start_bar, end_bar, consumed)) = parse_bar_range(scope_pos) {
-                    let name_slice = &scope_pos[consumed..];
-                    let name = (!name_slice.is_empty()).then(|| name_slice.join(" "));
-                    return self.apply(Action::Bounce {
-                        scope: Some(BounceScope::Range { start_bar, end_bar }),
-                        name,
-                        create_part,
-                        target,
-                    });
-                }
-                let name = Some(scope_pos.join(" "));
-                self.apply(Action::Bounce {
-                    scope: None,
-                    name,
-                    create_part,
-                    target,
-                })
-            }
-            _ => {
-                let name = Some(scope_pos.join(" "));
-                self.apply(Action::Bounce {
-                    scope: None,
-                    name,
-                    create_part,
-                    target,
-                })
-            }
-        }
     }
 
     fn focused_part_id(&self) -> Option<Id> {
@@ -850,7 +636,7 @@ impl App {
         })
     }
 
-    /// Single Point of Truth for landing a newly written stereo WAV (from `:bounce` or live
+    /// Single Point of Truth for landing a newly written stereo WAV (from bounce or live
     /// audio recording) into a target `RackZone` or a brand-new `Sampler` Rack + optional
     /// trigger `Part` + optional arranged `Placement` in ONE atomic undoable commit.
     pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {

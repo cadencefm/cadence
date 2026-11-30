@@ -1,5 +1,5 @@
 //! Session viewport following never changes the musical editing coordinates.
-use super::{App, EditScope, KeyCode, KeyEvent, Workspace};
+use super::{App, EditScope, KeyCode, KeyEvent, Mode, Workspace};
 use cadence_core::follow::{arrange_page, FollowMode, FollowPage};
 use cadence_core::material::{Edit, Id, Project, MAX_BARS};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
@@ -150,7 +150,7 @@ impl App {
 
     /// Editing and moving suspend Follow, except in Jam: there the keyboard is
     /// an instrument, so the view keeps following the performance, even through
-    /// an edit typed on the command line.
+    /// a typed Action.
     pub(super) fn suspend_follow(&mut self) {
         if self.follow.active() && !self.is_jam() {
             self.follow.suspend();
@@ -162,63 +162,73 @@ impl App {
         let Some(ws) = self.focused_canvas() else {
             return;
         };
-        let alt = key.modifiers.contains(crate::KeyModifiers::ALT);
-        let relative_nav = !alt
-            && (matches!(
+        if ws == Workspace::Mixer || key.modifiers.contains(crate::KeyModifiers::ALT) {
+            return;
+        }
+        if self.input.mode == Mode::Edit {
+            let edit_nav = matches!(key.code, KeyCode::Char('w' | 'b' | '{' | '}'))
+                && ws == Workspace::Pattern;
+            let edit_sculpt = matches!(
                 key.code,
-                KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'L')
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-            ) || (matches!(key.code, KeyCode::Char('w' | 'b'))
-                && (ws == Workspace::Pattern || self.evaluated_arrange_canvas())));
-        let absolute_nav =
-            !alt && matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
-        let alt_edit = alt
-            && matches!(
-                key.code,
-                KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'J' | 'K' | 'L')
-                    | KeyCode::Left
+                KeyCode::Char(
+                    'h' | 'j'
+                        | 'k'
+                        | 'l'
+                        | 'H'
+                        | 'J'
+                        | 'K'
+                        | 'L'
+                        | ','
+                        | '.'
+                        | '<'
+                        | '>'
+                        | 'x'
+                        | 'X'
+                        | 'i'
+                        | 'o'
+                        | 'm'
+                        | 'c'
+                        | 'C'
+                        | '['
+                        | ']'
+                        | '#'
+                        | 'd'
+                        | ';'
+                ) | KeyCode::Left
                     | KeyCode::Right
                     | KeyCode::Up
                     | KeyCode::Down
                     | KeyCode::Backspace
+                    | KeyCode::Enter
             );
+            if edit_nav {
+                self.seed_cursor_from_playhead();
+                self.suspend_follow();
+            } else if edit_sculpt {
+                self.suspend_follow();
+            }
+            return;
+        }
+        let relative_nav = matches!(
+            key.code,
+            KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'L' | '{' | '}')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        ) || (matches!(key.code, KeyCode::Char('w' | 'b'))
+            && (ws == Workspace::Pattern || self.evaluated_arrange_canvas()));
+        let absolute_nav = matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
         let editing = match ws {
             Workspace::Pattern => {
-                alt_edit
-                    || matches!(
-                        key.code,
-                        KeyCode::Char(
-                            ',' | '.'
-                                | '<'
-                                | '>'
-                                | 'x'
-                                | 'X'
-                                | 'i'
-                                | 'o'
-                                | 'm'
-                                | 'c'
-                                | 'C'
-                                | '['
-                                | ']'
-                                | '#'
-                                | ';'
-                        )
-                    )
-                    || (key.code == KeyCode::Backspace
-                        && matches!(self.scope, EditScope::Placement(_)))
+                matches!(key.code, KeyCode::Char('x' | 'X' | 'i' | ';'))
                     || (self.value_canvas() && key.code == KeyCode::Enter)
             }
-            Workspace::Arrange => {
-                alt_edit || matches!(key.code, KeyCode::Char(',' | '.' | '<' | '>'))
-            }
-            Workspace::Mixer => false,
+            Workspace::Arrange | Workspace::Mixer => false,
         };
-        if ws != Workspace::Mixer && (relative_nav || absolute_nav || editing) {
+        if relative_nav || absolute_nav || editing {
             if relative_nav {
                 self.seed_cursor_from_playhead();
             }

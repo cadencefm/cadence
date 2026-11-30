@@ -75,6 +75,30 @@ fn load_mit_project_app(rel_path: &str) -> App {
     app
 }
 
+fn open_instrument_by_name(app: &mut App, name: &str) {
+    let id = app
+        .project()
+        .instruments
+        .iter()
+        .find(|inst| inst.name == name)
+        .unwrap_or_else(|| panic!("instrument '{name}' missing"))
+        .id;
+    app.open_instrument(id)
+        .unwrap_or_else(|e| panic!("failed to open instrument '{name}': {e:#}"));
+}
+
+fn open_pattern_by_name(app: &mut App, name: &str) {
+    let id = app
+        .project()
+        .patterns
+        .iter()
+        .find(|pat| pat.name == name)
+        .unwrap_or_else(|| panic!("pattern '{name}' missing"))
+        .id;
+    app.apply(Action::SelectPattern { pattern: id })
+        .unwrap_or_else(|e| panic!("failed to select pattern '{name}': {e:#}"));
+}
+
 /// Select a lively 256-sample oscilloscope trace from the rendered 32-bit float
 /// stereo frames near `focus_step` (e.g. Drop 1 / Overload bar 26 beat 2).
 fn extract_scope_wave(frames: &[[f32; 2]], bpm: f64, focus_step: u64) -> Vec<f32> {
@@ -593,8 +617,12 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
-        app.execute_command("instrument TR-808").unwrap();
-        app.execute_command("zone select CH").unwrap();
+        open_instrument_by_name(&mut app, "TR-808");
+        app.apply(Action::ZoneSelect {
+            instrument: None,
+            zone: "CH".into(),
+        })
+        .unwrap();
         app.rack_ui.tab = RackTab::Zones;
         app.press_keys(["z", "z"]).unwrap();
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
@@ -649,7 +677,7 @@ fn main() {
             0.40,
             &afterglow_scopes,
         );
-        app.execute_command("instrument \"Anthem Lead\"").unwrap();
+        open_instrument_by_name(&mut app, "Anthem Lead");
         app.rack_ui.tab = RackTab::Panel;
         app.rack_ui.panel_slot = 0;
         app.press_keys(["z", "z"]).unwrap();
@@ -715,7 +743,7 @@ fn main() {
             .find(|d| d.name == "Pad Gate")
             .expect("Pad Gate rhythmic Filter insert in Iron Circuit")
             .id;
-        app.execute_command(&format!("fx {pad_gate_id}")).unwrap();
+        app.open_effect(pad_gate_id).unwrap();
         if !app.layout().zoomed() {
             app.press_keys(["z", "z"]).unwrap();
         }
@@ -785,7 +813,7 @@ fn main() {
     }
 
     // -------------------------------------------------------------------------
-    // 8. 08-pattern-mini.png — Afterglow (Dark): Pattern Deck Bell Mini (:mini, gp, zz)
+    // 8. 08-pattern-mini.png — Afterglow (Dark): Pattern Deck Bell Mini (gp, zz)
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
@@ -798,7 +826,7 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.execute_command("open \"Bell Mini\"").unwrap();
+        open_pattern_by_name(&mut app, "Bell Mini");
         app.press_keys([cadence_app::KeyStep::text("gpzz")])
             .unwrap();
 
@@ -1065,7 +1093,7 @@ fn main() {
         let library = SampleLibrary::from_roots(&[], Some(&iron_path));
         let mut app = App::new_with_library(project, iron_path, library).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Acid 303\"").unwrap();
+        open_instrument_by_name(&mut app, "Acid 303");
         app.rack_ui.tab = RackTab::Patchbay;
         app.rack_ui.patchbay_cable_id = Some(fb_cable_id);
         app.press_keys(["z", "z"]).unwrap();
@@ -1171,7 +1199,7 @@ fn main() {
         app.config.audio_input_mode = AudioInputMode::Stereo;
         app.config.audio_input_monitor = InputMonitorMode::Auto;
         app.config.audio_input_latency_ms = 2.5;
-        app.execute_command("audio").unwrap();
+        app.open_devices_tab(DevicesTab::Audio);
         app.press_keys(["z", "z"]).unwrap();
         // Focus Input Monitor row cleanly inside AUDIO INPUT & RECORDING.
         app.devices.cursor = 6;
@@ -1246,7 +1274,10 @@ fn main() {
         app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
         app.config.midi_pad_mode = MidiPadMode::Sections;
         app.config.midi_pickup = true;
-        app.execute_command("midi profile minilab3_daw").unwrap();
+        app.apply(Action::SetMidiProfile {
+            profile: "minilab3_daw".into(),
+        })
+        .unwrap();
         app.config.midi_mappings.push(MidiMapping::new(
             701,
             MidiSource::Cc {
@@ -1282,7 +1313,7 @@ fn main() {
             velocity: 108,
         })
         .unwrap();
-        app.execute_command("midi").unwrap();
+        app.open_devices_tab(DevicesTab::Midi);
         app.press_keys(["z", "z"]).unwrap();
 
         let snap = snapshot_from_telemetry(
@@ -1315,7 +1346,7 @@ fn main() {
         app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Acid 303\"").unwrap();
+        open_instrument_by_name(&mut app, "Acid 303");
         app.rack_ui.tab = RackTab::Panel;
         app.press_keys([cadence_app::KeyStep::text("zzPj")])
             .unwrap();
@@ -1480,7 +1511,7 @@ fn main() {
 
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Brass Pad\"").unwrap();
+        app.open_instrument(inst_id).unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
         app.press_keys([cadence_app::KeyStep::text("gwzz0ww")])
             .unwrap();

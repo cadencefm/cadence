@@ -466,7 +466,7 @@ impl App {
             target,
             Some(value),
             format!(
-                "{name} live at {:.0}% over {curve} · Alt+Backspace releases",
+                "{name} live at {:.0}% over {curve} · e + Bksp releases",
                 value * 100.0
             ),
         )
@@ -1371,207 +1371,6 @@ impl App {
             ..Outcome::default()
         }
     }
-
-    /// Ex commands for live performance.
-    pub(super) fn execute_live_verb(
-        &mut self,
-        verb: crate::commands::LiveVerb,
-        args: &[String],
-    ) -> Result<Outcome> {
-        use crate::commands::LiveVerb;
-        match verb {
-            LiveVerb::Launch => self.launch_command(args),
-            LiveVerb::Release => self.release_command(args),
-            LiveVerb::Stage => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-                None | Some("start") => self.apply(Action::Stage),
-                Some("fire") => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                }),
-                Some("discard" | "cancel") => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Discard,
-                }),
-                Some(_) => Err(anyhow::anyhow!("Usage: :stage [start|fire|discard]")),
-            },
-            LiveVerb::Unstage => self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            }),
-            LiveVerb::Undo => self.apply(Action::Undo),
-            LiveVerb::Redo => self.apply(Action::Redo),
-            LiveVerb::Cancel => self.apply(Action::CancelPending {
-                all: args.first().is_some_and(|a| a == "all"),
-            }),
-            LiveVerb::Quantize => self.quantize_command(args),
-            LiveVerb::Tolerance => {
-                let steps: u32 = args
-                    .first()
-                    .context("Usage: :tolerance STEPS")?
-                    .parse()
-                    .context("Tolerance is a whole number of steps")?;
-                let mut timing = self.doc.project().timing;
-                timing.late_tolerance_steps = steps;
-                self.apply(Action::Edit {
-                    edit: Edit::SetLiveTiming { timing },
-                })
-            }
-            LiveVerb::Advance => {
-                let steps = parse_duration(&args.join(" "))?;
-                self.apply(Action::Advance { steps })
-            }
-            LiveVerb::Take => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-                Some("arm" | "on") => self.apply(Action::SetTakeArmed { armed: true }),
-                Some("disarm" | "off") => self.apply(Action::SetTakeArmed { armed: false }),
-                Some("toggle") => self.apply(Action::ToggleTakeArmed),
-                Some("discard" | "clear") => self.apply(Action::DiscardTake),
-                Some("save") => self.apply(Action::SaveTake {
-                    path: args.get(1).map(std::path::PathBuf::from),
-                }),
-                Some("load" | "open") => {
-                    let path = args.get(1).context("Usage: :take load PATH.take.jsonl")?;
-                    self.apply(Action::LoadTake {
-                        path: std::path::PathBuf::from(path),
-                    })
-                }
-                _ => Err(anyhow::anyhow!(
-                    "Usage: :take arm|disarm|toggle|discard|save [NAME|PATH]|load PATH"
-                )),
-            },
-            LiveVerb::Keep => match args {
-                [] => self.keep_all_overrides(),
-                [a, b] => {
-                    let start: usize = a.parse().context("Usage: :keep START_BAR END_BAR")?;
-                    let end: usize = b.parse().context("Usage: :keep START_BAR END_BAR")?;
-                    self.apply(Action::KeepRange {
-                        start_bar: start,
-                        end_bar: end,
-                    })
-                }
-                _ => Err(anyhow::anyhow!("Usage: :keep [START_BAR END_BAR]")),
-            },
-        }
-    }
-
-    fn lane_named(&self, name: &str) -> Result<Id> {
-        self.doc
-            .project()
-            .lanes
-            .iter()
-            .find(|l| l.name.eq_ignore_ascii_case(name))
-            .map(|l| l.id)
-            .with_context(|| format!("No lane named {name}"))
-    }
-
-    /// `at BOUNDARY` (or a bare boundary) after a command's own arguments.
-    fn parse_at(&self, args: &[String]) -> Result<Option<Boundary>> {
-        let words: Vec<&str> = args
-            .iter()
-            .map(String::as_str)
-            .skip_while(|w| w.eq_ignore_ascii_case("at"))
-            .collect();
-        if words.is_empty() {
-            return Ok(None);
-        }
-        Boundary::parse(&words.join(" "), self.doc.project()).map(Some)
-    }
-
-    fn release_command(&mut self, args: &[String]) -> Result<Outcome> {
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            None => self.apply(Action::ReleaseAll { at: None }),
-            Some("all") => {
-                let at = self.parse_at(&args[1..])?;
-                self.apply(Action::ReleaseAll { at })
-            }
-            Some("at") => {
-                let at = self.parse_at(args)?;
-                self.apply(Action::ReleaseAll { at })
-            }
-            Some(_) => {
-                let lane = self.lane_named(&args[0])?;
-                let at = self.parse_at(&args[1..])?;
-                self.apply(Action::Release { lane, at })
-            }
-        }
-    }
-
-    fn launch_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let lane = self.lane_named(
-            args.first()
-                .context("Usage: :launch LANE [PART] [at BOUNDARY]")?,
-        )?;
-        let lane_obj = self.lane(lane).context("Lane missing")?;
-        let (part, rest) = match args.get(1) {
-            None => (
-                *lane_obj.parts.first().context("Lane has no parts")?,
-                &args[1..],
-            ),
-            Some(arg) if arg.eq_ignore_ascii_case("at") => (
-                *lane_obj.parts.first().context("Lane has no parts")?,
-                &args[1..],
-            ),
-            Some(arg) => {
-                if let Ok(n) = arg.parse::<usize>() {
-                    ensure!(n > 0, "Part indices start at 1");
-                    let entry = *lane_obj
-                        .parts
-                        .get(n - 1)
-                        .with_context(|| format!("Lane has no part {n}"))?;
-                    (entry, &args[2..])
-                } else if let Ok(part_id) = self.part_id(arg) {
-                    let entry = lane_obj
-                        .parts
-                        .iter()
-                        .copied()
-                        .find(|p| p.part == part_id)
-                        .unwrap_or(LanePart {
-                            part: part_id,
-                            phase: cadence_core::material::PhaseMode::Song,
-                            offset_steps: 0,
-                        });
-                    (entry, &args[2..])
-                } else {
-                    (
-                        *lane_obj.parts.first().context("Lane has no parts")?,
-                        &args[1..],
-                    )
-                }
-            }
-        };
-        let at = self.parse_at(rest)?;
-        self.apply(Action::Launch { lane, part, at })
-    }
-
-    fn quantize_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let mut timing = self.doc.project().timing;
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("edits") => {
-                timing.edits = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
-                    Some("now") => EditTiming::Now,
-                    Some("launch") => EditTiming::Launch,
-                    _ => bail!("Usage: :quantize edits now|launch"),
-                }
-            }
-            Some("launch") => {
-                timing.launch = Boundary::parse(&args[1..].join(" "), self.doc.project())?;
-            }
-            Some(_) => {
-                timing.launch = Boundary::parse(&args.join(" "), self.doc.project())?;
-            }
-            None => {
-                self.status = format!(
-                    "Launch timing {} · edits {} · late tolerance {} steps",
-                    timing.launch.label(self.doc.project()),
-                    match timing.edits {
-                        EditTiming::Now => "now",
-                        EditTiming::Launch => "follow launch timing",
-                    },
-                    timing.late_tolerance_steps
-                );
-                return Ok(Outcome::default());
-            }
-        }
-        self.apply(Action::Edit {
-            edit: Edit::SetLiveTiming { timing },
-        })
-    }
 }
 
 /// How a staged change finishes.
@@ -1608,17 +1407,49 @@ pub fn parse_duration(text: &str) -> Result<u64> {
 mod tests {
     use super::*;
     use crate::view::DeckView;
+    use crate::DeckKind;
+    use cadence_core::params::ParamAddress;
     use cadence_core::runtime::AudioSnapshot;
 
     /// The demo with M1 bound to the Saw's cutoff and driven by the demo's contour curve.
     fn app_with_a_driven_macro() -> (App, ModulationTarget) {
+        use cadence_core::rack::{ModuleKind, ModuleParam};
+
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
-        let curve = app.project().pattern(7).unwrap().name.clone();
-        app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
-            .unwrap();
-        app.execute_command(&format!("mod Sweep macro 1 {curve}"))
-            .unwrap();
-        (app, ModulationTarget::Macro { index: 0 })
+        let saw = app
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.name == "Saw")
+            .expect("demo Saw instrument");
+        let saw_id = saw.id;
+        let zone_id = saw.rack.zones[0].id;
+        let filter_mod_id = saw.rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            .expect("Saw filter module")
+            .id;
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Module {
+                instrument: saw_id,
+                zone: zone_id,
+                module: filter_mod_id,
+                param: ModuleParam::Cutoff,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        let target = ModulationTarget::Macro { index: 0 };
+        app.apply(Action::CreateModulation {
+            name: "Sweep".into(),
+            target,
+            pattern: 7,
+        })
+        .unwrap();
+        (app, target)
     }
 
     /// The cutoff values the engine is given for the Saw, one per step of the window.
@@ -1652,7 +1483,11 @@ mod tests {
         let written = app.project().macro_control(0).unwrap().value;
 
         // Riding the macro is heard at once on every step, over the curve.
-        app.execute_command("macro 1 live 30%").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.3),
+        })
+        .unwrap();
         assert!(cutoff_lane(&app).iter().all(|v| (v - 0.3).abs() < 1e-6));
         assert_eq!(app.live.live_value(target), Some(0.3));
         assert!(app.status.contains("live at 30%"), "{}", app.status);
@@ -1662,17 +1497,17 @@ mod tests {
         assert_eq!(app.project().macro_control(0).unwrap().value, written);
 
         // The Macros deck and the top bar say a live value is playing.
-        app.press_keys(["g", "k"]).unwrap();
+        app.open_deck(DeckKind::Macros).unwrap();
         let slot = macro_slot(&app, 0);
         assert!(slot.live_value);
         assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
         let frame = app.frame_view(&AudioSnapshot::default(), "test");
         assert_eq!(frame.chrome.live_values, 1);
 
-        // Nudging moves it from where it is, and Alt+Backspace gives the curve back.
-        app.press_keys(["Alt+l"]).unwrap();
+        // Nudging in Edit mode moves it from where it is, and Backspace gives the curve back.
+        app.press_keys(["e", "l"]).unwrap();
         assert_eq!(app.live.live_value(target), Some(0.32));
-        app.press_keys(["Alt+Backspace"]).unwrap();
+        app.press_keys(["Backspace", "Esc"]).unwrap();
         assert_eq!(app.live.live_value(target), None);
         assert_eq!(cutoff_lane(&app), curve);
         assert!(!macro_slot(&app, 0).live_value);
@@ -1684,17 +1519,21 @@ mod tests {
         let (mut app, target) = app_with_a_driven_macro();
         let now = app.driven_now(target).unwrap();
         assert!(!now.live);
-        app.press_keys(["g", "k"]).unwrap();
-        app.press_keys(["Alt+l"]).unwrap();
+        app.open_deck(DeckKind::Macros).unwrap();
+        app.press_keys(["e", "l", "Esc"]).unwrap();
         let expected = ((now.value + 0.02) * 100.0).round() / 100.0;
         assert_eq!(app.live.live_value(target), Some(expected.clamp(0.0, 1.0)));
     }
 
     #[test]
-    fn live_values_have_commands_and_typed_actions_and_only_ride_what_is_driven() {
+    fn live_values_ride_driven_targets_via_typed_actions_and_release_cleanly() {
         let (mut app, target) = app_with_a_driven_macro();
 
-        app.execute_command("mod Sweep live 40%").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.4),
+        })
+        .unwrap();
         assert_eq!(app.live.live_value(target), Some(0.4));
         let reported = &app.live_state_json()["live_values"][0];
         assert_eq!(
@@ -1702,19 +1541,27 @@ mod tests {
             serde_json::json!({ "type": "macro", "index": 0 })
         );
         assert!((reported["value"].as_f64().unwrap() - 0.4).abs() < 1e-6);
-        app.execute_command("macro 1 release").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: None,
+        })
+        .unwrap();
         assert_eq!(app.live.live_value(target), None);
 
         // The demo's contour drives a channel's gain: ride that one too, then drop both.
         let gain = app.project().modulations[0].target;
-        app.execute_command("macro 1 live 60%").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.6),
+        })
+        .unwrap();
         app.apply(Action::LiveValue {
             target: gain,
             value: Some(0.5),
         })
         .unwrap();
         assert_eq!(app.live.live_values().len(), 2);
-        app.execute_command("mod release").unwrap();
+        app.apply(Action::ReleaseLiveValues).unwrap();
         assert!(app.live.live_values().is_empty());
 
         // A parameter that nothing drives has no curve to ride.
@@ -1726,17 +1573,21 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("nothing to ride"), "{error}");
 
-        // The command that sets a macro always writes its value, and says when a curve
-        // plays over what it wrote.
+        // Setting a macro always writes its value, and says when a curve plays over what it wrote.
         let revision = app.revision();
-        app.execute_command("macro 1 50%").unwrap();
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.5,
+        })
+        .unwrap();
         assert!(app.revision() > revision);
         assert_eq!(app.project().macro_control(0).unwrap().value, 0.5);
         assert!(app.live.live_values().is_empty());
         assert!(app.status.contains("plays over it"), "{}", app.status);
 
         // The value field on the dial is a hand on the control: it rides.
-        app.press_keys(["g", "k", "1", "Enter", "4", "5", "%", "Enter"])
+        app.open_deck(DeckKind::Macros).unwrap();
+        app.press_keys(["1", "Enter", "4", "5", "%", "Enter"])
             .unwrap();
         assert_eq!(app.live.live_value(target), Some(0.45));
         assert_eq!(app.project().macro_control(0).unwrap().value, 0.5);
@@ -1747,10 +1598,15 @@ mod tests {
         use cadence_core::mixer::{ChannelParam, ChannelRef};
         use cadence_core::params::ParamAddress;
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
-        let curve = app.project().pattern(7).unwrap().name.clone();
         let channel = app.project().mixer.channels[0].clone();
-        app.execute_command(&format!("mod Drift channel {} pan {curve}", channel.name))
-            .unwrap();
+        app.apply(Action::CreateModulation {
+            name: "Drift".into(),
+            target: ModulationTarget::ChannelPan {
+                channel: ChannelRef::Channel(channel.id),
+            },
+            pattern: 7,
+        })
+        .unwrap();
         let address = ParamAddress::Channel {
             channel: ChannelRef::Channel(channel.id),
             param: ChannelParam::Pan,
@@ -1795,9 +1651,21 @@ mod tests {
     #[test]
     fn a_live_value_goes_when_its_modulation_is_removed() {
         let (mut app, target) = app_with_a_driven_macro();
-        app.execute_command("macro 1 live 70%").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.7),
+        })
+        .unwrap();
         assert_eq!(app.live.live_value(target), Some(0.7));
-        app.execute_command("delete mod Sweep").unwrap();
+        let mod_id = app
+            .project()
+            .modulations
+            .iter()
+            .find(|m| m.name == "Sweep")
+            .unwrap()
+            .id;
+        app.apply(Action::DeleteModulation { modulation: mod_id })
+            .unwrap();
         assert_eq!(app.live.live_value(target), None);
         let frame = app.frame_view(&AudioSnapshot::default(), "test");
         assert_eq!(frame.chrome.live_values, 0);
@@ -1810,9 +1678,17 @@ mod tests {
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
         app.advance(8);
-        app.execute_command("macro 1 live 25%").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.25),
+        })
+        .unwrap();
         app.advance(8);
-        app.execute_command("macro 1 release").unwrap();
+        app.apply(Action::LiveValue {
+            target,
+            value: None,
+        })
+        .unwrap();
         let take = app.takes.active.as_ref().expect("a take is recording");
         let ridden: Vec<_> = take
             .events()

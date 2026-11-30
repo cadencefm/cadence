@@ -1,14 +1,70 @@
+use crate::common::{demo_app, empty_app, hermetic_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::{Action, App, Request};
-use cadence_core::{live::Change, material::Project, music::EndRule, runtime::TransportIntent};
+use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound, Request};
+use cadence_core::{
+    live::Change,
+    material::{LanePart, PhaseMode, Project},
+    music::{EndRule, Pitch, Step},
+    runtime::TransportIntent,
+};
 
 fn app() -> App {
-    let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
-    app.execute_command("part new Lead init 0 2 4 6 7").unwrap();
+    let mut app = empty_app();
+    let notes = [1, 3, 5, 7, 8]
+        .into_iter()
+        .map(|d| Step {
+            active: true,
+            pitch: Pitch::degree(d),
+            ..Step::default()
+        })
+        .collect();
+    app.apply(Action::PlacedPart {
+        name: "Lead".into(),
+        sound: PlacedSound::New(SoundChoice::Preset("init".into())),
+        notes,
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
     app.arrange_ui.step = 64;
     app.cursor = 3;
     app.observe_transport(43, 44, true, false);
     app
+}
+
+fn add_lane_part(app: &mut App, lane_name: &str, part_name: &str) -> (u64, LanePart) {
+    let lane = app
+        .project()
+        .lanes
+        .iter()
+        .find(|l| l.name.eq_ignore_ascii_case(lane_name))
+        .expect("lane exists")
+        .id;
+    let part = app
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(part_name))
+        .expect("part exists")
+        .id;
+    let entry = LanePart {
+        part,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+    };
+    app.apply(Action::AddLanePart { lane, entry }).unwrap();
+    (lane, entry)
+}
+
+fn section_id(app: &App, name: &str) -> u64 {
+    app.project()
+        .sections
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(name))
+        .expect("section exists")
+        .id
 }
 
 fn press(app: &mut App, key: char, kind: KeyEventKind) -> cadence_app::Outcome {
@@ -21,7 +77,7 @@ fn press(app: &mut App, key: char, kind: KeyEventKind) -> cadence_app::Outcome {
 }
 
 #[test]
-fn stop_key_command_and_api_restore_song_start_without_editing_music() {
+fn stop_key_action_and_api_restore_song_start_without_editing_music() {
     for path in 0..3 {
         let mut a = app();
         let project = a.project().clone();
@@ -31,14 +87,14 @@ fn stop_key_command_and_api_restore_song_start_without_editing_music() {
             length: Some(5),
         })
         .unwrap();
-        a.press_keys(["g", "j"]).unwrap();
+        a.set_jam_mode(true);
         assert_eq!(
             press(&mut a, 'z', KeyEventKind::Press).live_notes_on.len(),
             1
         );
         let out = match path {
             0 => a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap(),
-            1 => a.execute_command("stop").unwrap(),
+            1 => a.apply(Action::Stop).unwrap(),
             _ => {
                 a.execute_request(Request {
                     id: None,
@@ -72,16 +128,21 @@ fn stop_key_command_and_api_restore_song_start_without_editing_music() {
 fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("demo.json");
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let mut a = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut a = hermetic_app(Project::demo(), save_path);
     a.set_session_takes_dir(dir.path().join("takes"));
-    a.execute_command("lane Lead add Intro").unwrap();
-    a.execute_command("loop Motion").unwrap(); // bars 5..16 (steps 64..256)
+    let (lead_lane, intro_entry) = add_lane_part(&mut a, "Lead", "Intro");
+    let motion = section_id(&a, "Motion");
+    a.apply(Action::LoopSection { section: motion }).unwrap(); // bars 5..16 (steps 64..256)
     assert_eq!(a.playing_loop(), Some((64, 256)));
     a.apply(Action::SetTakeArmed { armed: true }).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     let take_path = a.active_take_path().unwrap().to_path_buf();
-    a.press_keys(["Alt+q", "1"]).unwrap();
+    a.apply(Action::Launch {
+        lane: lead_lane,
+        part: intro_entry,
+        at: None,
+    })
+    .unwrap();
     a.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(a.overriding(), "override landed inside the loop");
     assert_eq!(a.song_step_heard(), 95);
@@ -125,11 +186,17 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
 
 #[test]
 fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    a.execute_command("lane Lead add Intro").unwrap();
-    a.execute_command("loop Motion").unwrap();
+    let mut a = demo_app();
+    let (lead_lane, intro_entry) = add_lane_part(&mut a, "Lead", "Intro");
+    let motion = section_id(&a, "Motion");
+    a.apply(Action::LoopSection { section: motion }).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
-    a.press_keys(["Alt+q", "1"]).unwrap();
+    a.apply(Action::Launch {
+        lane: lead_lane,
+        part: intro_entry,
+        at: None,
+    })
+    .unwrap();
     a.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(a.overriding());
     let revision = a.revision();
@@ -153,7 +220,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     })
     .unwrap();
     a.apply(Action::Play { playing: false }).unwrap();
-    let out = a.execute_command("restart").unwrap();
+    let out = a.apply(Action::RestartLoop).unwrap();
     assert_eq!(out.transport, vec![TransportIntent::Seek { step: 0 }]);
     assert!(a.is_solo_auditioning());
     assert!(!a.playing());
@@ -173,7 +240,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 #[test]
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
-    a.press_keys(["g", "p"]).unwrap();
+    a.open_deck(DeckKind::Pattern).unwrap();
     a.cursor = 3;
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();
@@ -204,11 +271,21 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     })
     .unwrap();
     assert!(a.is_solo_auditioning());
-    assert!(a.execute_command("cue 0").is_err());
+    assert!(a.apply(Action::CueBar { bar: 9999 }).is_err());
     assert!(a.is_solo_auditioning());
-    assert!(a.execute_command("cue 9999").is_err());
+    assert!(a
+        .apply(Action::CueSong {
+            step: 9999 * 16,
+            play: false,
+        })
+        .is_err());
     assert!(a.is_solo_auditioning());
-    let out = a.execute_command("cue 8").unwrap();
+    let out = a
+        .apply(Action::CueSong {
+            step: 112,
+            play: false,
+        })
+        .unwrap();
     assert!(out.changed);
     assert!(!a.is_auditioning());
     assert_eq!(a.song_step_heard(), 112);
@@ -259,7 +336,7 @@ fn prefixes_cancel_ignore_repeats_and_leave_text_entry_intact() {
 }
 
 #[test]
-fn monitor_keys_commands_and_api_are_session_preferences() {
+fn monitor_keys_and_actions_are_session_preferences() {
     let mut a = app();
     let before = a.project().clone();
     let revision = a.revision();
@@ -267,13 +344,11 @@ fn monitor_keys_commands_and_api_are_session_preferences() {
     assert!(a.view_state.monitor_visible);
     a.press_keys(["g", "o"]).unwrap();
     assert!(!a.view_state.monitor_visible);
-    a.execute_command("monitor on").unwrap();
+    a.apply(Action::SetMonitor { visible: true }).unwrap();
     assert!(a.view_state.monitor_visible);
     a.apply(Action::SetMonitor { visible: false }).unwrap();
     assert!(!a.view_state.monitor_visible);
-    a.execute_command("monitor").unwrap();
-    assert!(a.view_state.monitor_visible);
-    assert!(a.execute_command("monitor maybe").is_err());
+    a.apply(Action::SetMonitor { visible: true }).unwrap();
     assert!(a.view_state.monitor_visible);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
@@ -281,8 +356,8 @@ fn monitor_keys_commands_and_api_are_session_preferences() {
 }
 
 #[test]
-fn backslash_and_loop_command_share_the_exact_same_timeline_path() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
+    let mut a = demo_app();
     a.press_keys([cadence_app::KeyStep::text("ga4l[3l]")])
         .unwrap();
     assert_eq!(a.loop_region(), Some((64, 128)), "bars 5 to 8");
@@ -303,14 +378,15 @@ fn backslash_and_loop_command_share_the_exact_same_timeline_path() {
     assert_eq!(a.playing_loop(), Some((64, 128)));
     assert_eq!(a.song_step_heard(), 64 + 3);
 
-    // `:loop song` exits through the same path; `:loop Seed` from outside schedules on boundary
-    a.execute_command("loop song").unwrap();
+    // `DisableLoop` exits through the same path; `LoopSection` from outside schedules on boundary
+    a.apply(Action::DisableLoop).unwrap();
     assert_eq!(a.playing_loop(), None);
-    a.execute_command("loop Seed").unwrap();
+    let seed = section_id(&a, "Seed");
+    a.apply(Action::LoopSection { section: seed }).unwrap();
     let (_, seg) = a
         .live
         .pending_timeline()
-        .expect(":loop from outside region queues on launch boundary");
+        .expect("LoopSection from outside region queues on launch boundary");
     assert_eq!((seg.song, seg.region), (0, Some((0, 64))));
 
     let revision = a.revision();
@@ -323,14 +399,17 @@ fn backslash_and_loop_command_share_the_exact_same_timeline_path() {
     a.press_keys(["u"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Stop);
     // A new, empty song keeps playing past its end.
-    let fresh = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
+    let fresh = empty_app();
     assert_eq!(fresh.end_rule(), EndRule::Continue);
 }
 
 #[test]
 fn end_rule_stop_auto_pauses_and_space_restarts_from_song_start() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    a.execute_command("end stop").unwrap();
+    let mut a = demo_app();
+    a.apply(Action::SetEndRule {
+        rule: EndRule::Stop,
+    })
+    .unwrap();
     let window = a.audio_project().live_window.unwrap();
     assert_eq!(window.stop_at, Some(256));
     a.apply(Action::Play { playing: true }).unwrap();
@@ -350,10 +429,20 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     let sections = |a: &mut App| {
         // The demo has Seed (bars 1–4) and Motion (5–16); end Motion at bar 12 and add a
         // Coda (bars 13–16).
-        a.execute_command("section Motion length 8").unwrap();
-        a.execute_command("section Coda 13 4").unwrap();
+        let motion = section_id(a, "Motion");
+        a.apply(Action::ResizeSection {
+            section: motion,
+            length_steps: 128,
+        })
+        .unwrap();
+        a.apply(Action::CreateSection {
+            name: "Coda".into(),
+            start_step: 192,
+            length_steps: 64,
+        })
+        .unwrap();
     };
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
+    let mut a = demo_app();
     sections(&mut a);
     assert!(a.uses_sections());
     a.apply(Action::Play { playing: true }).unwrap();
@@ -376,8 +465,8 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     assert_eq!(seg.song, 192);
 
     // Outside any section -> next launch boundary immediately on 1st press
-    let mut b = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    b.execute_command("bars 20").unwrap(); // bars 17..20 (steps 256..320) have no section
+    let mut b = demo_app();
+    b.apply(Action::SetBars { bars: 20 }).unwrap(); // bars 17..20 (steps 256..320) have no section
     b.apply(Action::CueSong {
         step: 260,
         play: true,
@@ -391,8 +480,8 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 
 #[test]
 fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    a.execute_command("lane Lead add Intro").unwrap();
+    let mut a = demo_app();
+    add_lane_part(&mut a, "Lead", "Intro");
     a.apply(Action::Play { playing: true }).unwrap();
     a.observe_transport(20, 21, true, false);
     a.press_keys(["Alt+q", "1"]).unwrap();
@@ -412,8 +501,8 @@ fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
 
 #[test]
 fn steps_still_to_come_map_through_a_pending_section_change() {
-    let mut a = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    a.execute_command("lane Lead add Intro").unwrap();
+    let mut a = demo_app();
+    add_lane_part(&mut a, "Lead", "Intro");
     let end = a
         .project()
         .form()
@@ -421,9 +510,13 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .map(|(instance, section)| instance.start_step + section.length_steps)
         .max()
         .unwrap_or(0);
-    a.execute_command("bars 32").unwrap();
-    a.execute_command(&format!("section Far {} 2", end / 16 + 3))
-        .unwrap();
+    a.apply(Action::SetBars { bars: 32 }).unwrap();
+    a.apply(Action::CreateSection {
+        name: "Far".into(),
+        start_step: (end / 16 + 2) * 16,
+        length_steps: 32,
+    })
+    .unwrap();
     let sections: Vec<(u32, u32)> = a
         .project()
         .form()

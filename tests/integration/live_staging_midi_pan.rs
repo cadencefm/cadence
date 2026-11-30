@@ -2,15 +2,18 @@
 //! parity, Smart Macro banks, MIDI pad LEDs/config persistence, and stereo pan automation.
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
-use cadence_app::{Action, App, ControlTarget, KeyStep};
+use cadence_app::{
+    workflow::SoundChoice, Action, App, ControlTarget, DeckKind, DevicesTab, KeyStep, StageChoice,
+};
 use cadence_core::live::{Change, StagedChange};
 use cadence_core::material::{
-    Boundary, Id, Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint,
-    ValueUnit,
+    Boundary, Id, LanePart, Modulation, ModulationTarget, Pattern, PatternKind, PhaseMode, Project,
+    ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam, MixerParamTarget};
 use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode};
+use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
 use std::path::PathBuf;
@@ -18,7 +21,23 @@ use std::sync::Arc;
 
 fn demo_app() -> App {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("live_staging.json")).unwrap();
-    app.execute_command("lane Drums add Kick restart").unwrap();
+    let drums = lane_id(&app, "Drums");
+    let kick = app
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name == "Kick")
+        .unwrap()
+        .id;
+    app.apply(Action::AddLanePart {
+        lane: drums,
+        entry: LanePart {
+            part: kick,
+            phase: PhaseMode::Restart,
+            offset_steps: 0,
+        },
+    })
+    .unwrap();
     app
 }
 
@@ -217,10 +236,13 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     assert!(!app.flags().lane_muted(bass));
     assert!(app.live.pending.is_empty());
 
-    // 2. `:unstage` discards staged changes as alias for `:stage discard`.
+    // 2. FinishStaging(Discard) discards staged changes cleanly.
     keys(&mut app, ["S", "Alt+q", "1"]);
     assert_eq!(app.staging().unwrap().len(), 1);
-    app.execute_command("unstage").unwrap();
+    app.apply(Action::FinishStaging {
+        choice: StageChoice::Discard,
+    })
+    .unwrap();
     assert!(app.staging().is_none());
     assert!(app.live.pending.is_empty());
 
@@ -367,8 +389,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         ),
     ];
 
-    // Arm MIDI Record (`R`) while STOPPED: CC adjusts live param without creating a modulation lane.
-    keys(&mut app, ["R"]);
+    // Arm MIDI Record while STOPPED: CC adjusts live param without creating a modulation lane.
+    app.toggle_midi_record();
     assert!(app.midi.record);
     let mods_initial = app.project().modulations.len();
     app.handle_midi(MidiMessage::Control {
@@ -549,7 +571,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!(points[1].value > 0.99);
 
     // Chrome and MIDI Deck expose REC + last recorded CC target ("Lead Pan")!
-    keys(&mut app, ["g", "d"]);
+    app.open_devices_tab(DevicesTab::Midi);
     let fv = frame(&app);
     assert!(fv.chrome.midi_recording);
     assert_eq!(fv.chrome.midi_cc_last_recorded.as_deref(), Some("Lead Pan"));
@@ -649,7 +671,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
 
     // 4. MixerDeckView projects live effective_pan + pan_modulators, and GraphDeckView wires the edge!
     let mut app = App::new_in_memory(project, PathBuf::from("pan_test.json")).unwrap();
-    keys(&mut app, ["g", "m"]);
+    app.open_deck(DeckKind::Mixer).unwrap();
     let snap_left = AudioSnapshot {
         playing: true,
         absolute_step: 4,
@@ -695,8 +717,8 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
         .unwrap();
     assert!(ch_r.effective_pan.unwrap() > 0.95);
 
-    // Graph deck (`gG`) connects Lead Pan Sweep pattern -> Lead Channel via Modulation edge!
-    keys(&mut app, ["g", "G"]);
+    // Graph deck connects Lead Pan Sweep pattern -> Lead Channel via Modulation edge!
+    app.open_deck(DeckKind::Graph).unwrap();
     let fv_g = app.frame_view(&snap_right, "test");
     let graph = fv_g
         .decks
@@ -733,15 +755,31 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
 #[test]
 fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    app.execute_command("instrument SampMacro sampler").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "SampMacro".into(),
+        sound: SoundChoice::Template(RackTemplate::Sampler),
+        channel: None,
+    })
+    .unwrap();
+    let samp_id = app
+        .project()
+        .instruments
+        .iter()
+        .find(|i| i.name == "SampMacro")
+        .unwrap()
+        .id;
 
     // 1. Default Sampler Rack 8-knob Smart Macro bank maps continuous automatable params.
     let mut samp_app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
     samp_app
-        .execute_command("instrument SampMacro sampler")
+        .apply(Action::CreateInstrument {
+            name: "SampMacro".into(),
+            sound: SoundChoice::Template(RackTemplate::Sampler),
+            channel: None,
+        })
         .unwrap();
     let samp_only_id = samp_app.selected_instrument.unwrap();
-    samp_app.press_keys(["g", "a"]).unwrap();
+    samp_app.open_deck(DeckKind::Arrange).unwrap();
     let targets = samp_app.focused_macro_targets();
     let expected = [
         (2u16, ModuleParam::Cutoff),
@@ -768,8 +806,8 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     }
 
     // 2. MIDI Learn rejects non-automatable controls on Instrument Deck (e.g. Sampler LoopMode).
-    app.execute_command("instrument SampMacro").unwrap();
-    app.press_keys(["l"]).unwrap();
+    app.open_instrument(samp_id).unwrap();
+    app.set_rack_panel_slot(1);
     let loop_row = app
         .control_descriptors()
         .iter()
@@ -783,14 +821,14 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("LoopMode row on Sampler module faceplate");
-    app.control_cursor = loop_row;
+    app.select_control(loop_row);
     assert!(
         app.learn_target_from_focus().is_none(),
         "MIDI Learn must reject non-automatable ModuleParam::LoopMode"
     );
 
     // Step back to Quick pins pill (slot 0) where Cutoff lives.
-    app.press_keys(["h"]).unwrap();
+    app.set_rack_panel_slot(0);
     let cutoff_row = app
         .control_descriptors()
         .iter()
@@ -804,7 +842,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("Cutoff row on Quick panel");
-    app.control_cursor = cutoff_row;
+    app.select_control(cutoff_row);
     assert!(app.learn_target_from_focus().is_some());
 }
 
@@ -825,8 +863,8 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
     app.apply(Action::Advance { steps: 17 }).unwrap();
     assert!(app.live.lane_state(lead_lane).is_some());
 
-    // Enter staging (`S`) -> `Action::ReleaseAll` stages a Release instead of releasing immediately.
-    app.press_keys(["S"]).unwrap();
+    // Enter staging -> `Action::ReleaseAll` stages a Release instead of releasing immediately.
+    app.apply(Action::Stage).unwrap();
     assert!(app.staging().is_some());
     app.apply(Action::ReleaseAll { at: None }).unwrap();
     assert!(
@@ -900,7 +938,7 @@ fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
         pickup: false,
     });
     overdub_app.apply(Action::Play { playing: true }).unwrap();
-    overdub_app.press_keys(["R"]).unwrap();
+    overdub_app.toggle_midi_record();
     let _ = overdub_app.handle_midi_event(MidiMessage::Control {
         channel: 0,
         controller: 74,
@@ -925,7 +963,7 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     // 1. MIDI pad Mutes LEDs reflect staged mute state.
     app.config.midi_pad_mode = MidiPadMode::Mutes;
     app.config.midi_profile = "arturia_minilab3".into();
-    app.press_keys(["S"]).unwrap();
+    app.apply(Action::Stage).unwrap();
     let lane0 = app.project().lanes[0].id;
     app.apply(Action::SetLaneMuted {
         lane: lane0,
@@ -941,21 +979,26 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     assert!(!pads[0].2);
     app.apply(Action::Stop).unwrap();
 
-    // 2. `:midi profile <unknown>` rejects bogus profile names.
+    // 2. `Action::SetMidiProfile` rejects unknown profile names.
     assert!(
-        app.execute_command("midi profile nonexistent_hardware_9000")
-            .is_err(),
-        "`:midi profile` must validate profile names"
+        app.apply(Action::SetMidiProfile {
+            profile: "nonexistent_hardware_9000".into(),
+        })
+        .is_err(),
+        "SetMidiProfile must validate profile names"
     );
 
-    // 3. `:midi pads` & `:midi pickup` persist config via `HostIo`.
+    // 3. `Action::SetMidiPadMode` & `Action::SetMidiPickup` persist config via `HostIo`.
     app.apply_config(cadence_core::config::UserConfig::default());
-    app.execute_command("midi pads sections").unwrap();
+    app.apply(Action::SetMidiPadMode {
+        mode: MidiPadMode::Sections,
+    })
+    .unwrap();
     assert_eq!(
         io.saved_config().unwrap().midi_pad_mode,
         MidiPadMode::Sections
     );
-    app.execute_command("midi pickup off").unwrap();
+    app.apply(Action::SetMidiPickup { enabled: false }).unwrap();
     assert!(!io.saved_config().unwrap().midi_pickup);
 }
 
@@ -1048,15 +1091,15 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(app.config.midi_pad_mode, pad_before);
     assert!(app.midi_focused());
 
-    // 3. `Alt+h/l` & `,/.` cycle values on DEVICE & PROFILE; `Enter` opens pickers / toggles Pickup.
+    // 3. `Mode::Edit` (`e` + `h`/`l`) cycles values on DEVICE & PROFILE; `Enter` opens pickers / toggles Pickup.
     keys(&mut app, ["0", "Enter"]);
     assert_eq!(app.mode_name(), "PICK");
     keys(&mut app, ["j", "Enter"]); // Choose "MiniLab 3 MIDI"
     assert_eq!(app.config.midi_in_port.as_deref(), Some("MiniLab 3 MIDI"));
-    // Row 3 (Pads): `.` cycles pad mode; Row 4 (Pickup): `Enter` toggles pickup.
-    keys(&mut app, [cadence_app::KeyStep::text("jjj.")]);
+    // Row 3 (Pads): `e` + `l` cycles pad mode; Row 4 (Pickup): `j` + `Enter` toggles pickup in EDIT.
+    keys(&mut app, ["j", "j", "j", "e", "l"]);
     assert_ne!(app.config.midi_pad_mode, pad_before);
-    keys(&mut app, ["j", "Enter"]);
+    keys(&mut app, ["j", "Enter", "Esc"]);
     assert_ne!(app.config.midi_pickup, pickup_before);
     // `r` rescans MIDI ports cleanly.
     let rescan_out = app
@@ -1111,7 +1154,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // Switching built-in Profile while user mappings exist triggers `Mode::Confirm`!
     app.midi.cursor = 2; // Profile row
-    keys(&mut app, ["."]);
+    keys(&mut app, ["e", "l"]);
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
@@ -1127,8 +1170,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 6. Save custom `.midi.json` profile, persist `midi_profile_path` in UserConfig, and reload cleanly!
     let custom_path = dir.path().join("my-rig.midi.json");
-    app.execute_command(&format!("midi profile-save {}", custom_path.display()))
-        .unwrap();
+    app.apply_file_dialog_result(
+        cadence_app::FileDialogRequest::SaveMidiProfile {
+            default_name: "my-rig.midi.json".into(),
+        },
+        custom_path.clone(),
+    )
+    .unwrap();
     assert!(io.exists(&custom_path));
     assert_eq!(
         app.config.midi_profile_path.as_deref(),

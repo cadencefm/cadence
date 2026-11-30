@@ -58,10 +58,6 @@ impl App {
         self.focused_deck_kind() == Some(DeckKind::Arrange)
     }
 
-    pub fn pattern_deck_focused(&self) -> bool {
-        self.focused_deck_kind() == Some(DeckKind::Pattern)
-    }
-
     pub fn pattern_canvas_focused(&self) -> bool {
         self.focused_deck_kind() == Some(DeckKind::Pattern)
     }

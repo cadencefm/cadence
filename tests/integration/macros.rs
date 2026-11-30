@@ -5,7 +5,9 @@
 //! 4. Macros Deck (`gk`) keyboard controls, sound-only fast path, Ex commands (`:macro`, `:mod ... macro`), Chrome summary & Signal Graph (`gG`) fan-out cables
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
-use cadence_app::{Action, App, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use cadence_app::{
+    workflow::SoundChoice, Action, App, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{
     parse_document_json, write_document_json, Edit, LiveFlags, ModulationTarget, Pattern,
@@ -13,7 +15,9 @@ use cadence_core::material::{
 };
 use cadence_core::midi_map::{MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam, MixerParamTarget};
-use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode, ZoneParam};
+use cadence_core::params::{
+    InstrumentParam, ModuleParam, ParamAddress, RackParam, ValueMode, ZoneParam,
+};
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
@@ -79,15 +83,49 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     let (parsed_empty, _) = parse_document_json(&raw_empty).unwrap();
     assert!(parsed_empty.macros.is_empty());
 
-    // 2. Rename, bind multi-target (including inverted min > max!), set value via Ex commands & Actions.
-    app.execute_command("macro 1 name Filter Pan").unwrap();
-    app.execute_command("macro 1 bind instrument Saw cutoff 0.15 0.95")
-        .unwrap();
-    app.execute_command("macro 1 bind channel Lead pan 0.90 0.10")
-        .unwrap(); // inverted!
-    app.execute_command(&format!("macro 1 bind effect {delay_dev_id} mix 10% 85%"))
-        .unwrap();
-    app.execute_command("macro 1 75%").unwrap();
+    // 2. Rename, bind multi-target (including inverted min > max!), and set value via typed Actions.
+    app.apply(Action::RenameMacro {
+        index: 0,
+        name: "Filter Pan".into(),
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: saw_id,
+            zone: 1,
+            module: 4,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.15,
+        max: 0.95,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Channel {
+            channel: lead_ch,
+            param: ChannelParam::Pan,
+        },
+        min: 0.90,
+        max: 0.10, // inverted!
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Effect {
+            device: delay_dev_id,
+            param: EffectParam::Mix,
+        },
+        min: 0.10,
+        max: 0.85,
+    })
+    .unwrap();
+    app.apply(Action::SetMacro {
+        index: 0,
+        value: 0.75,
+    })
+    .unwrap();
 
     let m1 = app.project().macro_control(0).expect("M1 created");
     assert_eq!(m1.name, "Filter Pan");
@@ -135,21 +173,31 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     app.apply(Action::Redo).unwrap();
     assert!((app.project().macro_control(0).unwrap().value - 0.75).abs() < 1e-5);
 
-    // Unbind 1-based binding #2 (inverted Lead pan) -> 2 bindings remain.
-    app.execute_command("macro 1 unbind 2").unwrap();
+    // Unbind 0-based binding #1 (inverted Lead pan) -> 2 bindings remain.
+    app.apply(Action::UnbindMacro {
+        index: 0,
+        binding: Some(1),
+    })
+    .unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 2);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 3);
 
     // Unbind all -> 0 bindings, macro still exists.
-    app.execute_command("macro 1 unbind all").unwrap();
+    app.apply(Action::UnbindMacro {
+        index: 0,
+        binding: None,
+    })
+    .unwrap();
     assert!(app.project().macro_control(0).unwrap().bindings.is_empty());
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 3);
 
     // 5. Pruning when referenced effect device is deleted!
-    app.execute_command(&format!("fx delete {delay_dev_id}"))
-        .unwrap();
+    app.apply(Action::DeleteEffect {
+        device: delay_dev_id,
+    })
+    .unwrap();
     assert_eq!(
         app.project().macro_control(0).unwrap().bindings.len(),
         2,
@@ -158,7 +206,7 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     assert!(app.project().validate().is_ok());
 
     // 6. Clear macro removes slot 0 cleanly (undoable).
-    app.execute_command("macro 1 clear").unwrap();
+    app.apply(Action::ClearMacro { index: 0 }).unwrap();
     assert!(app.project().macro_control(0).is_none());
     app.apply(Action::Undo).unwrap();
     assert!(app.project().macro_control(0).is_some());
@@ -323,8 +371,12 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
         },
     })
     .unwrap();
-    app.execute_command("mod MacroSweep macro 1 MacroRamp")
-        .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "MacroSweep".into(),
+        target: ModulationTarget::Macro { index: 0 },
+        pattern: ramp_pat_id,
+    })
+    .unwrap();
 
     // Verify compiled ScoreWindow emitted BOTH mapped ModLane (Rack Filter Cutoff) AND inverted MixerAutomation (Channel Pan)!
     let compiled = app.compiled_project();
@@ -379,15 +431,41 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
 fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros() {
     let mut app = app_demo();
     app.config.midi_pickup = false;
-    app.execute_command("midi profile minilab3_daw").unwrap();
+    app.apply(Action::SetMidiProfile {
+        profile: "minilab3_daw".into(),
+    })
+    .unwrap();
 
     // Configure Project Macro 1 ("Filter Wash") bound to Saw Cutoff + Delay Mix.
+    let saw_id = app.project().instruments[0].id;
     let delay_id = app.project().mixer.channels[4].inserts[0].id;
-    app.execute_command("macro 1 name Filter Wash").unwrap();
-    app.execute_command("macro 1 bind instrument Saw cutoff 0.2 0.9")
-        .unwrap();
-    app.execute_command(&format!("macro 1 bind effect {delay_id} mix 0.1 0.8"))
-        .unwrap();
+    app.apply(Action::RenameMacro {
+        index: 0,
+        name: "Filter Wash".into(),
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: saw_id,
+            zone: 1,
+            module: 4,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.2,
+        max: 0.9,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Effect {
+            device: delay_id,
+            param: EffectParam::Mix,
+        },
+        min: 0.1,
+        max: 0.8,
+    })
+    .unwrap();
 
     // 1. On Arrange (not inside an object deck), MiniLab 3 Encoder 1 (CC 86 ch 1 -> FocusedMacro 0)
     // automatically drives Project Macro 1 AND emits OLED feedback with custom name + bar!
@@ -414,7 +492,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     );
 
     // 2. When explicitly focused inside an Instrument deck, FocusedMacro 0 targets the Instrument instead!
-    app.press_keys(["g", "i"]).unwrap();
+    app.open_instrument(saw_id).unwrap();
     assert!(app.deck_focused());
     let prev_m1 = app.project().macro_control(0).unwrap().value;
     app.handle_midi(MidiMessage::Control {
@@ -428,21 +506,18 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
         "FocusedMacro must yield to focused Instrument object deck when explicitly inside it"
     );
 
-    // 3. Open Macros Deck (`gk`), test keyboard controls (`1..8`, `h/l`, `j/k`, `H/L`, `M` MIDI Learn, `R` Record)!
-    app.press_keys(["g", "k"]).unwrap();
+    // 3. Open Macros Deck, select M2, arm MIDI Learn onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
+    app.open_deck(DeckKind::Macros).unwrap();
     assert!(app.macros_focused());
-    app.press_keys(["2"]).unwrap();
-    assert_eq!(
-        app.view_state.macro_cursor, 1,
-        "pressing '2' in Macros deck selects M2"
-    );
-    app.press_keys(["Alt+L"]).unwrap(); // coarse nudge up +10% directly in NORMAL
-    assert!(
-        (app.project().macro_control(1).unwrap().value - 0.10).abs() < 1e-4,
-        "pressing 'Alt+L' in Macros deck should coarsely nudge M2 up"
-    );
-    // 1-key MIDI Learn (`M`) directly onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
-    app.press_keys(["M"]).unwrap();
+    app.set_macro_slot(1);
+    assert_eq!(app.view_state.macro_cursor, 1);
+    app.apply(Action::SetMacro {
+        index: 1,
+        value: 0.10,
+    })
+    .unwrap();
+    assert!((app.project().macro_control(1).unwrap().value - 0.10).abs() < 1e-4);
+    app.toggle_midi_learn();
     assert_eq!(app.midi.learn, Some(MidiTarget::ProjectMacro { slot: 1 }));
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -465,9 +540,9 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     .unwrap();
     assert!((app.project().macro_control(1).unwrap().value - 1.0).abs() < 1e-4);
 
-    // 4. Arm MIDI Record (`R`) during playback and twist MiniLab 3 CC 86 (M1) across steps 0, 4, 8!
+    // 4. Arm MIDI Record during playback and twist MiniLab 3 CC 86 (M1) across steps 0, 4, 8!
     app.apply(Action::Play { playing: true }).unwrap();
-    app.press_keys(["R"]).unwrap();
+    app.toggle_midi_record();
     assert!(app.midi.record);
 
     app.handle_midi(MidiMessage::Control {
@@ -546,17 +621,52 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     let delay_id = app.project().mixer.channels[4].inserts[0].id;
     let energy_pat_id = app.project().patterns[6].id;
 
-    app.execute_command("macro 1 name Master Wash").unwrap();
-    app.execute_command("macro 1 bind instrument Saw cutoff 0.15 0.90")
-        .unwrap();
-    app.execute_command("macro 1 bind channel Lead pan 0.85 0.15")
-        .unwrap();
-    app.execute_command(&format!("macro 1 bind effect {delay_id} mix 0.05 0.75"))
-        .unwrap();
-    app.execute_command("mod WashAuto macro 1 Energy").unwrap();
+    app.apply(Action::RenameMacro {
+        index: 0,
+        name: "Master Wash".into(),
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: saw_id,
+            zone: 1,
+            module: 4,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.15,
+        max: 0.90,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Channel {
+            channel: lead_ch,
+            param: ChannelParam::Pan,
+        },
+        min: 0.85,
+        max: 0.15,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Effect {
+            device: delay_id,
+            param: EffectParam::Mix,
+        },
+        min: 0.05,
+        max: 0.75,
+    })
+    .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "WashAuto".into(),
+        target: ModulationTarget::Macro { index: 0 },
+        pattern: energy_pat_id,
+    })
+    .unwrap();
 
-    // Open Signal Graph (`gG`) and inspect Macro nodes + fan-out cables!
-    app.press_keys(["g", "G"]).unwrap();
+    // Open Signal Graph and inspect Macro nodes + fan-out cables!
+    app.open_deck(DeckKind::Graph).unwrap();
     let snap = AudioSnapshot::default();
     let fv = app.frame_view(&snap, "CoreAudio");
     assert_eq!(fv.chrome.active_macro_count, 1);
@@ -655,7 +765,12 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
     )
     .unwrap();
-    app.execute_command("kit Drums808 tr808").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "Drums808".into(),
+        sound: SoundChoice::Preset("tr-808".into()),
+        channel: None,
+    })
+    .unwrap();
     let kit_id = app
         .project()
         .instruments
@@ -664,10 +779,26 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
         .unwrap()
         .id;
     assert!(app.instrument(kit_id).unwrap().rack.zones.len() > 1);
-    app.execute_command("macro 4 name Kit Tone").unwrap();
-    app.execute_command("macro 4 bind instrument Drums808 cutoff 0.15 0.90")
-        .unwrap();
-    app.execute_command("macro 4 0.5").unwrap();
+    app.apply(Action::RenameMacro {
+        index: 3,
+        name: "Kit Tone".into(),
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 3,
+        target: ParamAddress::Rack {
+            instrument: kit_id,
+            param: RackParam::Cutoff,
+        },
+        min: 0.15,
+        max: 0.90,
+    })
+    .unwrap();
+    app.apply(Action::SetMacro {
+        index: 3,
+        value: 0.5,
+    })
+    .unwrap();
 
     let compiled_kit = app
         .compiled_project()
@@ -927,12 +1058,23 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
 fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() {
     let mut app = app_demo();
     let synth_id = app.project().instruments[0].id;
-    let synth_name = app.instrument(synth_id).unwrap().name.clone();
-    app.execute_command(&format!(
-        "macro 1 bind instrument {synth_name} cutoff 0.1 0.9"
-    ))
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: synth_id,
+            zone: 1,
+            module: 4,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.1,
+        max: 0.9,
+    })
     .unwrap();
-    app.execute_command("macro 1 0.2").unwrap();
+    app.apply(Action::SetMacro {
+        index: 0,
+        value: 0.2,
+    })
+    .unwrap();
 
     // 1. Rapid MIDI CC updates to a ProjectMacro coalesce into 1 Document undo step.
     app.config.midi_mappings.push(MidiMapping {
@@ -963,12 +1105,14 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
         "4 rapid MIDI Macro CC updates must coalesce into 1 Document undo step"
     );
 
-    // 2. Keyboard repeat nudges on Macros deck coalesce cleanly without resyncing SampleBank.
-    app.press_keys(["g", "k", "1"]).unwrap();
+    // 2. Keyboard repeat nudges on Macros deck in `Mode::Edit` coalesce cleanly without resyncing SampleBank.
+    app.open_deck(DeckKind::Macros).unwrap();
+    app.set_macro_slot(0);
+    app.set_edit_mode(true).unwrap();
     let out_press = app
         .handle_key(KeyEvent::new_with_kind(
             KeyCode::Char('l'),
-            KeyModifiers::ALT,
+            KeyModifiers::NONE,
             KeyEventKind::Press,
         ))
         .unwrap();
@@ -978,13 +1122,14 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
         let out_rep = app
             .handle_key(KeyEvent::new_with_kind(
                 KeyCode::Char('l'),
-                KeyModifiers::ALT,
+                KeyModifiers::NONE,
                 KeyEventKind::Repeat,
             ))
             .unwrap();
         assert!(out_rep.changed);
         assert!(!out_rep.samples_changed);
     }
+    app.set_edit_mode(false).unwrap();
     assert!(app.project().macro_control(0).unwrap().value > 0.24);
     app.apply(Action::Undo).unwrap();
     assert!(
@@ -1026,9 +1171,8 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     app.press_keys(["g", "k", "5"]).unwrap();
     assert!(app.macros_focused());
     assert!(app.project().macro_control(4).is_none());
-    // Alt+Backspace on unassigned slot must be a clean no-op (no ghost macro).
-    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
-        .unwrap();
+    // Backspace in EDIT on an unassigned slot must be a clean no-op (no ghost macro).
+    app.press_keys(["e", "Backspace", "Esc"]).unwrap();
     assert!(app.project().macro_control(4).is_none());
 
     app.press_keys([
@@ -1094,9 +1238,9 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert_eq!(app.project().macro_control(4).unwrap().bindings.len(), 4);
     assert_eq!(app.view_state.macro_binding_cursor, Some(3));
 
-    // 3. Test `v` invert, `,`/`.` min adjust, `<`/`>` max adjust, `Alt+Backspace` reset, and `Alt+j`/`k` reorder.
+    // 3. In `Mode::Edit`: `v` invert, `h`/`l` min adjust, `H`/`L` max adjust, `Backspace` reset, and `J`/`K` reorder.
     app.view_state.macro_binding_cursor = Some(0);
-    app.press_keys(["v"]).unwrap();
+    app.press_keys(["e", "v"]).unwrap();
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(b0.is_inverted());
     assert!((b0.min - 1.0).abs() < 1e-4 && b0.max.abs() < 1e-4);
@@ -1104,20 +1248,18 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(!b0.is_inverted());
 
-    app.press_keys(["."]).unwrap(); // fine +2% on binding min
+    app.press_keys(["l"]).unwrap(); // fine +2% on binding min
     assert!((app.project().macro_control(4).unwrap().bindings[0].min - 0.02).abs() < 1e-4);
-    app.press_keys(["<"]).unwrap(); // coarse -2% on binding max
+    app.press_keys(["H"]).unwrap(); // coarse -2% on binding max
     assert!((app.project().macro_control(4).unwrap().bindings[0].max - 0.98).abs() < 1e-4);
-    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
-        .unwrap();
+    app.press_keys(["Backspace"]).unwrap();
     let b0 = app.project().macro_control(4).unwrap().bindings[0];
     assert!(b0.min.abs() < 1e-4 && (b0.max - 1.0).abs() < 1e-4);
 
-    // Reorder binding #0 down via Alt+j, then back up via Alt+k.
+    // Reorder binding #0 down via `J`, then back up via `K`.
     let first_target = app.project().macro_control(4).unwrap().bindings[0].target;
     let second_target = app.project().macro_control(4).unwrap().bindings[1].target;
-    app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT))
-        .unwrap();
+    app.press_keys(["J"]).unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, Some(1));
     assert_eq!(
         app.project().macro_control(4).unwrap().bindings[0].target,
@@ -1127,26 +1269,25 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         app.project().macro_control(4).unwrap().bindings[1].target,
         first_target
     );
-    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT))
-        .unwrap();
+    app.press_keys(["K"]).unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, Some(0));
     assert_eq!(
         app.project().macro_control(4).unwrap().bindings[0].target,
         first_target
     );
 
-    // 4. Dial header direct manipulation (`,`/`.`, `<`/`>`, `Alt+Backspace`, and `Enter` ValueInput).
-    app.press_keys(["k"]).unwrap(); // back to Dial header
+    // 4. Dial header sculpting inside `Mode::Edit` (`l`/`L`, `Backspace`, and `Enter` ValueInput).
+    app.press_keys(["k"]).unwrap(); // back to Dial header while staying in EDIT
     assert_eq!(app.view_state.macro_binding_cursor, None);
-    app.press_keys(["."]).unwrap();
+    app.press_keys(["l"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.02).abs() < 1e-4);
-    app.press_keys([">"]).unwrap();
+    app.press_keys(["L"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.12).abs() < 1e-4);
-    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
-        .unwrap();
+    app.press_keys(["Backspace"]).unwrap();
     assert!(app.project().macro_control(4).unwrap().value.abs() < 1e-4);
     app.press_keys(["Enter", "6", "5", "%", "Enter"]).unwrap();
     assert!((app.project().macro_control(4).unwrap().value - 0.65).abs() < 1e-4);
+    app.press_keys(["Esc"]).unwrap();
 
     // 5. `Enter` on binding rows jumps directly to bound target parameter's deck & control!
     // Binding 0: Saw Filter Cutoff -> Detail::Instrument(saw_id), RackTab::Panel, exact control.
@@ -1193,11 +1334,11 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
     assert_eq!(app.rack_ui.patchbay_cable_id, Some(cab_id));
 
-    // 6. `e` on Macro Dial header attaches driving Modulation, jumps to its pattern,
+    // 6. `&` / `gl` on Macro Dial header attaches driving Modulation, jumps to its pattern,
     // and `X` on automated Macro atomically unlinks modulation + clears slot in one Undo step!
     app.press_keys(["g", "k", "5"]).unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, None);
-    app.press_keys(["e"]).unwrap();
+    app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     // Single action when unautomated: "Attach driving Modulation…".
     app.press_keys(["Enter"]).unwrap();
@@ -1211,8 +1352,8 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .iter()
         .any(|m| m.target == ModulationTarget::Macro { index: 4 }));
 
-    // Now `e` on automated M5 opens Jump/Edit/Unlink menu; top choice jumps to driving Values pattern!
-    app.press_keys(["e", "Enter"]).unwrap();
+    // Now `gl` on automated M5 opens Jump/Edit/Unlink menu; top choice jumps to driving Values pattern!
+    app.press_keys(["g", "l", "Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     let fv_pat = app.frame_view(&AudioSnapshot::default(), "test");
     let pat_view = fv_pat

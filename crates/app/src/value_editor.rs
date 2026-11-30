@@ -535,6 +535,11 @@ impl App {
         return_mode: Mode,
         status: String,
     ) -> Result<Outcome> {
+        let return_mode = if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
+            Mode::Edit
+        } else {
+            return_mode
+        };
         let mut state = ValueInput {
             target,
             text: initial,
@@ -1102,7 +1107,7 @@ impl App {
                 Ok(Some(format!("{:.0}%", v * 100.0)))
             }
             ValueInputTarget::DuckRecovery { .. } => {
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     ms.is_finite()
                         && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
@@ -1199,7 +1204,7 @@ impl App {
                 Ok(Some(format!("Cue → Bar {bar}")))
             }
             ValueInputTarget::AudioLatencyTrim { .. } => {
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
                         ..=cadence_core::runtime::MAX_AUDIO_LATENCY_TRIM_MS)
@@ -1534,7 +1539,7 @@ impl App {
                     self.status = "Kept current duck recovery".into();
                     return Ok(Outcome::default());
                 }
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     ms.is_finite()
                         && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
@@ -1662,7 +1667,7 @@ impl App {
                 if trimmed.is_empty() {
                     return Ok(Outcome::default());
                 }
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
                         ..=cadence_core::runtime::MAX_AUDIO_LATENCY_TRIM_MS)
@@ -2026,29 +2031,35 @@ impl App {
 
     pub(super) fn move_point(&mut self, forward: bool, count: usize) -> Result<Outcome> {
         ensure!(
-            self.pattern_canvas_focused() && self.scope == EditScope::Definition,
-            "Open a literal source to navigate authored points"
+            self.pattern_canvas_focused(),
+            "Focus the Pattern deck to navigate pattern events"
         );
-        let points: Vec<usize> = match &self
-            .selected_pattern_object()
-            .context("Select a source")?
-            .kind
-        {
-            PatternKind::Values { points, .. } => points.iter().map(|p| p.step as usize).collect(),
-            PatternKind::Notes { steps } => steps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| s.active.then_some(i))
-                .collect(),
-            PatternKind::Rhythm { steps } => steps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &on)| on.then_some(i))
-                .collect(),
-            _ => bail!("This preview has no authored points; follow one of its sources"),
+        let points: Vec<usize> = if self.scope == EditScope::Definition {
+            match &self
+                .selected_pattern_object()
+                .context("Select a pattern")?
+                .kind
+            {
+                PatternKind::Values { points, .. } => {
+                    points.iter().map(|p| p.step as usize).collect()
+                }
+                PatternKind::Notes { steps } => steps
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| s.active.then_some(i))
+                    .collect(),
+                PatternKind::Rhythm { steps } => steps
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &on)| on.then_some(i))
+                    .collect(),
+                _ => self.evaluated_active_steps(),
+            }
+        } else {
+            self.evaluated_active_steps()
         };
         if points.is_empty() {
-            self.status = "No authored points yet".into();
+            self.status = "No active steps in pattern".into();
             return Ok(Outcome::default());
         }
         if forward {
@@ -2064,12 +2075,37 @@ impl App {
                 self.cursor = points[after.saturating_sub(count.max(1))];
             }
         }
+        self.clamp_note_voice();
         self.status = format!(
             "Step {} / offset {} · navigation only",
             self.cursor + 1,
             self.cursor
         );
         Ok(Outcome::default())
+    }
+
+    fn evaluated_active_steps(&self) -> Vec<usize> {
+        let len = self.current_length();
+        let mut active = Vec::new();
+        let mut prev_val: Option<f32> = None;
+        for step in 0..len {
+            let Ok(val) = self.value_of(self.selected_pattern, self.scope, step) else {
+                continue;
+            };
+            let is_hit = match val {
+                PatternValue::Notes(s) => s.active,
+                PatternValue::Rhythm(on) => on,
+                PatternValue::Value(v) => {
+                    let changed = prev_val.is_none_or(|p| (p - v).abs() > 1e-4);
+                    prev_val = Some(v);
+                    changed
+                }
+            };
+            if is_hit {
+                active.push(step);
+            }
+        }
+        active
     }
 
     pub(super) fn nudge_value(
@@ -2131,6 +2167,7 @@ impl App {
         if point.unit == ValueUnit::Degrees {
             self.status = "Degree offsets use Hold; normalized values also support Ramp".into();
         } else {
+            self.input.resume_mode = (self.input.mode == Mode::Edit).then_some(Mode::Edit);
             self.input.mode = Mode::Interpolation;
         }
         Ok(Outcome::default())
@@ -2189,7 +2226,7 @@ impl App {
             KeyCode::Char('r') => Some(Some(ValueMode::Ramp)),
             KeyCode::Char('m') => Some(None),
             KeyCode::Enter | KeyCode::Esc => {
-                self.input.mode = Mode::Normal;
+                self.input.mode = self.take_resume_mode();
                 None
             }
             _ => None,
@@ -2199,11 +2236,11 @@ impl App {
         };
         let id = self.selected_pattern.context("Select a value source")?;
         let outcome = self.set_value_mode(id, mode)?;
-        self.input.mode = Mode::Normal;
+        self.input.mode = self.take_resume_mode();
         Ok(outcome)
     }
 
-    /// Slide an authored breakpoint in time (`Alt+h/l` ±1, `Alt+H/L` ±4), or move the step cursor
+    /// Slide an authored breakpoint in time in `Mode::Edit` (`h`/`l` ±1, `H`/`L` ±4), or move the step cursor
     /// when parked on an interpolated step.
     pub(super) fn slide_value_point(&mut self, delta: isize, coalesce: bool) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;

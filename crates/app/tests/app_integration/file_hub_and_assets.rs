@@ -1,9 +1,10 @@
 //! Integration tests for File Hub, Settings asset directory management,
 //! portable bundles, preset/MIDI JSON routing, bounded previews, and dirty guards.
-use crate::common;
+use crate::common::{self, demo_app, hermetic_app, hermetic_app_with_roots, snap_view};
 
 use cadence_app::host_io::{HostIo, MemoryHostIo};
-use cadence_app::view::{FileHubView, FrameView, OverlayView};
+use cadence_app::view::{FileHubView, OverlayView};
+use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, Detail, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
     KeySequence, KeyStep,
@@ -12,7 +13,7 @@ use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
-use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch};
+use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
 use cadence_core::take::TakeJournal;
@@ -25,10 +26,6 @@ fn file_hub_view(app: &App) -> FileHubView {
         Some(OverlayView::FileHub(fh)) => fh,
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
-}
-
-fn snap_view(app: &App) -> FrameView {
-    app.frame_view(&AudioSnapshot::default(), "Test · 48 kHz")
 }
 
 fn move_file_hub_cursor(app: &mut App, target_idx: usize) {
@@ -47,11 +44,6 @@ fn move_file_hub_cursor(app: &mut App, target_idx: usize) {
 
 fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
     common::write_sine_wav(path, 2, sample_rate, frames, 220.0, 0.43);
-}
-
-fn hermetic_app(project: Project, save_path: PathBuf, roots: &[PathBuf]) -> App {
-    let lib = SampleLibrary::from_roots(roots, Some(&save_path));
-    App::new_with_library(project, save_path, lib).unwrap()
 }
 
 #[test]
@@ -240,7 +232,12 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert_eq!(app.project().bpm, 134.0);
 
     // Create a Kit Rack instrument so PRESET LIBRARY direct load targets it cleanly.
-    app.execute_command("instrument TargetKit kit").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "TargetKit".into(),
+        sound: SoundChoice::Template(RackTemplate::Kit),
+        channel: None,
+    })
+    .unwrap();
     let kit_inst_id = app.selected_instrument.unwrap();
 
     // 4. Import tab surfaces `PRESET LIBRARY` entries, loads them directly, and `R` reloads.
@@ -283,8 +280,8 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     let loaded_kit = &app.instrument(kit_inst_id).unwrap().rack;
     assert!(loaded_kit.zones.iter().any(|z| z.name == "ExtKick"));
 
-    // 5. `:reload-presets` Ex command reports preset count in status.
-    app.execute_command("reload-presets").unwrap();
+    // 5. `Action::ReloadPresets` reports preset count in status.
+    app.apply(Action::ReloadPresets).unwrap();
     assert!(
         app.status.contains("Reloaded 3 Rack presets"),
         "expected preset count in status, got: {}",
@@ -443,7 +440,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     std::fs::write(&corrupt_path, "{ not valid json").unwrap();
 
     let proj_path = dir.path().join("demo.json");
-    let mut app = hermetic_app(Project::demo(), proj_path.clone(), &[]);
+    let mut app = hermetic_app_with_roots(Project::demo(), proj_path.clone(), &[]);
     app.config.preset_dirs = vec![presets_dir.display().to_string()];
     app.reload_presets();
 
@@ -565,9 +562,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     let dir_as_file = dir.path().join("cannot_overwrite_dir");
     std::fs::create_dir_all(&dir_as_file).unwrap();
 
-    let seed_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&valid_proj));
-    let mut seed_app =
-        App::new_with_library(Project::demo(), valid_proj.clone(), seed_lib).unwrap();
+    let mut seed_app = hermetic_app(Project::demo(), valid_proj.clone());
     seed_app
         .apply(Action::Save {
             path: valid_proj.clone(),
@@ -580,8 +575,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
         f.set_len(9 * 1024 * 1024).unwrap();
     }
 
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&valid_proj));
-    let mut app = App::new_with_library(Project::demo(), valid_proj.clone(), lib).unwrap();
+    let mut app = hermetic_app(Project::demo(), valid_proj.clone());
     // 1. Bounded preview handles oversized files safely.
     app.open_file_hub(FileHubTab::Browse);
     app.press_keys([
@@ -641,7 +635,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     app.press_keys(["Esc"]).unwrap();
 
     // 3. Dirty guard on destructive native FileDialogRequest::OpenProject.
-    app.execute_command("bpm 144").unwrap();
+    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
     assert!(app.dirty());
     app.apply_file_dialog_result(FileDialogRequest::OpenProject, valid_proj.clone())
         .unwrap();
@@ -669,8 +663,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
 fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut app = hermetic_app(Project::demo(), save_path);
 
     app.open_file_hub(FileHubTab::Save);
     app.press_keys(["j", "j", "j"]).unwrap(); // row 3: Save Active Instrument Preset
@@ -722,25 +715,30 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
 
 #[test]
 fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("demo.json")).unwrap();
-    app.execute_command("bpm 138").unwrap();
+    let mut app = demo_app();
+    app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
     assert!(app.dirty());
 
     let snap = AudioSnapshot::default();
-    app.execute_command("import-rbs nonexistent_song.rbs")
-        .unwrap();
+    app.apply_file_dialog_result(
+        FileDialogRequest::OpenProject,
+        PathBuf::from("nonexistent_song.rbs"),
+    )
+    .unwrap();
     let fv = app.frame_view(&snap, "ok");
     assert!(
         matches!(fv.overlay, Some(OverlayView::Confirm { .. })),
-        "dirty `:import-rbs` must prompt with Confirm overlay, got {:?}",
+        "dirty `.rbs` import via FileHub/Finder must prompt with Confirm overlay, got {:?}",
         fv.overlay
     );
     app.press_keys(["Esc"]).unwrap();
     assert!(app.frame_view(&snap, "ok").overlay.is_none());
 
-    // `:import-rbs!` bypasses Confirm and attempts immediate import (failing on missing file or disabled feature).
+    // Direct `Action::ImportRbs` executes immediately (failing cleanly on missing file or disabled feature).
     let err = app
-        .execute_command("import-rbs! nonexistent_song.rbs")
+        .apply(Action::ImportRbs {
+            path: PathBuf::from("nonexistent_song.rbs"),
+        })
         .unwrap_err();
     assert!(
         err.to_string().contains("nonexistent_song.rbs")
@@ -750,7 +748,7 @@ fn import_rbs_command_respects_dirty_confirm_guard_and_force_bang() {
                 .to_ascii_lowercase()
                 .contains("no such file")
             || err.to_string().to_ascii_lowercase().contains("rbs"),
-        "forced `:import-rbs!` should bypass confirm and run import immediately, got: {err:#}"
+        "direct Action::ImportRbs should attempt import immediately, got: {err:#}"
     );
 }
 
@@ -826,11 +824,12 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
-    app.press_keys(["<"]).unwrap(); // coarse down at lower bound must stay at 20.0
+    app.press_keys(["e", "H"]).unwrap(); // coarse down at lower bound must stay at 20.0
+    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
     assert!((app.config.default_bpm - 20.0).abs() < 1e-6);
     app.press_keys(["Enter", "3", "0", "0", "Enter"]).unwrap();
     assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
-    app.press_keys([">"]).unwrap(); // coarse up at upper bound must stay at 300.0
+    app.press_keys(["L"]).unwrap(); // coarse up at upper bound must stay at 300.0
     assert!((app.config.default_bpm - 300.0).abs() < 1e-6);
     assert!(app.config.validate().is_ok());
 
@@ -838,24 +837,25 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.settings_ui.cursor = find_settings_row(&app, "Default Key");
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config.default_root_midi, 24);
-    app.press_keys(["<"]).unwrap();
+    app.press_keys(["H"]).unwrap();
     assert_eq!(app.config.default_root_midi, 24);
     app.press_keys(["Enter", "8", "4", "Enter"]).unwrap();
     assert_eq!(app.config.default_root_midi, 84);
-    app.press_keys([">"]).unwrap();
+    app.press_keys(["L"]).unwrap();
     assert_eq!(app.config.default_root_midi, 84);
     assert!(app.config.validate().is_ok());
 
-    // Default Scale cycles cleanly and applies to `Project::empty_with_config`.
+    // Default Scale cycles cleanly in Settings edit sub-mode and applies to `Project::empty_with_config`.
     app.settings_ui.cursor = find_settings_row(&app, "Default Scale");
     let orig_scale = app.config.default_scale.clone();
-    app.press_keys(["."]).unwrap();
+    app.press_keys(["l", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS");
     assert_ne!(app.config.default_scale, orig_scale);
     let new_proj = Project::empty_with_config(&app.config);
     let expected_scale = cadence_core::music::named_scale(&app.config.default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
-    // `r` resets Settings to defaults with accurate `Ctrl+s` status hint (no `press Enter or s` lie).
+    // `r` in browse mode resets Settings to defaults and advertises `Ctrl+s` to save.
     app.press_keys(["r"]).unwrap();
     assert!(
         app.status.contains("Ctrl+s"),

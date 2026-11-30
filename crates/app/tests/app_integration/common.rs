@@ -1,5 +1,9 @@
 #![allow(dead_code)]
 
+use cadence_app::view::FrameView;
+use cadence_app::App;
+use cadence_core::material::Project;
+use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +14,38 @@ pub fn repo_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("workspace root")
         .to_path_buf()
+}
+
+/// Pure in-memory session pre-loaded with [`Project::demo`] (zero OS filesystem I/O).
+pub fn demo_app() -> App {
+    App::new_in_memory(Project::demo(), PathBuf::from("demo.json")).unwrap()
+}
+
+/// Pure in-memory session pre-loaded with [`Project::empty`] (zero OS filesystem I/O).
+pub fn empty_app() -> App {
+    App::new_in_memory(Project::empty(), PathBuf::from("empty.json")).unwrap()
+}
+
+/// Hermetic disk-backed [`App`] isolated from host sample roots and user config.
+pub fn hermetic_app(project: Project, save_path: PathBuf) -> App {
+    hermetic_app_with_roots(project, save_path, &[])
+}
+
+/// Hermetic disk-backed [`App`] with explicit sample search roots (isolated from host config).
+pub fn hermetic_app_with_roots(project: Project, save_path: PathBuf, roots: &[PathBuf]) -> App {
+    let lib = SampleLibrary::from_roots(roots, Some(&save_path));
+    App::new_with_library(project, save_path, lib).unwrap()
+}
+
+/// Project the current [`FrameView`] using a snapshot synchronized with `app`'s transport state.
+pub fn snap_view(app: &App) -> FrameView {
+    let snap = AudioSnapshot {
+        playing: app.playing(),
+        absolute_step: app.transport_step(),
+        sample_rate: 48_000,
+        ..AudioSnapshot::default()
+    };
+    app.frame_view(&snap, "Test · 48 kHz")
 }
 
 /// Hermetic [`SampleLibrary`] pointing strictly at `factory-samples/` (plus optional project assets),
@@ -23,6 +59,11 @@ pub fn factory_sample_library(
         project_path,
         include_project_assets,
     )
+}
+
+/// Write a synthetic mono 16-bit PCM sine WAV fixture at `-6 dBFS` amplitude.
+pub fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f32) {
+    write_sine_wav(path, 1, sample_rate, frames, freq_hz, 0.5);
 }
 
 /// Write a synthetic mono or stereo 16-bit PCM sine WAV fixture (`amp` in `0.0..=1.0`).

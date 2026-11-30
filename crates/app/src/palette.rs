@@ -1,18 +1,7 @@
-//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`) with top-slot Ex command
-//! passthrough for `--key-script` and direct command entry.
+//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`).
 use super::*;
 use cadence_core::config::ThemeId;
 use cadence_core::music::{note_name, scale_label};
-
-/// Single point of truth deciding whether `raw` should surface the top
-/// `▶ Run command: <raw>` passthrough entry in the Fuzzy Action Palette.
-pub(crate) fn is_recognized_command_line(raw: &str) -> bool {
-    let mut parts = raw.split_whitespace();
-    let Some(verb) = parts.next().and_then(commands::ExVerb::parse) else {
-        return false;
-    };
-    verb.allows_zero_args() || parts.next().is_some()
-}
 
 #[derive(Clone, Debug)]
 pub struct PaletteItemView {
@@ -20,7 +9,6 @@ pub struct PaletteItemView {
     pub label: String,
     pub detail: String,
     pub shortcut: &'static str,
-    pub is_command: bool,
     pub selected: bool,
 }
 
@@ -30,19 +18,16 @@ pub struct PaletteView {
     pub items: Vec<PaletteItemView>,
     pub cursor: usize,
     pub total_matches: usize,
-    pub command_passthrough: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PaletteState {
     pub query: String,
     pub cursor: usize,
-    pub user_moved: bool,
 }
 
 #[derive(Clone, Debug)]
 enum PaletteAction {
-    RunCommand(String),
     SongProperties {
         row: song_props::SongPropRow,
         edit: bool,
@@ -130,6 +115,8 @@ enum PaletteAction {
     LoopSection(Id),
     /// Place another instance of the section at the Arrange cursor's bar.
     PlaceSection(Id),
+    /// Remove the placed instance of the section at the Arrange cursor.
+    UnplaceSection(Id),
     /// Make the section what is heard at the Arrange cursor: under one of its instances,
     /// take in what the song plays there; elsewhere, redefine it from those bars.
     CaptureSection(Id),
@@ -137,6 +124,8 @@ enum PaletteAction {
     DetachSection(Id),
     /// Make the section's block under the Arrange cursor this instance's own.
     OwnSectionBlock,
+    /// Revert an instance-owned override block back to the section's shared block.
+    RevertSectionBlock(Id),
     OpenPattern(Id),
     OpenInstrument(Id),
     OpenPart(Id),
@@ -155,7 +144,6 @@ struct PaletteEntry {
     keywords: String,
     shortcut: &'static str,
     priority: i32,
-    is_command: bool,
     action: PaletteAction,
 }
 
@@ -233,7 +221,6 @@ impl App {
         self.modal = ActiveModal::Palette(Box::new(PaletteState {
             query: initial,
             cursor: 0,
-            user_moved: false,
         }));
         self.input.count = None;
         self.input.resume_mode = resume_mode;
@@ -261,7 +248,6 @@ impl App {
                 keywords: keywords.into(),
                 shortcut,
                 priority: 0,
-                is_command: false,
                 action,
             });
         }
@@ -1452,10 +1438,10 @@ impl App {
             );
             // What can be done with the section at the Arrange cursor's bar.
             let here = self.arrange_ui.step / 16 + 1;
-            let under_cursor = self
+            let placed_here = self
                 .section_at_cursor()
-                .is_some_and(|placed| placed.section == sec.id);
-            if under_cursor {
+                .filter(|placed| placed.section == sec.id);
+            if let Some(placed_here) = placed_here {
                 push(
                     &mut entries,
                     "SECTION",
@@ -1470,10 +1456,21 @@ impl App {
                         &mut entries,
                         "SECTION",
                         format!("Make This Block This {}'s Own", sec.name),
-                        "The keys then change this instance only; x gives it the section's again",
+                        "Edits then stay on this instance only; Scope or x reverts to every instance",
                         format!("own vary override instance block {}", sec.name),
                         "",
                         PaletteAction::OwnSectionBlock,
+                    );
+                }
+                if let Some((block, _)) = self.instance_block_at_cursor() {
+                    push(
+                        &mut entries,
+                        "SECTION",
+                        format!("Revert This Block To Every {}", sec.name),
+                        "Remove this instance's override so the section's shared block plays again",
+                        format!("revert shared section block override {}", sec.name),
+                        "",
+                        PaletteAction::RevertSectionBlock(block.placement.id),
                     );
                 }
                 push(
@@ -1484,6 +1481,19 @@ impl App {
                     format!("detach section unfold edit {}", sec.name),
                     "",
                     PaletteAction::DetachSection(sec.id),
+                );
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Unplace Section Here: {}", sec.name),
+                    format!(
+                        "Remove this instance of {} from bar {} (keeps the section definition)",
+                        sec.name,
+                        placed_here.start_step / 16 + 1
+                    ),
+                    format!("unplace remove instance section {}", sec.name),
+                    "",
+                    PaletteAction::UnplaceSection(placed_here.instance),
                 );
             } else {
                 push(
@@ -1645,7 +1655,7 @@ impl App {
         entries
     }
 
-    fn filtered_palette_entries(&self, state: &PaletteState) -> (Vec<PaletteEntry>, bool) {
+    fn filtered_palette_entries(&self, state: &PaletteState) -> Vec<PaletteEntry> {
         let mut ranked: Vec<(i32, usize, PaletteEntry)> = self
             .build_palette_entries()
             .into_iter()
@@ -1664,25 +1674,7 @@ impl App {
             ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         }
 
-        let mut results: Vec<PaletteEntry> = ranked.into_iter().map(|(_, _, e)| e).collect();
-        let trimmed = state.query.trim();
-        let command_passthrough = is_recognized_command_line(trimmed);
-        if command_passthrough {
-            results.insert(
-                0,
-                PaletteEntry {
-                    category: "CMD",
-                    label: format!("▶ Run command: {trimmed}"),
-                    detail: "Execute Ex command line directly".into(),
-                    keywords: String::new(),
-                    shortcut: "Enter",
-                    priority: 0,
-                    is_command: true,
-                    action: PaletteAction::RunCommand(trimmed.to_string()),
-                },
-            );
-        }
-        (results, command_passthrough)
+        ranked.into_iter().map(|(_, _, e)| e).collect()
     }
 
     pub fn palette_view(&self) -> Option<PaletteView> {
@@ -1690,7 +1682,7 @@ impl App {
             .modal
             .palette()
             .filter(|_| self.input.mode == Mode::Palette)?;
-        let (entries, command_passthrough) = self.filtered_palette_entries(state);
+        let entries = self.filtered_palette_entries(state);
         let cursor = if entries.is_empty() {
             0
         } else {
@@ -1705,7 +1697,6 @@ impl App {
                 label: e.label,
                 detail: e.detail,
                 shortcut: e.shortcut,
-                is_command: e.is_command,
                 selected: i == cursor,
             })
             .collect();
@@ -1714,7 +1705,6 @@ impl App {
             items,
             cursor,
             total_matches,
-            command_passthrough,
         })
     }
 
@@ -1733,7 +1723,6 @@ impl App {
                     if let Some(p) = self.modal.palette_mut() {
                         p.query.clear();
                         p.cursor = 0;
-                        p.user_moved = false;
                     }
                     return Ok(Outcome::default());
                 }
@@ -1766,7 +1755,7 @@ impl App {
                     self.input.mode = Mode::Normal;
                     return Ok(Outcome::default());
                 };
-                let (entries, command_passthrough) = self.filtered_palette_entries(&state);
+                let entries = self.filtered_palette_entries(&state);
                 let resume = self.input.resume_mode.take();
                 self.input.mode = if resume == Some(Mode::Jam) {
                     Mode::Jam
@@ -1774,31 +1763,19 @@ impl App {
                     Mode::Normal
                 };
 
-                if state.query.trim().is_empty() && entries.is_empty() {
+                if entries.is_empty() {
                     if let Some(mode) = resume {
                         self.input.mode = mode;
+                    }
+                    let q = state.query.trim();
+                    if !q.is_empty() {
+                        self.status = format!("No matching action for '{q}'");
                     }
                     return Ok(Outcome::default());
                 }
 
-                // If user hasn't moved off index 0 and typed a recognized command line, run it cleanly!
-                let result = if !state.user_moved && state.cursor == 0 && command_passthrough {
-                    self.execute_command(state.query.trim())
-                } else {
-                    let idx = state.cursor.min(entries.len().saturating_sub(1));
-                    if let Some(entry) = entries.get(idx) {
-                        self.execute_palette_action(entry.action.clone())
-                    } else {
-                        // Fallback: if query was non-empty and had 0 palette matches, try execute_command
-                        // so unknown Ex commands surface their clear helpful error message.
-                        let q = state.query.trim();
-                        if !q.is_empty() {
-                            self.execute_command(q)
-                        } else {
-                            Ok(Outcome::default())
-                        }
-                    }
-                };
+                let idx = state.cursor.min(entries.len().saturating_sub(1));
+                let result = self.execute_palette_action(entries[idx].action.clone());
                 if resume == Some(Mode::Tutorial) {
                     if let Ok(ref out) = result {
                         if !out.quit {
@@ -1820,7 +1797,6 @@ impl App {
                 if let Some(p) = self.modal.palette_mut() {
                     p.query.pop();
                     p.cursor = 0;
-                    p.user_moved = false;
                 }
                 Ok(Outcome::default())
             }
@@ -1829,7 +1805,6 @@ impl App {
                     if p.query.len() < 2048 {
                         p.query.push(c);
                         p.cursor = 0;
-                        p.user_moved = false;
                     }
                 }
                 Ok(Outcome::default())
@@ -1842,20 +1817,18 @@ impl App {
         let Some(state) = self.modal.palette() else {
             return;
         };
-        let len = self.filtered_palette_entries(state).0.len();
+        let len = self.filtered_palette_entries(state).len();
         if len == 0 {
             return;
         }
         if let Some(p) = self.modal.palette_mut() {
             let next = (p.cursor as isize + delta).rem_euclid(len as isize) as usize;
             p.cursor = next;
-            p.user_moved = next != 0;
         }
     }
 
     fn execute_palette_action(&mut self, action: PaletteAction) -> Result<Outcome> {
         match action {
-            PaletteAction::RunCommand(cmd) => self.execute_command(&cmd),
             PaletteAction::SongProperties { row, edit } => {
                 self.open_song_properties(row, edit);
                 Ok(Outcome::default())
@@ -1963,7 +1936,16 @@ impl App {
                     .context("No Sampler instrument in project")?;
                 self.open_slice_to_kit_picker(inst, zone, module)
             }
-            PaletteAction::SampleWriteRiffMeta => self.execute_sample_write_meta_command(),
+            PaletteAction::SampleWriteRiffMeta => {
+                let (inst, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler instrument in project")?;
+                self.apply(Action::WriteSampleRiffMetadata {
+                    instrument: inst,
+                    zone,
+                    module,
+                })
+            }
             PaletteAction::SampleProcess(edit) => {
                 let (inst, zone, module) = self
                     .resolve_sample_deck_target()
@@ -2192,26 +2174,33 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            PaletteAction::PlaceSection(id) => {
-                let name = self
-                    .doc
-                    .project()
-                    .section(id)
-                    .context("Section missing")?
-                    .name
-                    .clone();
-                let bar = self.arrange_ui.step / 16 + 1;
-                self.execute_command(&format!("section \"{name}\" place {bar}"))
+            PaletteAction::PlaceSection(id) => self.apply(Action::PlaceSection {
+                section: id,
+                start_step: (self.arrange_ui.step / 16) * 16,
+            }),
+            PaletteAction::UnplaceSection(instance) => {
+                self.apply(Action::UnplaceSection { instance })
             }
             PaletteAction::CaptureSection(id) => {
                 let under_cursor = self
                     .section_at_cursor()
                     .is_some_and(|placed| placed.section == id);
-                let at = (!under_cursor).then_some(self.arrange_ui.step / 16 * 16);
-                self.capture_section(id, at)
+                let at_step = (!under_cursor).then_some(self.arrange_ui.step / 16 * 16);
+                self.apply(Action::CaptureSection {
+                    section: id,
+                    at_step,
+                })
             }
-            PaletteAction::DetachSection(id) => self.detach_section(id, Some(self.arrange_ui.step)),
-            PaletteAction::OwnSectionBlock => self.own_block_at_cursor(),
+            PaletteAction::DetachSection(id) => self.apply(Action::DetachSection {
+                section: id,
+                at_step: Some(self.arrange_ui.step),
+            }),
+            PaletteAction::OwnSectionBlock => {
+                self.apply(Action::OwnSectionBlock { placement: None })
+            }
+            PaletteAction::RevertSectionBlock(placement) => {
+                self.apply(Action::RevertSectionBlock { placement })
+            }
             PaletteAction::OpenPattern(id) => {
                 self.select_pattern(id)?;
                 self.go_to_deck(self.workspace_deck(Workspace::Pattern));

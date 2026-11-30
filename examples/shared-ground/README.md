@@ -11,11 +11,11 @@ A short song in which almost nothing is wired by hand or written twice. One prog
 | In the song | Where to see it |
 |---|---|
 | **One harmony for every lane.** `Progression` is the song's harmony. Bass, pad and lead are each written once on the tonic and move with it. | The chrome line reads `follows Progression · swing 16%`. Open a part (`ga`, `Enter`, `Enter`) and it is listed under `FROM THE SONG`. |
-| **Swing set once.** `:feel 16%` swings every lane. | **`gP`** → *Feel*. Nudge it with `,`/`.` while the song plays. |
+| **Swing set once.** Song Feel (`16%`) swings every lane. | **`gP`** → *Feel*. Nudge it with `,`/`.` while the song plays. |
 | **A kit over three lanes.** `Kick`, `Hats` and `Clap` each have a lane on the same 909. Each can be muted, launched and edited alone. | Arrange joins the three lanes with a bracket. Their notes are fixed notes (`=C2`), so they stay on their pads when the key changes. |
 | **Transforms added in place.** `Hats` plays through a `chance`, and `Lead` answers itself every fourth bar. | The Part deck's `CHAIN` rows: `d` adds a transform, `x` removes one, `,`/`.` move its setting. |
 | **A chorus with its own key and harmony.** In the Chorus the song is in F major and follows `Lift`. No part was changed for it. | Each Chorus band in Arrange reads `F4 Major · follows Lift`, and the chrome key changes at bars 9 and 25. |
-| **Sections that own their music.** Eight bars were written once for the Verse and eight for the Chorus. `capture` handed them to the sections and `place` put each section on the song again. The lanes hold nothing of their own. | Every block in Arrange carries the section sign `§`, and the Bank reads `Verse ×2` and `Chorus ×2`. To change both choruses: `:section Chorus detach 9`, edit bars 9–16, `:section Chorus capture 9`. |
+| **Sections that own their music.** Eight bars were written once for the Verse and eight for the Chorus. `capture_section` handed them to the sections and `place_section` put each section on the song again. The lanes hold nothing of their own. | Every block in Arrange carries the section sign `§`, and the Bank reads `Verse ×2` and `Chorus ×2`. To reshape both choruses, move the Arrange cursor to bar 9, open the Action Palette (`:`) → *Detach Section: Chorus*, edit bars 9–16, then *Capture Into Section: Chorus*. |
 | **The whole network.** | **`gG`** then **`v`** for the Composition Graph: the progression fans out to the parts that follow it, and three lanes meet at one kit. |
 
 ## Open, rebuild & render
@@ -24,7 +24,7 @@ A short song in which almost nothing is wired by hand or written twice. One prog
 # Open Shared Ground in Cadence
 cargo run --release -- --project examples/shared-ground/project.json
 
-# Rebuild project.json from the 30 commands in build.jsonl
+# Rebuild project.json from the 30 typed actions in build.jsonl
 cargo run --release -- --empty --preset-dir presets \
   --script examples/shared-ground/build.jsonl \
   --output /tmp/shared-ground.json --check
@@ -34,36 +34,12 @@ cargo run --release -- --project examples/shared-ground/project.json \
   --render shared-ground.wav --render-report shared-ground.report.json
 ```
 
-## The build, line by line
+## The build, step by step
 
-```text
-:title Shared Ground · :bpm 122 · :key D4 minor · :bars 16
-:pattern degrees Progression 128 hold 0:0 32:-2 64:3 96:-1
-:harmony Progression
-:feel 16%
+[build.jsonl](build.jsonl) is a 30-line JSONL `--script` of typed `Action`s:
 
-:part new Kick tr-909-synth C2 . . . C2 . . . C2 . . . C2 . . C2
-:part new Hats "@Kick sound" . . F#2 . . . F#2 . . . F#2 . . . F#2 A#2
-:part new Clap "@Kick sound" . . . . G2 . . . . . . . G2 . . .
-
-:part new Bass sub-bass 0 . . 0 . . 0 . 0 . . 0 . 4 . .
-:part new Pad warm-pad 0,2,4 . . . . . . . 0,2,4 . . . . . 0,2,4 .
-:part new Lead pulse-lead 0 . 2 4 . 2 . 7 . 4 . 2 0 . . .
-
-:wrap Hats chance 85%
-:pattern notes Answer 7 . 6 4 . 2 . 0 . 2 . 4 7 . . .
-:wrap Lead every 4 Answer
-
-:section Verse 1 8
-:section Chorus 9 8
-:section Chorus key F4 major
-:pattern degrees Lift 128 hold 0:0 32:3 64:4 96:0
-:section Chorus harmony Lift
-
-:section Verse capture
-:section Chorus capture
-:section Verse place 17
-:section Chorus place 25
-```
-
-The remaining lines set the bass an octave down, the lead an octave up, two part levels, and a limiter on the master.
+1. **Song context (`step-01`–`step-07`):** `set_title` (*Shared Ground*), `set_tempo` (`122`), `set_key` (`D4 minor`), `set_bars` (`16`), `create_pattern` (`Progression`, 128-step degree curve), `set_song_harmony`, and `set_song_feel` (`0.16`).
+2. **Shared kit & pitched parts (`step-08`–`step-17`):** `placed_part` creates `Kick` (`tr-909-synth`), then shares that same instrument (`{"instrument": 4}`) across `Hats` and `Clap`; `Bass` (`sub-bass`, `-24 st`), `Pad` (`warm-pad`, `55%` velocity), and `Lead` (`pulse-lead`, `+12 st`, `70%` velocity) each get their own instruments and `update_part` settings.
+3. **In-place transforms (`step-18`–`step-20`):** `wrap` inserts `chance` (`85%`) on `Hats`, `create_pattern` defines `Answer`, and `wrap` inserts `every` (`4`, `Answer`) on `Lead`.
+4. **Sections & form (`step-21`–`step-29`):** `create_section` defines `Verse` (bars 1–8) and `Chorus` (bars 9–16); `set_section_key` (`F4 major`), `create_pattern` (`Lift`), and `set_section_harmony` configure the Chorus; `capture_section` captures bars 1–8 and 9–16 into their sections; `place_section` places the second `Verse` at bar 17 and `Chorus` at bar 25.
+5. **Master (`step-30`):** `add_effect` puts a native `limiter` on the Master bus.

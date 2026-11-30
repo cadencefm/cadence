@@ -1,20 +1,22 @@
 //! End-to-end controller guarantees: retained music, explicit scope, and adapters.
+use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::{Action, App, ControlTarget, Detail, EditScope, Focus, Request, Workspace};
+use cadence_app::{
+    workflow::SoundChoice, Action, App, ControlTarget, DeckKind, Detail, EditScope, Focus,
+    PlacedSound, RackTab, Request, Workspace,
+};
 use cadence_core::{
-    material::{Edit, PatternKind, PatternValue, Project},
-    mixer::{ChannelRef, EffectParam},
+    material::{
+        Edit, ModulationTarget, PatternKind, PatternValue, PhaseMode, Project, ValuePoint,
+        ValueUnit,
+    },
+    mixer::{ChannelKind, ChannelRef, EffectParam},
+    music::{Pitch, Step},
+    params::{InstrumentParam, ParamAddress, ValueMode},
     rack::{ModuleKind, ModuleParam, RackTemplate},
     runtime::TransportIntent,
 };
-use std::path::PathBuf;
-fn empty() -> App {
-    App::new_in_memory(
-        Project::empty(),
-        PathBuf::from("/tmp/cadence-material-test.json"),
-    )
-    .unwrap()
-}
+
 fn key(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char(c),
@@ -31,11 +33,26 @@ fn alt(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
     ))
     .unwrap()
 }
-fn cmd(app: &mut App, s: &str) {
-    app.execute_command(s)
-        .unwrap_or_else(|e| panic!("{s}: {e:#}"));
+fn step_deg(degree: i16) -> Step {
+    Step {
+        active: true,
+        pitch: Pitch::degree(degree),
+        ..Step::default()
+    }
 }
-fn note(app: &App, id: u64, t: i64) -> cadence_core::music::Step {
+fn placed_synth(app: &mut App, name: &str, degrees: &[i16]) {
+    app.apply(Action::PlacedPart {
+        name: name.into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: degrees.iter().copied().map(step_deg).collect(),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+}
+fn note(app: &App, id: u64, t: i64) -> Step {
     let PatternValue::Notes(s) = app.project().evaluate_pattern(id, t).unwrap() else {
         panic!()
     };
@@ -44,8 +61,8 @@ fn note(app: &App, id: u64, t: i64) -> cadence_core::music::Step {
 
 #[test]
 fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead synth 0 2 4 6 7");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5, 7, 8]);
     assert_eq!(app.project().patterns.len(), 1);
     assert_eq!(app.project().instruments.len(), 1);
     assert_eq!(app.project().parts.len(), 1);
@@ -58,18 +75,22 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     app.apply(Action::Redo).unwrap();
     assert_eq!(app.project(), &prior);
     app.apply(Action::Undo).unwrap();
-    cmd(&mut app, "pattern notes Fresh 0");
+    app.apply(Action::CreatePattern {
+        name: "Fresh".into(),
+        kind: PatternKind::Notes {
+            steps: vec![step_deg(1)],
+        },
+    })
+    .unwrap();
     assert!(app.project().patterns[0].id > max);
 }
 #[test]
 fn failed_playable_and_stale_api_edits_are_atomic() {
-    let mut app = empty();
+    let mut app = empty_app();
     let initial = app.project().clone();
     let result = app.apply(Action::PlacedPart {
         name: "Oops".into(),
-        sound: cadence_app::PlacedSound::New(cadence_app::workflow::SoundChoice::Template(
-            RackTemplate::Synth,
-        )),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         notes: vec![Default::default()],
         start_step: u32::MAX,
         length_steps: None,
@@ -93,14 +114,18 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
 }
 #[test]
 fn key_and_typed_creation_paths_produce_identical_music() {
-    let mut keyed = empty();
+    let mut keyed = empty_app();
     keyed
         .press_keys([
-            cadence_app::KeyStep::text(":pattern notes Motif 0 2 4 7 6"),
+            cadence_app::KeyStep::text("gpnnMotif"),
             cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("5"),
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text("i13587"),
+            cadence_app::KeyStep::stroke("Esc"),
         ])
         .unwrap();
-    let mut typed = empty();
+    let mut typed = empty_app();
     typed
         .apply(Action::CreatePattern {
             name: "Motif".into(),
@@ -117,44 +142,124 @@ fn key_and_typed_creation_paths_produce_identical_music() {
 }
 #[test]
 fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable() {
-    let mut app = empty();
-    cmd(&mut app, "pattern notes Motif 0 2 4 6 7");
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Motif".into(),
+        kind: PatternKind::Notes {
+            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+        },
+    })
+    .unwrap();
     let source = app.selected_pattern.unwrap();
-    cmd(&mut app, "pattern degrees Chords 16 hold 0:0 8:3");
-    cmd(&mut app, "derive Lift add Motif Chords");
+    app.apply(Action::CreatePattern {
+        name: "Chords".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 3.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    let chords = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Lift".into(),
+        kind: PatternKind::AddDegrees {
+            notes: source,
+            values: chords,
+        },
+    })
+    .unwrap();
     let derived = app.selected_pattern.unwrap();
-    cmd(&mut app, "instrument Lead synth");
-    cmd(&mut app, "part Part Lift Lead");
-    cmd(&mut app, "lane A");
-    cmd(&mut app, "place Part A 2 1 song");
+    app.apply(Action::CreateInstrument {
+        name: "Lead".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
+    let lead = app.selected_instrument.unwrap();
+    app.apply(Action::CreatePart {
+        name: "Part".into(),
+        pattern: derived,
+        instrument: lead,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let part = app.project().parts.last().unwrap().id;
+    app.apply(Action::CreateLane { name: "A".into() }).unwrap();
+    let lane = app.project().lanes.last().unwrap().id;
+    app.apply(Action::Place {
+        part,
+        lane,
+        start_step: 16,
+        length_steps: 16,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+    })
+    .unwrap();
     let placement = app.selected_placement.unwrap();
-    cmd(&mut app, "local");
+    app.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
     assert_eq!(app.scope, EditScope::Placement(placement));
     let before = app.current_value(0).unwrap();
-    cmd(&mut app, "note 1 9 70% 2");
-    assert_eq!(
-        note(&app, source, 0).pitch,
-        cadence_core::music::Pitch::degree(1)
-    );
+    app.apply(Action::Edit {
+        edit: Edit::SetException {
+            placement,
+            step: 0,
+            value: Some(Step {
+                active: true,
+                pitch: Pitch::degree(10),
+                velocity: 0.7,
+                gate: 2.0,
+                ..Step::default()
+            }),
+        },
+    })
+    .unwrap();
+    assert_eq!(note(&app, source, 0).pitch, Pitch::degree(1));
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.press_keys(["."]).unwrap();
+    app.press_keys(["e", ".", "Esc"]).unwrap();
     let PatternValue::Notes(n) = app.current_value(0).unwrap() else {
         panic!()
     };
-    assert_eq!(n.pitch, cadence_core::music::Pitch::degree(10));
+    assert_eq!(n.pitch, Pitch::degree(10));
     assert!((n.velocity - 0.75).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.current_value(0).unwrap(), local);
-    cmd(&mut app, "inherit");
+    app.apply(Action::Edit {
+        edit: Edit::SetException {
+            placement,
+            step: 0,
+            value: None,
+        },
+    })
+    .unwrap();
     assert!(app.placement(placement).unwrap().1.exceptions.is_empty());
-    cmd(&mut app, "open Motif");
-    cmd(&mut app, "note 1 5");
-    assert_eq!(
-        note(&app, derived, 0).pitch,
-        cadence_core::music::Pitch::degree(6)
-    );
+    app.apply(Action::SelectPattern { pattern: source })
+        .unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::SetNote {
+            pattern: source,
+            step: 0,
+            value: step_deg(6),
+        },
+    })
+    .unwrap();
+    assert_eq!(note(&app, derived, 0).pitch, Pitch::degree(6));
     assert!(matches!(
         app.pattern(derived).unwrap().kind,
         PatternKind::AddDegrees { .. }
@@ -162,23 +267,65 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
 }
 #[test]
 fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
-    let mut app = empty();
-    cmd(&mut app, "pattern notes Motif 0 2 4 6 7");
-    cmd(&mut app, "pattern degrees Chords 16 hold 0:0 8:3");
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Motif".into(),
+        kind: PatternKind::Notes {
+            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+        },
+    })
+    .unwrap();
+    let motif = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Chords".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 3.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let degrees = app.selected_pattern.unwrap();
-    cmd(&mut app, "derive Lift add Motif Chords");
+    app.apply(Action::CreatePattern {
+        name: "Lift".into(),
+        kind: PatternKind::AddDegrees {
+            notes: motif,
+            values: degrees,
+        },
+    })
+    .unwrap();
     let derived = app.selected_pattern.unwrap();
-    // j selects the second source directly in the derived Pattern deck; Enter opens it.
-    app.press_keys(["j", "Enter"]).unwrap();
+    // L selects the second source chip directly in the derived Pattern deck; Enter opens it.
+    app.press_keys(["L", "Enter"]).unwrap();
     assert_eq!(app.selected_pattern, Some(degrees));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.selected_pattern, Some(derived));
-    cmd(&mut app, "fork Branch");
+    app.apply(Action::Fork {
+        source: derived,
+        name: "Branch".into(),
+    })
+    .unwrap();
     assert!(matches!(
         app.selected_pattern_object().unwrap().kind,
         PatternKind::AddDegrees { .. }
     ));
-    cmd(&mut app, "freeze Frozen 3 21 Lift");
+    app.apply(Action::Freeze {
+        source: derived,
+        name: "Frozen".into(),
+        start: 3,
+        length: 21,
+    })
+    .unwrap();
     let frozen = app.selected_pattern.unwrap();
     assert!(matches!(
         app.pattern(frozen).unwrap().kind,
@@ -191,8 +338,14 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
 }
 #[test]
 fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
-    let mut app = empty();
-    cmd(&mut app, "pattern notes Motif 0 2 4 6 7");
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Motif".into(),
+        kind: PatternKind::Notes {
+            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+        },
+    })
+    .unwrap();
     let id = app.selected_pattern.unwrap();
     let original = app.project().clone();
     app.observe_transport(37, 38, false, false);
@@ -230,8 +383,14 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
 }
 #[test]
 fn undo_and_deleting_audition_source_return_transport_to_song() {
-    let mut app = empty();
-    cmd(&mut app, "pattern notes Motif 0 2 4 6 7");
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Motif".into(),
+        kind: PatternKind::Notes {
+            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+        },
+    })
+    .unwrap();
     let id = app.selected_pattern.unwrap();
     app.observe_transport(23, 24, false, false);
     app.apply(Action::Audition {
@@ -272,38 +431,56 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
 }
 #[test]
 fn mute_and_solo_latch_and_ignore_repeated_keydown() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
-    app.press_keys(["g", "a"]).unwrap();
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
+    app.open_deck(DeckKind::Arrange).unwrap();
     let lane = app.selected_lane.unwrap();
+    let pattern = app.project().patterns[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
     alt(&mut app, 'm', KeyEventKind::Release);
     assert!(app.flags().lane_muted(lane));
-    app.press_keys(["g", "p"]).unwrap();
-    cmd(&mut app, "note 1 2");
+    app.apply(Action::Edit {
+        edit: Edit::SetNote {
+            pattern,
+            step: 0,
+            value: step_deg(3),
+        },
+    })
+    .unwrap();
     assert!(app.flags().lane_muted(lane));
-    app.press_keys(["g", "m", "h"]).unwrap();
+    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    app.open_channel(ch).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
     assert!(app.flags().channel_solo(ch));
-    app.press_keys(["g", "a"]).unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
     assert!(app.flags().channel_solo(ch));
 }
 #[test]
 fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
-    let mut app = empty();
-    cmd(&mut app, "instrument First Init");
+    let mut app = empty_app();
+    app.apply(Action::CreateInstrument {
+        name: "First".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
     let first = app.selected_instrument.unwrap();
-    app.press_keys(["g", "j"]).unwrap();
+    app.set_jam_mode(true);
     let on = key(&mut app, 'z', KeyEventKind::Press);
     assert_eq!(on.live_notes_on[0].instrument_id, first);
     assert!(on.live_notes_on[0].sustain);
     assert!(key(&mut app, 'z', KeyEventKind::Repeat)
         .live_notes_on
         .is_empty());
-    cmd(&mut app, "instrument Second Init");
+    app.apply(Action::CreateInstrument {
+        name: "Second".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
     let second = app.selected_instrument.unwrap();
     assert_ne!(first, second);
     let off = key(&mut app, 'z', KeyEventKind::Release);
@@ -316,8 +493,8 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
 }
 #[test]
 fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let lead = app.project().instruments[0].id;
     app.press_keys([cadence_app::KeyStep::text("gizzgm")])
         .unwrap();
@@ -334,7 +511,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
         !app.view_state.zoomed && !app.view_state.deck_zoomed,
         "moving focus ends a zoom"
     );
-    cmd(&mut app, "tips off");
+    app.view_state.tips = false;
     assert!(!app.view_state.tips);
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     assert!(!app.hints().is_empty());
@@ -347,19 +524,45 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
 }
 #[test]
 fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() {
-    let mut app = empty();
-    cmd(&mut app, "instrument Lead Init");
-    cmd(&mut app, "tab panel");
-    app.press_keys(["l"]).unwrap(); // focus VCO 1 module panel
+    let mut app = empty_app();
+    app.apply(Action::CreateInstrument {
+        name: "Lead".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
+    let inst_id = app.selected_instrument.unwrap();
+    app.open_instrument(inst_id).unwrap();
+    app.set_rack_tab(RackTab::Panel);
+    app.set_rack_panel_slot(1); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
         c.target,
-        ControlTarget::Param(cadence_core::params::ParamAddress::Module {
+        ControlTarget::Param(ParamAddress::Module {
             param: ModuleParam::UnisonVoices,
             ..
         })
     )));
-    cmd(&mut app, "param unison_voices 4");
-    cmd(&mut app, "param cutoff 1500");
+    let zone_id = app.instrument(inst_id).unwrap().rack.zones[0].id;
+    app.apply(Action::SetParam {
+        address: ParamAddress::Module {
+            instrument: inst_id,
+            zone: zone_id,
+            module: 1,
+            param: ModuleParam::UnisonVoices,
+        },
+        value: 4.0,
+    })
+    .unwrap();
+    app.apply(Action::SetParam {
+        address: ParamAddress::Module {
+            instrument: inst_id,
+            zone: zone_id,
+            module: 2,
+            param: ModuleParam::Cutoff,
+        },
+        value: 1500.0,
+    })
+    .unwrap();
     let rack = &app.selected_instrument_object().unwrap().rack;
     let ModuleKind::Vco(vco) = rack.zones[0].module(1).unwrap().kind else {
         panic!("expected VCO 1")
@@ -372,31 +575,102 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
 }
 #[test]
 fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visible() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead synth 0 2 4");
-    cmd(&mut app, "pattern seed Pan 16 303 0.2 0.8");
-    cmd(&mut app, "link Lead pan Pan");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
+    let part = app.project().parts[0].id;
+    let inst_id = app.project().instruments[0].id;
+    let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+    let zone_id = zone.id;
+    let out_id = zone.out_module().unwrap().id;
+    app.apply(Action::CreatePattern {
+        name: "Pan".into(),
+        kind: PatternKind::SeededValues {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            seed: 303,
+            min: 0.2,
+            max: 0.8,
+        },
+    })
+    .unwrap();
+    let pan_pat = app.selected_pattern.unwrap();
+    app.apply(Action::AddPartParamLink {
+        part,
+        param: "pan".into(),
+        source: pan_pat,
+    })
+    .unwrap();
     assert!(matches!(
         app.project().parts[0].parameter_links[0].target,
-        cadence_core::params::InstrumentParam::Module {
+        InstrumentParam::Module {
             param: ModuleParam::Pan,
             ..
         }
     ));
-    cmd(&mut app, "mod Drift instrument 'Lead sound' pan Pan");
+    app.apply(Action::CreateModulation {
+        name: "Drift".into(),
+        target: ModulationTarget::Instrument {
+            instrument: inst_id,
+            parameter: InstrumentParam::Module {
+                zone: zone_id,
+                module: out_id,
+                param: ModuleParam::Pan,
+            },
+        },
+        pattern: pan_pat,
+    })
+    .unwrap();
     assert_eq!(app.project().modulations.len(), 1);
     assert!(app.project().compile().is_ok());
 }
 #[test]
 fn mixer_routing_reverb_controls_and_bypass_are_independent_of_pattern_ownership() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let source = app.project().clone().patterns;
-    cmd(&mut app, "channel group Music");
-    cmd(&mut app, "channel return Space");
-    cmd(&mut app, "route Lead Music");
-    cmd(&mut app, "send Lead Space 25%");
-    cmd(&mut app, "fx add reverb Space");
+    let lead_ch = app.project().mixer.channels[0].id;
+    app.apply(Action::CreateChannel {
+        name: "Music".into(),
+        kind: ChannelKind::Group,
+    })
+    .unwrap();
+    let music_ch = app
+        .project()
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.name == "Music")
+        .unwrap()
+        .id;
+    app.apply(Action::CreateChannel {
+        name: "Space".into(),
+        kind: ChannelKind::Return,
+    })
+    .unwrap();
+    let space_ch = app
+        .project()
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.name == "Space")
+        .unwrap()
+        .id;
+    app.apply(Action::SetChannelOutput {
+        channel: lead_ch,
+        output: ChannelRef::Channel(music_ch),
+    })
+    .unwrap();
+    app.apply(Action::SetChannelSend {
+        channel: lead_ch,
+        target: space_ch,
+        amount: Some(0.25),
+    })
+    .unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Channel(space_ch),
+        kind: "reverb".into(),
+    })
+    .unwrap();
     let id = app
         .project()
         .mixer
@@ -406,17 +680,20 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_pattern_ownership
         .next()
         .unwrap()
         .id;
-    cmd(&mut app, &format!("fx {id}"));
-    app.control_cursor = 1;
+    app.open_effect(id).unwrap();
     let before = app.effect(id).unwrap().1.clone();
-    key(&mut app, 'm', KeyEventKind::Press);
+    app.apply(Action::SetEffectBypass {
+        device: id,
+        bypassed: true,
+    })
+    .unwrap();
     assert!(app.effect(id).unwrap().1.bypassed);
     assert_eq!(
         app.effect(id).unwrap().1.read_normalized(EffectParam::Size),
         before.read_normalized(EffectParam::Size)
     );
     app.apply(Action::SetParam {
-        address: cadence_core::params::ParamAddress::Effect {
+        address: ParamAddress::Effect {
             device: id,
             param: EffectParam::Size,
         },
@@ -433,27 +710,34 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_pattern_ownership
         .mixer
         .channels
         .iter()
-        .find(|c| c.name == "Lead")
+        .find(|c| c.id == lead_ch)
         .unwrap();
-    let group = app
-        .project()
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.name == "Music")
-        .unwrap();
-    assert_eq!(audio.output, ChannelRef::Channel(group.id));
+    assert_eq!(audio.output, ChannelRef::Channel(music_ch));
     assert_eq!(audio.sends[0].amount, 0.25);
 }
 #[test]
 fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
-    let mut app = empty();
-    cmd(&mut app, "sampler Missing ./does-not-exist.wav");
+    let mut app = empty_app();
+    app.apply(Action::CreateInstrument {
+        name: "Missing".into(),
+        sound: SoundChoice::Sampler {
+            path: Some("./does-not-exist.wav".into()),
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
     let score = app.project().clone();
     let revision = app.revision();
-    cmd(&mut app, "assets");
-    assert!(app.show_assets());
-    assert!(app.inspect_assets()["issues"].as_array().unwrap().len() == 1);
+    let inspect = app.apply(Action::InspectAssets).unwrap();
+    assert_eq!(
+        inspect.inspection.unwrap()["issues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(app.inspect_assets()["issues"].as_array().unwrap().len(), 1);
     let out = app.apply(Action::ReloadSamples).unwrap();
     assert!(out.samples_changed);
     assert_eq!(app.project(), &score);
@@ -463,21 +747,26 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
 
 #[test]
 fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
-    let mut part = app.project().parts[0].clone();
-    part.transpose = 5;
-    part.velocity_scale = 0.5;
-    app.apply(Action::Edit {
-        edit: Edit::PutPart { part },
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
+    let part = app.project().parts[0].id;
+    app.apply(Action::UpdatePart {
+        part,
+        pattern: None,
+        instrument: None,
+        transpose: Some(5),
+        velocity_scale: Some(0.5),
     })
     .unwrap();
     let placement = app.selected_placement.unwrap();
-    cmd(&mut app, "local");
+    app.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
     let PatternValue::Notes(before) = app.current_value(0).unwrap() else {
         panic!()
     };
-    app.press_keys([".", "."]).unwrap();
+    app.press_keys(["e", ".", ".", "Esc"]).unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].value;
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
@@ -493,15 +782,19 @@ fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
     );
 }
 #[test]
-fn command_clear_and_search_keep_hidden_focus_reachable() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2");
+fn palette_clear_and_search_keep_hidden_focus_reachable() {
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3]);
     let before = app.project().clone();
     app.press_keys([
-        cadence_app::KeyStep::text(":bpm 999"),
+        cadence_app::KeyStep::text(":reverb"),
         cadence_app::KeyStep::stroke("Ctrl+u"),
-        cadence_app::KeyStep::text("title Cleared"),
+        cadence_app::KeyStep::text("rename song"),
         cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Ctrl+u"),
+        cadence_app::KeyStep::text("Cleared"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
     assert_eq!(app.project().bpm, before.bpm);
@@ -515,34 +808,77 @@ fn command_clear_and_search_keep_hidden_focus_reachable() {
 
 #[test]
 fn binding_inspector_can_edit_performance_and_rebind_without_copying_material() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
+    let part = app.project().parts[0].id;
     let source = app.project().patterns[0].clone();
-    cmd(&mut app, "part Lead transpose 5");
-    cmd(&mut app, "part Lead velocity 80%");
-    cmd(&mut app, "part Lead");
-    app.control_cursor = 2;
-    app.press_keys(["Alt+l"]).unwrap();
+    app.apply(Action::UpdatePart {
+        part,
+        pattern: None,
+        instrument: None,
+        transpose: Some(5),
+        velocity_scale: Some(0.8),
+    })
+    .unwrap();
+    app.open_part(part).unwrap();
+    app.select_control(2);
+    app.press_keys(["e", "l", "Esc"]).unwrap();
     assert_eq!(app.project().parts[0].transpose, 6);
     assert_eq!(app.project().parts[0].velocity_scale, 0.8);
     assert_eq!(app.project().patterns[0], source);
-    cmd(&mut app, "pattern seed Pan 16 303 0.2 0.8");
-    cmd(&mut app, "link Lead pan Pan");
-    cmd(&mut app, "unlink Lead pan");
+    app.apply(Action::CreatePattern {
+        name: "Pan".into(),
+        kind: PatternKind::SeededValues {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            seed: 303,
+            min: 0.2,
+            max: 0.8,
+        },
+    })
+    .unwrap();
+    let pan_pat = app.selected_pattern.unwrap();
+    app.apply(Action::AddPartParamLink {
+        part,
+        param: "pan".into(),
+        source: pan_pat,
+    })
+    .unwrap();
+    app.apply(Action::RemovePartParamLink {
+        part,
+        param: "pan".into(),
+    })
+    .unwrap();
     assert!(app.project().parts[0].parameter_links.is_empty());
-    cmd(&mut app, "instrument Other synth");
-    cmd(&mut app, "part Lead instrument Other");
-    assert_eq!(
-        app.project().parts[0].instrument,
-        app.selected_instrument.unwrap()
-    );
+    app.apply(Action::CreateInstrument {
+        name: "Other".into(),
+        sound: SoundChoice::Template(RackTemplate::Synth),
+        channel: None,
+    })
+    .unwrap();
+    let other = app.selected_instrument.unwrap();
+    app.apply(Action::UpdatePart {
+        part,
+        pattern: None,
+        instrument: Some(other),
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    assert_eq!(app.project().parts[0].instrument, other);
     assert_eq!(app.project().patterns[0], source);
 }
 
 #[test]
 fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
-    let mut app = empty();
-    cmd(&mut app, "pattern notes Conditional 0 2 4 6 7");
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Conditional".into(),
+        kind: PatternKind::Notes {
+            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+        },
+    })
+    .unwrap();
     let id = app.selected_pattern.unwrap();
     let mut step = note(&app, id, 0);
     step.condition = cadence_core::music::StepCondition { turn: 2, every: 3 };
@@ -563,8 +899,8 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
 
 #[test]
 fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let pattern = app.selected_pattern.unwrap();
     let placement = app.selected_placement.unwrap();
     let mut source = note(&app, pattern, 0);
@@ -577,8 +913,11 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         },
     })
     .unwrap();
-    cmd(&mut app, "local");
-    app.press_keys([".", "Alt+k"]).unwrap();
+    app.apply(Action::OpenLocalScope {
+        placement: Some(placement),
+    })
+    .unwrap();
+    app.press_keys(["e", ".", "k", "Esc"]).unwrap();
     let local = &app.placement(placement).unwrap().1.exceptions[0].value;
     assert_eq!(local.condition, cadence_core::music::StepCondition::ALWAYS);
     assert!(local.active);
@@ -593,10 +932,11 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 
 #[test]
 fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 0 0 0");
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 1, 1, 1]);
     let id = app.selected_pattern.unwrap();
-    app.press_keys(["g", "p", "i"]).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.press_keys(["i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
     let before = note(&app, id, 0).velocity;
     // Unmapped keys (`9` and `q`) write nothing and keep the cursor in place.
@@ -617,9 +957,9 @@ fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
 
 #[test]
 fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
-    let mut app = empty();
-    cmd(&mut app, "part new Lead Init 0 2 4");
-    app.press_keys(["g", "a"]).unwrap();
+    let mut app = empty_app();
+    placed_synth(&mut app, "Lead", &[1, 3, 5]);
+    app.open_deck(DeckKind::Arrange).unwrap();
     let lane = app.selected_lane.unwrap();
     let original = app.lane(lane).unwrap().placements[0].clone();
     app.press_keys(["y", "p"]).unwrap();
@@ -636,7 +976,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     app.press_keys(["u"]).unwrap();
     assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
     let pattern = app.project().parts[0].pattern;
-    cmd(&mut app, "open \"Lead motif\"");
+    app.apply(Action::SelectPattern { pattern }).unwrap();
     assert_eq!(app.selected_pattern, Some(pattern));
     let first = note(&app, pattern, 0);
     app.press_keys(["y", "p"]).unwrap();

@@ -1013,7 +1013,7 @@ mod tests {
         };
         snap.set_effect_meter(comp_id, 6.4, 8.9);
 
-        app.execute_command(&format!("fx {comp_id}")).unwrap();
+        app.open_effect(comp_id).unwrap();
         let fv_comp = app.frame_view(&snap, "silent");
         let comp_deck = fv_comp
             .decks
@@ -1037,7 +1037,7 @@ mod tests {
             other => panic!("expected Compressor visual, got {other:?}"),
         }
 
-        app.execute_command(&format!("fx {filt_id}")).unwrap();
+        app.open_effect(filt_id).unwrap();
         let fv_filt = app.frame_view(&snap, "silent");
         let filt_deck = fv_filt
             .decks

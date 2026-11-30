@@ -198,7 +198,7 @@ pub(super) fn draw_file_hub(
                 "Enter execute row  ·  e edit path inline  ·  F pick path/folder in Finder"
             }
             cadence_app::FileHubTab::Export => {
-                "Alt+h/l or ,/. adjust mode/scope/rate  ·  e edit output  ·  F Finder  ·  Enter render"
+                "e edit (h/l cycle mode/scope/rate or edit path)  ·  F Finder  ·  Enter cycle/render"
             }
             _ => "",
         };
@@ -511,7 +511,7 @@ pub(super) fn draw_file_hub(
                     "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter run  ·  e edit path  ·  F Finder  ·  Esc close"
                 }
                 cadence_app::FileHubTab::Export => {
-                    "H/L Tab 1–5 tabs  ·  j/k row  ·  Alt+h/l ,/. adjust  ·  e edit path  ·  Enter render  ·  F Finder  ·  Esc close"
+                    "H/L Tab 1–5 tabs  ·  j/k row  ·  e edit  ·  Enter cycle/render  ·  F Finder  ·  Esc close"
                 }
             }
         };

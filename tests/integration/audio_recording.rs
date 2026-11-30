@@ -6,7 +6,7 @@ use cadence::host::{
     apply_outcome_with_hooks, execute_host_request_bytes, HostRecorder, HostRequestContext,
     HostRequestOutcome, OutcomeHooks,
 };
-use cadence_app::{App, Outcome, RecordingHostCommand};
+use cadence_app::{Action, App, BounceTarget, Outcome, RecordingHostCommand, RecordingMode};
 use cadence_core::material::Project;
 use cadence_core::rack::ModuleKind;
 use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode};
@@ -101,8 +101,8 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
             .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
-    // 1. Pressing `t a` before selecting an audio input device gives actionable guidance.
-    let no_input_out = press_merged(&mut app, ["t", "a"]);
+    // 1. Toggling audio recording before selecting an audio input device gives actionable guidance.
+    let no_input_out = app.apply(Action::ToggleAudioRecord).unwrap();
     assert!(no_input_out.recording_command.is_none());
     assert!(
         app.status.contains("Select an Audio Input") || app.status.contains("Ctrl+d"),
@@ -110,8 +110,15 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         app.status
     );
 
-    // 2. Configure input device, channel mode, software monitor (`t i`), and latency trim.
-    let out = app.execute_command("rec input Test Interface").unwrap();
+    // 2. Configure input device, channel mode, software monitor, and latency trim.
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: Some(Some("Test Interface".into())),
+            mode: None,
+            latency_ms: None,
+            monitor: None,
+        })
+        .unwrap();
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
@@ -120,18 +127,32 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         Some("Test Interface")
     );
 
-    let out = app.execute_command("rec mode stereo").unwrap();
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: None,
+            mode: Some(AudioInputMode::Stereo),
+            latency_ms: None,
+            monitor: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(app.config.audio_input_mode, AudioInputMode::Stereo);
 
-    // `t i` cycles Off -> Auto -> On -> Off without disturbing output.
-    let out = press_merged(&mut app, ["t", "i"]);
+    // CycleInputMonitor cycles Off -> Auto -> On -> Off without disturbing output.
+    let out = app.apply(Action::CycleInputMonitor).unwrap();
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(app.config.audio_input_monitor, InputMonitorMode::Auto);
 
-    let out = app.execute_command("rec latency 2.5").unwrap();
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: None,
+            mode: None,
+            latency_ms: Some(2.5),
+            monitor: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert!((app.config.audio_input_latency_ms - 2.5).abs() < 1e-4);
 
@@ -141,8 +162,16 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     app.observe_snapshot(&engine.snapshot());
     assert_eq!(engine.input_telemetry().status, AudioInputStatus::Running);
 
-    // 3. Arm quantized 1-bar recording (`:rec bars 1 LeadTake`) from stopped state.
-    let arm_out = app.execute_command("rec bars 1 LeadTake").unwrap();
+    // 3. Arm quantized 1-bar recording from stopped state.
+    let arm_out = app
+        .apply(Action::StartAudioRecord {
+            mode: None,
+            target: None,
+            place_in_arrange: None,
+            bars: Some(1),
+            name: Some("LeadTake".into()),
+        })
+        .unwrap();
     assert!(matches!(
         arm_out.recording_command,
         Some(RecordingHostCommand::Arm { .. })
@@ -221,8 +250,8 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         report.output.peak
     );
 
-    // 6. Verify single-transaction Undo (`u`) and Redo (`U`).
-    let undo_out = press_merged(&mut app, ["u"]);
+    // 6. Verify single-transaction Undo and Redo.
+    let undo_out = app.apply(Action::Undo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
         app.project()
@@ -231,7 +260,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
             .all(|i| i.name != "LeadTake"),
         "Undo must cleanly remove recorded LeadTake instrument"
     );
-    let redo_out = press_merged(&mut app, ["U"]);
+    let redo_out = app.apply(Action::Redo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
         app.project()
@@ -241,7 +270,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         "Redo must cleanly restore recorded LeadTake instrument"
     );
 
-    // 7. Verify control protocol `meters` & command responses expose `audio_input` JSON.
+    // 7. Verify control protocol `meters` & action responses expose `audio_input` JSON.
     let mut ctx = HostRequestContext {
         audio: Some(&mut engine),
         default_ear_path: dir.path().join("ear.wav"),
@@ -260,19 +289,22 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(meters_val["audio_input"]["mode"], "stereo");
     assert_eq!(meters_val["audio_input"]["monitor_mode"], "auto");
 
-    let cmd_val = match execute_host_request_bytes(
+    let action_val = match execute_host_request_bytes(
         &mut app,
-        br#"{"cmd":"rec monitor on"}"#,
+        br#"{"action":{"op":"configure_audio_input","monitor":"on"}}"#,
         &mut ctx,
         &mut hooks,
     ) {
         HostRequestOutcome::Immediate { response, .. } => response,
-        _ => panic!("expected Immediate cmd response"),
+        _ => panic!("expected Immediate action response"),
     };
-    assert_eq!(cmd_val["ok"], true);
-    assert_eq!(cmd_val["transport"]["audio_input"]["status"], "running");
-    assert_eq!(cmd_val["transport"]["audio_input"]["monitor_mode"], "on");
-    assert_eq!(cmd_val["transport"]["audio_input"]["capture_phase"], "idle");
+    assert_eq!(action_val["ok"], true);
+    assert_eq!(action_val["transport"]["audio_input"]["status"], "running");
+    assert_eq!(action_val["transport"]["audio_input"]["monitor_mode"], "on");
+    assert_eq!(
+        action_val["transport"]["audio_input"]["capture_phase"],
+        "idle"
+    );
 }
 
 #[test]
@@ -290,19 +322,31 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
-    let out = app.execute_command("rec input Test Interface").unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    // Set large manual latency trim (40 ms) to verify Free mode ignores latency trim.
-    let out = app.execute_command("rec latency 40").unwrap();
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: Some(Some("Test Interface".into())),
+            mode: None,
+            latency_ms: Some(40.0),
+            monitor: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
 
     let chunk = synthetic_stereo_sine(600, 48_000, 330.0, 0.5);
     engine.inject_input_frames(&chunk, 48_000);
     app.observe_snapshot(&engine.snapshot());
 
-    // 1. Free-time recording (`:rec free FreeClip`) does NOT start transport and preserves exact frames.
+    // 1. Free-time recording does NOT start transport and preserves exact frames.
     assert!(!app.playing());
-    let out = app.execute_command("rec free FreeClip").unwrap();
+    let out = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(RecordingMode::Free),
+            target: None,
+            place_in_arrange: None,
+            bars: None,
+            name: Some("FreeClip".into()),
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert!(
         !app.playing(),
@@ -313,7 +357,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         CapturePhase::Recording
     );
 
-    // Inject 4 exact chunks (2400 frames) then press `t a` to stop!
+    // Inject 4 exact chunks (2400 frames) then toggle recording off!
     for _ in 0..4 {
         engine.inject_input_frames(&chunk, 48_000);
         let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
@@ -321,7 +365,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             dispatch(&mut app, &mut engine, &mut hooks, o);
         }
     }
-    let stop_out = press_merged(&mut app, ["t", "a"]);
+    let stop_out = app.apply(Action::ToggleAudioRecord).unwrap();
     assert!(matches!(
         stop_out.recording_command,
         Some(RecordingHostCommand::Stop)
@@ -341,6 +385,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         .iter()
         .find(|i| i.name == "FreeClip")
         .expect("FreeClip Sampler instrument must be created");
+    let free_inst_id = free_inst.id;
     let free_smp_frames = free_inst.rack.zones[0]
         .modules
         .iter()
@@ -355,11 +400,26 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     );
 
     // Reset latency trim back to 0 for subsequent tests.
-    let out = app.execute_command("rec latency 0").unwrap();
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: None,
+            mode: None,
+            latency_ms: Some(0.0),
+            monitor: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
 
-    // 2. Count-in recording (`:rec countin 1 CountTake`): stays Armed across 1 bar, then records 1 bar.
-    let out = app.execute_command("rec countin 1 CountTake").unwrap();
+    // 2. Count-in recording: stays Armed across 1 bar, then records 1 bar.
+    let out = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(RecordingMode::CountIn),
+            target: None,
+            place_in_arrange: None,
+            bars: Some(1),
+            name: Some("CountTake".into()),
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Armed);
     poll_until_recorded(
@@ -376,12 +436,25 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             .any(|i| i.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
-    let stop_transport = press_merged(&mut app, ["Space"]);
+    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
-    // 3. Target RackZone recording (`:rec zone FreeClip z1`) replaces the existing zone sample in place.
+    // 3. Target RackZone recording replaces the existing zone sample in place.
     let inst_count_before = app.project().instruments.len();
-    let zone_out = app.execute_command("rec zone FreeClip z1").unwrap();
+    let zone_out = app
+        .apply(Action::StartAudioRecord {
+            mode: None,
+            target: Some(BounceTarget::RackZone {
+                instrument: free_inst_id,
+                zone_index: Some(0),
+                midi: None,
+                zone_name: None,
+            }),
+            place_in_arrange: Some(false),
+            bars: None,
+            name: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, zone_out);
     // Inject frames and stop after a few blocks.
     for _ in 0..8 {
@@ -393,7 +466,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let stop_out = app.execute_command("rec stop").unwrap();
+    let stop_out = app.apply(Action::StopAudioRecord).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
     engine.force_seal_capture();
     let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
@@ -406,7 +479,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         inst_count_before,
         "recording into an existing RackZone must update in place without spawning a new instrument"
     );
-    let stop_transport = press_merged(&mut app, ["Space"]);
+    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 4. `t A` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
@@ -420,8 +493,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     ));
     dispatch(&mut app, &mut engine, &mut hooks, commit_out);
     assert!(hooks.recorder.is_active());
-    // Cancel via `:rec cancel` discards cleanly.
-    let cancel_out = app.execute_command("rec cancel").unwrap();
+    // Cancel via `Action::CancelAudioRecord` discards cleanly.
+    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
     assert!(!hooks.recorder.is_active());
     assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Idle);
@@ -442,20 +515,31 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
             .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
-    let out = app.execute_command("rec input Test Interface").unwrap();
+    let out = app
+        .apply(Action::ConfigureAudioInput {
+            device: Some(Some("Test Interface".into())),
+            mode: None,
+            latency_ms: None,
+            monitor: None,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     let chunk = synthetic_stereo_sine(512, 48_000, 440.0, 0.5);
     engine.inject_input_frames(&chunk, 48_000);
     app.observe_snapshot(&engine.snapshot());
 
-    // 1. Set and activate a 1-bar loop on bar 2 ([16, 32)) via Arrange `[` / `]` + `\` while stopped,
-    //    then arm quantized recording (`t a`).
-    let loop_out = press_merged(&mut app, [cadence_app::KeyStep::text("gaL[]\\")]);
+    // 1. Set and activate a 1-bar loop on bar 2 ([16, 32)) while stopped, then arm quantized recording.
+    let loop_out = app
+        .apply(Action::SetLoopRegion {
+            start_step: 16,
+            length_steps: 16,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_out);
     assert_eq!(app.playing_loop(), Some((16, 32)));
     assert!(!app.playing());
 
-    let arm_out = press_merged(&mut app, ["t", "a"]);
+    let arm_out = app.apply(Action::ToggleAudioRecord).unwrap();
     let req = match &arm_out.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
@@ -491,14 +575,22 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     assert_eq!(landed_placement.start_step, 16);
 
     // Stop transport cleanly before testing 1-bar count-in on bar 2.
-    let stop_out = press_merged(&mut app, ["Space"]);
+    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
     assert!(!app.playing());
     assert_eq!(app.playing_loop(), Some((16, 32)));
 
     // 2. Count-in recording on bar 2 leads in from bar 1 (step 0), preserves loop [16, 32),
     //    and punches in right at bar 2 (step 16).
-    let ci_out = app.execute_command("rec countin LoopCountIn").unwrap();
+    let ci_out = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(RecordingMode::CountIn),
+            target: None,
+            place_in_arrange: None,
+            bars: None,
+            name: Some("LoopCountIn".into()),
+        })
+        .unwrap();
     let ci_req = match &ci_out.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
@@ -514,19 +606,32 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         0,
         "count-in before bar 2 loop must cue bar 1 (step 0) as lead-in"
     );
-    let cancel_out = app.execute_command("rec cancel").unwrap();
+    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = press_merged(&mut app, ["Space"]);
+    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 3. Count-in recording on bar 1–2 loop ([0, 32)) cues bar 2 (step 16) so the 1-bar count-in
     //    wraps directly onto bar 1 (step 0) while preserving loop [0, 32).
-    let loop_bar1 = press_merged(&mut app, [cadence_app::KeyStep::text("ga0[L]")]);
+    let loop_bar1 = app
+        .apply(Action::SetLoopRegion {
+            start_step: 0,
+            length_steps: 32,
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_bar1);
     assert_eq!(app.playing_loop(), Some((0, 32)));
     assert!(!app.playing());
 
-    let bar1_ci = app.execute_command("rec countin Bar1Loop").unwrap();
+    let bar1_ci = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(RecordingMode::CountIn),
+            target: None,
+            place_in_arrange: None,
+            bars: None,
+            name: Some("Bar1Loop".into()),
+        })
+        .unwrap();
     let bar1_req = match &bar1_ci.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
@@ -542,14 +647,22 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         bar1_req.punch_out_abs_step,
         Some(bar1_req.punch_in_abs_step + 32)
     );
-    let cancel_out = app.execute_command("rec cancel").unwrap();
+    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = press_merged(&mut app, ["Space"]);
+    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 4. All-zero capture surfaces an actionable OS Microphone permission warning,
     //    and opening Sample Browser from the landed Sampler jumps straight to the file.
-    let out = app.execute_command("rec free SilentTake").unwrap();
+    let out = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(RecordingMode::Free),
+            target: None,
+            place_in_arrange: None,
+            bars: None,
+            name: Some("SilentTake".into()),
+        })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     let zeros = vec![[0.0_f32, 0.0_f32]; 512];
     for _ in 0..4 {
@@ -559,7 +672,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
             dispatch(&mut app, &mut engine, &mut hooks, o);
         }
     }
-    let stop_rec = app.execute_command("rec stop").unwrap();
+    let stop_rec = app.apply(Action::StopAudioRecord).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_rec);
     engine.force_seal_capture();
     let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);

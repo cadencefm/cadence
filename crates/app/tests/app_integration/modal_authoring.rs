@@ -1,15 +1,35 @@
+use super::common::empty_app;
+use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     authoring::{DraftField, DraftInput},
-    Action, App, EditScope, Focus, Workspace,
+    Action, App, EditScope, Focus, PlacedSound, Workspace,
 };
 use cadence_core::{
-    material::{Edit, PatternKind, Project, ValuePoint, ValueUnit},
+    material::{Edit, PatternKind, ValuePoint, ValueUnit},
     mixer::ChannelParam,
+    music::{Pitch, Step},
     params::{ParamAddress, ValueMode},
+    rack::RackTemplate,
 };
 
 fn app() -> App {
-    App::new_in_memory(Project::empty(), "unused.json".into()).unwrap()
+    empty_app()
+}
+fn add_init_part(app: &mut App, name: &str) {
+    app.apply(Action::PlacedPart {
+        name: name.into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: vec![Step {
+            active: true,
+            pitch: Pitch::degree(1),
+            ..Step::default()
+        }],
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
 }
 fn values(app: &App, name: &str) -> Vec<ValuePoint> {
     let PatternKind::Values { points, .. } = &app
@@ -65,10 +85,6 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
         4,
         "one creation plus three completed fields"
     );
-    let mut ex = app();
-    ex.execute_command("pattern degrees Harmony 64 hold 0:0 24:-2 32:2 56:-1")
-        .unwrap();
-    assert_eq!(keys.project(), ex.project());
     let mut typed = app();
     typed
         .apply(Action::CreatePattern {
@@ -101,7 +117,7 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
     keys.press_keys(["u"]).unwrap();
     assert_eq!(values(&keys, "Harmony").len(), 3);
     keys.press_keys(["U"]).unwrap();
-    assert_eq!(keys.project(), ex.project());
+    assert_eq!(keys.project(), typed.project());
 }
 
 #[test]
@@ -284,17 +300,18 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
     assert!((a.value_cursor().unwrap().value - 0.4).abs() < 1e-6);
     assert!(!a.value_cursor().unwrap().authored);
     let revision = a.revision();
-    a.press_keys(["Alt+k", "Alt+k", "Alt+k"]).unwrap();
+    a.press_keys(["e", "k", "k", "k"]).unwrap();
     assert!((a.value_cursor().unwrap().value - 0.43).abs() < 1e-6);
     assert_eq!(a.revision(), revision + 3);
     a.press_keys(["u", "u", "u"]).unwrap();
     assert_eq!(a.project(), &initial);
     a.press_keys(["m", "h"]).unwrap();
+    assert_eq!(a.mode_name(), "EDIT");
     assert_eq!(a.value_cursor().unwrap().mode, ValueMode::Hold);
     assert_eq!(a.value_cursor().unwrap().value, 0.0);
     a.press_keys(["u"]).unwrap();
     assert_eq!(a.project(), &initial);
-    a.press_keys(["w", "x"]).unwrap();
+    a.press_keys(["w", "x", "Esc"]).unwrap();
     assert_eq!(values(&a, "Sweep").len(), 1);
     a.press_keys(["g", "g"]).unwrap();
     let before = a.project().clone();
@@ -307,7 +324,7 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
 #[test]
 fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     let mut a = app();
-    a.execute_command("part new Tone init 0").unwrap();
+    add_init_part(&mut a, "Tone");
     harmony(&mut a);
     let before = a.project().clone();
     let revision = a.revision();
@@ -350,14 +367,15 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
 #[test]
 fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     let mut a = app();
-    a.execute_command("part new One init 0").unwrap();
-    a.execute_command("part new Two init 0").unwrap();
+    add_init_part(&mut a, "One");
+    add_init_part(&mut a, "Two");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let first = a.selected_channel;
     let before = a.project().clone();
     let revision = a.revision();
-    // Direct Tier 3 Mixer Fader: Alt+J drops -3 dB cleanly without muting.
-    a.press_keys(["Alt+J"]).unwrap();
+    // Mixer Fader in Mode::Edit: `H` drops -3 dB cleanly without muting.
+    a.press_keys(["e", "H"]).unwrap();
+    assert_eq!(a.mode_name(), "EDIT");
     let channel = match first {
         cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap(),
         _ => panic!(),
@@ -365,7 +383,8 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     assert!((cadence_core::dsp::lin_to_db(channel.strip.gain) + 3.0).abs() < 1e-4);
     assert!(!a.flags().channel_muted(first));
     assert_eq!(a.revision(), revision + 1);
-    a.press_keys(["u"]).unwrap();
+    a.press_keys(["u", "Esc"]).unwrap();
+    assert_eq!(a.mode_name(), "NORMAL");
     assert_eq!(a.project(), &before);
     a.view_state.mixer_page_size = 2;
     a.press_keys(["PageDown"]).unwrap();
@@ -384,15 +403,15 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
         value: 0.001,
     })
     .unwrap();
-    a.press_keys(["Alt+j"]).unwrap();
+    a.press_keys(["e", "h"]).unwrap();
     let gain = |a: &App| match first {
         cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap().strip.gain,
         _ => panic!(),
     };
     assert_eq!(gain(&a), 0.0);
-    a.press_keys(["Alt+k"]).unwrap();
+    a.press_keys(["l"]).unwrap();
     assert!((gain(&a) - 0.001).abs() < 1e-8);
-    a.press_keys(["Alt+m", "Alt+k", "Alt+k"]).unwrap();
+    a.press_keys(["Alt+m", "l", "l", "Esc"]).unwrap();
     assert!((cadence_core::dsp::lin_to_db(gain(&a)) + 58.0).abs() < 1e-4);
     assert!(a.flags().channel_muted(first));
 }
@@ -404,7 +423,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     };
 
     let mut a = app();
-    a.execute_command("part new One init 0").unwrap();
+    add_init_part(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let ch = a.selected_channel;
     let gain = |a: &App| match ch {
@@ -412,16 +431,16 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
         _ => panic!("expected audio channel"),
     };
 
-    // 1. Direct Mixer Fader: `Alt+K` (+3 dB) / `Alt+k` (+1 dB) nudge cleanly past unity up to +6.0 dB!
+    // 1. Mixer Fader in Mode::Edit: `L` (+3 dB) / `l` (+1 dB) nudge cleanly past unity up to +6.0 dB.
     assert_eq!(gain(&a), 1.0);
-    a.press_keys(["Alt+K", "Alt+k"]).unwrap(); // +4.0 dB
+    a.press_keys(["e", "L", "l"]).unwrap(); // +4.0 dB
     assert!((lin_to_db(gain(&a)) - 4.0).abs() < 1e-4);
-    a.press_keys(["Alt+K", "Alt+K"]).unwrap(); // clamps at +6.0 dB
+    a.press_keys(["L", "L"]).unwrap(); // clamps at +6.0 dB
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
     assert!(gain(&a) <= MAX_CHANNEL_GAIN);
 
-    // Stepping down 6 dB (`Alt+J` x2) snaps back to exact 1.0 unity!
-    a.press_keys(["Alt+J", "Alt+J"]).unwrap();
+    // Stepping down 6 dB (`H` x2) snaps back to exact 1.0 unity.
+    a.press_keys(["H", "H", "Esc"]).unwrap();
     assert_eq!(gain(&a), 1.0);
 
     // 2. Open Detail::Channel (`o`), verify Trim control display & 3/4-throw unity normalized bar.
@@ -431,20 +450,27 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     assert_eq!(trim_ctrl.display, "+0.0 dB");
     assert_eq!(trim_ctrl.normalized, Some(CHANNEL_GAIN_UNITY_NORM));
 
-    // Direct Tier 3: Fine (`Alt+l`/`Alt+h`: ±1 dB) and coarse (`Alt+L`/`Alt+H`: ±3 dB) nudging up to +6.0 dB and back.
-    a.press_keys(["Alt+L"]).unwrap(); // +3.0 dB
+    // Mode::Edit fine (`l`/`h`: ±1 dB) and coarse (`L`/`H`: ±3 dB) nudging up to +6.0 dB and back.
+    a.press_keys(["e", "L"]).unwrap(); // +3.0 dB
     assert!((lin_to_db(gain(&a)) - 3.0).abs() < 1e-4);
     assert_eq!(a.control_descriptors()[0].display, "+3.0 dB");
-    a.press_keys(["Alt+L"]).unwrap(); // +6.0 dB
+    a.press_keys(["L"]).unwrap(); // +6.0 dB
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
-    a.press_keys(["Alt+l"]).unwrap(); // stays clamped at +6.0 dB
+    a.press_keys(["l"]).unwrap(); // stays clamped at +6.0 dB
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
-    a.press_keys(["Alt+H"]).unwrap(); // +3.0 dB
-    a.press_keys(["Alt+H"]).unwrap(); // exact 0.0 dB unity snap
+    a.press_keys(["H"]).unwrap(); // +3.0 dB
+    a.press_keys(["H", "Esc"]).unwrap(); // exact 0.0 dB unity snap
     assert_eq!(gain(&a), 1.0);
 
-    // 3. `:param trim` accepts dB, %, scalar, and `-inf`, and rejects out-of-range values cleanly.
-    a.execute_command("param trim +3.5dB").unwrap();
+    // 3. ValueInput on Trim accepts dB, %, scalar, and `-inf`, and rejects out-of-range values cleanly.
+    let enter_trim = |a: &mut App, text: &str| {
+        a.press_keys([
+            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::text(text),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
+    };
+    enter_trim(&mut a, "+3.5dB").unwrap();
     assert!((gain(&a) - db_to_lin(3.5)).abs() < 1e-5);
     assert_eq!(a.control_descriptors()[0].display, "+3.5 dB");
     assert!(
@@ -453,26 +479,31 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
             < 1e-5
     );
 
-    a.execute_command("param trim 150%").unwrap();
+    enter_trim(&mut a, "150%").unwrap();
     assert!((gain(&a) - 1.5).abs() < 1e-5);
-    a.execute_command("param trim 2.0").unwrap();
+    enter_trim(&mut a, "2.0").unwrap();
     assert_eq!(gain(&a), MAX_CHANNEL_GAIN);
     assert_eq!(a.control_descriptors()[0].normalized, Some(1.0));
-    a.execute_command("param trim -inf").unwrap();
+    enter_trim(&mut a, "-inf").unwrap();
     assert_eq!(gain(&a), 0.0);
     assert_eq!(a.control_descriptors()[0].display, "-inf dB");
     assert_eq!(a.control_descriptors()[0].normalized, Some(0.0));
 
-    // Stepping up from -inf inside Detail::Channel enters at -60 dB cleanly!
-    a.press_keys(["Alt+l"]).unwrap();
+    // Stepping up from -inf inside Detail::Channel Mode::Edit enters at -60 dB cleanly.
+    a.press_keys(["e", "l"]).unwrap();
     assert!((gain(&a) - 0.001).abs() < 1e-8);
-    a.press_keys(["Alt+h"]).unwrap();
+    a.press_keys(["h", "Esc"]).unwrap();
     assert_eq!(gain(&a), 0.0);
 
     // Out-of-range inputs are rejected without mutating state.
-    assert!(a.execute_command("param trim +7dB").is_err());
-    assert!(a.execute_command("param trim 2.1").is_err());
-    assert!(a.execute_command("param trim 205%").is_err());
+    for bad in ["+7dB", "2.1", "205%"] {
+        enter_trim(&mut a, bad).unwrap();
+        assert!(
+            a.value_input_view().and_then(|v| v.error).is_some(),
+            "out-of-range trim `{bad}` must show a ValueInput error"
+        );
+        a.press_keys(["Esc"]).unwrap();
+    }
     assert_eq!(gain(&a), 0.0);
 }
 
@@ -528,9 +559,10 @@ fn value_entry_keeps_home_global_and_blocks_unrelated_musical_history() {
 #[test]
 fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     let mut a = app();
-    a.execute_command("part new One init 0").unwrap();
+    add_init_part(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let channel = a.selected_channel;
+    a.press_keys(["e"]).unwrap();
     for home in [true, false] {
         a.apply(Action::SetParam {
             address: ParamAddress::Channel {
@@ -548,7 +580,7 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
             a.apply(Action::Stop).unwrap();
         }
         assert_eq!(a.pending_count(), None);
-        a.press_keys(["Alt+k"]).unwrap();
+        a.press_keys(["l"]).unwrap();
         let cadence_core::mixer::ChannelRef::Channel(id) = channel else {
             panic!()
         };
@@ -558,6 +590,7 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
             "Stop must consume the old 24-count"
         );
     }
+    a.press_keys(["Esc"]).unwrap();
     harmony(&mut a);
     a.press_keys([cadence_app::KeyStep::text("gg24l")]).unwrap();
     assert_eq!(a.pending_count(), None);

@@ -14,26 +14,15 @@ Instead of separating synths, samplers, and drum machines into incompatible engi
 - **Multi-Zone Kits & Layered Instruments:** A drum machine (`TR-808`, `TR-909`, `EDM Kit` — either baked samples or pure synthesized kits!) or velocity-layered multisample is an N-zone Rack (up to **32 zones** and **8 choke groups**) where *every individual zone* contains its own complete modular graph (sample playback, analog/FM/modal synthesis, or both side-by-side!).
 - **4 Neutral Bare Templates (`RackTemplate`):** Start fresh with zero disk dependencies from **`Init Synth`**, **`Blank Sampler`**, **`Blank Kit`**, or **`Blank Modular`**, or load any external MIT `v1` preset from `presets/`.
 
-### Creating Instruments (`n → i`, `:new`, `:instrument`, `:kit`, `:sampler`)
+### Creating Instruments (`n → i` or `Action::CreateInstrument`)
 
-```text
-:new synth Lead                            # Bare Init Synth template (VCO -> Filter -> VCA -> Out)
-:new sampler Stab                          # Bare Blank Sampler template
-:new kit Drums                             # Bare Blank Kit template
-:new modular Patch                         # Minimal [Out] modular canvas (also `:new rack Patch`)
-
-:instrument Lead pulse-lead                # Load any v1 catalog preset (synth, drums, kit, or modular)
-:instrument Stab sampler stab.wav          # Sampler Rack loaded directly from an audio file
-:instrument Drums kit tr-808               # Multi-zone kit from preset (`tr-808`, `tr-808-synth`, or `folder DIR`)
-:kit Drums tr-909-synth                    # Synthesized 11-zone TR-909 Rack kit
-:sampler Vocal samples/vox.wav             # Shorthand for a Sampler Rack
-```
+Press **`n` → `i`** anywhere (or choose **New Instrument** from the `:` Action Palette) to create an instrument from a bare neutral template (`Init Synth`, `Blank Sampler`, `Blank Kit`, `Blank Modular`), any external `v1` catalog preset (`pulse-lead`, `tr-808`, `tr-909-synth`, `edm-kit`, etc.), a single audio file, or a folder of samples. In JSONL scripts and `--ctl`, use `Action::CreateInstrument` with `SoundChoice` (`{"template": "synth"}`, `{"preset": "pulse-lead"}`, `{"sampler": {"path": "samples/vox.wav"}}`, or `{"folder": {"path": "samples/kit", "label": "My Kit"}}`).
 
 ### Universal 3-Tab Instrument Deck Controls (`gi` / `Ctrl+i`)
 
-Every instrument opens onto the **3-tab Instrument Deck**—**`Panel` | `Patchbay` | `Zones`**—obeying Cadence's 4-tier keyboard grammar:
+Every instrument opens onto the **3-tab Instrument Deck**—**`Panel` | `Patchbay` | `Zones`**—obeying Cadence's modal keyboard grammar:
 
-- **Switch Tabs:** **`H`/`L`** (or **`:page panel|patchbay|zones`** / **`:tab ...`**)
+- **Switch Tabs:** **`H`/`L`**
 - **Universal Actions:**
   - **`P`**: open the unified **6-Category Preset Browser** with instant non-destructive audio preview on scroll (also includes Save Preset & `R` reload)
   - **`r`**: rename the focused instrument (or focused module/pin/zone)
@@ -42,10 +31,10 @@ Every instrument opens onto the **3-tab Instrument Deck**—**`Panel` | `Patchba
   - **`o`**: route output channel
   - **`M`**: arm 1-key MIDI Learn on the focused control or cable attenuverter (see [Chapter 6](06-devices-audio-and-midi.md))
   - **`X`**: delete instrument (confirmation-guarded)
-- **Direct Sculpting (no edit-mode toggle):**
-  - **`Alt+h`/`l`** or **`,`/`.`**: fine adjust · **`Alt+H`/`L`** or **`<`/`>`**: coarse adjust · **`Alt+Backspace`**: reset to default
+- **Sculpting (`e` Edit mode & exact entry):**
+  - **`e`** enters `EDIT` mode (`h`/`l` fine adjust · `H`/`L` coarse adjust · `j`/`k` switch rows · `Backspace` reset to default · `Esc` return to `NORMAL`)
   - **`Enter`**: open unified instant-validated **Value Entry** (`1200hz`, `-3dB`, `50%`, `L35`, `+2.5 oct`) — or open the Sample Browser / link picker on link rows
-  - **`e`**: inspect or bind Project Macros (`M1–M8`) & Modulations targeting the focused control
+  - **`&`** / **`gl`**: inspect or bind Project Macros (`M1–M8`) & Modulations targeting the focused control
 
 ---
 
@@ -53,9 +42,9 @@ Every instrument opens onto the **3-tab Instrument Deck**—**`Panel` | `Patchba
 
 The **`Panel`** tab gives you instant studio ergonomics without diving into cables unless you want to:
 
-- **Horizontal Module Pill Strip:** Cycles with **`h`/`l`** across **`Quick`** (your curated `panel_pins` performance faceplate—up to **16** pinned Rack, Zone, Module, or Cable controls) followed by every module in the active zone. Walk controls vertically with **`j`/`k`** (`w`/`b` jump groups), and reorder pins on `Quick` with **`Alt+j`/`k`**.
+- **Horizontal Module Pill Strip:** Cycles with **`h`/`l`** across **`Quick`** (your curated `panel_pins` performance faceplate—up to **16** pinned Rack, Zone, Module, or Cable controls) followed by every module in the active zone. Walk controls vertically with **`j`/`k`** (`w`/`b` jump groups), and reorder pins on `Quick` in `e` Edit mode with **`J`/`K`**.
 - **GPU Visualizers (`12` Dedicated Painters):** `Quick` shows `PinnedOverview` (oscillator waveform, modulated filter response curve, primary envelope contour, and Dry Scope together); selecting any individual module pill switches to its dedicated real-time visualizer (VCO waveform + unison/FM state, Sampler 512-bin peak waveform + trim/loop markers, Noise filter tilt, Multi-Burst Env contour, LFO wave, Filter response + modulation band, Drive transfer curve, LoFi quantized staircase, Resonator 32-mode physical spectrum, VCA/RingMod transfer, or Out stereo spread/scope).
-- **Direct Panel Workflows:** **`a`** opens the **Add Module** picker (`:mod add`), **`x`** removes the focused module (the singular mandatory `Out` module is always protected), **`p`** pins or unpins the focused control on the `Quick` faceplate (`:pin` / `:unpin`), and **`Alt+h`/`l`** / **`,`/`.`** / **`Enter`** sculpt values directly.
+- **Direct Panel Workflows:** **`a`** opens the **Add Module** picker (`Action::RackAddModule`), **`x`** removes the focused module (the singular mandatory `Out` module is always protected), **`p`** pins or unpins the focused control on the `Quick` faceplate (`Action::RackPinControl` / `RackUnpinControl`), and **`e`** / **`Enter`** sculpt values directly.
 
 ![Afterglow Anthem Lead Eurorack Quick Panel with visualizers and modulated cutoff sweep](../screenshots/05-rack-panel.png)
 
@@ -81,7 +70,7 @@ Every zone executes its modules at full `f64` audio rate inside zero-allocation 
 
 ## 3. `Patchbay` Tab — Multi-Column Cables, Bipolar Attenuverters & `z-1` Feedback
 
-Switch to **`Patchbay`** (`H`/`L` or `:page patchbay`) to wire your voice directly across four color-coded signal columns—**`SOURCES`** → **`MODULATORS`** → **`PROCESSORS`** → **`VCA / OUT`**—using up to **64 patch cables per zone**.
+Switch to **`Patchbay`** (`H`/`L`) to wire your voice directly across four color-coded signal columns—**`SOURCES`** → **`MODULATORS`** → **`PROCESSORS`** → **`VCA / OUT`**—using up to **64 patch cables per zone**.
 
 ![Iron Circuit Eurorack Patchbay showing 4 module columns, live module shimmer meters, glowing signal cables, attenuverter pills, and selected dashed z-1 feedback loop](../screenshots/11-rack-patchbay.png)
 
@@ -104,109 +93,46 @@ Switch to **`Patchbay`** (`H`/`L` or `:page patchbay`) to wire your voice direct
 | `p` / `e` | Pin cable to Quick Panel / bind Macro or Modulation to cable attenuverter |
 | `Enter` *(on module)* | Jump straight to that module's **`Panel`** controls & visualizer |
 
-### Modular Rack Ex Commands (`:mod`, `:patch`, `:unpatch`, `:pin`, `:unpin`)
+### Typed Modular Rack Actions (`--script` / `--ctl` / MCP)
 
-```text
-:mod add vco "Sub FM"                  # Add a module to the active zone
-:mod add resonator "Bronze Plate"      # Kinds: vco, sampler, noise, env, lfo, filter, vca, drive, lofi, resonator
-:mod rename "Sub FM" "FM Osc"          # Rename a module by ID or name
-:mod del "FM Osc"                      # Remove module and sever attached cables (protects Out)
-
-:patch "FM Osc" VCO.fm 35%             # Connect cable with explicit port & bipolar depth
-:patch "Fold Drive" VCO.fm -28%        # Cross-column feedback cable (auto-compiled with z-1 delay!)
-:patch VCO "Acid Filter"               # Omit .port to infer the default compatible port
-:unpatch c13                           # Cut cable by ID (or `:unpatch "Fold Drive" VCO.fm`)
-
-:pin                                   # Pin/unpin the currently focused control on the Quick Panel
-:pin "Acid Filter".cutoff "Cutoff"     # Pin any Rack/Zone/Module/Cable target with custom label
-:pin c2 "FM Depth"                     # Pin a Patchbay cable attenuverter right onto Quick!
-:unpin 1                               # Remove Quick Panel pin by 1-based index, param, or label
-```
+Every Panel, Patchbay, and Quick-Pin edit is backed by typed JSON `Action`s: `rack_add_module`, `rack_rename_module`, `rack_remove_module`, `rack_connect_cable`, `rack_disconnect_cable`, `rack_pin_control`, `rack_unpin_control`, and `set_param` (for `ParamAddress::{rack, zone, module, cable}`).
 
 ---
 
 ## 4. `Zones` Tab — Multi-Zone Kits, Key/Vel Splits & Unified Addressing
 
-Switch to **`Zones`** (`H`/`L` or `:page zones`) to build drum machines (`TR-808`, `TR-909`, `EDM Kit`) or multi-layered chromatic instruments with up to **32 zones** (`0..127` MIDI ranges, `0%..100%` velocity windows) and **8 choke groups** (e.g., Closed Hat choking Open Hat). Every zone owns its own independent Eurorack module graph—so one kit can freely combine sampled hits, pure analog/FM/modal synth pads, and hybrid layered zones!
+Switch to **`Zones`** (`H`/`L`) to build drum machines (`TR-808`, `TR-909`, `EDM Kit`) or multi-layered chromatic instruments with up to **32 zones** (`0..127` MIDI ranges, `0%..100%` velocity windows) and **8 choke groups** (e.g., Closed Hat choking Open Hat). Every zone owns its own independent Eurorack module graph—so one kit can freely combine sampled hits, pure analog/FM/modal synth pads, and hybrid layered zones!
 
 ![Iron Circuit TR-808 2D Key×Velocity zone map, horizontal zone strip, Dry Scope, and Zone Inspector](../screenshots/04-rack-zones.png)
 
 ### Navigating & Editing `Zones`
 - **`h`/`l`**: move left/right across the scrollable horizontal **Zone pill strip** and synchronized **2D Key×Velocity piano-roll zone map** at the top of the deck (synced cleanly with `Panel` and `Patchbay`, so switching tabs inspects the selected zone's modules and cables!)
 - **`j`/`k`** (`w`/`b` group jump): walk Zone, Voice, and Rack inspector controls below (key range, root MIDI, velocity window, zone gain/pan, choke group, sample path, links, routing)
-- **`Alt+h`/`l` & `,`/`.`** (`Alt+H`/`L` & `<`/`>` coarse, `Alt+Backspace` reset): adjust the focused zone/voice/rack control directly (`Enter` opens exact `ValueInput` or Sample Browser)
-- **`Alt+j`/`k`**: reorder the active Zone in the strip
+- **`e`** (`EDIT` mode): `h`/`l` fine (`H`/`L` coarse, `Backspace` reset) adjust the focused zone/voice/rack control, `J`/`K` reorder the active Zone in the strip, `Enter` opens exact `ValueInput` or Sample Browser
 - **`a` / `d` / `x` / `r`**: open `"Add Zone…"` picker / duplicate zone / delete focused zone (at least 1 zone always remains) / rename zone
-- **`B` / `A` / `e`**: assign a sample via Sample Browser / audition the active zone at its root MIDI note / bind Macro or Modulation links
+- **`B` / `A` / `&`**: assign a sample via Sample Browser / audition the active zone at its root MIDI note / bind Macro or Modulation links
 
 ### Unified Parameter Addressing (`Rack`, `Zone`, `Module`, `Cable`)
-Every continuous Rack bus control (`gain`, `pan`, `tune`, `cutoff`, `resonance`), Zone control (`gain`, `pan`, `glide`, `root_midi`, etc.), Module parameter (all 62 `ModuleParam`s), and Patchbay Cable attenuverter (`c<id>` / `cable.<id>`) is addressed through one orthogonal `ParamAddress` system across `:param`, `:mod`, `:link` P-locks, Project Macros, and MIDI Learn:
-
-```text
-:param cutoff 1200hz                        # Shorthand: checks panel_pins -> unique module -> zone/rack
-:param "Acid Filter".cutoff 920hz           # Module parameter on a 1-zone Rack
-:param c5 +2.75                             # Patchbay cable attenuverter by cable ID
-:param rack.cutoff 14khz                    # Rack-level master bus filter (`rack.` or `bus.`)
-:param TR-808.BD.cutoff 1200hz              # Global zone/module path (`INST.ZONE.PARAM`)
-:param TR-808.z1.gain -2dB                  # Address zone by stable 1-based zone ID (`z1..z32`)
-:param BD.decay 420ms                       # Short zone form while TR-808 deck is focused
-:mod "Hat Air" TR-808.OH.cutoff Lfo1        # Automate a single pad's filter
-:link DrumPart CH.tune GrooveVals           # Per-note P-lock on Closed Hat pitch
-:macro 4 bind TR-808.BD.tune 0.3 0.75       # Bind a Project Macro to a single kit zone
-```
-
-### `:zone` Management Commands
-
-| Command | Effect |
-|---|---|
-| `:zone add [NAME] [MIDI] [synth\|sample PATH]` | Add a new synth or sample zone (auto-picks next free MIDI note if omitted) |
-| `:zone dup [NAME]` · `:zone del` | Duplicate or remove the focused zone |
-| `:zone select NAME\|IDX` · `:zone next\|prev` | Select the active zone |
-| `:zone sample PATH` | Load an audio file into the active zone's `Sampler` module (auto-inserting `Sampler → Out.In` & applying RIFF `smpl`/`inst` bounds) |
-| `:zone preset NAME\|PATH` | Load a single-zone `v1` Rack preset into the focused zone |
-| `:zone import DIR` | Auto-build a multi-zone Rack from a folder (using RIFF `inst` & filename MIDI hints) |
-| `:zone name NAME` · `:zone choke none\|1..8` | Rename zone or assign choke group |
-| `:zone range LOW HIGH [ROOT]` · `:zone vel LOW HIGH` | Set MIDI key split (`C2` or `36`) and velocity layer (`0%..100%`) |
-| `:zone set FIELD VALUE` | Set any zone field (`low_midi`, `root_midi`, `choke`, `gain`, `pan`) or module param |
+Every continuous Rack bus control (`gain`, `pan`, `tune`, `cutoff`, `resonance`), Zone control (`gain`, `pan`, `glide`, `root_midi`, etc.), Module parameter (all 62 `ModuleParam`s), and Patchbay Cable attenuverter (`cable`) is addressed through one orthogonal `ParamAddress` system across `Action::SetParam`, global Modulations, Part P-locks, Project Macros, and MIDI Learn. Zone management also exposes typed actions: `zone_add`, `zone_duplicate`, `zone_remove`, `zone_select`, `zone_step`, `zone_set_sample`, `zone_load_preset`, `zone_import_folder`, `zone_rename`, `zone_set_range`, `zone_set_velocity`, and `zone_set_choke`.
 
 ### Dedicated Sample / Waveform & Slicer Deck (`gw`, or `W` from Rack)
-Open any `Sampler` module on its own zoomable waveform deck (`gw` globally, **`W`** from the Instrument Rack deck, or `:wave [INSTRUMENT]`):
+Open any `Sampler` module on its own zoomable waveform deck (`gw` globally, or **`W`** from the Instrument Rack deck):
 
 ![Afterglow Brass Pad open in the Sample Waveform & Slicer Deck showing minimap, non-destructive crop brackets, Forward loop region, and 4 labeled slice markers](../screenshots/18-sample-deck.png)
 
 - **Zoomable Waveform, Minimap & Time Ruler:** Scrub with **`h`/`l`** (fine) and **`H`/`L`** (coarse), jump markers with **`w`/`b`**, jump file edges with **`0`/`$`**, page with **`PgUp`/`PgDn`**, and zoom **`1.0×..128×`** with **`=`/`-`** / **`Ctrl+=`/`-`/`0`** (`z0` resets).
-- **Non-Destructive Crop, Loop & Zero-Crossing Snap:** Set crop bounds with **`[`** / **`]`**, loop bounds with **`{`** / **`}`** (auto-enables Forward loop), cycle loop mode (`Off` → `Forward` → `PingPong`) with **`m`**, and toggle zero-crossing snap (`SNAP ZC` / `SNAP FREE`) with **`v`**.
-- **Transient, Grid & Manual Slicing:** Auto-slice percussive hits with **`d`** (tunable `SENSITIVITY` and `MIN GAP` via **`j`/`k`** + **`Alt+h`/`l`** / **`,`/`.`** / **`Enter`**), equal-grid slice with **`D`** (`2..32` divisions), drop a manual slice at cursor with **`s`**, rename the active slice label with **`r`**, nudge the active slice left/right with **`Alt+h`/`l`** or **`,`/`.`** (coalesced single undo), delete with **`x`**, clear all with **`X`**, and audition the active slice region with **`A`**.
-- **One-Step Slice → Rack Kit (`K` / `:slice kit`):** Converts your slices into a chromatic multi-zone Rack Kit starting at **C2 (MIDI 36)** with fixed pitch, choke group 1, preserved slice labels, and an optional musically timed sequential slice Pattern + Arrange Placement in one undoable transaction (choose **New Kit + Slice Pattern**, **New Kit Only**, or **Replace Current Rack**).
-- **Lossless RIFF WAV Metadata Read & Write (`W` / `:sample write-meta`):** Loading a WAV automatically imports standard RIFF `smpl`, `inst`, `cue `, and `LIST/adtl/labl` slice markers (compatible with FL Studio Edison/Slicex, Ableton, Reaper, etc.). Pressing **`W`** or running **`:sample write-meta`** losslessly rewrites those metadata chunks back into the source WAV file while keeping all audio frames and unknown chunks bit-for-bit intact.
-- **Offline WAV Operations (`e` menu, `T` Trim, `N` Normalize, or `:sample trim|normalize|reverse|fade-in|fade-out`):** Press **`e`** on the Sample deck for the 5-action Offline Edit menu (**Trim Crop → New WAV**, **Normalize Peak `-0.5 dBFS`**, **Reverse Audio & Slices**, **Fade In**, **Fade Out**), or hit **`T`** / **`N`** directly. Every operation writes a brand-new portable WAV under `samples/` (embedding updated/reversed RIFF metadata & slices) and switches the Sampler in one atomic undoable commit, so **`u` (Undo)** instantaneously restores your untouched original WAV, crop bounds, and slices.
+- **Non-Destructive Crop, Loop & Zero-Crossing Snap:** In **`e`** Edit mode, set crop bounds with **`[`** / **`]`**, loop bounds with **`{`** / **`}`** (auto-enables Forward loop), cycle loop mode (`Off` → `Forward` → `PingPong`) with **`m`**, and toggle zero-crossing snap (`SNAP ZC` / `SNAP FREE`) with **`v`**.
+- **Transient, Grid & Manual Slicing:** In **`e`** Edit mode, auto-slice percussive hits with **`d`** (tunable `SENSITIVITY` and `MIN GAP` via **`j`/`k`** + **`h`/`l`** / **`Enter`**), equal-grid slice with **`D`** (`2..32` divisions), drop a manual slice at cursor with **`s`**, rename the active slice label with **`r`** (in `NORMAL`), nudge the active slice left/right with **`h`/`l`** (coalesced single undo), delete with **`x`**, clear all with **`X`**, and audition the active slice region with **`A`**.
+- **One-Step Slice → Rack Kit (`K` / `Action::SliceToRackKit`):** Converts your slices into a chromatic multi-zone Rack Kit starting at **C2 (MIDI 36)** with fixed pitch, choke group 1, preserved slice labels, and an optional musically timed sequential slice Pattern + Arrange Placement in one undoable transaction (choose **New Kit + Slice Pattern**, **New Kit Only**, or **Replace Current Rack**).
+- **Lossless RIFF WAV Metadata Read & Write (`W` / `Action::WriteSampleRiffMetadata`):** Loading a WAV automatically imports standard RIFF `smpl`, `inst`, `cue `, and `LIST/adtl/labl` slice markers (compatible with FL Studio Edison/Slicex, Ableton, Reaper, etc.). Pressing **`W`** losslessly rewrites those metadata chunks back into the source WAV file while keeping all audio frames and unknown chunks bit-for-bit intact.
+- **Offline WAV Operations (`E` menu, `T` Trim, `N` Normalize, or `Action::ProcessSample`):** Press **`E`** on the Sample deck for the 5-action Offline Edit menu (**Trim Crop → New WAV**, **Normalize Peak `-0.5 dBFS`**, **Reverse Audio & Slices**, **Fade In**, **Fade Out**), or hit **`T`** / **`N`** directly. Every operation writes a brand-new portable WAV under `samples/` (embedding updated/reversed RIFF metadata & slices) and switches the Sampler in one atomic undoable commit, so **`u` (Undo)** instantaneously restores your untouched original WAV, crop bounds, and slices.
 - **Live Hardware Input Recording Waveform Monitor (`ta` / `tA` / `ti`):** When the Sample deck is focused, pressing **`ta`** targets that Sampler zone directly and switches the waveform canvas into a live hardware recording monitor—showing live stereo L/R dBFS meters, `MON` / `CLIP!` / `! DIGITAL SILENCE` pills, a real-time input oscilloscope while **Armed** (or on an empty Sampler with a running audio input), and a growing crimson waveform envelope with a live inset input scope while **Recording**. Once finalized, the new 24-bit WAV lands directly back onto the Sample deck ready to trim, normalize, or slice.
 
-```text
-:wave [INSTRUMENT]                       # Open Sample / Waveform deck
-:slice auto [sens] [min_gap_ms]          # Detect transient slices (e.g. :slice auto 65% 40ms)
-:slice grid <2..=32>                     # Equal-division zero-crossing grid slice
-:slice add [frame|ms|s] [label]          # Add slice marker at cursor or offset
-:slice rename <1-based-idx> <label>      # Rename slice marker label
-:slice del <1-based-idx> | clear         # Delete one slice or clear all slices
-:slice kit [replace] [nopattern]         # Convert slices into a chromatic Rack Kit (+ Pattern)
-:sample write-meta                       # Losslessly write RIFF inst/smpl/cue/labl to WAV
-:sample trim                             # Export cropped region to new portable WAV (undoable)
-:sample normalize [DBFS]                 # Stereo-linked peak normalize (default -0.5 dBFS)
-:sample reverse                          # Reverse audio frames, crop, loop & labeled slices
-:sample fade-in [DUR]                    # Smooth Hann fade-in (e.g. 50ms, 0.2s, or cursor/default)
-:sample fade-out [DUR]                   # Smooth Hann fade-out (e.g. 100ms, 0.5s, or cursor/default)
-```
-
-### Bounce / Resample to Sampler or Rack Zone (`tb` / `:bounce`)
+### Bounce / Resample to Sampler or Rack Zone (`tb` / `Action::Bounce`)
 Resample any Part, Pattern, or Arrangement bar range offline at studio quality into your project's `samples/` folder and load it immediately—either as a brand-new Sampler Rack (`BounceTarget::NewSampler`) or straight into a multi-zone Rack's active zone (`BounceTarget::RackZone`):
 
 - Press **`tb`** in Arrange/Pattern to bounce the current selection to a new Sampler Rack, or press **`tb`** while a multi-zone **Instrument Rack** deck is focused to bounce directly into its active zone!
-- Explicit Ex syntax:
-  ```text
-  :bounce part LeadPart "Lead Resample" --part
-  :bounce bars 1..2 zone TR-808 C3 "Layered Clap"
-  ```
+- Over JSONL / `--ctl`, send `Action::Bounce` with `scope`, `name`, `create_part`, and `target`.
 
 ---
 
@@ -227,13 +153,13 @@ Cadence compiles **zero hardcoded sound patches** into the binary. All **63** fa
 - **`presets/synth/` (11)** — `acid-303`, `brass-pad`, `closed-hat`, `kick`, `open-hat`, `pluck`, `pulse-lead`, `reese`, `snare`, `sub-bass`, `warm-pad`
 - **`presets/drums/` (46)** — standalone analog/FM drum patches (`analog-kick`, `analog-snare`, `analog-clap`, `analog-cowbell`, `analog-rim`, `analog-tom`, `fm-hat`, `fm-cymbal`) plus all **38** individual synthesized `tr-808-*`, `tr-909-*`, and `edm-kit-*` drum voices loadable into any single zone or standalone track
 - **`presets/kits/` (6)** — multi-zone `v1` Rack kits in both baked-sample (`tr-808`, `tr-909`, `edm-kit`, reproducibly rendered with 1:1 loudness parity from `factory-sources/{tr-808,tr-909,edm-kit}/project.json` via `cadence --render-kit`) and pure synthesized (`tr-808-synth`, `tr-909-synth`, `edm-kit-synth`) flavors (see [Chapter 8](08-cli-scripting-and-live-ctl.md))
-- **`presets/filter_grooves.json`** — clean-room MIT factory bank of 24 rhythmic filter grooves (`00..=23`) across 6 categories (`Pulses`, `Grooves`, `Syncopation`, `Swells`, `32nd Gates`, `Polyrhythms`), extensible up to 128 grooves (`00..=127`) via user-supplied or saved custom banks in `<project_dir>/presets/filter_grooves.json`, `~/.config/cadence/presets/filter_grooves.json`, or any arbitrary `filter_grooves.json` / `*.grooves.json` file loaded via File Hub (`Import` / `Browse` / `F` Finder), Groove Browser (`o`), Action Palette (**`Load Filter Groove Bank`**), or **`:groove-bank [PATH | reload]`**
+- **`presets/filter_grooves.json`** — clean-room MIT factory bank of 24 rhythmic filter grooves (`00..=23`) across 6 categories (`Pulses`, `Grooves`, `Syncopation`, `Swells`, `32nd Gates`, `Polyrhythms`), extensible up to 128 grooves (`00..=127`) via user-supplied or saved custom banks in `<project_dir>/presets/filter_grooves.json`, `~/.config/cadence/presets/filter_grooves.json`, or any arbitrary `filter_grooves.json` / `*.grooves.json` file loaded via File Hub (`Import` / `Browse` / `F` Finder), Groove Browser (`o`), Action Palette (**`Load Filter Groove Bank`**), or `Action::LoadGrooveBank` / `ReloadGrooveBank`
 
 ### Sample Browser, File Hub & Portable Bundles
 - **Sample Browser (`B`, `gS`, `Ctrl+Shift+b`, or `Enter` on `Sample` rows):** Universal **`/`** instant filter (`Enter` locks filter for `j`/`k` list navigation, `Ctrl+u` clears, `Esc` clears filter then closes), off-thread audition (`A`), assign (`Enter`, auto-inserting a `Sampler → Out.In` module if the active zone has none and importing RIFF `smpl`/`inst` root/loop metadata), reload/rescan (`r`/`R`).
 - **File Hub (`gf`, `Ctrl+Shift+f/o/s/e`):** 5-tab workspace (**`H`/`L`**, **`Tab`/`Shift-Tab`**, or **`1–5`** switch between **Quick Open** [New Blank Project, Recent, Bundled Examples, Live Takes], **Browse** [dedicated folder browser with parent cursor memory, **`Backspace`** up, **`~`** home, **`.`** project dir], **Save & Bundle**, **Import** [Filter Groove Banks, Preset Library, MIDI profiles & clean-room ReBirth `.rbs`], and **Export Audio** [WAV/Stems]). Quick-saving an existing project with **`Ctrl+s`** writes immediately without opening the dialog. Loading an instrument preset, filter groove bank, MIDI profile, or take from File Hub **auto-closes File Hub** cleanly. Press **`/`** to search across Quick + current folder or filter Browse/Import, **`F`** in any tab to open a native OS Finder/file dialog, or **`R`** on Import to refresh the preset catalog.
-- **Portable Bundles (`:bundle DIR`):** Writes `DIR/project.json` and copies every audio file referenced by any `Sampler` module across every Rack zone into `DIR/samples/` with clean relative paths—ready to share or archive anywhere.
-- **Diagnostics & Custom Paths:** Run **`:assets`** to inspect sample readiness and missing files, **`:reload-samples`** / **`:reload-presets`** to refresh assets from disk, or open **Settings (`g,` / `Ctrl+,`)** to manage persistent **`sample_dirs`** and **`preset_dirs`** (`a` type path, `F` native folder picker, `x` delete, `Ctrl+s` save). You can also pass repeatable `--sample-dir` and `--preset-dir` flags on the CLI.
+- **Portable Bundles (`gf` → *Save & Bundle* or `Action::SaveBundle`):** Writes `DIR/project.json` and copies every audio file referenced by any `Sampler` module across every Rack zone into `DIR/samples/` with clean relative paths—ready to share or archive anywhere.
+- **Diagnostics & Custom Paths:** Open **Inspect Project Assets** or **Reload Samples / Presets** from the Action Palette (`:` — or `Action::InspectAssets`, `ReloadSamples`, `ReloadPresets`), or open **Settings (`g,` / `Ctrl+,`)** to manage persistent **`sample_dirs`** and **`preset_dirs`** (`a` type path, `F` native folder picker, `x` delete, `Ctrl+s` save). You can also pass repeatable `--sample-dir` and `--preset-dir` flags on the CLI.
 
 ---
 

@@ -46,7 +46,7 @@ RackPatch (bus gain_db/pan/tune_semitones/cutoff_hz/resonance + panel_pins: Vec<
     └── cables: Vec<PatchCable>  (0..=64; OutPort::Out -> InPort::{In,Cv,PitchCv,FmIn,PwCv,TrigIn}, bipolar amount)
 ```
 
-All P-locks (`ParameterLink`), global `Modulation`s, Project Macros, MIDI Learn, MIDI CC Recording, Panel Pins (`PanelPin`), and `:param` commands address one orthogonal parameter model (`crates/core/src/params.rs`, `crates/core/src/rack/params.rs`):
+All P-locks (`ParameterLink`), global `Modulation`s, Project Macros, MIDI Learn, MIDI CC Recording, Panel Pins (`PanelPin`), and typed `Action::SetParam` actions address one orthogonal parameter model (`crates/core/src/params.rs`, `crates/core/src/rack/params.rs`):
 
 - **`InstrumentParam`:** `Rack { param: RackParam }`, `Zone { zone: u16, param: ZoneParam }`, `Module { zone: u16, module: u16, param: ModuleParam }`, and `Cable { zone: u16, cable: u16 }`.
 - **`ParamAddress`:** `Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, and `Effect` (`from_instrument()` / `as_instrument()` / `is_automatable()`).
@@ -120,7 +120,7 @@ The pitch is written flat beside the note's other fields, and a note with both f
 
 A rack is a **kit** (`RackPatch::is_kit`) when it has a kit name and its zones are pads that each answer one key, or it has only its first, still unassigned zone. Notes written for a kit by name or by piano key are fixed notes; a multisample is played by pitch and is not a kit.
 
-Scale degrees resolve relative to `Project::{root_midi, scale}` via `music::pitch_midi`, where degree `1` is the tonic (`root_midi + scale[0]`) and degree `0` is the scale tone immediately below tonic. All **13** built-in named scales live in one authoritative `music::NAMED_SCALES` table (shared by `scale_name`, `scale_label`, `named_scale`, `cycle_scale`, `:key`, and the Song Properties modal `gP`): `major`, `minor`, `dorian`, `phrygian`, `lydian`, `mixolydian`, `harmonic_minor`, `melodic_minor`, `major_pentatonic`, `pentatonic`, `blues`, `whole_tone`, and `chromatic`.
+Scale degrees resolve relative to `Project::{root_midi, scale}` via `music::pitch_midi`, where degree `1` is the tonic (`root_midi + scale[0]`) and degree `0` is the scale tone immediately below tonic. All **13** built-in named scales live in one authoritative `music::NAMED_SCALES` table (shared by `scale_name`, `scale_label`, `named_scale`, `cycle_scale`, and the Song Properties modal `gP`): `major`, `minor`, `dorian`, `phrygian`, `lydian`, `mixolydian`, `harmonic_minor`, `melodic_minor`, `major_pentatonic`, `pentatonic`, `blues`, `whole_tone`, and `chromatic`.
 
 ---
 

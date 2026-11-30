@@ -60,7 +60,7 @@ cargo run --release -- --import-rbs classic-acid.rbs --render classic-acid.wav
 cargo run --release -- --project classic-acid.rbs
 ```
 
-Inside the GUI, use **`:import-rbs PATH`** (or open **File Hub `gf`** → **Import** tab). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed parts), `TR-808`/`TR-909` multi-zone Rack kits, `Synths`/`Drums` Groups, `Echo` Return + automated `Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
+Inside the GUI, open **File Hub (`gf`)** → **Import** tab (or send `{"op": "import_rbs", "path": "..."}` via `--script`/`--ctl`). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed parts), `TR-808`/`TR-909` multi-zone Rack kits, `Synths`/`Drums` Groups, `Echo` Return + automated `Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
 
 ---
 
@@ -86,29 +86,35 @@ Each Audio channel in the source project is rendered, trimmed cleanly, measured 
 ## 4. Reproducible Automation: `--key-script`, `--script` & `--stdio`
 
 ### Key Scripts (`--key-script FILE.keys.jsonl`)
-Replay real keyboard sessions directly through the pure `cadence-app` controller, advance the headless performance clock, and assert exact project/mode invariants (including JSON Pointer assertions like `"/bpm": 132.0`):
+Replay hybrid keyboard and typed-action sessions directly through the pure `cadence-app` controller, advance the headless performance clock, and assert exact project/mode invariants (including JSON Pointer assertions like `"/bpm": 132.0`):
 
 ```json
 {"label": "Enter Jam and play", "keys": ["g", "j", "Space"], "expect": {"mode": "JAM", "playing": true}}
 {"label": "Jump to section 2 after 4 bars", "keys": ["2"], "advance": "4 bars", "expect": {"step": 64}}
-{"label": "Type a literal command", "keys": [{"text": ":bpm 132"}, "Enter"], "expect": {"/bpm": 132.0}}
+{"label": "Set tempo with a typed action", "action": {"op": "set_tempo", "bpm": 132.0}, "expect": {"/bpm": 132.0}}
 ```
 
-`keys` is a zero-delimiter array of discrete steps, leaving every ASCII bracket (`<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`) free for bindings:
+Each line (`ScriptStep`) may specify `action` (single `Action`), `actions` (ordered array of `Action`s), `keys` (`KeySequence`), `advance` (headless transport duration), and `expect` assertions, executed in that order. `keys` is a zero-delimiter array of discrete steps, leaving every ASCII bracket (`<`, `>`, `(`, `)`, `[`, `]`, `{`, `}`) free for bindings:
 - Single characters (`"g"`, `"<"`, `"("`, `" "`) press that character directly.
 - Named keys and `+`-separated chords (`"Tab"`, `"Shift+Tab"`, `"Enter"`, `"Esc"`, `"Home"`, `"End"`, `"Space"`, `"Backspace"`, `"Up"`/`"Down"`/`"Left"`/`"Right"`, `"PageUp"`/`"PageDown"`, `"Ctrl+x"`, `"Ctrl+Shift+p"`, `"Alt+l"`, `"Alt+Enter"`) fail loudly on typos.
 - `{"text": "..."}` types a printable string verbatim, and `{"key": "z", "kind": "press" | "repeat" | "release"}` sends explicit sustained key events.
 
 ```sh
-cargo run --release -- --empty \
-  --key-script examples/material-lab/build.keys.jsonl \
-  --check --output built-garden.json
+# Replay an interactive modal authoring session
+cargo run --release -- --empty --sample-roots-only \
+  --key-script examples/material-lab/authoring.keys.jsonl \
+  --check --output workshop.json
 ```
 
 ### Typed JSONL Protocol (`--script` & `--stdio`)
-Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `cmd`, `keys`, `meters`, `listen`, `screenshot`):
+Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `keys`, `meters`, `listen`, `screenshot`):
 
 ```sh
+# Rebuild Signal Garden from typed JSONL actions
+cargo run --release -- --empty --sample-roots-only \
+  --script examples/material-lab/build.jsonl \
+  --check --output built-garden.json
+
 # Batch-apply typed actions from examples/agent-session/session.jsonl and render
 cargo run --release -- --empty \
   --script examples/agent-session/session.jsonl \
@@ -146,8 +152,7 @@ The control socket is created with strict **`0o600`** (owner-only) permissions, 
 | `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, and Compressor/Limiter gain-reduction meters. |
 | `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+l`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`). |
 | `cadence ctl screenshot [--out PNG] [--width W] [--height H]` | Render the live GPU frame offscreen to PNG (defaults to `<session_dir>/eye.png`); works even when the window is unfocused or occluded. |
-| `cadence ctl cmd "<LINE>" [--expected-revision N] [--compact]` | Execute any Cadence Ex command line on the running GUI session (pushed onto `u` undo stack). |
-| `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object with optional optimistic-concurrency revision checking. |
+| `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object (pushed onto the `u` undo stack) with optional optimistic-concurrency revision checking. |
 | `cadence ctl listen --bars A..B [--solo CH,...] [--sr 24000] [--out WAV]` | Render an exact 1-based half-open `A..B` (or inclusive `A..=B`) bar window from current in-memory state (temporary `--solo` never alters GUI flags) with peak/RMS/clip telemetry. |
 | `cadence ctl listen --live SECS [--sr 24000] [--out WAV]` | Capture `0.25..=30.0` seconds of real-time speaker output from the lock-free audio tap ring on a background thread so Jam/MIDI/GPU rendering never stalls. |
 
@@ -159,7 +164,7 @@ cadence mcp                 # auto-discovers active --ctl socket per tool call
 cadence mcp --sock /tmp/cadence.sock
 ```
 
-Exposes `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returning metadata plus an inline `image/png` content block), `cadence_action`, `cadence_listen` (returning telemetry plus an inline `audio/wav` content block), and `cadence_cmd`.
+Exposes `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returning metadata plus an inline `image/png` content block), `cadence_action`, and `cadence_listen` (returning telemetry plus an inline `audio/wav` content block).
 
 ### Example Remote Co-Production Loop
 ```sh
@@ -167,8 +172,8 @@ Exposes `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` 
 cadence ctl state --compact
 
 # 2. Mutate the running project cleanly (guarded by expected revision)
-cadence ctl cmd "bpm 132" --expected-revision 4 --compact
-cadence ctl cmd "macro 1 75%" --compact
+cadence ctl action '{"op":"set_tempo","bpm":132.0}' --expected-revision 4 --compact
+cadence ctl action '{"op":"set_macro","index":0,"value":0.75}' --compact
 cadence ctl action '{"op":"play","playing":true}' --compact
 
 # 3. Check 32-bit float headroom & bus compression

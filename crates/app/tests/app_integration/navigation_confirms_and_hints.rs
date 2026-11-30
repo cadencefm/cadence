@@ -2,6 +2,7 @@
 //! navigation across decks and overlays, destructive confirmation guards, overlay `Space`
 //! transport, Placement & Song Properties exact `ValueInput`, GrooveBrowser `s` save,
 //! contextual hints, Picker bounds, inline Draft `/` search, and MIDI repeat guards.
+use super::common::demo_app;
 use cadence_app::drafts::{
     Draft, DraftField, DraftOutcome, WorkflowContext, WorkflowDraft, WorkflowKind, WorkflowOutcome,
 };
@@ -18,10 +19,6 @@ use cadence_core::presets::PresetCatalog;
 use cadence_core::runtime::AudioSnapshot;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-fn demo_app() -> App {
-    App::new_in_memory(Project::demo(), PathBuf::from("ux-demo.json")).unwrap()
-}
 
 fn memory_app(project: Project) -> (App, Arc<MemoryHostIo>) {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
@@ -99,7 +96,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     }
 
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
-    app.execute_command("bars 64").unwrap();
+    app.apply(Action::SetBars { bars: 64 }).unwrap();
     app.press_keys(["$"]).unwrap();
     assert_eq!(app.selected_placement, None);
     let rev_before = app.revision();
@@ -150,7 +147,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         .unwrap();
     assert_eq!(app.takes.cursor_bar, 0);
 
-    // 3. Macros deck: gg / ge + PgDn / PgUp across bindings + Alt+J / Alt+K reorder!
+    // 3. Macros deck: gg / ge + PgDn / PgUp across bindings + Mode::Edit J / K reorder!
     let lead_ch = app.project().mixer.channels[0].id;
     let saw_id = app.project().instruments[0].id;
     let addr0 = ParamAddress::Channel {
@@ -183,14 +180,14 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, Some(2));
-    // Reorder binding 2 up with Alt+K (shifted!) -> moves earlier to index 1!
-    app.press_keys(["Alt+K"]).unwrap();
+    // Reorder binding 2 up in Mode::Edit with K -> moves earlier to index 1.
+    app.press_keys(["e", "K"]).unwrap();
     assert_eq!(
         app.project().macro_control(0).unwrap().bindings[1].target,
         addr2
     );
-    // Reorder binding 1 down with Alt+J (shifted!) -> moves back to index 2!
-    app.press_keys(["Alt+J"]).unwrap();
+    // Reorder binding 1 down with J -> moves back to index 2.
+    app.press_keys(["J", "Esc"]).unwrap();
     assert_eq!(
         app.project().macro_control(0).unwrap().bindings[2].target,
         addr2
@@ -287,7 +284,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
 
     // 1. Record a non-empty unsaved session take, seal it, then invoke Palette -> Discard Take!
     app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
-    app.execute_command("bpm 133").unwrap();
+    app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
     app.apply(Action::Advance { steps: 32 }).unwrap();
     app.press_keys(["t", "r", "Home"]).unwrap();
     let session_files_before: Vec<PathBuf> = io
@@ -376,7 +373,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         max: 1.0,
     })
     .unwrap();
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let fx_prompt = app.confirm_detail().unwrap();
@@ -478,9 +475,13 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
     )
     .unwrap();
-    app.execute_command("fx add filter master").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "filter".into(),
+    })
+    .unwrap();
     let filter_id = app.project().mixer.master.inserts.last().unwrap().id;
-    app.execute_command(&format!("fx {filter_id}")).unwrap();
+    app.open_effect(filter_id).unwrap();
     let orig_groove = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => panic!("expected Filter"),
@@ -552,7 +553,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k == "Esc" && d == "discard"));
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. `e links` cue on Detail::Effect, Detail::Part, and Rack Panel/Patchbay/Zones.
+    // 3. `e edit` and `& links` cues on Detail::Effect, Detail::Part, and Rack Panel/Patchbay/Zones.
     let delay_id = app
         .project()
         .mixer
@@ -562,29 +563,34 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .unwrap()
         .id;
-    app.execute_command(&format!("fx {delay_id}")).unwrap();
+    app.open_effect(delay_id).unwrap();
+    assert!(app.hints().iter().any(|(k, d)| k == "e" && d == "edit"));
     assert!(app
         .hints()
         .iter()
-        .any(|(k, d)| k.contains('e') && d.contains("links")));
+        .any(|(k, d)| k.contains('&') && d.contains("links")));
 
     let part0 = app.project().parts[0].id;
-    app.execute_command(&format!("part {part0}")).unwrap();
+    app.open_part(part0).unwrap();
+    assert!(app.hints().iter().any(|(k, d)| k == "e" && d == "edit"));
     assert!(app
         .hints()
         .iter()
-        .any(|(k, d)| k.contains('e') && d.contains("links")));
+        .any(|(k, d)| k.contains('&') && d.contains("links")));
 
     let saw_id = app.project().instruments[0].id;
-    app.execute_command(&format!("instrument {saw_id}"))
-        .unwrap();
+    app.open_instrument(saw_id).unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
         app.rack_ui.tab = tab;
         let h = app.hints();
         assert!(
+            h.iter().any(|(k, d)| k == "e" && d == "edit"),
+            "Rack {tab:?} hints must advertise e edit, got: {h:?}"
+        );
+        assert!(
             h.iter()
-                .any(|(k, d)| k.contains('e') && d.contains("links")),
-            "Rack {tab:?} hints must advertise e links, got: {h:?}"
+                .any(|(k, d)| k.contains('&') && d.contains("links")),
+            "Rack {tab:?} hints must advertise & links, got: {h:?}"
         );
     }
 
@@ -714,54 +720,39 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
         WorkflowOutcome::Cancel
     );
 
-    // 4. `:mod` Ex command routes through `parse_param_address` cleanly (incl. channel send:<RETURN>).
-    let val_pat = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| {
-            app.project().pattern_type(p.id).is_ok_and(|t| {
-                t == cadence_core::material::PatternType::Values(
-                    cadence_core::material::ValueUnit::Normalized,
-                )
-            })
-        })
-        .unwrap()
-        .id;
-    let lead_name = app.project().mixer.channels[0].name.clone();
-    app.execute_command(&format!(
-        "mod LeadEchoMod channel {lead_name} send:Echo {val_pat}"
-    ))
-    .unwrap();
-    assert!(app
-        .project()
-        .modulations
-        .iter()
-        .any(|m| m.name == "LeadEchoMod"));
-
-    // 5. MIDI deck key-repeat guard on Alt+l / `.` prevents cycling device/profile rows on repeat.
+    // 4. MIDI deck key-repeat guard in Mode::Edit prevents cycling device/profile/toggle rows on repeat.
     app.press_keys(["g", "d"]).unwrap();
     assert!(app.midi_focused());
     app.midi.cursor = 4; // Pickup row (boolean toggle)
     let pickup_before = app.config.midi_pickup;
+    app.press_keys(["e"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('.'),
+        KeyCode::Char('l'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     assert_eq!(
         app.config.midi_pickup, pickup_before,
-        "repeated `.` on MIDI deck must not toggle row"
+        "repeated `l` in MIDI deck Edit mode must not toggle row"
     );
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyCode::Char('h'),
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     assert_eq!(
         app.config.midi_pickup, pickup_before,
-        "repeated Alt+l on MIDI deck must not toggle row"
+        "repeated `h` in MIDI deck Edit mode must not toggle row"
     );
+    app.press_keys(["l"]).unwrap();
+    assert_ne!(
+        app.config.midi_pickup, pickup_before,
+        "single-press `l` in MIDI deck Edit mode must toggle Pickup"
+    );
+    app.press_keys(["h", "Esc"]).unwrap();
+    assert_eq!(app.config.midi_pickup, pickup_before);
+    assert_eq!(app.mode_name(), "NORMAL");
 }

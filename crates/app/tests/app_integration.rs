@@ -15,6 +15,8 @@ mod common;
 mod deck_workflow;
 #[path = "app_integration/devices_audio_deck.rs"]
 mod devices_audio_deck;
+#[path = "app_integration/edit_mode_input.rs"]
+mod edit_mode_input;
 #[path = "app_integration/file_hub_and_assets.rs"]
 mod file_hub_and_assets;
 #[path = "app_integration/follow_workflow.rs"]
@@ -27,8 +29,6 @@ mod links_and_modulations;
 mod material_workflow;
 #[path = "app_integration/modal_authoring.rs"]
 mod modal_authoring;
-#[path = "app_integration/modeless_input.rs"]
-mod modeless_input;
 #[path = "app_integration/navigation_confirms_and_hints.rs"]
 mod navigation_confirms_and_hints;
 #[path = "app_integration/overlays_and_palette.rs"]

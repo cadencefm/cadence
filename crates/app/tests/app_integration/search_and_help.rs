@@ -1,31 +1,16 @@
 //! End-to-end tests for universal `/` search semantics across overlays,
 //! Help overlay formatting/scroll/search behavior, and live hints accuracy.
-use crate::common;
+use crate::common::{self, demo_app, hermetic_app_with_roots, snap_view};
 
-use cadence_app::view::{FrameView, OverlayView, HELP_ENTRIES};
-use cadence_app::{App, KeyCode, KeyEvent, KeyModifiers};
+use cadence_app::view::{OverlayView, HELP_ENTRIES};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::material::Project;
-use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
-use std::path::{Path, PathBuf};
+use cadence_core::rack::RackTemplate;
+use std::path::Path;
 
 fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
     common::write_decay_wav(path, 1, sample_rate, frames, 220.0, 0.6);
-}
-
-fn hermetic_app(project: Project, save_path: PathBuf, roots: &[PathBuf]) -> App {
-    let lib = SampleLibrary::from_roots(roots, Some(&save_path));
-    App::new_with_library(project, save_path, lib).unwrap()
-}
-
-fn snap_view(app: &App) -> FrameView {
-    let snap = AudioSnapshot {
-        playing: app.playing(),
-        absolute_step: app.transport_step(),
-        sample_rate: 48_000,
-        ..AudioSnapshot::default()
-    };
-    app.frame_view(&snap, "Test · 48 kHz")
 }
 
 fn wait_browser_close(app: &mut App) {
@@ -47,25 +32,30 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     // Seed two project JSON files in `dir` for FileHub filtering.
     let mut p_alpha = Project::demo();
     p_alpha.title = "Alpha Project".into();
-    let app_a = hermetic_app(p_alpha, dir.path().join("alpha-song.json"), &[]);
+    let app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
         .save_project(&dir.path().join("alpha-song.json"))
         .unwrap();
     let mut p_beta = Project::demo();
     p_beta.title = "Beta Project".into();
-    let app_b = hermetic_app(p_beta, dir.path().join("beta-song.json"), &[]);
+    let app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
         .save_project(&dir.path().join("beta-song.json"))
         .unwrap();
 
-    let mut app = hermetic_app(
+    let mut app = hermetic_app_with_roots(
         Project::demo(),
         dir.path().join("demo.json"),
         &[samples_dir],
     );
 
     // --- (a) Sample Browser ---
-    app.execute_command("sampler DrumBox").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "DrumBox".into(),
+        sound: SoundChoice::Template(RackTemplate::Sampler),
+        channel: None,
+    })
+    .unwrap();
     let samp_id = app.selected_instrument.unwrap();
     app.press_keys(["B"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
@@ -334,7 +324,7 @@ fn help_entries_use_consistent_separators_and_cover_core_ux() {
 #[test]
 fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"), &[]);
+    let mut app = hermetic_app_with_roots(Project::demo(), dir.path().join("demo.json"), &[]);
 
     app.press_keys(["?"]).unwrap();
     for _ in 0..200 {
@@ -393,7 +383,9 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         "Limiter",
         "DEVICE & PROFILE",
         "M1–M8",
-        "Alt+hjkl",
+        "MODAL EDIT",
+        "&/gl links",
+        "e EDIT",
         "H/L",
         "w/b",
         "EDIT",
@@ -406,6 +398,10 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
             "HELP_ENTRIES missing documentation for `{required}`"
         );
     }
+    assert!(
+        !all_help.contains("Alt+hjkl") && !all_help.contains("Alt+Backspace"),
+        "HELP_ENTRIES must document only active Alt live-performance chords (not Alt+hjkl / Alt+Backspace)"
+    );
 
     // Zero raw `:cmd` leaks across the entire `?` Help overlay.
     for entry in HELP_ENTRIES {
@@ -428,7 +424,7 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         .expect("gg/ge help entry");
     assert!(gg_entry.summary.contains("song start/end"));
 
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("demo.json")).unwrap();
+    let mut app = demo_app();
     app.press_keys(["g", "k"]).unwrap();
     let mac_hints = app.hints();
     assert!(
@@ -448,31 +444,36 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         .any(|(k, v)| k == "b" && v.contains("bounce")));
     app.press_keys(["Esc"]).unwrap();
 
-    let err = app.execute_command("fx add").unwrap_err().to_string();
+    // Invalid effect kind error lists all 8 effects from the authoritative EffectDevice catalog.
+    let err = app
+        .apply(Action::AddEffect {
+            channel: cadence_core::mixer::ChannelRef::Master,
+            kind: "unknown-fx".into(),
+        })
+        .unwrap_err()
+        .to_string();
     for fx in [
         "filter", "comp", "limiter", "delay", "reverb", "eq", "chorus", "drive",
     ] {
         assert!(
             err.contains(fx),
-            "`:fx add` usage hint must include `{fx}`, got: {err}"
+            "AddEffect hint must include `{fx}`, got: {err}"
         );
     }
 }
 
 #[test]
 fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_query() {
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("demo.json")).unwrap();
+    let mut app = demo_app();
 
-    let synth_name = app
+    let synth_id = app
         .project()
         .instruments
         .iter()
         .find(|i| !i.rack.has_samplers())
         .unwrap()
-        .name
-        .clone();
-    app.execute_command(&format!("instrument \"{synth_name}\""))
-        .unwrap();
+        .id;
+    app.open_instrument(synth_id).unwrap();
     app.control_cursor = 5;
     app.press_keys([
         cadence_app::KeyStep::text("?jjj"),
@@ -483,7 +484,9 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         app.control_cursor, 5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
-    app.execute_command("inspect").unwrap();
+    app.open_palette_view("Inspect Pattern Dependencies");
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(app.mode_name(), "INSPECT");
     app.press_keys([
         cadence_app::KeyStep::text("jjjj"),
         cadence_app::KeyStep::stroke("Esc"),

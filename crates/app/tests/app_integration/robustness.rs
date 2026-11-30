@@ -1,19 +1,16 @@
 //! Robustness tests: input panics, wrong-deck verbs, stray modifiers, key repeat,
 //! document replacement, quit rules, and strict file/take validation.
+use super::common::hermetic_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::{load_project, Action, App};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{load_project, Action, App, RackTab};
+use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::MidiMessage;
 use cadence_core::{
-    material::{PatternKind, Project},
-    sampler::SampleLibrary,
+    material::{Edit, PatternKind, Project},
     take::Take,
 };
 use std::fs;
-
-fn hermetic_app(project: Project, path: std::path::PathBuf) -> App {
-    let lib = SampleLibrary::from_roots(&[], Some(&path));
-    App::new_with_library(project, path, lib).unwrap()
-}
 
 #[test]
 fn midi_messages_never_panic_including_out_of_range_program_changes() {
@@ -121,32 +118,32 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
         .unwrap();
     assert!(!out.quit);
     assert!(!app.is_jam());
-    assert!(!app.confirm_quit());
+    assert!(!app.in_confirm_mode());
 
     // Ctrl-c in Normal asks before quitting; only y, Enter and Esc work
     let out = app
         .handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!out.quit);
-    assert!(app.confirm_quit());
+    assert!(app.in_confirm_mode());
     // `q` and `s` are ignored in Confirm
     let out = app
         .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
         .unwrap();
-    assert!(!out.quit && app.confirm_quit());
+    assert!(!out.quit && app.in_confirm_mode());
     // Esc cancels
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert!(!app.confirm_quit());
+    assert!(!app.in_confirm_mode());
 
-    // `:q` on clean doc quits directly; on dirty doc prompts, `y` confirms
-    let out = app.execute_command("q").unwrap();
+    // `request_quit` on clean doc quits directly; on dirty doc prompts, `y` confirms
+    let out = app.request_quit();
     assert!(out.quit);
 
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     assert!(app.dirty());
-    let out = app.execute_command("q").unwrap();
-    assert!(!out.quit && app.confirm_quit());
+    let out = app.request_quit();
+    assert!(!out.quit && app.in_confirm_mode());
     let out = app
         .handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
         .unwrap();
@@ -190,18 +187,22 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     // Take was sealed cleanly on Open
     assert!(Take::load(&open_take_path).is_ok());
 
-    // Undo across Open restores first file's save path so `:w` writes to `first`
+    // Undo across Open restores first file's save path so saving writes to `first`
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.document().save_path(), &first);
-    app.execute_command("bpm 144").unwrap();
-    app.execute_command("w").unwrap();
+    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
+    let restored_path = app.document().save_path().clone();
+    app.apply(Action::Save {
+        path: restored_path,
+    })
+    .unwrap();
     assert_eq!(load_project(&first).unwrap().bpm, 144.0);
     assert_eq!(load_project(&second).unwrap().bpm, 136.0);
 
-    // `:new!` starts untitled so `:w` without path refuses to overwrite `first`
-    app.execute_command("new!").unwrap();
+    // `Action::New` starts untitled with a fresh default path (never overwriting `first`)
+    app.apply(Action::New { title: None }).unwrap();
     assert!(app.document().is_untitled());
-    assert!(app.execute_command("w").is_err());
+    assert_ne!(app.document().save_path(), &first);
 
     // Quitting mid-take via shutdown() leaves a loadable take on disk
     app.apply(Action::Play { playing: true }).unwrap();
@@ -239,7 +240,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     let take_path = app.active_take_path().unwrap().to_path_buf();
 
     // Edit tempo and undo mid-take: journal must store compact Edits, never Replace!
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     app.apply(Action::Undo).unwrap();
     // Advance past the 2-bar stopping end (32 steps): transport stops and seals the take!
@@ -305,20 +306,96 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
         "trailing line after end record must be rejected"
     );
 
-    // Note nudges reject non-note patterns cleanly and value nudges clamp
+    // Out-of-range normalized value edits are rejected cleanly without panicking.
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let val_pat = app
         .project()
         .patterns
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Values { .. }))
+        .find(|p| {
+            matches!(
+                p.kind,
+                PatternKind::Values {
+                    unit: cadence_core::material::ValueUnit::Normalized,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id;
+    assert!(app
+        .apply(Action::Edit {
+            edit: Edit::SetValue {
+                pattern: val_pat,
+                step: 0,
+                value: Some(1.5),
+            },
+        })
+        .is_err());
+    assert!(app
+        .apply(Action::Edit {
+            edit: Edit::SetValue {
+                pattern: val_pat,
+                step: 0,
+                value: Some(-0.2),
+            },
+        })
+        .is_err());
+    assert!(app.project().validate().is_ok());
+}
+
+#[test]
+fn edit_mode_normalized_value_nudges_clamp_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
+    let val_pat = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| {
+            matches!(
+                p.kind,
+                PatternKind::Values {
+                    unit: cadence_core::material::ValueUnit::Normalized,
+                    ..
+                }
+            )
+        })
         .unwrap()
         .id;
     app.apply(Action::SelectPattern { pattern: val_pat })
         .unwrap();
+    let initial = match app.current_value(0).unwrap() {
+        cadence_core::material::PatternValue::Value(v) => v,
+        other => panic!("expected Value, got {other:?}"),
+    };
+    app.set_edit_mode(true).unwrap();
     for _ in 0..150 {
-        let _ = app.press_keys(["="]);
+        app.press_keys(["k"]).unwrap();
     }
+    let high = match app.current_value(0).unwrap() {
+        cadence_core::material::PatternValue::Value(v) => v,
+        other => panic!("expected Value, got {other:?}"),
+    };
+    assert!(
+        high > initial,
+        "Edit-mode `k` nudge must raise value above initial {initial}, got {high}"
+    );
+    assert!(
+        (high - 1.0).abs() < 1e-6,
+        "normalized value nudge must clamp cleanly at 1.0, got {high}"
+    );
+    for _ in 0..150 {
+        app.press_keys(["j"]).unwrap();
+    }
+    let low = match app.current_value(0).unwrap() {
+        cadence_core::material::PatternValue::Value(v) => v,
+        other => panic!("expected Value, got {other:?}"),
+    };
+    assert!(
+        low.abs() < 1e-6,
+        "normalized value nudge must clamp cleanly at 0.0, got {low}"
+    );
     assert!(app.project().validate().is_ok());
 }
 
@@ -379,18 +456,16 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let inst_id = app.project().instruments[0].id;
-    app.apply(Action::SelectInstrument {
-        instrument: inst_id,
-    })
-    .unwrap();
-    app.press_keys(["g", "i"]).unwrap();
+    app.open_instrument(inst_id).unwrap();
     let initial_rack = app.project().instrument(inst_id).unwrap().rack.clone();
-    // Move to Cutoff on Quick Panel (index 1: Wave, Cutoff, Res, ...)
-    app.execute_command("tab panel").unwrap();
+    // Move to Cutoff on Quick Panel (index 1: Wave, Cutoff, Res, ...) and enter Mode::Edit
+    app.set_rack_tab(RackTab::Panel);
     app.control_cursor = 1;
-    let press = KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::ALT, KeyEventKind::Press);
+    app.press_keys(["e"]).unwrap();
+    let press =
+        KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::NONE, KeyEventKind::Press);
     let repeat =
-        KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::ALT, KeyEventKind::Repeat);
+        KeyEvent::new_with_kind(KeyCode::Char('l'), KeyModifiers::NONE, KeyEventKind::Repeat);
     app.handle_key(press).unwrap();
     for _ in 0..5 {
         app.handle_key(repeat).unwrap();
@@ -411,6 +486,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         app.project().instrument(inst_id).unwrap().rack,
         initial_rack
     );
+    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -481,7 +557,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
 
     // 1. Ctrl-r does not fire Redo while inside Command/Palette or Help overlays.
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bpm, 136.0);
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
@@ -506,25 +582,25 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
 
     // 2. Coalesced undo for PartTranspose, PartVelocity, and ModuleParam::LoopMode.
     let part_id = app.project().parts[0].id;
-    let part_name = app.part(part_id).unwrap().name.clone();
     let init_tr = app.part(part_id).unwrap().transpose;
-    app.execute_command(&format!("part {part_name}")).unwrap();
+    app.open_part(part_id).unwrap();
     let tr_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::PartTranspose(_)))
         .unwrap();
     app.control_cursor = tr_row;
+    app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Press,
     ))
     .unwrap();
     for _ in 0..3 {
         app.handle_key(KeyEvent::new_with_kind(
             KeyCode::Char('l'),
-            KeyModifiers::ALT,
+            KeyModifiers::NONE,
             KeyEventKind::Repeat,
         ))
         .unwrap();
@@ -546,14 +622,14 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.control_cursor = vel_row;
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('h'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Press,
     ))
     .unwrap();
     for _ in 0..3 {
         app.handle_key(KeyEvent::new_with_kind(
             KeyCode::Char('h'),
-            KeyModifiers::ALT,
+            KeyModifiers::NONE,
             KeyEventKind::Repeat,
         ))
         .unwrap();
@@ -561,8 +637,14 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     assert!(app.part(part_id).unwrap().velocity_scale < init_vel - 0.02);
     app.apply(Action::Undo).unwrap();
     assert!((app.part(part_id).unwrap().velocity_scale - init_vel).abs() < 1e-4);
+    app.press_keys(["Esc"]).unwrap();
 
-    app.execute_command("instrument LoopSamp sampler").unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "LoopSamp".into(),
+        sound: SoundChoice::Template(RackTemplate::Sampler),
+        channel: None,
+    })
+    .unwrap();
     let samp_id = app.selected_instrument.unwrap();
     app.press_keys(["l"]).unwrap();
     let loop_row = app
@@ -579,15 +661,16 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         })
         .unwrap();
     app.control_cursor = loop_row;
+    app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Press,
     ))
     .unwrap();
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('l'),
-        KeyModifiers::ALT,
+        KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
@@ -608,4 +691,69 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         SampleLoopMode::Off,
         "2 repeat LoopMode nudges must coalesce into 1 undo step"
     );
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn domain_and_view_test_modules_stay_free_of_keystrokes_and_ex_setup() {
+    let root = super::common::repo_root();
+    let ex_call = concat!(".execute", "_command(");
+    let action_cmd = concat!("Action::", "Command");
+    let key_calls = [
+        concat!(".press", "_keys("),
+        concat!(".press", "_key("),
+        concat!(".type", "_text("),
+        concat!(".handle", "_key("),
+    ];
+
+    let pure_domain_and_view_files = [
+        "crates/app/tests/app_integration/format.rs",
+        "crates/app/tests/app_integration/sample_catalog.rs",
+        "crates/app/src/view/arrange.rs",
+        "crates/app/src/view/graph.rs",
+        "crates/app/src/view/macros.rs",
+        "crates/app/src/view/midi.rs",
+        "crates/app/src/view/pattern.rs",
+        "crates/app/src/midi/tests.rs",
+        "crates/app/src/param_ops.rs",
+    ];
+    for rel in pure_domain_and_view_files {
+        let src = fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        assert!(
+            !src.contains(ex_call) && !src.contains(action_cmd),
+            "{rel} must use typed Actions instead of Ex commands"
+        );
+        for tok in key_calls {
+            assert!(
+                !src.contains(tok),
+                "{rel} must use typed Actions and App view helpers instead of raw keystroke helper `{tok}`"
+            );
+        }
+    }
+
+    // Zero Ex command invocations or command-line Action variants may exist anywhere in `crates/app/`.
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    let mut all_app_rs = Vec::new();
+    collect_rs_files(&root.join("crates/app/src"), &mut all_app_rs);
+    collect_rs_files(&root.join("crates/app/tests"), &mut all_app_rs);
+    assert!(!all_app_rs.is_empty());
+    for path in all_app_rs {
+        let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {:?}: {e}", path));
+        assert!(
+            !src.contains(ex_call) && !src.contains(action_cmd),
+            "{:?} must contain zero Ex command calls or command-line Action references",
+            path
+        );
+    }
 }

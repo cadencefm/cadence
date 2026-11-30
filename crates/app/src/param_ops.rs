@@ -1,5 +1,5 @@
 //! Single source of truth for resolving, parsing, formatting, nudging, and mapping
-//! `ParamAddress` and parameter text values across controls, Ex commands, MIDI,
+//! `ParamAddress` and parameter text values across controls, typed actions, MIDI,
 //! Macros, Rack zones/modules/cables, authoring drafts, and value/step editors.
 use super::*;
 use cadence_core::filter_patterns::FILTER_ENV_PATTERN_COUNT;
@@ -12,6 +12,20 @@ pub(crate) const MAX_STEP_GATE: f32 = 64.0;
 /// Maximum addressable Filter rhythmic envelope groove bank slots (`00..=127`).
 pub(crate) const FILTER_BANK_COUNT: usize = FILTER_ENV_PATTERN_COUNT;
 pub(crate) const FILTER_BANK_MAX_INDEX: u8 = (FILTER_BANK_COUNT - 1) as u8;
+
+/// Parse a finite millisecond duration (`120`, `120ms`, or `0.12s`).
+pub(crate) fn parse_ms(value: &str) -> Result<f32> {
+    let value = value.trim();
+    let n = if let Some(ms) = value.strip_suffix("ms") {
+        ms.trim().parse()?
+    } else if let Some(seconds) = value.strip_suffix('s') {
+        seconds.trim().parse::<f32>()? * 1000.0
+    } else {
+        value.parse()?
+    };
+    ensure!(f32::is_finite(n), "Time must be finite");
+    Ok(n)
+}
 
 /// Parse a finite decimal or `%`-scaled scalar (`0.5`, `50%`, `-0.5`, `-50%`).
 pub(crate) fn parse_amount(raw: &str) -> Result<f32> {
@@ -40,15 +54,6 @@ pub(crate) fn parse_normalized(raw: &str) -> Result<f32> {
 /// `-0.5`/`+0.5`/`0`, and `-50%`/`+50%` (re-exported from `cadence_core::params`).
 pub(crate) use cadence_core::params::parse_pan;
 
-/// Unified channel parameter name parser (`gain | level | trim` and `pan`).
-pub(crate) fn parse_channel_param(name: &str) -> Option<ChannelParam> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "gain" | "level" | "trim" => Some(ChannelParam::Gain),
-        "pan" => Some(ChannelParam::Pan),
-        _ => None,
-    }
-}
-
 /// Unified Rack instrument parameter parser delegating directly to `InstrumentParam::parse_for_rack`.
 pub(crate) fn parse_instrument_param(name: &str, rack: &RackPatch) -> Option<InstrumentParam> {
     InstrumentParam::parse_for_rack(name, rack, true)
@@ -74,6 +79,19 @@ impl App {
             }
             _ => 0,
         }
+    }
+
+    /// Resolve an instrument by numeric ID (`#7` / `7`) or unique case-insensitive name.
+    fn instrument_id(&self, value: &str) -> Result<Id> {
+        lookup(
+            value,
+            self.doc
+                .project()
+                .instruments
+                .iter()
+                .map(|p| (p.id, p.name.as_str())),
+            "instrument",
+        )
     }
 
     /// Parse a globally-qualified dotted Rack parameter such as
@@ -118,26 +136,6 @@ impl App {
                         .iter()
                         .any(|m| m.target == target)
                 })
-    }
-
-    /// Resolve an effect device by numeric ID (`#7` / `7`) OR case-insensitive name.
-    pub(crate) fn effect_id(&self, raw: &str) -> Result<Id> {
-        if let Ok(id) = raw.trim().trim_start_matches('#').parse::<Id>() {
-            if self.effect(id).is_some() {
-                return Ok(id);
-            }
-        }
-        let all: Vec<(Id, &str)> = self
-            .doc
-            .project()
-            .mixer
-            .channels
-            .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(self.doc.project().mixer.master.inserts.iter())
-            .map(|d| (d.id, d.name.as_str()))
-            .collect();
-        lookup(raw, all.into_iter(), "effect device")
     }
 
     /// Read any `ParamAddress` in normalized `0.0..=1.0` space.
@@ -641,59 +639,6 @@ impl App {
         (full_label, group.badge().into(), current)
     }
 
-    /// Resolve a typed target triple `(kind, target, param)` (used by `:macro bind` and similar).
-    pub(crate) fn parse_param_address(
-        &self,
-        kind: &str,
-        target: &str,
-        param: &str,
-    ) -> Result<ParamAddress> {
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "instrument" | "inst" | "rack" => {
-                let inst_id = self.instrument_id(target)?;
-                let inst = self.instrument(inst_id).context("Instrument missing")?;
-                let parsed = parse_instrument_param(param, &inst.rack)
-                    .context("Unknown Rack parameter")?;
-                Ok(ParamAddress::from_instrument(inst_id, parsed))
-            }
-            "zone" | "module" | "mod" | "cable" => self
-                .parse_dotted_zone_param(&format!("{target}.{param}"), true)
-                .context(
-                    "Target must be INST.ZONE PARAM, INST.MODULE PARAM, or INST.ZONE.MODULE PARAM",
-                ),
-            "effect" | "fx" => {
-                let device = self.effect_id(target)?;
-                let (_, dev) = self.effect(device).context("Effect missing")?;
-                let p = dev.parse_param(param).context("Unknown effect parameter")?;
-                Ok(ParamAddress::Effect { device, param: p })
-            }
-            "channel" | "ch" => {
-                let channel = self.channel_ref(target)?;
-                let p_lower = param.trim().to_ascii_lowercase();
-                if let Some(ret_raw) = p_lower.strip_prefix("send:") {
-                    return Ok(ParamAddress::Send {
-                        channel,
-                        target: self.channel_id(ret_raw)?,
-                    });
-                }
-                let p = parse_channel_param(param)
-                    .context("Channel parameter must be gain, level, trim, pan, or send:<RETURN>")?;
-                Ok(ParamAddress::Channel { channel, param: p })
-            }
-            "send" => {
-                let channel = self.channel_ref(target)?;
-                let dst = self.channel_id(param)?;
-                Ok(ParamAddress::Send {
-                    channel,
-                    target: dst,
-                })
-            }
-            other => bail!(
-                "Unknown parameter target '{other}'; use instrument, rack, zone, module, cable, effect, channel, or send"
-            ),
-        }
-    }
-
     /// Nudge any `ParamAddress` by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,
@@ -886,7 +831,7 @@ impl App {
             .filter(|target| self.doc.project().is_driven(*target))
     }
 
-    /// Reset any `ParamAddress` back to its authoritative default value (`Alt+Backspace`).
+    /// Reset any `ParamAddress` back to its authoritative default value (`Backspace` in `Mode::Edit`).
     /// A parameter with a live value is released to its curve instead.
     pub(crate) fn reset_param_default(&mut self, address: ParamAddress) -> Result<Outcome> {
         if let Some(target) = self.driven_target(address) {
@@ -924,12 +869,6 @@ mod tests {
         assert!((parse_normalized("85%").unwrap() - 0.85).abs() < 1e-6);
         assert!(parse_normalized("1.5").is_err());
         assert!(parse_normalized("-0.1").is_err());
-
-        assert_eq!(parse_channel_param("gain"), Some(ChannelParam::Gain));
-        assert_eq!(parse_channel_param("level"), Some(ChannelParam::Gain));
-        assert_eq!(parse_channel_param("trim"), Some(ChannelParam::Gain));
-        assert_eq!(parse_channel_param("pan"), Some(ChannelParam::Pan));
-        assert_eq!(parse_channel_param("other"), None);
     }
 
     #[test]
@@ -980,7 +919,11 @@ mod tests {
     #[test]
     fn effect_param_units_hint_matches_delay_sixteenth_steps_and_unmaterialized_sends() {
         let mut app = App::new_in_memory(Project::demo(), "units-hint.json".into()).unwrap();
-        app.execute_command("fx add delay master").unwrap();
+        app.apply(Action::AddEffect {
+            channel: ChannelRef::Master,
+            kind: "delay".into(),
+        })
+        .unwrap();
         let delay_id = app.doc.project().mixer.master.inserts.last().unwrap().id;
         let delay_time = ParamAddress::Effect {
             device: delay_id,
@@ -1003,7 +946,11 @@ mod tests {
         );
 
         // Verify valid unmaterialized send reads 0.0 (not None), while Return/Master sources return None.
-        app.execute_command("channel return FreshVerb").unwrap();
+        app.apply(Action::CreateChannel {
+            name: "FreshVerb".into(),
+            kind: cadence_core::mixer::ChannelKind::Return,
+        })
+        .unwrap();
         let ret_id = app
             .doc
             .project()

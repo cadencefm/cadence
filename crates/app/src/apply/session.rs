@@ -22,6 +22,61 @@ impl App {
         }
     }
 
+    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
+        self.reload_presets_with_status();
+        Outcome {
+            changed: true,
+            ..Outcome::default()
+        }
+    }
+
+    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
+        self.save_portable_bundle_to(&dir)?;
+        Ok(Outcome::default())
+    }
+
+    pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
+        let normalized = profile.trim().to_ascii_lowercase();
+        ensure!(
+            matches!(
+                normalized.as_str(),
+                "generic"
+                    | "standard_cc"
+                    | "standard"
+                    | "minilab3"
+                    | "minilab3_daw"
+                    | "minilab_3"
+                    | "arturia_minilab3"
+            ),
+            "Unknown MIDI profile '{profile}'; use generic, standard_cc, or minilab3_daw"
+        );
+        Ok(self.apply_builtin_midi_profile(&normalized, false))
+    }
+
+    pub(super) fn apply_configure_audio_input(
+        &mut self,
+        device: Option<Option<String>>,
+        mode: Option<cadence_core::runtime::AudioInputMode>,
+        latency_ms: Option<f32>,
+        monitor: Option<cadence_core::runtime::InputMonitorMode>,
+    ) -> Result<Outcome> {
+        let mut out = Outcome::default();
+        if let Some(dev) = device {
+            out.merge(self.set_audio_input_choice(dev));
+        }
+        if let Some(m) = mode {
+            out.merge(self.set_audio_input_mode_choice(m));
+        }
+        if let Some(ms) = latency_ms {
+            ensure!(ms.is_finite(), "Recording latency trim must be finite");
+            out.merge(self.set_audio_latency_trim_ms(ms));
+        }
+        if let Some(mon) = monitor {
+            out.merge(self.set_audio_input_monitor_choice(mon));
+        }
+        Ok(out)
+    }
+
     pub(super) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
         self.save_project(&path)?;
         self.doc.mark_saved();

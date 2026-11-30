@@ -67,6 +67,7 @@ pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiModeKind {
     Normal,
+    Edit,
     Jam,
     Overlay,
 }

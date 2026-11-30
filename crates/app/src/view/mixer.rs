@@ -501,7 +501,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-        app.press_keys(["g", "m"]).unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
 
         let snap_mid = AudioSnapshot {
             playing: true,
@@ -593,7 +593,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "headroom.json".into()).unwrap();
-        app.press_keys(["g", "m"]).unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 2,
@@ -686,7 +686,7 @@ mod tests {
         }
 
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
-        app.press_keys(["g", "m"]).unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
         app.view_state.mixer_page_size = 5;
         app.view_state.mixer_detail_rows = 3;
         app.selected_channel = ChannelRef::Channel(ch0_id);

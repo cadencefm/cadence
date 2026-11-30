@@ -564,7 +564,9 @@ mod tests {
 
         // 1. Oversized outgoing request (> 64 KiB) is rejected before even connecting.
         let huge_req = HostRequest {
-            cmd: Some("x".repeat(MAX_REQUEST_BYTES + 64)),
+            action: Some(cadence_app::Action::Save {
+                path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
+            }),
             ..HostRequest::default()
         };
         let req_err = send_ctl_request(&sock_path, &huge_req).unwrap_err();

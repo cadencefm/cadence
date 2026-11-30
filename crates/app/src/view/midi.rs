@@ -244,13 +244,13 @@ impl App {
         };
         let out_detail = match &self.devices.midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
-            None => "LED/OLED feedback · Alt+h/l ,/. cycle · Enter pick".into(),
+            None => "LED/OLED feedback · e edit: h/l cycle · Enter pick".into(),
         };
         let device_rows = vec![
             MidiDeviceRowView {
                 label: "IN",
                 value: in_value,
-                detail: "Alt+h/l ,/. cycle · Enter pick port · r rescan".into(),
+                detail: "e edit: h/l cycle · Enter pick port · r rescan".into(),
                 active: self.midi.port.is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
                 alert: false,
@@ -274,7 +274,7 @@ impl App {
             MidiDeviceRowView {
                 label: "Pads",
                 value: self.config.midi_pad_mode.label().into(),
-                detail: "Alt+h/l ,/. cycle · Enter pick (Notes / Sections / Mutes)".into(),
+                detail: "e edit: h/l cycle · Enter pick (Notes / Sections / Mutes)".into(),
                 active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
@@ -286,7 +286,7 @@ impl App {
                 } else {
                     "Off (Immediate)".into()
                 },
-                detail: "Prevent parameter jumps on absolute knobs · Enter / Alt+h/l toggle".into(),
+                detail: "Prevent parameter jumps on absolute knobs · Enter / e edit toggle".into(),
                 active: self.config.midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
@@ -468,28 +468,28 @@ impl App {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
                     format!(
-                        "Active: {active} · {active_out_ch} ch · Alt+h/l ,/. cycle · Enter pick"
+                        "Active: {active} · {active_out_ch} ch · e edit: h/l cycle · Enter pick"
                     )
                 } else {
-                    format!("Active: {active} · Alt+h/l ,/. cycle · Enter pick")
+                    format!("Active: {active} · e edit: h/l cycle · Enter pick")
                 }
             }
             (Some(pref), Some(active)) if pref == active => {
                 if active_out_ch > 0 {
-                    format!("Active · {active_out_ch} ch · Alt+h/l ,/. cycle · Enter pick")
+                    format!("Active · {active_out_ch} ch · e edit: h/l cycle · Enter pick")
                 } else {
-                    "Active · Alt+h/l ,/. cycle · Enter pick".into()
+                    "Active · e edit: h/l cycle · Enter pick".into()
                 }
             }
             (Some(_), Some(active)) => {
-                format!("Fallback active: {active} · Enter pick · Alt+Bksp default")
+                format!("Fallback active: {active} · Enter pick · e + Bksp default")
             }
             (_, None) => {
                 if inv.outputs.is_empty() {
                     "Follows OS default · r rescans hardware outputs".into()
                 } else {
                     format!(
-                        "{} output{} available · Alt+h/l ,/. cycle · Enter pick",
+                        "{} output{} available · e edit: h/l cycle · Enter pick",
                         inv.outputs.len(),
                         if inv.outputs.len() == 1 { "" } else { "s" }
                     )
@@ -551,7 +551,7 @@ impl App {
 
         let input_mode_value = self.config.audio_input_mode.label().to_string();
         let input_mode_detail =
-            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · Alt+h/l ,/. cycle".to_string();
+            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · e edit: h/l cycle".to_string();
 
         let input_monitor_value = self.config.audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
@@ -563,7 +563,7 @@ impl App {
         let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
-                format!("Est. round-trip {rt:.1} ms · Alt+h/l ±1 ms · Enter exact · Alt+Bksp 0")
+                format!("Est. round-trip {rt:.1} ms · e edit: h/l ±1 ms · Enter exact · Bksp 0")
             }
             None => "Manual offset on top of hardware buffer latency · Enter exact".into(),
         };
@@ -573,7 +573,7 @@ impl App {
             .audio_cue_device
             .clone()
             .unwrap_or_else(|| "Off".into());
-        let cue_detail = "Reserved · future cue bus · Alt+h/l ,/. cycle · Enter pick".to_string();
+        let cue_detail = "Reserved · future cue bus · e edit: h/l cycle · Enter pick".to_string();
 
         let rate_value = match self.config.audio_sample_rate {
             Some(sr) => format_sample_rate(sr),
@@ -581,11 +581,11 @@ impl App {
         };
         let rate_detail = if sample_rate > 0 {
             format!(
-                "Active: {} · Alt+h/l ,/. cycle · Enter pick",
+                "Active: {} · e edit: h/l cycle · Enter pick",
                 format_sample_rate(sample_rate)
             )
         } else {
-            "Uses hardware device default · Alt+h/l ,/. cycle · Enter pick".into()
+            "Uses hardware device default · e edit: h/l cycle · Enter pick".into()
         };
 
         let effective_frames = self
@@ -603,10 +603,10 @@ impl App {
         let buffer_detail =
             match active_out_info.and_then(|d| d.min_buffer_frames.zip(d.max_buffer_frames)) {
                 Some((lo, hi)) => format!(
-                    "{} · device {lo}–{hi} fr · Alt+h/l ,/. cycle · Enter pick",
+                    "{} · device {lo}–{hi} fr · e edit: h/l cycle · Enter pick",
                     auto_buffer_label()
                 ),
-                None => format!("{} · Alt+h/l ,/. cycle · Enter pick", auto_buffer_label()),
+                None => format!("{} · e edit: h/l cycle · Enter pick", auto_buffer_label()),
             };
 
         let rows = AudioDeckRow::ALL
@@ -754,7 +754,8 @@ mod tests {
     #[test]
     fn smart_macro_tiles_format_non_project_macros_with_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "midi-unit.json".into()).unwrap();
-        app.press_keys(["g", "i"]).unwrap();
+        let inst_id = app.selected_instrument.expect("selected instrument");
+        app.open_instrument(inst_id).unwrap();
         let view = app.build_midi_view(&AudioSnapshot::default());
         let cutoff_tile = view
             .macros

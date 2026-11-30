@@ -1,7 +1,7 @@
 //! One transport owner (`Transport`) plus song loop & end-rule controls.
 //!
 //! `\` switches between playing the arrangement and looping a region of it;
-//! `[` and `]` in Arrange set the region at the cursor; `:loop` takes the exact
+//! `[` and `]` in Arrange set the region at the cursor; `Action::SetLoopRegion` takes the exact
 //! same path. The song's end rule decides what song playback does at the end.
 use super::*;
 use cadence_core::live::Change;

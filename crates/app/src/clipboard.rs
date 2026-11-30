@@ -219,8 +219,7 @@ impl App {
                     ensure!(
                         start >= placed.start_step
                             && start + placement.length_steps <= placed.end_step(),
-                        "No room there inside {} · :section {} length BARS makes it longer",
-                        placed.name,
+                        "No room there inside {} · edit the section length in Arrange to make it longer",
                         placed.name
                     );
                 }

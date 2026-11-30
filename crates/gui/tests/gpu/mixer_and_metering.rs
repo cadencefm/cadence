@@ -3,15 +3,15 @@ use crate::common::{
     reset_inserts_and_channel_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
-use cadence_app::{Action, App, MixerSlot};
+use cadence_app::{Action, App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
 use cadence_core::material::{
     Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
-    ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
+    ChannelKind, ChannelParam, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::runtime::{AudioHealth, AudioSnapshot, ChannelMeter};
 use cadence_gui::theme::Theme;
 
@@ -186,8 +186,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut app = App::new_with_library(project, demo_path, lib).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
-        app.press_keys([cadence_app::KeyStep::text("gmzz")])
-            .unwrap();
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.set_zoomed(true);
         let px_zoom_hot = render_checked(
             gpu,
             "mixer-01-zoomed-hot-dark.png",
@@ -195,7 +195,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.25,
         );
-        app.press_keys(["z", "z"]).unwrap();
+        app.set_zoomed(false);
         let px_clip = render_checked(
             gpu,
             "mixer-02-master-clip-dark.png",
@@ -234,8 +234,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_scr_dark, px_scr_light);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
-        app.press_keys([cadence_app::KeyStep::text("gago")])
-            .unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(Action::SetMonitor { visible: false }).unwrap();
         app.config.show_arrange_lane_meters = true;
         let snap_compact = AudioSnapshot {
             health: AudioHealth {
@@ -380,13 +380,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();
         let audio_id = auto_app.project().mixer.channels[0].id;
         auto_app
-            .execute_command(&format!("fx add filter {audio_id}"))
+            .apply(Action::AddEffect {
+                channel: ChannelRef::Channel(audio_id),
+                kind: "filter".into(),
+            })
             .unwrap();
         let auto_snap = build_snapshot(auto_app.project(), 12);
 
-        auto_app
-            .press_keys([cadence_app::KeyStep::text("gmzz")])
-            .unwrap();
+        auto_app.open_deck(DeckKind::Mixer).unwrap();
+        auto_app.set_zoomed(true);
         auto_app.selected_channel = ChannelRef::Channel(ch_ids[0]);
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
@@ -413,7 +415,16 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
 
-        auto_app.press_keys(["j", "Alt+L"]).unwrap();
+        auto_app.set_mixer_slot(MixerSlot::Pan);
+        auto_app
+            .apply(Action::SetParam {
+                address: ParamAddress::Channel {
+                    channel: ChannelRef::Channel(ch_ids[0]),
+                    param: ChannelParam::Pan,
+                },
+                value: 0.475,
+            })
+            .unwrap();
         let fv_pan = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_pan.decks.iter().any(|d| matches!(
             &d.view,
@@ -423,7 +434,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert!(frame_diff_ratio(&px_fader, &px_pan) > 0.002);
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
-        auto_app.press_keys(["j"]).unwrap();
+        auto_app.set_mixer_slot(MixerSlot::Insert(0));
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
             &d.view,

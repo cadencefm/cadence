@@ -2,14 +2,14 @@
 //! Modular Rack linear through-zero FM, core stereo resampling, and 32-step Delay.
 
 use cadence_app::view::{DeckView, EffectVisualView, InstrumentVisualView, ModuleVisualView};
-use cadence_app::App;
+use cadence_app::{Action, App};
 use cadence_core::dsp::{Eq, Limiter};
 use cadence_core::material::{
     InstrumentInstance, Lane, Modulation, ModulationTarget, Part, Pattern, PatternKind, Placement,
     Project, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch,
+    Channel, ChannelKind, ChannelRef, EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch,
 };
 use cadence_core::music::{EndRule, Step};
 use cadence_core::params::{InstrumentParam, ValueMode};
@@ -175,9 +175,13 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     assert_eq!(dry, [0.77, -0.33]);
     assert_eq!(lim.gain_reduction_db(), 0.0);
 
-    // 2. End-to-end `:fx add limiter` command + Signal Graph "LIM" tag + EffectDeckView.
+    // 2. End-to-end `Action::AddEffect` limiter + Signal Graph "LIM" tag + EffectDeckView.
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-    app.execute_command("fx add limiter master").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "limiter".into(),
+    })
+    .unwrap();
     let lim_dev = app
         .project()
         .mixer
@@ -189,7 +193,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     assert!(matches!(lim_dev.kind, EffectKind::Limiter(_)));
     let lim_id = lim_dev.id;
 
-    app.execute_command(&format!("fx {lim_id}")).unwrap();
+    app.apply(Action::SelectEffect { device: lim_id }).unwrap();
     let mut snap = AudioSnapshot {
         sample_rate: 48_000,
         ..AudioSnapshot::default()
@@ -617,7 +621,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     }
 
     // Focusing VCO A module pill (slot 1) shows ModuleVisualView::Vco with `fm_active == true`!
-    app.press_keys(["l"]).unwrap();
+    app.set_rack_panel_slot(1);
     let fv_vco = app.frame_view(&AudioSnapshot::default(), "silent");
     let iv_vco = fv_vco
         .decks

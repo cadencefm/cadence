@@ -1,11 +1,33 @@
 //! Integration tests for the interactive Signal Graph (`gG`), including
 //! Effect/Channel node selection, direct cable authoring/unlinking, and
 //! Filter envelope trigger routing.
+use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
-use cadence_app::{Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyModifiers};
-use cadence_core::material::{ModulationTarget, Project};
-use cadence_core::mixer::{ChannelKind, ChannelRef, EffectKind, FilterPatch};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{
+    Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, KeyCode, KeyEvent,
+    KeyModifiers, PlacedSound,
+};
+use cadence_core::material::{ModulationTarget, PatternKind, ValuePoint, ValueUnit};
+use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, FilterPatch};
+use cadence_core::music::{Pitch, Step};
+use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::rack::{ModuleKind, ModuleParam, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
+
+fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+    degrees
+        .iter()
+        .map(|deg| match deg {
+            Some(d) => Step {
+                active: true,
+                pitch: Pitch::degree(*d),
+                ..Step::default()
+            },
+            None => Step::default(),
+        })
+        .collect()
+}
 
 fn graph_view(app: &App) -> GraphDeckView {
     let fv = app.frame_view(&AudioSnapshot::default(), "test");
@@ -34,7 +56,7 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
 
 #[test]
 fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
-    let mut app = App::new_in_memory(Project::demo(), "graph-demo.json".into()).unwrap();
+    let mut app = demo_app();
 
     // Add a Group bus, a Return channel, and an insert Effect on Lead channel so all node kinds exist.
     let lead_ch = app.project().mixer.channels[0].id;
@@ -269,32 +291,51 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
 
 #[test]
 fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
-    let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
-    app.execute_command("pattern notes Melody 0 2 4 7").unwrap();
-    app.execute_command("pattern degrees Harmony 16 hold 0:0 8:2")
-        .unwrap();
-    app.execute_command("pattern rhythm Pulse x...x...x...x...")
-        .unwrap();
-
-    let harmony_id = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Harmony")
-        .unwrap()
-        .id;
-    let pulse_id = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Pulse")
-        .unwrap()
-        .id;
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Melody".into(),
+        kind: PatternKind::Notes {
+            steps: note_steps(&[Some(1), Some(3), Some(5), Some(8)]),
+        },
+    })
+    .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Harmony".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 2.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    let harmony_id = app.selected_pattern.unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Pulse".into(),
+        kind: PatternKind::Rhythm {
+            steps: (0..16).map(|i| i % 4 == 0).collect(),
+        },
+    })
+    .unwrap();
+    let pulse_id = app.selected_pattern.unwrap();
 
     // Add a Filter insert on Master and open its Effect deck.
-    app.execute_command("fx add filter master").unwrap();
+    app.apply(Action::AddEffect {
+        channel: ChannelRef::Master,
+        kind: "filter".into(),
+    })
+    .unwrap();
     let fx_id = app.project().mixer.master.inserts[0].id;
-    app.execute_command("channel master").unwrap();
+    app.open_channel(ChannelRef::Master).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
@@ -311,10 +352,11 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .expect("Filter env Source control");
     app.control_cursor = src_row;
 
-    // Cycle through every candidate directly with Alt+l — never errors and skips Values(Degrees).
+    // Cycle through every candidate in Mode::Edit with `l` — never errors and skips Values(Degrees).
+    app.press_keys(["e"]).unwrap();
     let mut seen = Vec::new();
     for _ in 0..8 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT))
+        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
             .unwrap();
         let EffectKind::Filter(FilterPatch { env_pattern_id, .. }) =
             app.effect(fx_id).unwrap().1.kind
@@ -328,11 +370,16 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         );
         seen.push(env_pattern_id);
     }
+    app.press_keys(["Esc"]).unwrap();
     assert!(seen.contains(&Some(pulse_id)));
 
     // Set Filter env source to Pulse and verify Signal Graph renders a Modulation cable directly to the Filter FX node.
-    app.execute_command("param source Pulse").unwrap();
-    app.press_keys(["g", "G"]).unwrap();
+    app.apply(Action::SetFilterEnvSource {
+        device: fx_id,
+        pattern: Some(pulse_id),
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     let g = graph_view(&app);
     assert!(
         g.edges.iter().any(|e| {
@@ -359,7 +406,15 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
 fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     use cadence_core::material::Edit;
 
-    let mut app = App::new_in_memory(Project::demo(), "graph-parity.json".into()).unwrap();
+    let mut app = demo_app();
+    let saw_id = app.project().instruments[0].id;
+    let saw_zone = app.project().instruments[0].rack.zones[0].id;
+    let saw_filter = app.project().instruments[0].rack.zones[0]
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+        .expect("Saw filter module")
+        .id;
     let lead_ch = app.project().mixer.channels[0].id;
     let echo_ret = app
         .project()
@@ -378,13 +433,35 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
         .id;
 
     // 1. Bind M1 to Saw Filter Cutoff and Lead Pan; verify Macro cables in `e`/`x`/`X`.
-    app.execute_command("macro 1 name GraphMacro").unwrap();
-    app.execute_command("macro 1 bind instrument Saw cutoff 0.1 0.9")
-        .unwrap();
-    app.execute_command("macro 1 bind channel Lead pan 0.2 0.8")
-        .unwrap();
+    app.apply(Action::RenameMacro {
+        index: 0,
+        name: "GraphMacro".into(),
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: saw_id,
+            zone: saw_zone,
+            module: saw_filter,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.1,
+        max: 0.9,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Channel {
+            channel: ChannelRef::Channel(lead_ch),
+            param: ChannelParam::Pan,
+        },
+        min: 0.2,
+        max: 0.8,
+    })
+    .unwrap();
 
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     let g_mac = graph_view(&app);
     assert!(
@@ -405,7 +482,7 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     assert_eq!(app.view_state.macro_binding_cursor, Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     app.press_keys([
         cadence_app::KeyStep::text("x/Lead"),
@@ -435,7 +512,7 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     ));
 
     // 3. Non-Master `BusRoute` on Lead (-> Music) is editable via `e` -> opens bus route picker!
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     // Lead has BusRoute (Lead -> Music) and MacroBinding (M1 -> Lead Pan).
     app.press_keys([
@@ -525,18 +602,97 @@ fn select_composition_node(app: &mut App, name: &str) {
 }
 
 fn composition_song() -> App {
-    let mut app = App::new_in_memory(Project::empty(), "composition.json".into()).unwrap();
-    app.execute_command("pattern degrees Harmony 32 hold 0:0 16:3")
-        .unwrap();
-    app.execute_command("part new Lead synth 0 . 2 . 4 . 2 .")
-        .unwrap();
-    app.execute_command("part new Bass synth 0 . . . 0 . . .")
-        .unwrap();
-    app.execute_command("wrap Lead add Harmony").unwrap();
-    app.execute_command("wrap Lead swing 18%").unwrap();
-    app.execute_command("wrap Bass add Harmony").unwrap();
-    app.execute_command("pattern notes Spare 0 . . .").unwrap();
-    app.press_keys(["g", "G", "v"]).unwrap();
+    let mut app = empty_app();
+    app.apply(Action::CreatePattern {
+        name: "Harmony".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Degrees,
+            period: 32,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 16,
+                    value: 3.0,
+                },
+            ],
+        },
+    })
+    .unwrap();
+    let harmony = app.selected_pattern.unwrap();
+    app.apply(Action::PlacedPart {
+        name: "Lead".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&[Some(1), None, Some(3), None, Some(5), None, Some(3), None]),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let lead_part = app
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name == "Lead")
+        .unwrap()
+        .id;
+    app.apply(Action::PlacedPart {
+        name: "Bass".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&[Some(1), None, None, None, Some(1), None, None, None]),
+        start_step: 0,
+        length_steps: None,
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let bass_part = app
+        .project()
+        .parts
+        .iter()
+        .find(|p| p.name == "Bass")
+        .unwrap()
+        .id;
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(lead_part),
+        kind: PatternKind::AddDegrees {
+            notes: 0,
+            values: harmony,
+        },
+        name: None,
+    })
+    .unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(lead_part),
+        kind: PatternKind::Swing {
+            source: 0,
+            amount: 0.18,
+        },
+        name: None,
+    })
+    .unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Part(bass_part),
+        kind: PatternKind::AddDegrees {
+            notes: 0,
+            values: harmony,
+        },
+        name: None,
+    })
+    .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "Spare".into(),
+        kind: PatternKind::Notes {
+            steps: note_steps(&[Some(1), None, None, None]),
+        },
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
+    app.set_graph_mode(GraphMode::Composition);
     app
 }
 
@@ -639,9 +795,9 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     assert!(!in_path("Lead motif") && !in_path("Spare"));
     assert!(view.edges.iter().any(|e| e.highlighted));
 
-    // `,`/`.` move the transform under the cursor.
+    // `e` enters Mode::Edit where `h`/`l` move the transform under the cursor.
     select_composition_node(&mut app, "Lead motif swing");
-    app.press_keys([".", "."]).unwrap();
+    app.press_keys(["e", "l", "l", "Esc"]).unwrap();
     let swing = app
         .project()
         .patterns
@@ -721,7 +877,7 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
         sounding(&mut app).is_empty(),
         "nothing sounds while stopped"
     );
-    app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
     let playing = sounding(&mut app);
     for name in [
         "Harmony",

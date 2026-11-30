@@ -1,9 +1,9 @@
 //! Integration tests for zone-scoped parameter addressing (`ParamAddress::Zone`,
 //! `InstrumentParam::Zone`), Rack zone inspector pages, cycle-checked `Group → Group`
-//! bus routing, `ModulationTarget::Send`, and unified `:param` operations.
+//! bus routing, `ModulationTarget::Send`, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{
-    Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    Action, App, ControlTarget, DeckKind, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MemoryHostIo, RackTab,
 };
 use cadence_core::dsp::EnvMode;
@@ -12,7 +12,7 @@ use cadence_core::material::{
     PatternKind, PhaseMode, Placement, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiSource, MidiTarget, MidiValueMode};
-use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, EffectParam, MixerParamTarget};
+use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, MixerParamTarget};
 use cadence_core::music::Step;
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
@@ -355,11 +355,35 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     let mut app = App::new_with_library(project, save_path, lib).unwrap();
     assert!(app.ready(), "synthetic zone sample must load cleanly");
 
-    // 1. Global dotted `:param` works from anywhere (both zone name & z-id forms).
-    app.execute_command("param KIT.BD.filter.cutoff 1200")
-        .unwrap();
-    app.execute_command("param KIT.z1.gain +6").unwrap();
-    app.execute_command("param KIT.SMP.pan R100").unwrap();
+    // 1. Typed `Action::SetParam` addresses zone & module parameters directly.
+    app.apply(Action::SetParam {
+        address: ParamAddress::Module {
+            instrument: 10,
+            zone: 1,
+            module: 2,
+            param: ModuleParam::Cutoff,
+        },
+        value: 1200.0,
+    })
+    .unwrap();
+    app.apply(Action::SetParam {
+        address: ParamAddress::Zone {
+            instrument: 10,
+            zone: 1,
+            param: ZoneParam::Gain,
+        },
+        value: 6.0,
+    })
+    .unwrap();
+    app.apply(Action::SetParam {
+        address: ParamAddress::Zone {
+            instrument: 10,
+            zone: 2,
+            param: ZoneParam::Pan,
+        },
+        value: 1.0,
+    })
+    .unwrap();
     {
         let kit = &app.instrument(10).unwrap().rack;
         assert!((kit.zones[0].gain_db - 6.0).abs() < 1e-4);
@@ -533,33 +557,112 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Continuous ZoneParam::Pan must sweep a ringing voice from L to R: early=({early_l},{early_r}), late=({late_l},{late_r})"
     );
 
-    // 3. Ex commands: :macro bind, :mod, :link with dotted ZONE.MODULE.PARAM paths!
-    app.execute_command("macro 1 bind KIT.BD.filter.cutoff 0.1 0.9")
-        .unwrap();
-    app.execute_command("macro 1 0.5").unwrap();
-    app.execute_command("macro 2 bind instrument KIT z2.sampler.sample_start 0.0 0.5")
-        .unwrap();
-    app.execute_command("macro 3 bind KIT.BD.vco.tune 0.25 0.75")
-        .unwrap();
-    app.execute_command("mod BDMod KIT.BD.filter.resonance Sweep")
-        .unwrap();
-    app.execute_command("mod BDVcoMod KIT.BD.vco.tune Sweep")
-        .unwrap();
-    app.execute_command("mod SMPMod zone KIT.SMP.filter cutoff LowVal")
-        .unwrap();
-    app.execute_command("link KitPart BD.filter.cutoff Sweep")
-        .unwrap();
-    app.execute_command("link KitPart BD.vco.tune Sweep")
-        .unwrap();
-    app.execute_command("link KitPart KIT.SMP.sampler.sample_start LowVal")
-        .unwrap();
+    // 3. Typed Actions: BindMacro, SetMacro, CreateModulation, AddPartParamLink on zone/module targets!
+    app.apply(Action::BindMacro {
+        index: 0,
+        target: ParamAddress::Module {
+            instrument: 10,
+            zone: 1,
+            module: 2,
+            param: ModuleParam::Cutoff,
+        },
+        min: 0.1,
+        max: 0.9,
+    })
+    .unwrap();
+    app.apply(Action::SetMacro {
+        index: 0,
+        value: 0.5,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 1,
+        target: ParamAddress::Module {
+            instrument: 10,
+            zone: 2,
+            module: 1,
+            param: ModuleParam::SampleStart,
+        },
+        min: 0.0,
+        max: 0.5,
+    })
+    .unwrap();
+    app.apply(Action::BindMacro {
+        index: 2,
+        target: ParamAddress::Module {
+            instrument: 10,
+            zone: 1,
+            module: 1,
+            param: ModuleParam::Tune,
+        },
+        min: 0.25,
+        max: 0.75,
+    })
+    .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "BDMod".into(),
+        target: ModulationTarget::Instrument {
+            instrument: 10,
+            parameter: InstrumentParam::Module {
+                zone: 1,
+                module: 2,
+                param: ModuleParam::Resonance,
+            },
+        },
+        pattern: 21,
+    })
+    .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "BDVcoMod".into(),
+        target: ModulationTarget::Instrument {
+            instrument: 10,
+            parameter: InstrumentParam::Module {
+                zone: 1,
+                module: 1,
+                param: ModuleParam::Tune,
+            },
+        },
+        pattern: 21,
+    })
+    .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "SMPMod".into(),
+        target: ModulationTarget::Instrument {
+            instrument: 10,
+            parameter: InstrumentParam::Module {
+                zone: 2,
+                module: 2,
+                param: ModuleParam::Cutoff,
+            },
+        },
+        pattern: 22,
+    })
+    .unwrap();
+    app.apply(Action::AddPartParamLink {
+        part: 30,
+        param: "BD.filter.cutoff".into(),
+        source: 21,
+    })
+    .unwrap();
+    app.apply(Action::AddPartParamLink {
+        part: 30,
+        param: "BD.vco.tune".into(),
+        source: 21,
+    })
+    .unwrap();
+    app.apply(Action::AddPartParamLink {
+        part: 30,
+        param: "KIT.SMP.sampler.sample_start".into(),
+        source: 22,
+    })
+    .unwrap();
     assert_eq!(app.project().part(30).unwrap().parameter_links.len(), 3);
     assert!(app.project().modulations.len() >= 3);
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 1);
 
     // Verify Signal Graph renders Macro + Modulation edges targeting parent Rack instrument!
     let snap = AudioSnapshot::default();
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     let fv_graph = app.frame_view(&snap, "test");
     let graph_view = fv_graph
         .decks
@@ -592,12 +695,15 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // 4. MIDI Learn + Live MIDI CC Recording on a ParamAddress::Module control in the Rack Panel!
-    app.execute_command("instrument KIT").unwrap();
-    app.press_keys(["g", "i"]).unwrap();
-    app.execute_command("zone select BD").unwrap();
-    app.execute_command("tab panel").unwrap();
+    app.open_instrument(10).unwrap();
+    app.apply(Action::ZoneSelect {
+        instrument: Some(10),
+        zone: "BD".into(),
+    })
+    .unwrap();
+    app.set_rack_tab(RackTab::Panel);
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
-    app.rack_ui.panel_slot = 2;
+    app.set_rack_panel_slot(2);
     let bd_cutoff_addr = ParamAddress::Module {
         instrument: 10,
         zone: 1,
@@ -609,7 +715,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == bd_cutoff_addr))
         .expect("Cutoff control on BD Filter Panel");
-    app.control_cursor = cutoff_idx;
+    app.select_control(cutoff_idx);
     // Live modulated readout in InstrumentDeckView reflects Macro 1 on BD Cutoff!
     let fv_inst = app.frame_view(&snap, "test");
     let inst_deck = fv_inst
@@ -630,8 +736,8 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         inst_deck.controls[cutoff_idx].display
     );
 
-    // Arm MIDI Learn (`M`) on BD Cutoff, send CC 74, verify mapping + live CC dispatch + Live CC Recording!
-    app.press_keys(["M"]).unwrap();
+    // Arm MIDI Learn on BD Cutoff, send CC 74, verify mapping + live CC dispatch + Live CC Recording!
+    app.toggle_midi_learn();
     app.handle_midi_event(MidiMessage::Control {
         channel: 0,
         controller: 74,
@@ -675,10 +781,17 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Live MIDI CC Rec must record a ModulationTarget::Instrument with InstrumentParam::Module"
     );
 
-    // 5. Pruning: deleting zone 2 (SMP) via `:zone del` must cleanly prune SMP's MacroBinding,
+    // 5. Pruning: deleting zone 2 (SMP) via `Action::ZoneRemove` must cleanly prune SMP's MacroBinding,
     // Modulation, and ParameterLink without failing project validation!
-    app.execute_command("zone select SMP").unwrap();
-    app.execute_command("zone del").unwrap();
+    app.apply(Action::ZoneSelect {
+        instrument: Some(10),
+        zone: "SMP".into(),
+    })
+    .unwrap();
+    app.apply(Action::ZoneRemove {
+        instrument: Some(10),
+    })
+    .unwrap();
     app.project().validate().unwrap();
     assert!(
         app.project().macro_control(1).unwrap().bindings.is_empty(),
@@ -708,9 +821,18 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Deleting SMP zone must prune its ParameterLink"
     );
 
-    // Deleting Filter module via `:mod del Filter` must cleanly prune Filter's Macro, Modulations, and Link!
-    app.execute_command("zone select BD").unwrap();
-    app.execute_command("mod del Filter").unwrap();
+    // Deleting Filter module via `Action::RackRemoveModule` must cleanly prune Filter's Macro, Modulations, and Link!
+    app.apply(Action::ZoneSelect {
+        instrument: Some(10),
+        zone: "BD".into(),
+    })
+    .unwrap();
+    app.apply(Action::RackRemoveModule {
+        instrument: 10,
+        zone: 1,
+        module: 2,
+    })
+    .unwrap();
     app.project().validate().unwrap();
     assert!(
         app.project().macro_control(0).unwrap().bindings.is_empty(),
@@ -731,9 +853,13 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Deleting BD Filter module must prune its Modulations"
     );
 
-    // Swapping zone 1 from VCO synth -> Sampler via `:zone preset blank` must prune VCO-only
+    // Swapping zone 1 from VCO synth -> Sampler via `Action::ZoneLoadPreset` must prune VCO-only
     // MacroBinding / Modulation / ParameterLink!
-    app.execute_command("zone preset blank").unwrap();
+    app.apply(Action::ZoneLoadPreset {
+        instrument: Some(10),
+        preset: "blank".into(),
+    })
+    .unwrap();
     app.project().validate().unwrap();
     assert!(
         app.project().macro_control(2).unwrap().bindings.is_empty(),
@@ -769,8 +895,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     let mut app =
         App::new_with_host_io(project, PathBuf::from("/virtual/project.json"), io).unwrap();
 
-    app.execute_command("instrument KIT").unwrap();
-    app.press_keys(["g", "i"]).unwrap();
+    app.open_instrument(10).unwrap();
     assert_eq!(app.rack_ui.tab, RackTab::Panel);
 
     // Cycle 3 Eurorack tabs cleanly with zero-pinky `L` / `H`: Panel -> Patchbay -> Zones -> Panel!
@@ -794,7 +919,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == drive_addr))
         .expect("Drive control on BD Filter Panel");
-    app.control_cursor = drive_idx;
+    app.select_control(drive_idx);
 
     // Undo coalescing on repeat nudges inside EDIT: 1 fresh press + 3 repeat presses => ONE undo step!
     let read_drive = |app: &App| {
@@ -809,23 +934,24 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
             .unwrap()
     };
     let base_drive = read_drive(&app);
+    app.press_keys(["e"]).unwrap();
     app.handle_key(KeyEvent {
         code: KeyCode::Char('l'),
-        modifiers: KeyModifiers::ALT,
+        modifiers: KeyModifiers::NONE,
         kind: KeyEventKind::Press,
     })
     .unwrap();
     for _ in 0..3 {
         app.handle_key(KeyEvent {
             code: KeyCode::Char('l'),
-            modifiers: KeyModifiers::ALT,
+            modifiers: KeyModifiers::NONE,
             kind: KeyEventKind::Repeat,
         })
         .unwrap();
     }
     let nudged_drive = read_drive(&app);
     assert!(nudged_drive > base_drive + 0.02);
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["u", "Esc"]).unwrap();
     let undone_drive = read_drive(&app);
     assert!(
         (undone_drive - base_drive).abs() < 1e-5,
@@ -842,7 +968,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Collect every ModuleParam exposed across all 5 module pills (slots 1..=5 after pill 0 Rack overview) of SMP (`Sampler`, `Filter`, `VCA`, `Amp Env`, `Out`).
     let mut exposed = Vec::new();
     for slot in 1..=5 {
-        app.rack_ui.panel_slot = slot;
+        app.set_rack_panel_slot(slot);
         for c in app.control_descriptors() {
             if let ControlTarget::Param(ParamAddress::Module {
                 instrument: 10,
@@ -887,8 +1013,16 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     let mut app = App::new_with_library(p, proj_path, lib).unwrap();
 
     // Create two Group buses: SubBus and MasterBus.
-    app.execute_command("channel group SubBus").unwrap();
-    app.execute_command("channel group MasterBus").unwrap();
+    app.apply(Action::CreateChannel {
+        name: "SubBus".into(),
+        kind: ChannelKind::Group,
+    })
+    .unwrap();
+    app.apply(Action::CreateChannel {
+        name: "MasterBus".into(),
+        kind: ChannelKind::Group,
+    })
+    .unwrap();
     let sub_id = app
         .project()
         .mixer
@@ -914,11 +1048,18 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         .unwrap()
         .id;
 
-    // Route Audio -> SubBus -> MasterBus -> Master via `:route`.
+    // Route Audio -> SubBus -> MasterBus -> Master via `Action::SetChannelOutput`.
     let audio_name = app.channel(first_audio_id).unwrap().name.clone();
-    app.execute_command(&format!("route {audio_name} SubBus"))
-        .unwrap();
-    app.execute_command("route SubBus MasterBus").unwrap();
+    app.apply(Action::SetChannelOutput {
+        channel: first_audio_id,
+        output: ChannelRef::Channel(sub_id),
+    })
+    .unwrap();
+    app.apply(Action::SetChannelOutput {
+        channel: sub_id,
+        output: ChannelRef::Channel(master_bus_id),
+    })
+    .unwrap();
     assert_eq!(
         app.channel(sub_id).unwrap().output,
         ChannelRef::Channel(master_bus_id)
@@ -926,7 +1067,10 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Self-loop and 2-hop cycle are rejected with clear errors!
     let self_err = app
-        .execute_command("route SubBus SubBus")
+        .apply(Action::SetChannelOutput {
+            channel: sub_id,
+            output: ChannelRef::Channel(sub_id),
+        })
         .unwrap_err()
         .to_string();
     assert!(
@@ -935,7 +1079,10 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         "self-loop error: {self_err}"
     );
     let cycle_err = app
-        .execute_command("route MasterBus SubBus")
+        .apply(Action::SetChannelOutput {
+            channel: master_bus_id,
+            output: ChannelRef::Channel(sub_id),
+        })
         .unwrap_err()
         .to_string();
     assert!(
@@ -944,8 +1091,8 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     );
 
     // UI ChannelOutput cycler on MasterBus excludes SubBus (would form cycle!) and MasterBus itself.
-    app.execute_command("channel MasterBus").unwrap();
-    app.press_keys(["g", "d"]).unwrap();
+    app.open_channel(ChannelRef::Channel(master_bus_id))
+        .unwrap();
     let out_idx = app
         .control_descriptors_for(Detail::Channel(ChannelRef::Channel(master_bus_id)))
         .iter()
@@ -960,7 +1107,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Signal Graph renders SubBus -> MasterBus and MasterBus -> Master routing cables!
     let snap = AudioSnapshot::default();
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     let fv = app.frame_view(&snap, "test");
     let gv = fv
         .decks
@@ -1029,8 +1176,25 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         .unwrap()
         .id;
 
-    app.execute_command("pattern values SendRamp 16 ramp 0:0.1 8:0.9")
-        .unwrap();
+    app.apply(Action::CreatePattern {
+        name: "SendRamp".into(),
+        kind: PatternKind::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.1,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 0.9,
+                },
+            ],
+        },
+    })
+    .unwrap();
     let pat_id = app
         .project()
         .patterns
@@ -1064,11 +1228,17 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     });
     assert!(bad2.validate().is_err());
 
-    // 2. Ex command `:mod SendAuto send <CH> <RET> SendRamp` compiles & synthesizes MixerParamTarget::Send.
-    let src_name = app.channel(src_ch).unwrap().name.clone();
+    // 2. Typed `Action::CreateModulation` on `ModulationTarget::Send` compiles & synthesizes MixerParamTarget::Send.
     let ret_name = app.channel(ret_ch).unwrap().name.clone();
-    app.execute_command(&format!("mod SendAuto send {src_name} {ret_name} SendRamp"))
-        .unwrap();
+    app.apply(Action::CreateModulation {
+        name: "SendAuto".into(),
+        target: ModulationTarget::Send {
+            channel: ChannelRef::Channel(src_ch),
+            target: ret_ch,
+        },
+        pattern: pat_id,
+    })
+    .unwrap();
 
     let compiled = app.project().compile().unwrap();
     let target = MixerParamTarget::Send {
@@ -1079,7 +1249,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     assert!((compiled.resolve_mixer_param(target, 8.0) - 0.9).abs() < 1e-4);
 
     // 3. Projects to MixerDeckView, Detail::Channel controls, and GraphDeckView.
-    app.press_keys(["g", "m"]).unwrap();
+    app.open_deck(DeckKind::Mixer).unwrap();
     let mview = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1088,7 +1258,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
             DeckView::Mixer(m) => Some(m),
             _ => None,
         })
-        .expect("Mixer deck visible after gm");
+        .expect("Mixer deck visible");
     let ch_view = mview
         .channels
         .iter()
@@ -1102,7 +1272,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         "MixerDeckView must project live modulated Send amount"
     );
 
-    app.press_keys(["g", "G"]).unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
     let graph = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1111,7 +1281,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
             DeckView::Graph(g) => Some(g),
             _ => None,
         })
-        .expect("Graph deck visible after gG");
+        .expect("Graph deck visible");
     assert!(
         graph.edges.iter().any(|e| {
             e.kind == GraphEdgeKind::Modulation
@@ -1133,20 +1303,30 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         "GraphDeckView must show Routing edge from source channel to Return"
     );
 
-    // 4. Enter on Send row in Detail::Channel opens unified ValueInput, and `:param` writes it too.
-    app.execute_command(&format!("channel {src_name}")).unwrap();
+    // 4. Enter on Send row in Detail::Channel opens unified ValueInput, and `Action::SetParam` writes it too.
+    app.open_channel(ChannelRef::Channel(src_ch)).unwrap();
     let controls = app.control_descriptors();
     let send_row = controls
         .iter()
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Channel");
-    app.control_cursor = send_row;
-    app.press_keys(["i", "Enter"]).unwrap();
+    app.select_control(send_row);
+    app.set_edit_mode(true).unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.value_input_view().unwrap().subtitle.contains("SEND"));
     app.press_keys(["Esc"]).unwrap();
-    app.execute_command(&format!("param send:{ret_ch} 45%"))
-        .unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+    app.set_edit_mode(false).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
+    app.apply(Action::SetParam {
+        address: ParamAddress::Send {
+            channel: ChannelRef::Channel(src_ch),
+            target: ret_ch,
+        },
+        value: 0.45,
+    })
+    .unwrap();
     let send_val = app
         .channel(src_ch)
         .unwrap()
@@ -1197,109 +1377,35 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
 }
 
 #[test]
-fn unified_param_ops_aliases_pan_sends_effect_by_name_and_gate_ceiling() {
-    let mut app = App::new_in_memory(Project::demo(), "param_ops.json".into()).unwrap();
-    let ch_name = app.project().mixer.channels[0].name.clone();
-    let ch_id = app.project().mixer.channels[0].id;
-
-    // 1. Channel gain/level/trim aliases work identically in `:param`.
-    app.execute_command(&format!("channel {ch_name}")).unwrap();
-    app.press_keys(["g", "m", "Enter"]).unwrap();
-    app.execute_command("param gain 0.42").unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - 0.42).abs() < 1e-3);
-    app.execute_command("param level 55%").unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - 0.55).abs() < 1e-3);
-    app.execute_command("param trim 0.73").unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - 0.73).abs() < 1e-3);
-
-    // 2. Unified pan formats: C, L50, R50, -0.5, -50%.
-    for (token, expected) in [
-        ("L50", -0.5_f32),
-        ("R50", 0.5),
-        ("C", 0.0),
-        ("-0.5", -0.5),
-        ("-50%", -0.5),
-    ] {
-        app.execute_command(&format!("param pan {token}")).unwrap();
-        let actual = app.channel(ch_id).unwrap().strip.pan;
-        assert!(
-            (actual - expected).abs() < 1e-3,
-            "pan '{token}': expected {expected}, got {actual}"
-        );
-    }
-
-    // 3. ParamAddress::Send via `:param send:<RETURN>` and `:param send <RETURN>`.
-    app.execute_command("channel return Verb").unwrap();
-    let ret_id = app
-        .project()
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.name == "Verb")
-        .unwrap()
-        .id;
-    app.execute_command(&format!("channel {ch_name}")).unwrap();
-    app.press_keys(["g", "m", "Enter"]).unwrap();
-    app.execute_command("param send:Verb 40%").unwrap();
-    let s1 = app
-        .channel(ch_id)
-        .unwrap()
-        .sends
-        .iter()
-        .find(|s| s.target == ret_id)
-        .unwrap()
-        .amount;
-    assert!((s1 - 0.4).abs() < 1e-3);
-    app.execute_command("param send Verb 0.65").unwrap();
-    let s2 = app
-        .channel(ch_id)
-        .unwrap()
-        .sends
-        .iter()
-        .find(|s| s.target == ret_id)
-        .unwrap()
-        .amount;
-    assert!((s2 - 0.65).abs() < 1e-3);
-
-    // 4. Effect lookup by name as well as ID in `:fx` and `:mod`.
-    app.execute_command(&format!("fx add filter {ch_name}"))
-        .unwrap();
-    let fx_dev = app.channel(ch_id).unwrap().inserts.last().unwrap().clone();
-    app.execute_command(&format!("fx bypass \"{}\"", fx_dev.name))
-        .unwrap();
-    assert!(app.effect(fx_dev.id).unwrap().1.bypassed);
-    app.execute_command(&format!("fx bypass {}", fx_dev.id))
-        .unwrap();
-    assert!(!app.effect(fx_dev.id).unwrap().1.bypassed);
-
-    app.execute_command("pattern values FxSweep 16 ramp 0:0.2 8:0.9")
-        .unwrap();
-    app.execute_command(&format!(
-        "mod FxCutMod effect \"{}\" cutoff FxSweep",
-        fx_dev.name
-    ))
+fn step_gate_reaches_64_step_ceiling_in_edit_mode() {
+    let mut app = App::new_in_memory(Project::demo(), "gate_ceiling.json".into()).unwrap();
+    app.apply(Action::CreatePattern {
+        name: "LongGate".into(),
+        kind: PatternKind::Notes {
+            steps: vec![
+                note_step(1, 0.8, 1.0),
+                Step::default(),
+                Step::default(),
+                Step::default(),
+            ],
+        },
+    })
     .unwrap();
-    assert!(app.project().modulations.iter().any(|m| {
-        m.target
-            == ModulationTarget::Effect {
-                device: fx_dev.id,
-                parameter: EffectParam::Cutoff,
-            }
-    }));
-
-    // 5. Step.gate reaches the 64.0-step ceiling.
-    app.execute_command("pattern notes LongGate 0 . . .")
-        .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
-    for _ in 0..70 {
-        app.press_keys(["Alt+L"]).unwrap();
-    }
-    let pat = app
+    let pat_id = app
         .project()
         .patterns
         .iter()
         .find(|p| p.name == "LongGate")
+        .unwrap()
+        .id;
+    app.apply(Action::SelectPattern { pattern: pat_id })
         .unwrap();
+    app.set_edit_mode(true).unwrap();
+    for _ in 0..70 {
+        app.press_keys(["L"]).unwrap();
+    }
+    app.set_edit_mode(false).unwrap();
+    let pat = app.pattern(pat_id).unwrap();
     let gate = match &pat.kind {
         PatternKind::Notes { steps } => steps[0].gate,
         other => panic!("expected Notes, got {other:?}"),

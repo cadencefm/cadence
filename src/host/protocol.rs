@@ -113,8 +113,6 @@ pub struct HostRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cmd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<KeySequence>,
     #[serde(default)]
     pub meters: bool,
@@ -607,7 +605,6 @@ pub fn execute_host_request(
     let id = request.id.clone();
 
     let op_count = usize::from(request.action.is_some())
-        + usize::from(request.cmd.is_some())
         + usize::from(request.keys.is_some())
         + usize::from(request.meters)
         + usize::from(request.listen.is_some())
@@ -617,7 +614,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request must specify one of: action, cmd, keys, meters, listen, or screenshot",
+                "Request must specify one of: action, keys, meters, listen, or screenshot",
             ),
             mutated: false,
             quit: false,
@@ -629,7 +626,7 @@ pub fn execute_host_request(
             response: error_response(
                 id,
                 app.revision(),
-                "Request may specify only one of: action, cmd, keys, meters, listen, or screenshot",
+                "Request may specify only one of: action, keys, meters, listen, or screenshot",
             ),
             mutated: false,
             quit: false,
@@ -974,10 +971,8 @@ pub fn execute_host_request(
         };
     }
 
-    let action = match (request.action, request.cmd) {
-        (Some(action), None) => action,
-        (None, Some(line)) => Action::Command { line },
-        _ => unreachable!("op_count == 1"),
+    let Some(action) = request.action else {
+        unreachable!("op_count == 1");
     };
     let is_get_state = matches!(action, Action::GetState);
 
@@ -1477,5 +1472,79 @@ mod tests {
         assert!(!panic_failed);
         assert_eq!(panic_resp["ok"], true);
         assert_eq!(panic_resp["playing"], false);
+    }
+
+    #[test]
+    fn host_request_validates_op_count_and_rejects_unknown_fields() {
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            PathBuf::from("/virtual/project.json"),
+            Arc::new(MemoryHostIo::default()),
+        )
+        .unwrap();
+        let mut ctx = HostRequestContext {
+            audio: None,
+            default_ear_path: PathBuf::from("/virtual/ear.wav"),
+            default_eye_path: PathBuf::from("/virtual/eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let mut hooks = HeadlessOutcomeHooks;
+
+        let empty = execute_host_request_bytes(&mut app, b"{}", &mut ctx, &mut hooks);
+        let HostRequestOutcome::Immediate {
+            response: empty_resp,
+            failed: empty_failed,
+            ..
+        } = empty
+        else {
+            panic!("expected Immediate error for empty request");
+        };
+        assert!(empty_failed);
+        assert_eq!(empty_resp["ok"], false);
+        assert_eq!(
+            empty_resp["error"],
+            "Request must specify one of: action, keys, meters, listen, or screenshot"
+        );
+
+        let multi = execute_host_request(
+            &mut app,
+            HostRequest {
+                meters: true,
+                action: Some(Action::GetState),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response: multi_resp,
+            failed: multi_failed,
+            ..
+        } = multi
+        else {
+            panic!("expected Immediate error for multiple ops");
+        };
+        assert!(multi_failed);
+        assert_eq!(
+            multi_resp["error"],
+            "Request may specify only one of: action, keys, meters, listen, or screenshot"
+        );
+
+        let unknown =
+            execute_host_request_bytes(&mut app, br#"{"unknown_op":true}"#, &mut ctx, &mut hooks);
+        let HostRequestOutcome::Immediate {
+            response: unknown_resp,
+            failed: unknown_failed,
+            ..
+        } = unknown
+        else {
+            panic!("expected Immediate parse error for unknown field");
+        };
+        assert!(unknown_failed);
+        assert_eq!(unknown_resp["ok"], false);
+        assert!(unknown_resp["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("unknown field `unknown_op`")));
     }
 }

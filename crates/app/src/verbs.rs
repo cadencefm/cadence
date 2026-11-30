@@ -12,85 +12,66 @@ pub(super) enum Replace {
 }
 
 impl App {
-    /// The focused Placement deck's non-mutating/explicit verb keys in `NORMAL`, or `None`.
-    pub(super) fn placement_verb(
-        &mut self,
-        id: Id,
-        key: KeyEvent,
-        _count: usize,
-    ) -> Option<Result<Outcome>> {
-        Some(match key.code {
-            KeyCode::Char('r') => {
-                let what = if matches!(
-                    self.selected_control().map(|c| c.target),
-                    Some(ControlTarget::Instrument(_))
-                ) {
-                    Replace::Instrument
-                } else {
-                    Replace::Pattern
-                };
-                self.open_replace(id, what)
-            }
-            KeyCode::Char('f') => self.fork_for_placement(id),
-            KeyCode::Char('o') => self.execute_command(&format!("local {id}")),
-            KeyCode::Char('x') => self.delete_placement(id),
-            KeyCode::Char('X') => self.clear_all_placement_exceptions(id),
-            KeyCode::Char('A') => {
-                let (_, placement) = self.placement(id)?;
-                let pattern = self.part(placement.part)?.pattern;
-                if self.audition_pattern() == Some(pattern) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(pattern, None)
-                }
-            }
-            _ => return None,
-        })
+    pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
+        let what = if matches!(
+            self.selected_control().map(|c| c.target),
+            Some(ControlTarget::Instrument(_))
+        ) {
+            Replace::Instrument
+        } else {
+            Replace::Pattern
+        };
+        self.open_replace(id, what)
     }
 
-    /// The focused Part deck's verb keys, or `None`: `r` rebind, edit a chain row or rename,
-    /// `d` add a transform to the chain, `x` remove the focused transform, `X` delete with confirm.
-    pub(super) fn part_verb(
-        &mut self,
-        id: Id,
-        key: KeyEvent,
-        _count: usize,
-    ) -> Option<Result<Outcome>> {
-        let focused = self.selected_control().map(|c| c.target);
-        Some(match key.code {
-            KeyCode::Char('r') => match focused {
-                Some(ControlTarget::Pattern(_)) => self.open_replace_part(id, Replace::Pattern),
-                Some(ControlTarget::Instrument(_)) => {
-                    self.open_replace_part(id, Replace::Instrument)
-                }
-                Some(ControlTarget::Chain { pattern, .. }) => {
-                    Draft::edit(self.doc.project(), pattern).and_then(|d| self.begin_authoring(d))
-                }
-                // What the song sets is changed on the song.
-                Some(ControlTarget::SongHarmony(_)) => {
-                    self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
-                    Ok(Outcome::default())
-                }
-                Some(ControlTarget::SongFeel) => {
-                    self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
-                    Ok(Outcome::default())
-                }
-                _ => self.begin_workflow(WorkflowKind::RenamePart(id)),
-            },
-            KeyCode::Char('d') => {
-                let site = match focused {
-                    Some(ControlTarget::Chain { site, .. }) => site,
-                    _ => ChainSite::Part(id),
-                };
-                self.begin_wrap(site)
+    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
+        let Some((_, placement)) = self.placement(id) else {
+            return Ok(Outcome::default());
+        };
+        let Some(part) = self.part(placement.part) else {
+            return Ok(Outcome::default());
+        };
+        let pattern = part.pattern;
+        if self.audition_pattern() == Some(pattern) {
+            self.stop_audition()
+        } else {
+            self.start_audition(pattern, None)
+        }
+    }
+
+    pub(super) fn part_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
+        match self.selected_control().map(|c| c.target) {
+            Some(ControlTarget::Pattern(_)) => self.open_replace_part(id, Replace::Pattern),
+            Some(ControlTarget::Instrument(_)) => self.open_replace_part(id, Replace::Instrument),
+            Some(ControlTarget::Chain { pattern, .. }) => {
+                Draft::edit(self.doc.project(), pattern).and_then(|d| self.begin_authoring(d))
             }
-            KeyCode::Char('x') => match focused {
-                Some(ControlTarget::Chain { site, .. }) => self.apply(Action::Unwrap { site }),
-                _ => return None,
-            },
-            KeyCode::Char('X') => self.request_delete_part(id),
-            _ => return None,
-        })
+            // What the song sets is changed on the song.
+            Some(ControlTarget::SongHarmony(_)) => {
+                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
+                Ok(Outcome::default())
+            }
+            Some(ControlTarget::SongFeel) => {
+                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
+                Ok(Outcome::default())
+            }
+            _ => self.begin_workflow(WorkflowKind::RenamePart(id)),
+        }
+    }
+
+    pub(super) fn part_add_transform(&mut self, id: Id) -> Result<Outcome> {
+        let site = match self.selected_control().map(|c| c.target) {
+            Some(ControlTarget::Chain { site, .. }) => site,
+            _ => ChainSite::Part(id),
+        };
+        self.begin_wrap(site)
+    }
+
+    pub(super) fn part_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
+        match self.selected_control().map(|c| c.target) {
+            Some(ControlTarget::Chain { site, .. }) => Some(self.apply(Action::Unwrap { site })),
+            _ => None,
+        }
     }
 
     /// Open the transform form for `site`: choose what to add between it and what it reads.
@@ -110,7 +91,7 @@ impl App {
         self.begin_authoring(Draft::wrap(self.doc.project(), site, input, reader))
     }
 
-    fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         if placement.exceptions.is_empty() {
             self.status = "Placement has no local exceptions to clear".into();
@@ -219,8 +200,7 @@ impl App {
                 );
                 ensure!(
                     start + length <= i64::from(placed.end_step()),
-                    "{} ends there · :section {} length BARS makes it longer",
-                    placed.name,
+                    "{} ends there · edit the section length in Arrange to make it longer",
                     placed.name
                 );
             }
@@ -274,7 +254,7 @@ impl App {
         Ok(out)
     }
 
-    /// Move a placement vertically across arrangement lanes (`Alt+j/k`).
+    /// Move a placement vertically across arrangement lanes (`j`/`k` in `Mode::Edit`).
     pub(super) fn move_placement_lane(
         &mut self,
         id: Id,
@@ -352,9 +332,8 @@ impl App {
         if let Some(placed) = self.placed_section_of(home) {
             ensure!(
                 end_step <= placed.end_step(),
-                "No room after it inside {} · :section {} length BARS makes it longer",
+                "No room after it inside {} · resize the section to make room",
                 placed.name,
-                placed.name
             );
         }
         let end_bar = (end_step as usize).div_ceil(16).max(1);
@@ -440,7 +419,7 @@ impl App {
 
     /// Give one placement its own fork of its pattern. The fork keeps its
     /// inputs, so edits to them still reach it.
-    fn fork_for_placement(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn fork_for_placement(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         let lane = lane.id;
         let mut placement = placement.clone();

@@ -654,6 +654,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
     let mode_rect = Rect::new(top_row.x, top_row.y + 2.0, mode_w, top_row.h - 4.0);
     let (mode_accent, mode_border_w, mode_glow) = match chrome.mode_kind {
         UiModeKind::Jam => (theme.accent.jam, 1.5, theme.glow.jam_border * 0.75),
+        UiModeKind::Edit => (theme.accent.edit, 1.5, theme.glow.edit_border * 0.75),
         UiModeKind::Normal | UiModeKind::Overlay => match chrome.mode_name {
             "STEP INSERT" => (theme.accent.playhead, 1.4, 0.26),
             "VALUE ENTRY" | "MINI EDITOR" => {
@@ -782,6 +783,7 @@ pub struct DeckFrameSpec<'a> {
 ///
 /// Mode signaling is applied centrally here so every deck shares identical visual grammar:
 /// - `NORMAL`: `accent` (cyan), `1.5px` border, subtle `focus_border` glow.
+/// - `EDIT`: `theme.accent.edit` (amber), `2.0px` glowing border (`edit_border`).
 /// - `JAM`: `theme.accent.jam` (electric violet/magenta), `2.2px` glowing border (`jam_border`).
 pub fn draw_deck_frame(
     dl: &mut DisplayList,
@@ -797,6 +799,7 @@ pub fn draw_deck_frame(
         mode,
     } = *spec;
     let is_jam = focused && mode == UiModeKind::Jam;
+    let is_edit = focused && mode == UiModeKind::Edit;
     let (border_col, border_w, glow, header_accent, header_alpha) = if is_jam {
         (
             theme.accent.jam,
@@ -804,6 +807,14 @@ pub fn draw_deck_frame(
             theme.glow.jam_border,
             theme.accent.jam,
             0.15,
+        )
+    } else if is_edit {
+        (
+            theme.accent.edit,
+            2.0,
+            theme.glow.edit_border,
+            theme.accent.edit,
+            0.14,
         )
     } else if focused {
         (accent, 1.5, theme.glow.focus_border, accent, 0.11)
@@ -834,6 +845,8 @@ pub fn draw_deck_frame(
         Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
         if is_jam {
             theme.accent.jam.with_alpha(0.45)
+        } else if is_edit {
+            theme.accent.edit.with_alpha(0.45)
         } else {
             theme.border.subtle
         },

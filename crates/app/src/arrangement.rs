@@ -252,14 +252,7 @@ impl App {
             return Ok(Outcome::default());
         }
         self.input.mode = Mode::Normal;
-        let view = match key.code {
-            KeyCode::Char('p') => Some(ArrangeView::Placements),
-            KeyCode::Char('o') => Some(ArrangeView::Overview),
-            KeyCode::Char('r') => Some(ArrangeView::Roll),
-            KeyCode::Enter => Some(self.arrange_ui.view),
-            _ => None,
-        };
-        match view {
+        match crate::keymap::resolve_arrange_views_prefix(key.code, self.arrange_ui.view) {
             Some(view) => self.apply(Action::SetArrangeView { view }),
             None => Ok(Outcome::default()),
         }

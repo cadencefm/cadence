@@ -537,6 +537,7 @@ impl AssetCatalogs {
 pub struct SettingsUiState {
     pub cursor: usize,
     pub(crate) editing: Option<(SettingsDirKind, String)>,
+    pub(crate) editing_values: bool,
     pub config_dirty: bool,
     pub(crate) persist_on_change: bool,
 }
@@ -544,6 +545,7 @@ pub struct SettingsUiState {
 impl SettingsUiState {
     pub(crate) fn clear_editing(&mut self) {
         self.editing = None;
+        self.editing_values = false;
     }
 }
 
