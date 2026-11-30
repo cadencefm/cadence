@@ -1,17 +1,21 @@
 use cadence_core::{
     material::{
-        Exception, LiveFlags, Modulation, ModulationTarget, ParameterLink, Pattern, PatternKind,
-        PhaseMode, Project,
+        Launchable, LiveFlags, Modulation, Node, NodeBody, Override, PhaseMode, Project,
+        TransformOp,
     },
-    mixer::ChannelRef,
-    music::{Step, StepCondition},
-    params::RackParam,
-    playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope, PlaybackUse},
+    mixer::{ChannelParam, ChannelRef},
+    music::{EndRule, StepChange, StepCondition},
+    params::{ParamAddress, RackParam},
+    playback::{
+        pattern_playback, pattern_playback_live, LiveProjection, PlaybackClock, PlaybackRequest,
+        PlaybackScope, PlaybackUse,
+    },
+    timeline::Segment,
 };
 
-fn request(pattern: u64, step: f64) -> PlaybackRequest {
+fn request(node: u64, step: f64) -> PlaybackRequest {
     PlaybackRequest {
-        pattern,
+        node,
         scope: PlaybackScope::Definition,
         preferred_placement: None,
         clock: PlaybackClock::Song { step },
@@ -44,16 +48,18 @@ fn five_step_and_sixty_four_step_sources_keep_independent_song_coordinates() {
 fn nested_sources_observe_restart_and_negative_offset_without_song_modulo_guessing() {
     let mut project = Project::demo();
     let flags = LiveFlags::default();
-    project.patterns.push(Pattern {
-        id: 9,
-        name: "Higher".into(),
-        kind: PatternKind::Transpose {
-            source: 4,
-            semitones: 12,
+    project.nodes.push(Node::named(
+        10,
+        "Higher",
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 12 },
+            bypassed: false,
+            main: 4,
+            side: Vec::new(),
         },
-    });
-    project.part_mut(2).unwrap().pattern = 9;
+    ));
     let place = project.placement_mut(2).unwrap();
+    place.node = 10;
     place.start_step = 80;
     place.length_steps = 176;
     place.phase = PhaseMode::Restart;
@@ -122,13 +128,10 @@ fn placement_editor_uses_occurrence_time_and_identifies_local_replacements() {
     let place = project.placement_mut(2).unwrap();
     place.phase = PhaseMode::Restart;
     place.offset_steps = -11;
-    place.exceptions.push(Exception {
-        step: 2,
-        value: Step::default(),
-    });
+    place.exceptions.push(StepChange::rest(2));
     let q = PlaybackRequest {
         scope: PlaybackScope::Placement(2),
-        ..request(4, 66.75)
+        ..request(9, 66.75)
     };
     let result = pattern_playback(&project, &flags, q).unwrap();
     assert_eq!(result.period, 192);
@@ -144,7 +147,7 @@ fn placement_editor_uses_occurrence_time_and_identifies_local_replacements() {
         &flags,
         PlaybackRequest {
             scope: PlaybackScope::Placement(2),
-            ..request(4, 40.0)
+            ..request(9, 40.0)
         }
     )
     .unwrap()
@@ -156,24 +159,22 @@ fn placement_editor_uses_occurrence_time_and_identifies_local_replacements() {
 fn conditional_and_rest_positions_still_have_clocks_but_literal_editor_stays_five_steps() {
     let mut project = Project::demo();
     let flags = LiveFlags::default();
-    let PatternKind::Notes { steps } = &mut project.pattern_mut(1).unwrap().kind else {
+    let NodeBody::Notes { events, .. } = &mut project.node_mut(1).unwrap().body else {
         panic!()
     };
-    for step in steps {
-        step.condition = StepCondition { turn: 3, every: 3 };
+    for ev in events {
+        ev.condition = StepCondition { turn: 3, every: 3 };
     }
-    assert_eq!(project.pattern_period(1).unwrap(), 15);
+    assert_eq!(project.node_period(1).unwrap(), 15);
     assert!(!project.resolve_placement(1, 6).unwrap().eligible);
     let result = pattern_playback(&project, &flags, request(1, 6.0)).unwrap();
     assert_eq!(result.period, 5);
     assert_eq!(result.markers[0].step, 1);
     assert_eq!(result.markers[0].cycle, 1);
-    let PatternKind::Notes { steps } = &mut project.pattern_mut(1).unwrap().kind else {
+    let NodeBody::Notes { events, .. } = &mut project.node_mut(1).unwrap().body else {
         panic!()
     };
-    for step in steps {
-        step.active = false;
-    }
+    events.clear();
     assert_eq!(
         pattern_playback(&project, &flags, request(1, 6.0)).unwrap(),
         result
@@ -185,7 +186,7 @@ fn isolated_preview_maps_only_its_sources_and_never_fabricates_song_uses() {
     let project = Project::demo();
     let flags = LiveFlags::default();
     let clock = PlaybackClock::Audition {
-        pattern: 4,
+        node: 4,
         step: 36.5,
         length: 37,
     };
@@ -202,7 +203,7 @@ fn isolated_preview_maps_only_its_sources_and_never_fabricates_song_uses() {
     assert_eq!(result.markers[0].kind, PlaybackUse::Audition);
     assert_eq!(result.markers[0].position, 1.5);
     assert_eq!(result.markers[0].placement, None);
-    assert_eq!(result.markers[0].part, None);
+    assert_eq!(result.markers[0].lane, None);
     assert!(pattern_playback(
         &project,
         &flags,
@@ -220,7 +221,7 @@ fn isolated_preview_maps_only_its_sources_and_never_fabricates_song_uses() {
         PlaybackRequest {
             scope: PlaybackScope::Placement(2),
             clock,
-            ..request(4, 0.0)
+            ..request(9, 0.0)
         }
     )
     .unwrap()
@@ -231,7 +232,7 @@ fn isolated_preview_maps_only_its_sources_and_never_fabricates_song_uses() {
         &flags,
         PlaybackRequest {
             clock: PlaybackClock::Audition {
-                pattern: 4,
+                node: 4,
                 step: 38.25,
                 length: 37,
             },
@@ -246,31 +247,32 @@ fn isolated_preview_maps_only_its_sources_and_never_fabricates_song_uses() {
 }
 
 #[test]
-fn per_note_links_follow_placement_time_while_global_sources_follow_song_time() {
+fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time() {
     let mut project = Project::demo();
     let mut flags = LiveFlags::default();
     project.placement_mut(2).unwrap().phase = PhaseMode::Restart;
     project.placement_mut(2).unwrap().offset_steps = 3;
-    project
-        .part_mut(3)
-        .unwrap()
-        .parameter_links
-        .push(ParameterLink {
-            target: cadence_core::params::InstrumentParam::Rack {
-                param: RackParam::Pan,
+    project.nodes.push(Node::named(
+        10,
+        "Bass pan",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "pan".into(),
             },
-            pattern: 8,
-        });
+            bypassed: false,
+            main: 5,
+            side: vec![8],
+        },
+    ));
+    project.placement_mut(3).unwrap().node = 10;
     project.modulations.push(Modulation {
         id: 2,
         name: "Global pan".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Rack {
             instrument: 1,
-            parameter: cadence_core::params::InstrumentParam::Rack {
-                param: RackParam::Pan,
-            },
+            param: RackParam::Pan,
         },
-        pattern: 8,
+        node: 8,
     });
     project.validate().unwrap();
     let result = pattern_playback(&project, &flags, request(8, 66.25)).unwrap();
@@ -280,7 +282,7 @@ fn per_note_links_follow_placement_time_while_global_sources_follow_song_time() 
         .iter()
         .find(|m| m.placement == Some(2))
         .unwrap();
-    assert_eq!(lead.kind, PlaybackUse::ParameterLink);
+    assert_eq!(lead.kind, PlaybackUse::Placement);
     assert_eq!(lead.position, 5.25);
     let global = result
         .markers
@@ -303,8 +305,9 @@ fn per_note_links_follow_placement_time_while_global_sources_follow_song_time() 
     assert_eq!(energy.markers[0].position, 66.25);
     assert_eq!(
         project.modulations[0].target,
-        ModulationTarget::ChannelGain {
-            channel: ChannelRef::Channel(4)
+        ParamAddress::Channel {
+            channel: ChannelRef::Channel(4),
+            param: ChannelParam::Gain,
         }
     );
 }
@@ -345,7 +348,7 @@ fn malformed_query_coordinates_and_scope_fail_without_guessing() {
         &flags,
         PlaybackRequest {
             clock: PlaybackClock::Audition {
-                pattern: 4,
+                node: 4,
                 step: 0.0,
                 length: 0
             },
@@ -357,11 +360,6 @@ fn malformed_query_coordinates_and_scope_fail_without_guessing() {
 
 #[test]
 fn past_end_never_wraps_arrangement_while_active_override_stays_visible() {
-    use cadence_core::material::{LanePart, Override, PhaseMode};
-    use cadence_core::music::EndRule;
-    use cadence_core::playback::{pattern_playback_live, LiveProjection};
-    use cadence_core::timeline::Segment;
-
     let mut project = Project::demo();
     project.end = EndRule::Continue;
     let flags = LiveFlags::default();
@@ -388,12 +386,12 @@ fn past_end_never_wraps_arrangement_while_active_override_stays_visible() {
         "arrangement must never wrap past a continuing/stopping end"
     );
 
-    // With an active override on lane 1 (part 2 uses pattern 4 which consumes pattern 1),
+    // With an active override on lane 1 (node 9 consumes node 4 which consumes node 1),
     // the override marker stays visible past the continuing end!
     let active = [Override {
         lane: 1,
-        part: LanePart {
-            part: 2,
+        entry: Launchable {
+            node: 9,
             phase: PhaseMode::Song,
             offset_steps: 0,
         },

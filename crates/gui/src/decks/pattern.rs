@@ -18,14 +18,23 @@ pub fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let accent = view
-        .pattern_id
-        .map_or(theme.accent.focus, |id| theme.track_color(id as usize));
+    let accent = if view.bypassed {
+        theme.badges.bypass
+    } else {
+        view.node_id
+            .map_or(theme.accent.focus, |id| theme.track_color(id as usize))
+    };
     let badge = if view.empty {
         String::new()
     } else {
+        let ptr_tag = if view.pointer_count >= 2 {
+            format!(" · ×{}", view.pointer_count)
+        } else {
+            String::new()
+        };
+        let byp_tag = if view.bypassed { " · BYP" } else { "" };
         format!(
-            "{} · {} · {} steps · zoom {:.0}% · {}",
+            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {:.0}% · {}",
             view.kind_label,
             view.scope_label,
             view.period,
@@ -84,19 +93,29 @@ pub fn draw_pattern(
         let mut sx = src_row.x + 70.0;
         let cw = theme.char_width(theme.font.small);
         for chip in &view.sources {
+            let byp = if chip.bypassed { " · BYP" } else { "" };
             let lbl = if chip.selected {
-                format!("▸ {} ({})", chip.name, chip.kind_label)
+                format!("▸ {} ({}{byp})", chip.name, chip.kind_label)
             } else {
-                format!("{} ({})", chip.name, chip.kind_label)
+                format!("{} ({}{byp})", chip.name, chip.kind_label)
             };
-            let w = (lbl.chars().count() as f32 * cw + 16.0).min(196.0);
+            let w = (lbl.chars().count() as f32 * cw + 16.0).min(260.0);
             if sx + w > src_row.right() {
                 break;
             }
             let r = Rect::new(sx, src_row.y + 2.0, w, src_row.h - 4.0);
-            let ccol = theme.track_color(chip.id as usize);
+            let ccol = if chip.bypassed {
+                theme.badges.bypass
+            } else {
+                theme.track_color(chip.id as usize)
+            };
             let (bg, border, bw, glow) = if chip.selected && view.focused {
-                (ccol.with_alpha(0.28), ccol, 1.5, 0.22)
+                (
+                    ccol.with_alpha(0.28),
+                    ccol,
+                    1.5,
+                    if chip.bypassed { 0.08 } else { 0.22 },
+                )
             } else if chip.selected {
                 (ccol.with_alpha(0.14), ccol.with_alpha(0.72), 1.2, 0.0)
             } else {
@@ -111,6 +130,8 @@ pub fn draw_pattern(
                 chip.selected,
                 if chip.selected {
                     ccol
+                } else if chip.bypassed {
+                    theme.text.muted
                 } else {
                     theme.text.primary
                 },
@@ -275,60 +296,13 @@ pub fn draw_pattern(
         }
     }
 
-    // Inline Strudel/Tidal Mini-Notation code bar when viewing a Mini pattern.
-    if let Some(code) = &view.mini_code {
-        let (code_row, rest) = content_area.split_top(28.0);
-        content_area = rest;
-        let bar = Rect::new(code_row.x, code_row.y + 1.0, code_row.w, code_row.h - 4.0);
-        dl.panel(
-            bar,
-            theme.surface.recessed,
-            accent.with_alpha(0.70),
-            theme.radii.badge,
-            1.2,
-            0.16,
-        );
-        let badge_w = 54.0;
-        let badge_r = Rect::new(bar.x + 4.0, bar.y + 3.0, badge_w, bar.h - 6.0);
-        dl.rounded_glow(badge_r, accent.with_alpha(0.24), theme.radii.badge, 0.14);
-        dl.text(
-            badge_r,
-            "MINI ▸",
-            theme.font.small,
-            true,
-            accent,
-            TextAlign::Center,
-        );
-        let hint_w = 124.0;
-        let code_x = badge_r.right() + 8.0;
-        let code_w = (bar.right() - hint_w - code_x - 6.0).max(20.0);
-        let max_c = (code_w / theme.char_width(theme.font.body)) as usize;
-        dl.text(
-            Rect::new(code_x, bar.y, code_w, bar.h),
-            trim_label(code, max_c),
-            theme.font.body,
-            false,
-            theme.text.primary,
-            TextAlign::Left,
-        );
-        if bar.w >= 260.0 {
-            dl.text(
-                Rect::new(bar.right() - hint_w - 4.0, bar.y, hint_w, bar.h),
-                "Enter · edit",
-                theme.font.small - 0.5,
-                false,
-                theme.text.muted,
-                TextAlign::Right,
-            );
-        }
-    }
-
     match &view.content {
         PatternContentView::Empty => {}
         PatternContentView::Notes {
             steps,
             sub_notes,
             pitch_range,
+            zone_labels,
         } => {
             draw_notes_roll(
                 dl,
@@ -338,6 +312,7 @@ pub fn draw_pattern(
                     steps,
                     sub_notes,
                     pitch_range: *pitch_range,
+                    zone_labels,
                 },
                 accent,
                 theme,
@@ -382,7 +357,7 @@ fn playhead_color(kind: PlaybackUse, theme: &Theme) -> Color {
         PlaybackUse::Placement => theme.accent.playhead,
         PlaybackUse::Override => theme.accent.override_bar,
         PlaybackUse::Audition => theme.accent.audition,
-        PlaybackUse::ParameterLink | PlaybackUse::Modulation => theme.accent.modulation,
+        PlaybackUse::Modulation => theme.accent.modulation,
     }
 }
 
@@ -407,6 +382,7 @@ struct NotesRollData<'a> {
     steps: &'a [cadence_app::view::PatternNoteStep],
     sub_notes: &'a [cadence_app::view::SubStepNoteView],
     pitch_range: (u8, u8),
+    zone_labels: &'a [(u8, String)],
 }
 
 struct PatternSubHeader<'a> {
@@ -469,6 +445,34 @@ fn draw_pattern_sub_header(
     );
 }
 
+fn compact_scale_header(root_note: &str, scale_name: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let full = format!("{root_note} {scale_name}");
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let short = match scale_name {
+        "Major" => "Maj",
+        "Minor" => "Min",
+        "Dorian" => "Dor",
+        "Phrygian" => "Phr",
+        "Lydian" => "Lyd",
+        "Mixolydian" => "Mix",
+        "Harmonic Minor" => "HMn",
+        "Melodic Minor" => "MMn",
+        "Pentatonic Major" => "PMj",
+        "Pentatonic Minor" => "PMn",
+        "Blues" => "Blu",
+        "Whole Tone" => "WT",
+        "Chromatic" => "Chr",
+        "Custom" => "Cst",
+        other => other,
+    };
+    trim_label(&format!("{root_note} {short}"), max_chars)
+}
+
 fn draw_notes_roll(
     dl: &mut DisplayList,
     area: Rect,
@@ -481,37 +485,60 @@ fn draw_notes_roll(
         steps,
         sub_notes,
         pitch_range,
+        zone_labels,
     } = *data;
-    let gutter_w = 48.0;
+    let has_zones = !zone_labels.is_empty();
+    let gutter_w = if has_zones {
+        82.0_f32.min((area.w * 0.28).max(48.0))
+    } else {
+        48.0
+    };
     let voice_bar_h = if area.h >= 120.0 { 22.0 } else { 0.0 };
     let (voice_bar, rest_area) = area.split_top(voice_bar_h);
     let vel_h = if rest_area.h >= 145.0 { 42.0 } else { 0.0 };
     let (top, vel_area) = rest_area.split_bottom(vel_h);
-    let (step_hdr, roll_body) = top.split_top(20.0);
+    let (step_hdr, after_hdr) = top.split_top(20.0);
+    let has_step_badges = steps
+        .iter()
+        .any(|s| s.event_badge.is_some() || s.overridden);
+    let badge_strip_h = if has_step_badges && after_hdr.h >= 84.0 {
+        16.0
+    } else {
+        0.0
+    };
+    let (badge_strip, roll_body) = after_hdr.split_top(badge_strip_h);
 
     // Focused step & polyphonic voice readout bar (`Voice 2/4 · A♭4 · len 1.50 · vel 88%`).
     if voice_bar_h >= 18.0 {
-        let literal_editable = view.editable_literal || view.is_placement_scope;
-        let mode_col = if view.insert_mode {
-            theme.accent.playhead
+        let step_editable = view.editable_literal || view.is_placement_scope || view.is_variation;
+        let (pill_lbl, pill_w, mode_col) = if view.insert_mode {
+            ("STEP INSERT", 92.0, theme.accent.playhead)
+        } else if view.edit_mode {
+            ("EDIT", 56.0, theme.accent.edit)
+        } else if view.bypassed {
+            ("BYPASSED", 76.0, theme.badges.bypass)
+        } else if view.is_variation {
+            ("VARIATION", 82.0, theme.badges.variation)
+        } else if step_editable {
+            ("SELECT", 68.0, theme.accent.focus)
         } else {
-            theme.accent.focus
+            ("DERIVED", 72.0, theme.accent.focus)
         };
         let bar_rect = Rect::new(voice_bar.x, voice_bar.y, voice_bar.w, voice_bar.h - 2.0);
         let readout = match &view.voice_readout {
             Some(r) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
-            None if literal_editable => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  o add note · i step insert",
+            None if view.is_variation => format!(
+                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert · x clear Δ",
                 view.cursor + 1,
                 view.period
             ),
-            None if view.mini_code.is_some() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  Enter edit mini · F freeze",
+            None if step_editable => format!(
+                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
                 view.cursor + 1,
                 view.period
             ),
             None if !view.sources.is_empty() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  j/k source · Enter/gs open · F freeze",
+                "STEP {:02}/{:02}  ·  Rest  ·  H/L source · Enter/gs open · F freeze",
                 view.cursor + 1,
                 view.period
             ),
@@ -520,15 +547,6 @@ fn draw_notes_roll(
                 view.cursor + 1,
                 view.period
             ),
-        };
-        let (pill_lbl, pill_w) = if view.insert_mode {
-            ("STEP INSERT", 92.0)
-        } else if literal_editable {
-            ("SELECT", 68.0)
-        } else if view.mini_code.is_some() {
-            ("MINI", 56.0)
-        } else {
-            ("DERIVED", 72.0)
         };
         draw_pattern_sub_header(
             dl,
@@ -555,19 +573,58 @@ fn draw_notes_roll(
 
     // Step numbers header.
     dl.fill(step_hdr, theme.surface.recessed);
-    dl.text(
-        Rect::new(step_hdr.x + 4.0, step_hdr.y, gutter_w - 8.0, step_hdr.h),
-        format!("{} {}", view.root_note, view.scale_name),
-        theme.font.small - 1.0,
-        true,
-        theme.text.muted,
-        TextAlign::Left,
+    let hdr_clip = Rect::new(
+        step_hdr.x,
+        step_hdr.y,
+        (gutter_w - 2.0).max(1.0),
+        step_hdr.h,
     );
+    dl.push_clip(hdr_clip);
+    if has_zones {
+        let hdr_font = theme.font.small - 1.0;
+        let hdr_rect = Rect::new(
+            step_hdr.x + 4.0,
+            step_hdr.y,
+            (gutter_w - 8.0).max(8.0),
+            step_hdr.h,
+        );
+        let max_c = (hdr_rect.w / theme.char_width(hdr_font)).floor().max(3.0) as usize;
+        dl.text(
+            hdr_rect,
+            trim_label("KIT PADS", max_c),
+            hdr_font,
+            true,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+    } else {
+        let hdr_font = theme.font.small - 1.5;
+        let hdr_rect = Rect::new(
+            step_hdr.x + 2.0,
+            step_hdr.y,
+            (gutter_w - 4.0).max(8.0),
+            step_hdr.h,
+        );
+        let max_c = (hdr_rect.w / theme.char_width(hdr_font)).floor().max(2.0) as usize;
+        dl.text(
+            hdr_rect,
+            compact_scale_header(&view.root_note, view.scale_name, max_c),
+            hdr_font,
+            true,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    }
+    dl.pop_clip();
     let active_cur_col = if view.insert_mode {
         theme.accent.playhead
+    } else if view.edit_mode {
+        theme.accent.edit
     } else {
         theme.accent.focus
     };
+    let bar_steps = view.steps_per_bar.max(1);
+    let beat_steps = view.steps_per_beat.max(1);
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
         if st.selected {
@@ -576,15 +633,21 @@ fn draw_notes_roll(
                 active_cur_col.with_alpha(0.22),
             );
         }
-        if i % 4 == 0 || step_w >= 26.0 || st.selected {
+        let is_bar = st.step_index % bar_steps == 0;
+        let is_beat = st.step_index % beat_steps == 0;
+        if is_beat || step_w >= 26.0 || st.selected {
             dl.text(
                 Rect::new(sx, step_hdr.y, step_w.max(22.0), step_hdr.h),
                 format!("{:02}", st.step_index + 1),
                 theme.font.small - 1.0,
-                st.selected || i % 4 == 0,
+                st.selected || is_bar || is_beat,
                 if st.selected {
                     active_cur_col
-                } else if i % 4 == 0 {
+                } else if st.overridden {
+                    override_accent(view, theme)
+                } else if is_bar {
+                    theme.text.primary
+                } else if is_beat {
                     theme.text.secondary
                 } else {
                     theme.text.muted
@@ -594,10 +657,113 @@ fn draw_notes_roll(
         }
     }
 
-    // Pitch rows with scale-degree highlighting.
+    // Optional compact sparse event / Variation delta badge strip (`×N`, `?P%`, `rK`, `Δ`).
+    if badge_strip_h >= 12.0 {
+        dl.fill(badge_strip, theme.surface.recessed.with_alpha(0.82));
+        dl.fill(
+            Rect::new(
+                badge_strip.x,
+                badge_strip.bottom() - 1.0,
+                badge_strip.w,
+                1.0,
+            ),
+            theme.border.subtle.with_alpha(0.75),
+        );
+        let badge_gutter = Rect::new(
+            badge_strip.x + 2.0,
+            badge_strip.y,
+            (gutter_w - 6.0).max(8.0),
+            badge_strip.h,
+        );
+        let strip_label = if view.is_variation {
+            "Δ / EV"
+        } else if view.is_placement_scope {
+            "EXC"
+        } else {
+            "EVENTS"
+        };
+        let bfont = (theme.font.small - 2.0).max(8.5);
+        let max_g = (badge_gutter.w / theme.char_width(bfont)).floor().max(2.0) as usize;
+        dl.text(
+            badge_gutter,
+            trim_label(strip_label, max_g),
+            bfont,
+            true,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+
+        dl.push_clip(Rect::new(grid.x, badge_strip.y, grid.w, badge_strip.h));
+        let bcw = theme.char_width(bfont);
+        for (i, st) in steps.iter().enumerate() {
+            let sx = grid.x + i as f32 * step_w;
+            if st.selected {
+                dl.fill(
+                    Rect::new(sx, badge_strip.y, step_w, badge_strip.h),
+                    active_cur_col.with_alpha(0.14),
+                );
+            }
+            let badge_spec: Option<(String, Color)> = match (&st.event_badge, st.overridden) {
+                (Some(eb), true) => {
+                    let col = step_event_badge_color(st, theme);
+                    Some((format!("Δ {eb}"), col))
+                }
+                (Some(eb), false) => Some((eb.clone(), step_event_badge_color(st, theme))),
+                (None, true) => Some((
+                    if st.active {
+                        "Δ".into()
+                    } else {
+                        "Δ⊘".into()
+                    },
+                    override_accent(view, theme),
+                )),
+                (None, false) => None,
+            };
+            if let Some((lbl, col)) = badge_spec {
+                let pr = Rect::new(
+                    sx + 1.0,
+                    badge_strip.y + 1.5,
+                    (step_w - 2.0).max(10.0),
+                    (badge_strip.h - 3.5).max(10.0),
+                );
+                dl.panel(
+                    pr,
+                    col.with_alpha(0.18),
+                    col.with_alpha(0.75),
+                    theme.radii.badge,
+                    0.8,
+                    if st.selected { 0.16 } else { 0.0 },
+                );
+                let max_c = ((pr.w - 4.0) / bcw).floor().max(1.0) as usize;
+                dl.text(
+                    pr.inset(2.0, 0.0),
+                    trim_label(&lbl, max_c),
+                    bfont,
+                    true,
+                    col,
+                    TextAlign::Center,
+                );
+            }
+        }
+        dl.pop_clip();
+    }
+
+    // Pitch rows with scale-degree highlighting (or Kit pad-zone highlighting).
     let (lo, hi) = pitch_range;
     let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
     let row_h = (grid.h / rows as f32).max(5.0);
+    let active_zone_midi = if has_zones {
+        steps.iter().find(|s| s.selected && s.active).map(|s| {
+            s.voices
+                .iter()
+                .find(|v| v.selected)
+                .map_or(s.midi, |v| v.midi)
+        })
+    } else {
+        None
+    };
+    let root_zone_midi = zone_labels.first().map(|(m, _)| *m);
+
     for r_idx in 0..rows {
         let midi = hi.saturating_sub(r_idx as u8);
         let y = grid.y + r_idx as f32 * row_h;
@@ -605,7 +771,20 @@ fn draw_notes_roll(
             break;
         }
         let pc = midi % 12;
-        let bg = if pc == view.root_pc {
+        let bg = if has_zones {
+            let has_zone = PatternContentView::zone_label_for(zone_labels, midi).is_some();
+            if active_zone_midi == Some(midi) {
+                theme.surface.key_root
+            } else if has_zone {
+                if r_idx.is_multiple_of(2) {
+                    theme.surface.key_scale
+                } else {
+                    theme.surface.key_white
+                }
+            } else {
+                theme.surface.key_black
+            }
+        } else if pc == view.root_pc {
             theme.surface.key_root
         } else if view.scale_pcs[pc as usize] {
             theme.surface.key_scale
@@ -619,7 +798,68 @@ fn draw_notes_roll(
             Rect::new(grid.x, y + row_h - 1.0, grid.w, 1.0),
             theme.border.grid_step.with_alpha(0.6),
         );
-        if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
+    }
+
+    // Y-axis gutter labels, clipped strictly to the left of step 01.
+    let gutter_clip = Rect::new(
+        roll_body.x,
+        roll_body.y,
+        (gutter_w - 2.0).max(1.0),
+        roll_body.h,
+    );
+    dl.push_clip(gutter_clip);
+    for r_idx in 0..rows {
+        let midi = hi.saturating_sub(r_idx as u8);
+        let y = grid.y + r_idx as f32 * row_h;
+        if y >= grid.bottom() {
+            break;
+        }
+        let pc = midi % 12;
+        if has_zones {
+            if let Some(zone_name) = PatternContentView::zone_label_for(zone_labels, midi) {
+                if row_h >= 8.0 {
+                    let font_sz = (theme.font.small - 1.0).min(row_h * 0.85).max(8.5);
+                    let lbl_rect = Rect::new(
+                        roll_body.x + 2.0,
+                        y,
+                        (gutter_w - 6.0).max(8.0),
+                        row_h.max(12.0),
+                    );
+                    let max_c = ((lbl_rect.w - 4.0) / theme.char_width(font_sz))
+                        .floor()
+                        .max(3.0) as usize;
+                    let raw = format!("{} {zone_name}", note_name(midi));
+                    let highlighted =
+                        active_zone_midi == Some(midi) || root_zone_midi == Some(midi);
+                    dl.text(
+                        lbl_rect,
+                        trim_label(&raw, max_c),
+                        font_sz,
+                        highlighted,
+                        if highlighted {
+                            theme.accent.focus
+                        } else {
+                            theme.text.secondary
+                        },
+                        TextAlign::Right,
+                    );
+                }
+            } else if row_h >= 12.0 || pc == 0 {
+                dl.text(
+                    Rect::new(
+                        roll_body.x + 2.0,
+                        y,
+                        (gutter_w - 6.0).max(8.0),
+                        row_h.max(13.0),
+                    ),
+                    note_name(midi),
+                    (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Right,
+                );
+            }
+        } else if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
             dl.text(
                 Rect::new(roll_body.x + 2.0, y, gutter_w - 6.0, row_h.max(13.0)),
                 note_name(midi),
@@ -634,19 +874,26 @@ fn draw_notes_roll(
             );
         }
     }
+    dl.pop_clip();
 
-    // Vertical step/beat grid lines + active cursor column.
+    // Vertical step/beat grid lines + active cursor / Variation override column wash.
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
+        if st.overridden {
+            dl.fill(
+                Rect::new(sx, grid.y, step_w, grid.h),
+                override_accent(view, theme).with_alpha(0.06),
+            );
+        }
         if st.selected {
             dl.fill(
                 Rect::new(sx, grid.y, step_w, grid.h),
                 active_cur_col.with_alpha(if view.insert_mode { 0.12 } else { 0.07 }),
             );
         }
-        let line_col = if i % 16 == 0 {
+        let line_col = if st.step_index % bar_steps == 0 {
             theme.border.grid_bar
-        } else if i % 4 == 0 {
+        } else if st.step_index % beat_steps == 0 {
             theme.border.grid_beat
         } else {
             theme.border.grid_step
@@ -654,56 +901,104 @@ fn draw_notes_roll(
         dl.fill(Rect::new(sx, grid.y, 1.0, grid.h), line_col);
     }
 
-    // Note pills: use fractional sub-step bars when algebra/mini-notation produces sub-step timing.
+    // Note pills: use fractional sub-step bars when sparse sub-step offsets/retriggers or algebra produce sub-step timing.
     dl.push_clip(grid);
     if !sub_notes.is_empty() {
-        for ev in sub_notes {
-            if ev.midi < lo || ev.midi > hi {
-                continue;
-            }
-            let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-            let r_idx = hi.saturating_sub(ev.midi) as f32;
-            let ny = grid.y + r_idx * row_h + 1.0;
-            let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
-            let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
-            let base_col = if ev.offset > 0.001 {
-                theme.accent.modulation.mix(accent, 0.55)
-            } else {
-                accent
-            };
-            let fill = base_col.scale_rgb(0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0));
-            let hit = view.playheads.iter().any(|ph| {
-                let start = ev.step_index as f64 + f64::from(ev.offset);
-                let end = start + f64::from(ev.gate.max(0.12));
-                ph.position >= start && ph.position < end
-            });
-            dl.panel(
-                nr,
-                if hit { base_col.scale_rgb(1.25) } else { fill },
-                if ev.selected {
-                    theme.accent.warning_key
+        // Draw non-focused pills first, then the single focused sub-step pill last so its border/halo sits cleanly on top.
+        for pass_focused in [false, true] {
+            for ev in sub_notes {
+                if ev.focused_voice != pass_focused {
+                    continue;
+                }
+                if ev.midi < lo || ev.midi > hi {
+                    continue;
+                }
+                let step_meta = steps.get(ev.step_rel);
+                let is_overridden = step_meta.is_some_and(|s| s.overridden);
+                let is_inherited = step_meta.is_some_and(|s| s.inherited);
+                let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
+                let r_idx = hi.saturating_sub(ev.midi) as f32;
+                let ny = grid.y + r_idx * row_h + 1.0;
+                let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
+                let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
+                let base_col = if is_overridden {
+                    override_accent(view, theme)
+                } else if is_inherited {
+                    theme.accent.routing
+                } else if ev.offset > 0.001 {
+                    theme.accent.modulation.mix(accent, 0.55)
                 } else {
-                    base_col
-                },
-                theme.radii.note,
-                if ev.selected { 1.4 } else { 0.8 },
-                if hit {
-                    theme.glow.active_note
-                } else if ev.selected {
-                    0.22
+                    accent
+                };
+                let sibling_on_cursor = ev.selected && !ev.focused_voice;
+                let vel_scale = if sibling_on_cursor {
+                    0.36 + 0.34 * ev.velocity.clamp(0.0, 1.0)
                 } else {
-                    0.0
-                },
-            );
-            if ev.primary && nr.w >= 24.0 && nr.h >= 12.0 {
-                dl.text(
-                    nr.inset(3.0, 0.0),
-                    &ev.note_name,
-                    theme.font.small - 1.5,
-                    true,
-                    theme.text.inverted,
-                    TextAlign::Left,
+                    0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0)
+                };
+                let mut fill = base_col.scale_rgb(vel_scale);
+                if is_inherited {
+                    fill = fill.with_alpha(0.78);
+                }
+                let hit = view.playheads.iter().any(|ph| {
+                    let start = ev.step_index as f64 + f64::from(ev.offset);
+                    let end = start + f64::from(ev.gate.max(0.12));
+                    ph.position >= start && ph.position < end
+                });
+                let (border_col, border_w, glow) = if ev.focused_voice && view.insert_mode {
+                    (theme.accent.playhead, 2.0, 0.34)
+                } else if ev.focused_voice && view.edit_mode {
+                    (theme.accent.edit, 2.0, theme.glow.edit_border.max(0.32))
+                } else if ev.focused_voice {
+                    (theme.accent.focus, 2.0, theme.glow.focus_border.max(0.30))
+                } else if sibling_on_cursor {
+                    (theme.accent.warning_key.with_alpha(0.55), 1.0, 0.0)
+                } else if hit {
+                    (base_col, 1.0, theme.glow.active_note)
+                } else {
+                    (base_col, 0.8, 0.0)
+                };
+                dl.panel(
+                    nr,
+                    if hit { base_col.scale_rgb(1.25) } else { fill },
+                    border_col,
+                    theme.radii.note,
+                    border_w,
+                    if hit {
+                        theme.glow.active_note.max(glow)
+                    } else {
+                        glow
+                    },
                 );
+                let label_occluded = !ev.focused_voice
+                    && sub_notes.iter().any(|other| {
+                        if other.midi != ev.midi {
+                            return false;
+                        }
+                        let other_sx = grid.x + (other.step_rel as f32 + other.offset) * step_w;
+                        let other_w = (step_w * other.gate.max(0.18) - 1.5).max(4.0);
+                        let covers_label = other_sx < sx + 22.0 && other_sx + other_w > sx;
+                        if !covers_label {
+                            return false;
+                        }
+                        other.focused_voice
+                            || (other.step_rel, other.offset.to_bits())
+                                > (ev.step_rel, ev.offset.to_bits())
+                    });
+                if ev.primary && !label_occluded && nr.w >= 24.0 && nr.h >= 12.0 {
+                    dl.text(
+                        nr.inset(3.0, 0.0),
+                        &ev.note_name,
+                        theme.font.small - 1.5,
+                        true,
+                        if sibling_on_cursor {
+                            theme.text.inverted.with_alpha(0.90)
+                        } else {
+                            theme.text.inverted
+                        },
+                        TextAlign::Left,
+                    );
+                }
             }
         }
     } else {
@@ -713,7 +1008,7 @@ fn draw_notes_roll(
             }
             let sx = grid.x + i as f32 * step_w;
             let base_col = if st.overridden {
-                theme.accent.modulation
+                override_accent(view, theme)
             } else if st.inherited {
                 theme.accent.routing
             } else {
@@ -740,12 +1035,17 @@ fn draw_notes_roll(
                         0.48 + 0.52 * v.velocity.clamp(0.0, 1.0)
                     };
                     let mut fill = base_col.scale_rgb(vel_scale);
+                    if st.inherited && !st.selected {
+                        fill = fill.with_alpha(0.78);
+                    }
                     let hit = is_step_sounding(&view.playheads, st.step_index, v.gate);
                     if hit {
                         fill = base_col.scale_rgb(1.25);
                     }
                     let (border_col, border_w, glow) = if v.selected && view.insert_mode {
                         (theme.accent.playhead, 2.0, 0.32)
+                    } else if v.selected && view.edit_mode {
+                        (theme.accent.edit, 2.0, theme.glow.edit_border.max(0.28))
                     } else if v.selected {
                         (theme.accent.focus, 2.0, theme.glow.focus_border.max(0.28))
                     } else if sibling_on_cursor {
@@ -804,18 +1104,20 @@ fn draw_notes_roll(
                 let sx = vgrid.x + (ev.step_rel as f32 + ev.offset) * step_w;
                 let bar_h = (vgrid.h - 4.0) * ev.velocity.clamp(0.05, 1.0);
                 let bar_w = (step_w * 0.28).clamp(2.5, 8.0);
-                let col = if ev.selected {
-                    theme.accent.warning_key
+                let (col, glow) = if ev.focused_voice {
+                    (active_cur_col, 0.36)
+                } else if ev.selected {
+                    (theme.accent.warning_key.with_alpha(0.65), 0.14)
                 } else if ev.offset > 0.001 {
-                    theme.accent.modulation.mix(accent, 0.55)
+                    (theme.accent.modulation.mix(accent, 0.55), 0.10)
                 } else {
-                    accent
+                    (accent, 0.10)
                 };
                 dl.rounded_glow(
                     Rect::new(sx + 1.0, vgrid.bottom() - bar_h - 2.0, bar_w, bar_h),
                     col,
                     1.5,
-                    if ev.selected { 0.30 } else { 0.10 },
+                    glow,
                 );
             }
         } else {
@@ -849,6 +1151,24 @@ fn draw_notes_roll(
             }
         }
         draw_playheads(dl, vgrid, view, theme);
+    }
+}
+
+fn override_accent(view: &PatternDeckView, theme: &Theme) -> Color {
+    if view.is_variation {
+        theme.badges.variation
+    } else {
+        theme.accent.modulation
+    }
+}
+
+fn step_event_badge_color(st: &cadence_app::view::PatternNoteStep, theme: &Theme) -> Color {
+    if st.probability < 0.999 {
+        theme.accent.warning_key
+    } else if st.retrigger > 1 {
+        theme.accent.modulation
+    } else {
+        theme.badges.variation
     }
 }
 
@@ -917,9 +1237,11 @@ fn draw_rhythm_pads(
     let pad_h = (grid.h * 0.52).clamp(28.0, 72.0);
     let pad_y = grid.y + (grid.h - pad_h) * 0.45;
 
+    let beat_steps = view.steps_per_beat.max(1);
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
-        let pad_gap = if i % 4 == 0 && i > 0 { 4.0 } else { 2.0 };
+        let is_beat = st.step_index % beat_steps == 0;
+        let pad_gap = if is_beat && i > 0 { 4.0 } else { 2.0 };
         let r = Rect::new(
             sx + pad_gap,
             pad_y,
@@ -943,7 +1265,7 @@ fn draw_rhythm_pads(
                 theme.surface.recessed,
                 if st.selected {
                     sel_col
-                } else if i % 4 == 0 {
+                } else if is_beat {
                     theme.border.grid_bar
                 } else {
                     theme.border.subtle
@@ -963,7 +1285,7 @@ fn draw_rhythm_pads(
             Rect::new(r.x, r.bottom() + 4.0, r.w, 16.0),
             format!("{:02}", st.step_index + 1),
             theme.font.small - 1.0,
-            st.selected || i % 4 == 0,
+            st.selected || is_beat,
             if st.selected {
                 sel_col
             } else {
@@ -1028,7 +1350,7 @@ fn draw_value_curve(
             };
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · Alt+j/k adjust · Enter exact · m mode",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · e edit (j/k val, h/l slide, m mode) · Enter exact",
                     view.cursor + 1
                 ),
                 "VALUES",
@@ -1094,12 +1416,15 @@ fn draw_value_curve(
         plot.bottom() - 8.0 - norm * (plot.h - 16.0)
     };
 
-    // Beat vertical lines & zero line.
-    for step in (0..=view.page_steps).step_by(4) {
+    // Beat & bar vertical lines & zero line.
+    let bar_steps = view.steps_per_bar.max(1);
+    let beat_steps = view.steps_per_beat.max(1);
+    for step in (0..=view.page_steps).step_by(beat_steps) {
+        let abs_step = view.page_start + step;
         let x = map_x(step as f64);
         dl.fill(
             Rect::new(x, plot.y, 1.0, plot.h),
-            if step % 16 == 0 {
+            if abs_step.is_multiple_of(bar_steps) {
                 theme.border.grid_bar
             } else {
                 theme.border.grid_beat
@@ -1178,18 +1503,24 @@ mod tests {
     ) -> PatternDeckView {
         PatternDeckView {
             empty: false,
-            pattern_id: Some(1),
+            node_id: Some(1),
             name: "Test Pat".into(),
-            kind_label,
+            kind_label: kind_label.into(),
             scope_label: scope_label.into(),
             editable_literal,
+            is_variation: false,
+            bypassed: false,
+            pointer_count: 1,
             is_placement_scope,
             zoom: 1.0,
             period: 16,
+            steps_per_bar: 16,
+            steps_per_beat: 4,
             page_start: 0,
             page_steps: 16,
             cursor: 0,
             insert_mode: false,
+            edit_mode: false,
             selected_voice: 0,
             voice_readout: None,
             focused: true,
@@ -1202,7 +1533,6 @@ mod tests {
             sources: Vec::new(),
             consumers: Vec::new(),
             source_previews: Vec::new(),
-            mini_code: None,
             content,
         }
     }
@@ -1222,6 +1552,10 @@ mod tests {
                 inherited: false,
                 conditional: false,
                 condition_label: String::new(),
+                event_count: 0,
+                probability: 1.0,
+                retrigger: 1,
+                event_badge: None,
                 selected: i == 0,
             })
             .collect();
@@ -1229,6 +1563,7 @@ mod tests {
             steps,
             sub_notes: Vec::new(),
             pitch_range: (55, 74),
+            zone_labels: Vec::new(),
         }
     }
 
@@ -1260,7 +1595,8 @@ mod tests {
         let theme = Theme::cadence_dark();
         let area = Rect::new(0.0, 0.0, 960.0, 360.0);
 
-        // 1. Literal Notes definition shows `o add note · i step insert`.
+        // 1. Literal Notes definition shows `e edit · i step insert` and switches pill to `EDIT`
+        //    when `edit_mode` is active.
         let literal = base_pattern_view(
             "Notes",
             "SHARED DEFINITION",
@@ -1275,33 +1611,54 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note · i step insert")));
+            .any(|t| t.text.contains("e edit · i step insert")));
+        assert!(dl_lit.base.texts.iter().any(|t| t.text == "SELECT"));
 
-        // 2. Mini pattern hides `o add note · i step insert` and shows `Enter edit mini`.
-        let mut mini = base_pattern_view(
-            "Mini",
-            "SHARED DEFINITION",
+        let mut literal_edit = literal;
+        literal_edit.edit_mode = true;
+        let mut dl_edit = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_edit, area, &literal_edit, UiModeKind::Edit, &theme);
+        assert!(dl_edit.base.texts.iter().any(|t| t.text == "EDIT"));
+
+        // 2. Variation pattern shows `VARIATION` pill, `clear Δ` cue, and step delta/event badges.
+        let mut var_steps = match empty_notes_content() {
+            PatternContentView::Notes { steps, .. } => steps,
+            _ => unreachable!(),
+        };
+        var_steps[0].active = true;
+        var_steps[0].overridden = true;
+        var_steps[0].event_count = 2;
+        var_steps[0].event_badge = Some("×2".into());
+        var_steps[4].active = true;
+        var_steps[4].inherited = true;
+        var_steps[4].probability = 0.6;
+        var_steps[4].event_badge = Some("?60%".into());
+        var_steps[8].active = false;
+        var_steps[8].overridden = true;
+        let mut variation = base_pattern_view(
+            "Variation",
+            "VARIATION",
             false,
             false,
-            empty_notes_content(),
+            PatternContentView::Notes {
+                steps: var_steps,
+                sub_notes: Vec::new(),
+                pitch_range: (55, 74),
+                zone_labels: Vec::new(),
+            },
         );
-        mini.mini_code = Some("c4 ~ e4 g4".into());
-        let mut dl_mini = DisplayList::new(960.0, 360.0, 1.0);
-        draw_pattern(&mut dl_mini, area, &mini, UiModeKind::Normal, &theme);
-        assert_eq!(dl_mini.current_clip(), dl_mini.viewport);
-        assert!(!dl_mini
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("o add note")));
-        assert!(dl_mini
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Enter edit mini")));
-        assert!(dl_mini.base.texts.iter().any(|t| t.text == "Enter · edit"));
+        variation.is_variation = true;
+        variation.pointer_count = 3;
+        let mut dl_var = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_var, area, &variation, UiModeKind::Normal, &theme);
+        assert_eq!(dl_var.current_clip(), dl_var.viewport);
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "VARIATION"));
+        assert!(dl_var.base.texts.iter().any(|t| t.text.contains("×3")));
+        assert!(dl_var.base.texts.iter().any(|t| t.text.contains("Δ ×2")));
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "?60%"));
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "Δ⊘"));
 
-        // 3. Derived Transpose pattern hides `o add note · i step insert` and shows source cue.
+        // 3. Derived Transpose pattern hides `e edit · i step insert` and shows `H/L source`.
         let mut derived = base_pattern_view(
             "Transpose",
             "SHARED DEFINITION",
@@ -1312,7 +1669,8 @@ mod tests {
         derived.sources.push(PatternSourceChip {
             id: 2,
             name: "Lead".into(),
-            kind_label: "Notes",
+            kind_label: "Notes".into(),
+            bypassed: true,
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 360.0, 1.0);
@@ -1322,14 +1680,15 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note")));
+            .any(|t| t.text.contains("e edit · i step insert")));
         assert!(dl_drv
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("Enter/gs open")));
+            .any(|t| t.text.contains("H/L source") && t.text.contains("Enter/gs open")));
+        assert!(dl_drv.base.texts.iter().any(|t| t.text.contains("BYP")));
 
-        // 4. Placement local-occurrence scope retains `o add note · i step insert` even for derived patterns
+        // 4. Placement local-occurrence scope retains `e edit · i step insert` even for derived patterns
         //    and relies on typed `is_placement_scope`, not display strings.
         let placed = base_pattern_view(
             "Transpose",
@@ -1345,7 +1704,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("o add note · i step insert")));
+            .any(|t| t.text.contains("e edit · i step insert")));
     }
 
     #[test]
@@ -1410,7 +1769,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("(authored)") && t.text.contains("Alt+j/k adjust")));
+            .any(|t| t.text.contains("(authored)") && t.text.contains("e edit")));
         assert!(dl_lit.base.texts.iter().any(|t| t.text == "VALUES"));
 
         let mut derived_vals = base_pattern_view(
@@ -1423,7 +1782,8 @@ mod tests {
         derived_vals.sources.push(PatternSourceChip {
             id: 2,
             name: "Cutoff".into(),
-            kind_label: "Values",
+            kind_label: "Values".into(),
+            bypassed: false,
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 320.0, 1.0);
@@ -1457,5 +1817,162 @@ mod tests {
             .iter()
             .any(|t| t.text.contains("r edit · F freeze")));
         assert!(dl_seed.base.texts.iter().any(|t| t.text == "SEEDED"));
+    }
+
+    #[test]
+    fn kit_notes_roll_renders_y_axis_zone_labels_without_overlapping_step_01_and_balanced_clips() {
+        let theme = Theme::cadence_dark();
+        let area = Rect::new(0.0, 0.0, 960.0, 360.0);
+
+        let steps = (0..16)
+            .map(|i| PatternNoteStep {
+                step_index: i,
+                active: i == 0,
+                midi: 36,
+                note_name: "C2".into(),
+                velocity: 0.9,
+                gate: 0.5,
+                chord: Vec::new(),
+                voices: if i == 0 {
+                    vec![cadence_app::view::PatternVoiceView {
+                        midi: 36,
+                        note_name: "C2".into(),
+                        velocity: 0.9,
+                        gate: 0.5,
+                        is_root: true,
+                        selected: true,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                overridden: false,
+                inherited: false,
+                conditional: false,
+                condition_label: String::new(),
+                event_count: usize::from(i == 0),
+                probability: 1.0,
+                retrigger: 1,
+                event_badge: None,
+                selected: i == 0,
+            })
+            .collect();
+        let kit_content = PatternContentView::Notes {
+            steps,
+            sub_notes: Vec::new(),
+            pitch_range: (35, 48),
+            zone_labels: vec![
+                (36, "Kick".into()),
+                (38, "Snare".into()),
+                (39, "Clap".into()),
+                (42, "CH".into()),
+                (46, "OH".into()),
+            ],
+        };
+        let kit_view = base_pattern_view("Notes", "DEFINITION", true, false, kit_content);
+        let mut dl_kit = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_kit, area, &kit_view, UiModeKind::Normal, &theme);
+        assert_eq!(dl_kit.current_clip(), dl_kit.viewport);
+
+        let step_01 = dl_kit
+            .base
+            .texts
+            .iter()
+            .find(|t| t.text == "01")
+            .expect("step 01 header");
+        for expected in ["Kick", "Snare", "Clap", "CH", "OH"] {
+            let run = dl_kit
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text.contains(expected))
+                .unwrap_or_else(|| panic!("expected Y-axis label containing {expected}"));
+            assert!(
+                run.rect.right() <= step_01.rect.x,
+                "Y-axis label '{}' (right={}) must stay strictly left of step 01 (x={})",
+                run.text,
+                run.rect.right(),
+                step_01.rect.x
+            );
+        }
+
+        // Standard chromatic synth piano roll keeps its narrower gutter (step 01 starts further left).
+        let synth_view =
+            base_pattern_view("Notes", "DEFINITION", true, false, empty_notes_content());
+        let mut dl_synth = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_synth, area, &synth_view, UiModeKind::Normal, &theme);
+        assert_eq!(dl_synth.current_clip(), dl_synth.viewport);
+        let synth_step_01 = dl_synth
+            .base
+            .texts
+            .iter()
+            .find(|t| t.text == "01")
+            .expect("synth step 01 header");
+        assert!(
+            step_01.rect.x > synth_step_01.rect.x + 20.0,
+            "Kit gutter must widen relative to chromatic synth gutter (kit x={}, synth x={})",
+            step_01.rect.x,
+            synth_step_01.rect.x
+        );
+    }
+
+    #[test]
+    fn synth_notes_step_header_gutter_stays_single_line_and_clipped_for_long_scales() {
+        let theme = Theme::cadence_dark();
+        let area = Rect::new(0.0, 0.0, 960.0, 360.0);
+
+        for (root, scale, expected) in [
+            ("D4", "Harmonic Minor", "D4 HMn"),
+            ("F♯4", "Harmonic Minor", "F♯4 HMn"),
+            ("C4", "Minor", "C4 Min"),
+        ] {
+            let mut view =
+                base_pattern_view("Notes", "DEFINITION", true, false, empty_notes_content());
+            view.root_note = root.into();
+            view.scale_name = scale;
+            let mut dl = DisplayList::new(960.0, 360.0, 1.0);
+            draw_pattern(&mut dl, area, &view, UiModeKind::Normal, &theme);
+            assert_eq!(dl.current_clip(), dl.viewport);
+
+            let step_01 = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == "01")
+                .expect("step 01 header");
+            let hdr = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == expected)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected compact single-line scale header {expected:?}, got {:?}",
+                        dl.base
+                            .texts
+                            .iter()
+                            .map(|t| t.text.as_str())
+                            .collect::<Vec<_>>()
+                    )
+                });
+            let rendered_w = hdr.text.chars().count() as f32 * theme.char_width(hdr.size);
+            assert!(
+                rendered_w <= hdr.rect.w,
+                "header {expected:?} ({rendered_w:.1}px) must fit on one line inside {:.1}px",
+                hdr.rect.w
+            );
+            assert!(
+                hdr.clip.right() <= step_01.rect.x,
+                "header clip right ({}) must remain strictly left of step 01 ({})",
+                hdr.clip.right(),
+                step_01.rect.x
+            );
+            assert!(
+                !dl.base
+                    .texts
+                    .iter()
+                    .any(|t| t.text == format!("{root} {scale}")),
+                "unwrapped full scale label must not be emitted into narrow 48px gutter"
+            );
+        }
     }
 }

@@ -2,6 +2,7 @@
 pub mod arrange;
 pub mod bank;
 pub mod cable_graph;
+pub mod composition;
 pub mod effect;
 pub mod graph;
 pub mod instrument;
@@ -56,6 +57,9 @@ pub fn populate_display_list(
             DeckView::Mixer(v) => mixer::draw_mixer(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Take(v) => take::draw_take(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Graph(v) => graph::draw_graph(dl, *rect, v, slot.focused, mode, theme),
+            DeckView::Composition(v) => {
+                composition::draw_composition(dl, *rect, v, slot.focused, mode, theme)
+            }
             DeckView::Midi(v) => midi::draw_midi(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Macros(v) => macros::draw_macros(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Instrument(v) => {

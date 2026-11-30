@@ -235,7 +235,7 @@ pub struct RbsImportSummary {
     pub bpm: f64,
     pub bars: usize,
     pub song_mode: bool,
-    pub patterns: usize,
+    pub nodes: usize,
     pub placements: usize,
     pub modulations: usize,
     /// Non-fatal preset fallback notices (e.g. when external factory presets were removed).
@@ -246,13 +246,13 @@ impl RbsImportSummary {
     /// Canonical user-facing status summary line shared by CLI (`src/main.rs`) and `App` (`apply/session.rs`).
     pub fn status_line(&self) -> String {
         let base = format!(
-            "Imported ReBirth v{}.{} \"{}\" · {} bars @ {:.1} BPM · {} pat · {} mod",
+            "Imported ReBirth v{}.{} \"{}\" · {} bars @ {:.1} BPM · {} nodes · {} mod",
             self.version.major,
             self.version.minor,
             self.title,
             self.bars,
             self.bpm,
-            self.patterns,
+            self.nodes,
             self.modulations,
         );
         if self.notices.is_empty() {

@@ -1,22 +1,22 @@
 use crate::common::{
-    build_snapshot, load_demo_project, render_checked, repo_root, with_gpu, write_test_wav,
-    TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+    build_showcase_project, build_snapshot, instrument_id_named, render_checked, repo_root,
+    with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, InstrumentVisualView, ModuleVisualView, OverlayView, RackTab};
+use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App};
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::env::EnvMode;
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::DriveMode;
-use cadence_core::params::{InstrumentParam, ValueMode};
+use cadence_core::music::parse_root_midi;
+use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
     ModuleKind, ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable,
-    PitchTracking, RackModule, RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule,
-    TriggerMode, VcaModule, VcoModule, VoiceSettings, Waveform,
+    PitchTracking, RackModule, RackPatch, RackTemplate, RackZone, ResonatorMode, ResonatorModule,
+    SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceSettings, Waveform,
 };
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::{SampleLibrary, SampleLoopMode};
@@ -263,30 +263,35 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, demo_path) = load_demo_project();
+        let tmp = TempTestDir::new("rack-panel");
+        let save_path = tmp.path().join("showcase.json");
+        write_test_wav(&tmp.path().join("samples/brass-pad.wav"), 64_000, 48_000);
+        let (mut project, _) = build_showcase_project();
 
         let inst0_id = project.instruments[0].id;
         project.instruments[0].name = "Eurorack Lead".into();
         project.instruments[0].rack = build_full_modular_rack("samples/brass-pad.wav");
-        project.modulations.retain(|m| match m.target {
-            ModulationTarget::Instrument { instrument, .. } => instrument != inst0_id,
-            _ => true,
-        });
-        for part in &mut project.parts {
-            if part.instrument == inst0_id {
-                part.parameter_links.clear();
-            }
-        }
+        project
+            .modulations
+            .retain(|m| m.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
         for m in &mut project.macros {
             m.bindings
                 .retain(|b| b.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
         }
+        for s in &mut project.sections {
+            s.values
+                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+        }
+        for inst in &mut project.instances {
+            inst.values
+                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+        }
         let curve_id = project.max_id() + 1;
         let mod_id = curve_id + 1;
-        project.patterns.push(Pattern {
-            id: curve_id,
-            name: "FilterSweep".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            curve_id,
+            "FilterSweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 32,
                 mode: ValueMode::Ramp,
@@ -301,34 +306,31 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: mod_id,
             name: "LeadSweep".into(),
-            pattern: curve_id,
-            target: ModulationTarget::Instrument {
-                instrument: inst0_id,
-                parameter: InstrumentParam::Module {
+            node: curve_id,
+            target: ParamAddress::from_instrument(
+                inst0_id,
+                InstrumentParam::Module {
                     zone: 1,
                     module: 7,
                     param: ModuleParam::Cutoff,
                 },
-            },
+            ),
         });
         project.validate().expect("modular showcase validates");
 
         let snap = build_snapshot(&project, 16);
-        let lib = SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut app = App::new_with_library(project, demo_path.clone(), lib).expect("init app");
+        let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
+        let mut app = App::new_with_library(project, save_path.clone(), lib).expect("init app");
 
         // 1. PinnedOverview (Dark & Light) + clean H/L Instrument hints (no redundant `-/=`).
-        app.apply(Action::SelectInstrument {
-            instrument: inst0_id,
-        })
-        .unwrap();
-        app.press_keys("zz").unwrap();
-        app.rack_ui.tab = RackTab::Panel;
-        app.rack_ui.panel_slot = 0;
+        app.open_instrument(inst0_id).unwrap();
+        app.set_zoomed(true);
+        app.set_rack_tab(RackTab::Panel);
+        app.set_rack_panel_slot(0);
 
         let fv_pinned = app.frame_view(&snap, STATUS);
         let iv_pinned = fv_pinned
@@ -498,11 +500,13 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         assert_ne!(px_pb_dark, px_pb_light);
 
         // 4. Rack Instrument Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
-        let (midi_proj, _) = load_demo_project();
-        let midi_lib = SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut midi_app = App::new_with_library(midi_proj, demo_path, midi_lib).unwrap();
+        let (midi_proj, midi_path) = build_showcase_project();
+        let midi_lib = SampleLibrary::from_roots(&[], Some(&midi_path));
+        let mut midi_app = App::new_with_library(midi_proj, midi_path, midi_lib).unwrap();
         midi_app
-            .execute_command("midi profile minilab3_daw")
+            .apply(Action::SetMidiProfile {
+                profile: "minilab3_daw".into(),
+            })
             .unwrap();
         midi_app.config.midi_pickup = false;
         let _ = midi_app.handle_midi(MidiMessage::Control {
@@ -515,10 +519,9 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             controller: 87,
             value: 74,
         });
-        midi_app
-            .execute_command("instrument \"Anthem Lead\"")
-            .unwrap();
-        midi_app.press_keys("M").unwrap();
+        let anthem_id = instrument_id_named(&midi_app, "Anthem Lead");
+        midi_app.open_instrument(anthem_id).unwrap();
+        midi_app.toggle_midi_learn();
         render_checked(
             gpu,
             "rack-16-midi-learn-badges.png",
@@ -546,10 +549,20 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
 
         // 1. Multi-zone TR-909 kit (Split + Zoomed Dark & Light).
-        app.execute_command("kit Kit909 tr-909").unwrap();
-        app.execute_command("instrument Kit909").unwrap();
-        app.rack_ui.tab = RackTab::Zones;
-        app.execute_command("zone select CH").unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "Kit909".into(),
+            sound: SoundChoice::Preset("tr-909".into()),
+            channel: None,
+        })
+        .unwrap();
+        let kit_id = instrument_id_named(&app, "Kit909");
+        app.open_instrument(kit_id).unwrap();
+        app.set_rack_tab(RackTab::Zones);
+        app.apply(Action::ZoneSelect {
+            instrument: Some(kit_id),
+            zone: "CH".into(),
+        })
+        .unwrap();
         let kit_snap = build_snapshot(app.project(), 16);
 
         let px_split = render_checked(
@@ -559,7 +572,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
-        app.press_keys("zz").unwrap();
+        app.set_zoomed(true);
         let fv_z = app.frame_view(&kit_snap, STATUS);
         match &fv_z
             .decks
@@ -592,22 +605,97 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         assert_ne!(px_z_dark, px_z_light);
 
         // 2. Full-keyboard (0..127) overlapping velocity + key split instrument (Dark & Light).
-        app.execute_command("instrument FullKeys synth").unwrap();
-        app.rack_ui.tab = RackTab::Zones;
-        app.execute_command("zone name WarmPad").unwrap();
-        app.execute_command("zone range 0 127 60").unwrap();
-        app.execute_command("zone vel 0% 55%").unwrap();
-        app.execute_command("zone add SubBass 36 synth").unwrap();
-        app.execute_command("zone range C0 B2 36").unwrap();
-        app.execute_command("zone vel 50% 100%").unwrap();
-        app.execute_command("zone add LeadKeys 60 synth").unwrap();
-        app.execute_command("zone range C3 B5 60").unwrap();
-        app.execute_command("zone vel 55% 100%").unwrap();
-        app.execute_command("zone add AirBell 96 sample samples/synth-kick.wav")
-            .unwrap();
-        app.execute_command("zone range C6 G9 96").unwrap();
-        app.execute_command("zone vel 40% 100%").unwrap();
-        app.execute_command("zone select LeadKeys").unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "FullKeys".into(),
+            sound: SoundChoice::Template(RackTemplate::Synth),
+            channel: None,
+        })
+        .unwrap();
+        let fk_id = instrument_id_named(&app, "FullKeys");
+        app.set_rack_tab(RackTab::Zones);
+        app.apply(Action::ZoneRename {
+            instrument: Some(fk_id),
+            name: "WarmPad".into(),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetRange {
+            instrument: Some(fk_id),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: Some(60),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetVelocity {
+            instrument: Some(fk_id),
+            low_vel: 0.0,
+            high_vel: 0.55,
+        })
+        .unwrap();
+        app.apply(Action::ZoneAdd {
+            instrument: Some(fk_id),
+            name: Some("SubBass".into()),
+            midi: Some(36),
+            sample_path: None,
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetRange {
+            instrument: Some(fk_id),
+            low_midi: parse_root_midi("C0").unwrap(),
+            high_midi: parse_root_midi("B2").unwrap(),
+            root_midi: Some(36),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetVelocity {
+            instrument: Some(fk_id),
+            low_vel: 0.50,
+            high_vel: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::ZoneAdd {
+            instrument: Some(fk_id),
+            name: Some("LeadKeys".into()),
+            midi: Some(60),
+            sample_path: None,
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetRange {
+            instrument: Some(fk_id),
+            low_midi: parse_root_midi("C3").unwrap(),
+            high_midi: parse_root_midi("B5").unwrap(),
+            root_midi: Some(60),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetVelocity {
+            instrument: Some(fk_id),
+            low_vel: 0.55,
+            high_vel: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::ZoneAdd {
+            instrument: Some(fk_id),
+            name: Some("AirBell".into()),
+            midi: Some(96),
+            sample_path: Some("samples/synth-kick.wav".into()),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetRange {
+            instrument: Some(fk_id),
+            low_midi: parse_root_midi("C6").unwrap(),
+            high_midi: parse_root_midi("G9").unwrap(),
+            root_midi: Some(96),
+        })
+        .unwrap();
+        app.apply(Action::ZoneSetVelocity {
+            instrument: Some(fk_id),
+            low_vel: 0.40,
+            high_vel: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::ZoneSelect {
+            instrument: Some(fk_id),
+            zone: "LeadKeys".into(),
+        })
+        .unwrap();
 
         let fv_full = app.frame_view(&kit_snap, STATUS);
         let px_full_dark = render_checked(
@@ -626,8 +714,9 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
         assert_ne!(px_full_dark, px_full_light);
 
-        // 3. Preset Browser (`Pl`) with all 6 category filter pills (`All..Modular`, Dark & Light).
-        app.press_keys("Pl").unwrap();
+        // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
+        app.open_preset_browser_view().unwrap();
+        app.press_keys(["l"]).unwrap();
         let fv_pres = app.frame_view(&kit_snap, STATUS);
         match &fv_pres.overlay {
             Some(OverlayView::PresetBrowser(pb)) => {

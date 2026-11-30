@@ -3,8 +3,8 @@
 //! Tutorial, and Prefix key legends).
 use crate::authoring::DraftView;
 use crate::{
-    App, BrowserView, EventInspectionView, GrooveBrowserView, MiniEditorView, Mode, PaletteView,
-    PickerView, PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
+    App, BrowserView, EventInspectionView, GrooveBrowserView, Mode, PaletteView, PickerView,
+    PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
 };
 use cadence_core::music::note_name;
 
@@ -14,7 +14,6 @@ pub enum OverlayView {
     PresetBrowser(PresetBrowserView),
     GrooveBrowser(GrooveBrowserView),
     SongProperties(SongPropertiesView),
-    MiniEditor(MiniEditorView),
     Palette(PaletteView),
     Authoring(DraftView),
     ValueInput(ValueInputView),
@@ -50,7 +49,7 @@ pub enum HelpTab {
     All,
     Navigate,
     Compose,
-    MiniAlgebra,
+    Algebra,
     SoundFx,
     LiveJam,
     FilesCli,
@@ -61,7 +60,7 @@ impl HelpTab {
         Self::All,
         Self::Navigate,
         Self::Compose,
-        Self::MiniAlgebra,
+        Self::Algebra,
         Self::SoundFx,
         Self::LiveJam,
         Self::FilesCli,
@@ -72,7 +71,7 @@ impl HelpTab {
             Self::All => "All",
             Self::Navigate => "Navigate",
             Self::Compose => "Compose",
-            Self::MiniAlgebra => "Mini & Algebra",
+            Self::Algebra => "Node Algebra",
             Self::SoundFx => "Sound & FX",
             Self::LiveJam => "Live & Jam",
             Self::FilesCli => "Files & CLI",
@@ -156,7 +155,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::Navigate,
         category: "PALETTE",
         keys: ": · Ctrl+Shift+p · ↑/↓ · Tab · Enter · Esc",
-        summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, pattern, part, channel, lane or modulation",
+        summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, node, lane, channel, macro or modulation",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -185,27 +184,33 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "GRAPH",
-        keys: "gG/Ctrl+g · hjkl · Enter · o/r · a · s/m/d · e · x/X",
-        summary: "Interactive 5/6-column Signal Graph incl. FX nodes: open deck · route bus · add/edit/unlink Send, Mod & Duck cables",
+        keys: "gG/Ctrl+g · hjkl · Enter · o/r · a · s/m/d · e · x/X · v",
+        summary: "Interactive 5/6-column Signal Graph incl. FX nodes: open deck · route bus · add/edit/unlink Send, Mod & Duck cables · v shows the Composition Graph",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
-        category: "DIRECT EDIT",
-        keys: "hjkl nav · H/L tabs/bars · Alt+hjkl/Arrows & ,/. fine · Alt+HJKL & </> coarse · Alt+Bksp reset · Enter exact",
-        summary: "4-tier direct editing: hjkl/HJKL strictly navigate (h/l no-op on 1-axis inspectors) · Alt+hjkl & ,/. sculpt with coalesced undo",
+        category: "COMPOSITION",
+        keys: "gG then v · hjkl · Enter · e edit (h/l param) · d · b · x · r · v",
+        summary: "Sources, each stage of transforms, lanes and instruments · solid cable main input, dashed side input · unnamed 1-pointer transforms fold inline · e sculpts, b bypasses",
+    },
+    HelpEntry {
+        tab: HelpTab::Navigate,
+        category: "MODAL EDIT",
+        keys: "NORMAL: hjkl/H/L/{/}/w/b nav · &/gl links · e EDIT (h/l H/L adjust · j/k row · J/K reorder · Bksp reset · Enter exact · Esc NORMAL) · i INSERT",
+        summary: "Consistent modal grammar: NORMAL strictly navigates and runs explicit structural verbs · e enters zero-modifier home-row EDIT · Esc returns cleanly to NORMAL",
     },
     // Compose & Edit
     HelpEntry {
         tab: HelpTab::Compose,
         category: "ARRANGE",
-        keys: "hjkl · H/L · Alt+h/l move · Alt+j/k lane · ,/. </> resize · d dup · vp/vo/vr · Enter · n→t · r/x/X",
-        summary: "Navigate lanes/bars/sections · direct placement move/lane/resize/duplicate · Overview/Roll · open/place · edit/del Section",
+        keys: "hjkl · H/L · e EDIT (h/l move · j/k lane · ,/. </> resize · o scope) · d dup · vp/vo/vr · Enter · n→t · r/x/X",
+        summary: "Navigate lanes/bars/sections · press e to move/resize/re-lane placements directly · Overview/Roll · open/place · edit/del Section",
     },
     HelpEntry {
         tab: HelpTab::Compose,
         category: "NOTES",
-        keys: "h/l step · H/L bar · j/k voice · w/b note · Alt+j/k pitch · Alt+h/l gate · ,/. vel · [/] accid · c/C cond · o/m/x/X",
-        summary: "2D polyphonic chord sculpting · Alt+J/K octave · </> coarse vel · o stack chord · m mute step · x/X del · i insert · A audition",
+        keys: "h/l step · {/} bar · j/k voice · w/b note · e EDIT (j/k pitch · J/K oct · h/l gate · ,/. vel · (/)/n offset · o/O/s chord/sub/div · v/V voice · c/p/t cond/prob/ret · x/X del) · i insert · A audition",
+        summary: "2D polyphonic & sub-step sculpting inside EDIT (e) · exact offset via : Palette · piano/degree step entry in INSERT (i) · A audition",
     },
     HelpEntry {
         tab: HelpTab::Compose,
@@ -221,70 +226,82 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     },
     HelpEntry {
         tab: HelpTab::Compose,
+        category: "DERIVED",
+        keys: "H/L source · {/} bar · w/b event · Enter/gs open · e EDIT (h/l parameter) · r edit · F freeze",
+        summary: "Cycle horizontal source chips · jump bars or active events · press e to sculpt parameters in place (swing, chance, time scale, ratchet, transpose) · freeze",
+    },
+    HelpEntry {
+        tab: HelpTab::Compose,
+        category: "CHAIN",
+        keys: "Placement/Lane deck · d wrap · b bypass · J/K reorder · x unwrap · e EDIT (h/l param) · Enter open",
+        summary: "The CHAIN rows list what a placement plays, source first · wrap transforms inline without naming · bypass, reorder, unwrap, or sculpt parameters with live preview",
+    },
+    HelpEntry {
+        tab: HelpTab::Compose,
         category: "VALUES",
-        keys: "h/l · H/L · w/b · Alt+j/k & ,/. value · Alt+h/l slide · Enter exact · e consumers · m Hold/Ramp · x del",
-        summary: "Browse steps/breakpoints · adjust value/slide directly · exact ValueInput · inspect Mod/Link consumers · Hold/Ramp · delete",
+        keys: "h/l · {/} bar · w/b · e EDIT (j/k value · h/l slide · m Hold/Ramp · x del) · Enter exact · & consumers",
+        summary: "Browse steps/breakpoints · press e to sculpt values/slide/Hold-Ramp directly · exact ValueInput · inspect Mod/Control consumers (&)",
     },
     HelpEntry {
         tab: HelpTab::Compose,
         category: "CREATE & EDIT",
         keys: "n · d · r · [N]y/p/P · ; repeat · u/Ctrl+z · U/Ctrl+r/Ctrl+Shift+z",
-        summary: "Create all 22 PatternKinds & objects · derive any operator · edit in-place · repeat last step edit (;) · undo/redo",
+        summary: "Create sources, transforms, variations, lanes & sections · wrap any transform · edit in-place · repeat last step edit (;) · undo/redo",
     },
-    // Mini-Notation & Pattern Algebra
+    // Node Algebra, Context & Variations
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
-        category: "MINI CODE",
-        keys: "Enter (on Mini) · n→m (New Mini) · Esc",
-        summary: "Dedicated Mini-Notation Editor modal with live keystroke parse validation & Cycle 1 preview (Enter commits when valid)",
-    },
-    HelpEntry {
-        tab: HelpTab::MiniAlgebra,
-        category: "MINI SYNTAX",
-        keys: "c4 eb3 ~ [a b] [c,e,g] <a b> *N /N (k,n) ?p !",
-        summary: "Notes/degrees · rests · subdivisions · chords · alternation · repeat/slow · Euclid · chance · accent",
+        tab: HelpTab::Algebra,
+        category: "VARIATION",
+        keys: "Vary Node (Palette) · Detach Node · o local (Placement)",
+        summary: "A Variation follows its base node and stores only changed/rested steps; Placement exceptions apply to one occurrence; Detach materializes a full copy",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
+        category: "CONTEXT",
+        keys: "Conductor (Song → Section → Instance) · Voice (Lane → Placement) · Follow/Own/Instance",
+        summary: "Key, harmony, tempo and feel inherit from the conductor by time; transpose, dynamics and local feel come from the lane and placement",
+    },
+    HelpEntry {
+        tab: HelpTab::Algebra,
         category: "EUCLIDEAN",
         keys: "n→e (New Euclidean) · r edit · F freeze",
         summary: "Generate Bjorklund Euclidean rhythm (pulses, steps, rotation) via Create workflow · r edits parameters · F freezes to literal",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "HARMONY",
-        keys: "d (Derive) · add · mask · transpose · from · fold",
-        summary: "Shift degrees by Harmony · mask by Rhythm · transpose · notes from values · octave range-fold",
+        keys: "d (Wrap) · follow · mask · transpose · velocity · control · from · fold",
+        summary: "Follow degree curve · mask by rhythm · transpose · scale velocity · attach per-note Control curve · notes from values · octave range-fold",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "TIME & GROOVE",
-        keys: "d (Derive) · arp · swing · ratchet · fast · slow",
-        summary: "Arpeggiate held chords (up/down/updown/random) · micro-swing · sub-step ratchets · time scale",
+        keys: "d (Wrap) · arp · swing · ratchet · time scale · shift · reverse",
+        summary: "Arpeggiate held chords (up/down/up-down/random) · micro-swing · sub-step ratchets · rational time scale · rotate · mirror",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "STRUCTURE",
-        keys: "d (Derive) · every · concat · stack · shape · reverse · shift · chance",
-        summary: "Cycle alternation · sequence parts · poly-stack · velocity/gate envelope · mirror · rotate · seeded chance",
+        keys: "d (Wrap) · every · concat · stack · shape · chance · b bypass",
+        summary: "Cycle alternation · sequence nodes · poly-stack · velocity/gate envelope · seeded chance · bypass any type/period-preserving transform",
     },
     // Sound & Studio FX
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "RACK PANEL",
-        keys: "H/L tab · h/l module · j/k param · w/b group · Alt+h/l ,/. adjust · Alt+j/k pin order · a/x mod · p/e/r/o/X",
-        summary: "Unified Eurorack Panel: Quick curated pins or per-module faceplate · Enter exact · a/x mod · p pin · e links · r rename · o route",
+        keys: "H/L tab · h/l module · j/k param · w/b group · e EDIT (h/l adjust · J/K pin order · Bksp reset) · a/x mod · p/&/r/o/X",
+        summary: "Unified Eurorack Panel: Quick curated pins or per-module faceplate · Enter exact · a/x mod · p pin · & links · r rename · o route",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "PATCHBAY",
-        keys: "hjkl node · w/b cable · Alt+h/l ,/. amt · c patch · C/Enter exact · x cut/del · a mod · p pin · e links",
+        keys: "hjkl node · w/b cable · e EDIT (h/l amt · j/k cable · Bksp reset) · c patch · C/Enter exact · x cut/del · a mod · p pin · & links",
         summary: "4-column Eurorack patchbay (SOURCES | MODULATORS | PROCESSORS | VCA / OUT) · attenuverter cables with z-1 feedback · Enter→Panel",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "RACK ZONES",
-        keys: "h/l zone · j/k ctrl · w/b group · Alt+h/l ,/. adjust · Alt+j/k reorder · a/d/x zone · r ren · B sample · e links",
+        keys: "h/l zone · j/k ctrl · w/b group · e EDIT (h/l adjust · J/K reorder · Bksp reset) · a/d/x zone · r ren · B sample · & links",
         summary: "Horizontal Zone strip + 2D Key×Velocity map + vertical Zone/Voice/Rack controls · each zone owns its modular graph · Enter exact/browse",
     },
     HelpEntry {
@@ -296,14 +313,14 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "MIXER",
-        keys: "gm/Ctrl+m · h/l strip · j/k row · Alt+h/l ,/. adjust · Alt+j/k fader/reorder · a add · o ch · e links · b/r/v fx · C clip",
-        summary: "Strips + vertical FX/SND/OUT/DUCK stack · Alt+Bksp reset · Enter open/exact · f/w/d fx/send/duck · m/s mute/solo · C/tC clears clip",
+        keys: "gm/Ctrl+m · h/l strip · j/k row · e EDIT (h/l adjust · J/K reorder · Bksp reset) · a add · o ch · & links · b/r/v fx · C clip",
+        summary: "Strips + vertical FX/SND/OUT/DUCK stack · e enters EDIT · Enter open/exact · f/w/d fx/send/duck · m/s mute/solo · C/tC clears clip",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "STUDIO FX",
-        keys: "f (Mixer/Ch) · j/k param · w/b group · Alt+h/l ,/. adjust · Alt+j/k reorder · r rename · v move · m bypass · e links · X del",
-        summary: "8 zero-alloc native FX (EQ, Filter, Comp, Limiter, Drive, Delay, Chorus, Reverb) · live modulated values · direct sculpting",
+        keys: "f (Mixer/Ch) · j/k param · w/b group · e EDIT (h/l adjust · J/K reorder · Bksp reset) · r rename · v move · m bypass · & links · X del",
+        summary: "8 zero-alloc native FX (EQ, Filter, Comp, Limiter, Drive, Delay, Chorus, Reverb) · live modulated values · press e to sculpt",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
@@ -315,7 +332,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::SoundFx,
         category: "BOUNCE",
         keys: "tb · Bounce Selection (Palette)",
-        summary: "Resample part, pattern, or bars into a new Sampler Rack or directly into any Rack zone's Sampler module",
+        summary: "Resample lane, node, or bars into a new Sampler Rack or directly into any Rack zone's Sampler module",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
@@ -332,7 +349,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::SoundFx,
         category: "SAMPLE / SLICE",
-        keys: "gw · W (Rack) · h/l scrub · w/b slice · =/- zoom · [/] crop · {/} loop · s/x/X split · d/D slice · e/T/N edit WAV · ta rec · A play · K kit · W RIFF",
+        keys: "gw · W (Rack) · h/l scrub · w/b slice · =/- zoom · e EDIT ([/] crop · {/} loop · m/s/d/D · Bksp reset) · E/T/N WAV · ta rec · A play · K kit · W RIFF",
         summary: "Zoomable Waveform, Slicer & Live Input Recording Monitor deck: zero-crossing crop/loop, transient/grid slicing, offline WAV Trim/Normalize/Reverse/Fade (undoable), Slice→Rack Kit & lossless RIFF cue/labl write",
     },
     // Live Performance, Launchpad & Jam
@@ -351,26 +368,26 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "MACROS",
-        keys: "gk/Ctrl+k · h/l 1–8 slot · j/k dial/binding · Alt+h/l ,/. dial/min · Alt+H/L </> coarse/max · Alt+j/k reorder · a/r/e/v/x/X",
-        summary: "1D horizontal M1–M8 strip + scrollable Bindings · Alt+Bksp reset · Enter exact ValueInput or jump target · M MIDI learn",
+        keys: "gk/Ctrl+k · h/l 1–8 slot · j/k dial/binding · e EDIT (h/l H/L dial/min/max · J/K reorder · Bksp reset) · a/r/&/v/x/X",
+        summary: "1D horizontal M1–M8 strip + scrollable Bindings · e enters EDIT · Enter exact ValueInput or jump target · M MIDI learn",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "AUDIO DEV",
-        keys: "Ctrl+d · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Alt+Bksp reset · Enter pick/run · r rescan · Ctrl+s",
+        keys: "Ctrl+d · H/L tab · j/k row · w/b group · e EDIT (h/l cycle · Bksp reset) · Enter pick/run · r rescan · Ctrl+s",
         summary: "Audio Output/Input/Cue, Input Mode/Monitor & Latency Trim, Sample Rate & Buffer Size with ms latency, live CPU/xruns/input meters, Audio Panic & Restart",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "MIDI CTRL",
-        keys: "gd/Ctrl+d · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/learn · a add · v inv · r rescan · x/X del/clear · M/R · Ctrl+s",
+        keys: "gd/Ctrl+d · H/L tab · j/k row · w/b group · e EDIT (h/l cycle · Bksp reset) · Enter pick/learn · a add · v inv · r rescan · x/X del/clear · M/R · Ctrl+s",
         summary: "Navigable DEVICE & PROFILE (IN/OUT/Profile/Pads/Pickup) + MAPPINGS · MIDI Learn/Unlearn (M) · NOTE+CC REC (R) · save custom profiles",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "LAUNCHPAD",
-        keys: "gb/Ctrl+b · v · zz · j/k lane · h/l part · Enter/Shift+Enter · a/r/X · A audition · x release · m/s",
-        summary: "Row-oriented Launchpad (lanes=rows, parts=horizontal cards) · launch (Shift+Enter now) · add/edit phase/drop · audition · release",
+        keys: "gb/Ctrl+b · v · zz · j/k lane · h/l slot · e reorder · Enter/Shift+Enter · a/r/X · A audition · x release · m/s",
+        summary: "Row-oriented Launchpad (lanes=rows, launchable nodes=horizontal cards) · launch (Shift+Enter now) · add/edit phase/drop · audition · release",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
@@ -382,7 +399,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::LiveJam,
         category: "ALT LAYER",
         keys: "Alt+1–0 · Alt+q–p · Alt+m/M · Alt+s/S · Alt+x/X · Alt+c/C · Alt+Enter",
-        summary: "Works in any mode: sections · lanes · mute/unmute all · solo/clear · release/all · Keep Override / Atomic Keep All · Stage",
+        summary: "Dedicated live performance layer in any mode: sections · lanes · mute/unmute all · solo/clear · release/all · Keep Override / Atomic Keep All · Stage",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
@@ -394,19 +411,19 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "FILE HUB",
-        keys: "gf · Ctrl+Shift+f/o/s/e · Ctrl+s save · H/L Tab 1–5 · Alt+h/l ,/. export opt · / · e path · F · R",
+        keys: "gf · Ctrl+Shift+f/o/s/e · Ctrl+s save · H/L Tab 1–5 · e edit/path · / · F · R",
         summary: "5-tab Hub: Quick Open · Browse · Save (+ Bundle/Preset/MIDI/Take) · Import (.rbs/Presets/Grooves/MIDI) · Export WAV/Stems",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "SONG PROPS",
-        keys: "gP/Ctrl+Shift+i · j/k · w/b · Alt+h/l ,/. adjust · Enter exact/rename · Alt+Bksp reset · u/U undo",
-        summary: "Edit song Title, Tempo (BPM), Key Root, Scale (13 scales), Length (Bars), End Rule & Live Timing cleanly on the undo stack",
+        keys: "gP/Ctrl+Shift+i · j/k · w/b · e EDIT (h/l adjust · Bksp reset) · Enter exact/rename · u/U undo",
+        summary: "Edit song Title, Tempo, Time Signature, Key Root, Scale (13 scales), Harmony, Feel, Length (Bars), End Rule & Live Timing cleanly on the undo stack",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "SETTINGS",
-        keys: "g,/Ctrl+,/Ctrl+Shift+, · j/k · w/b · Alt+h/l ,/. adjust · Enter exact/toggle · Alt+Bksp reset · a/x · F · Ctrl+s save",
+        keys: "g,/Ctrl+,/Ctrl+Shift+, · j/k · w/b · e EDIT (h/l adjust · Bksp reset) · Enter exact/toggle · a/x · F · Ctrl+s save",
         summary: "Theme · layout · key hints · follow · auto-arm takes · default BPM/key/scale · LiveTiming · sample_dirs/preset_dirs",
     },
     HelpEntry {
@@ -425,7 +442,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::FilesCli,
         category: "RENAME",
         keys: "r (on any deck) · Palette → Rename",
-        summary: "Rename instrument, channel, fx, pattern, part, lane, section, module, pin, zone, or macro (all variants also available in : Palette)",
+        summary: "Rename instrument, channel, fx, node, lane, section, module, pin, zone, or macro (all variants also available in : Palette)",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
@@ -592,7 +609,7 @@ impl App {
                     crate::SettingsCoreRow::LaunchQuantize => (
                         "Launch Quantize",
                         self.project().timing.launch.label(self.project()),
-                        "now/beat/bar/bars/cycle · c picks Cycle pattern · tq/tQ",
+                        "now/beat/bar/bars/cycle · c picks Cycle node · tq/tQ",
                     ),
                     crate::SettingsCoreRow::EditTiming => (
                         "Live Edit Timing",
@@ -768,7 +785,7 @@ impl App {
                         badge: "SAVE",
                         label: "Save Current Project".into(),
                         value: save_label,
-                        detail: "Atomic write of definitions, parts, placements & mixer".into(),
+                        detail: "Atomic write of nodes, lanes, sections, placements & mixer".into(),
                         selected: hub.cursor == 0,
                         is_action: true,
                         is_dir: false,
@@ -831,7 +848,7 @@ impl App {
                     3 => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
                     4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
                     5 => match self.current_take() {
-                        Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.steps().div_ceil(16).max(1), t.events.len()),
+                        Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
                         None => "No live take recorded yet · press tr to arm take recording, or load a .take.jsonl in Open/Import.".into(),
                     },
                     _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} instruments", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().instruments.len()),
@@ -839,12 +856,17 @@ impl App {
                 (rows, preview)
             }
             crate::FileHubTab::Export => {
+                let bar_map = self.doc.project().bar_map();
                 let scope_text = match hub.export_scope {
                     crate::ExportScopeKind::FullSong => {
                         format!("Full Song ({} bars)", self.doc.project().bars)
                     }
                     crate::ExportScopeKind::LoopRegion => match self.playing_loop() {
-                        Some((s, e)) => format!("Loop Region (B{:02}–{:02})", s / 16 + 1, e / 16),
+                        Some((s, e)) => {
+                            let b0 = bar_map.bar_at_step(u64::from(s)).bar + 1;
+                            let b1 = bar_map.bars_covering(u64::from(e)).max(b0);
+                            format!("Loop Region (B{b0:02}–{b1:02})")
+                        }
                         None => {
                             format!("Loop Region (none → full {} bars)", self.doc.project().bars)
                         }
@@ -853,7 +875,7 @@ impl App {
                         format!("Custom ({} bars · +/- adjusts)", hub.export_custom_bars)
                     }
                     crate::ExportScopeKind::ActiveTake => match self.current_take() {
-                        Some(t) => format!("Active Take ({} bars)", t.steps().div_ceil(16).max(1)),
+                        Some(t) => format!("Active Take ({} bars)", t.bars()),
                         None => "Active Take (no take recorded yet)".into(),
                     },
                 };
@@ -879,7 +901,7 @@ impl App {
                         badge: "MODE",
                         label: "Export Mode".into(),
                         value: hub.export_mode.label().into(),
-                        detail: "Alt+h/l, ,/. or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
+                        detail: "e edit (h/l) or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
                         selected: hub.cursor == 0,
                         is_action: false,
                         is_dir: false,
@@ -889,7 +911,7 @@ impl App {
                         badge: "SCOPE",
                         label: "Time Range".into(),
                         value: scope_text,
-                        detail: "Alt+h/l or ,/. cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
+                        detail: "e edit (h/l) or Enter cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -899,7 +921,7 @@ impl App {
                         badge: "RATE",
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
-                        detail: "Alt+h/l or ,/. cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
+                        detail: "e edit (h/l) or Enter cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
                         selected: hub.cursor == 2,
                         is_action: false,
                         is_dir: false,
@@ -991,9 +1013,6 @@ impl App {
         }
         if let Some(sp) = self.song_properties_view() {
             return Some(OverlayView::SongProperties(sp));
-        }
-        if let Some(me) = self.mini_editor_view() {
-            return Some(OverlayView::MiniEditor(me));
         }
         if let Some(pal) = self.palette_view() {
             return Some(OverlayView::Palette(pal));

@@ -1,12 +1,13 @@
-//! Projection, miniature dependency-graph preview, and shortcut-collision tests for pattern `Draft`.
-use super::form::{DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView};
-use super::pattern::{Draft, NewKind, Operation};
-use anyhow::{ensure, Context, Result};
-use cadence_core::material::{
-    Id, Pattern, PatternKind, PatternType, PatternValue, Project, ValueUnit, MAX_PATTERNS,
+//! Projection, miniature dependency-graph preview, control-target diagnostics, and shortcut tests for `Draft`.
+use super::form::{
+    DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
 };
+use super::pattern::{Draft, NewKind, Operation};
+use crate::ChainSite;
+use anyhow::{ensure, Context, Result};
+use cadence_core::material::{Id, Node, NodeBody, NodeType, NodeValue, Project, MAX_NODES};
 use cadence_core::music::note_name;
-use cadence_core::params::ValueMode;
+use cadence_core::params::{resolve_control_for_rack, ControlResolveError, ValueMode};
 use std::collections::{HashSet, VecDeque};
 
 impl Draft {
@@ -41,34 +42,58 @@ impl Draft {
         } else {
             None
         };
-        let (mut summary, preview) = match self.candidate_kind(project).and_then(|kind| {
-            let (temporary, root) = preview_project(project, &kind, self.target)?;
-            let kind = temporary.pattern_type(root)?;
-            let period = temporary.pattern_period(root)?;
-            let preview = temporary
-                .preview(root, 0, 8)?
-                .into_iter()
-                .map(|sample| format_preview(&temporary, &sample.value))
-                .collect::<Vec<_>>();
-            Ok((
-                format!(
-                    "{} · {period}-step repeat · retained definition",
-                    type_label(kind)
+        let (mut summary, mut preview) =
+            match self
+                .candidate_body(project)
+                .and_then(|(body, inline_sides)| {
+                    let (temporary, root) =
+                        preview_project(project, &body, &inline_sides, self.target)?;
+                    let kind = temporary.node_type(root)?;
+                    let period = temporary.node_period(root)?;
+                    let steps = temporary
+                        .preview_node(root, 0, 8)?
+                        .into_iter()
+                        .map(|sample| format_preview(&temporary, &sample.value))
+                        .collect::<Vec<_>>();
+                    let scope_note = if self.wrap.is_some() {
+                        "inline 1-pointer transform"
+                    } else if self.requires_bank_name(project) {
+                        "named Bank node"
+                    } else if self.allows_unnamed(project) && self.name.trim().is_empty() {
+                        "inline unnamed node"
+                    } else {
+                        "retained node"
+                    };
+                    Ok((
+                        format!("{} · {period}-step repeat · {scope_note}", type_label(kind)),
+                        vec![format!("Steps 1–8: {}", steps.join("  "))],
+                    ))
+                }) {
+                Ok(value) => value,
+                Err(_) => (
+                    if self.derived {
+                        "Choose compatible inputs to preview the retained result"
+                    } else {
+                        "Choose a kind, name and parameters"
+                    }
+                    .into(),
+                    Vec::new(),
                 ),
-                vec![format!("Steps 1–8: {}", preview.join("  "))],
-            ))
-        }) {
-            Ok(value) => value,
-            Err(_) => (
-                if self.derived {
-                    "Choose compatible inputs to preview the retained result"
-                } else {
-                    "Choose a kind, name and parameters"
-                }
-                .into(),
-                Vec::new(),
-            ),
-        };
+            };
+        if self.field == DraftField::Name && self.requires_bank_name(project) {
+            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · Enter / Ctrl+Enter accepts default".into();
+        } else if self.field == DraftField::Name && self.allows_unnamed(project) {
+            summary = "Leave blank to keep inline (unnamed) or enter a name to show in Bank".into();
+        } else if self.field == DraftField::ControlTarget {
+            if let Some(diag) = self.control_target_diagnostic(project) {
+                summary = diag;
+            } else {
+                summary = "Control name resolves on lane's Rack: panel pins → Rack → unique module → Module.param".into();
+            }
+            if let Some(pins_hint) = self.control_target_pins_hint(project) {
+                preview.push(pins_hint);
+            }
+        }
         if self.field.is_reference() && candidates.is_empty() {
             summary = if self.query.is_empty() {
                 format!(
@@ -93,11 +118,12 @@ impl Draft {
                 ("Shift+Tab", "back"),
                 ("Esc", "clear filter"),
             ]
-        } else if self.field == DraftField::ExtraParts {
+        } else if self.field == DraftField::ExtraNodes {
             vec![
                 ("j/k", "select"),
                 ("/", "filter"),
                 ("Enter", "add / done"),
+                ("Ctrl+Enter", "commit"),
                 ("x", "pop extra"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
@@ -107,6 +133,7 @@ impl Draft {
                 ("j/k", "select"),
                 ("/", "filter"),
                 ("Enter", "choose"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -114,7 +141,7 @@ impl Draft {
             vec![
                 (
                     match self.field {
-                        DraftField::Kind => "n/r/d/v/s/g/m/e",
+                        DraftField::Kind => "n/r/d/v/s/g/e",
                         DraftField::Operation => "shortcut",
                         DraftField::ArpMode => "u/d/p/r",
                         DraftField::ValueUnit => "n/d",
@@ -124,6 +151,7 @@ impl Draft {
                 ),
                 ("j/k", "select"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
             ]
@@ -137,25 +165,48 @@ impl Draft {
                         "edit text"
                     },
                 ),
-                ("Enter", "accept"),
+                (
+                    "Enter",
+                    if self.field == DraftField::Name
+                        && self.name.trim().is_empty()
+                        && self.names_itself()
+                    {
+                        "name automatically"
+                    } else if self.field == DraftField::Name
+                        && self.name.trim().is_empty()
+                        && self.allows_unnamed(project)
+                    {
+                        "keep inline"
+                    } else {
+                        "accept"
+                    },
+                ),
+                ("Ctrl+Enter", "commit"),
                 ("Ctrl+u", "clear"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
             ]
         };
         DraftView {
-            title: if self.target.is_some() {
+            title: if let Some((_, input, reader)) = &self.wrap {
+                format!(
+                    "ADD TRANSFORM · {reader} ← {}",
+                    project
+                        .node(*input)
+                        .map_or_else(|| "?".to_string(), |n| n.display_name())
+                )
+            } else if self.target.is_some() {
                 if self.derived {
                     "EDIT DERIVATION"
                 } else {
-                    "EDIT PATTERN"
+                    "EDIT NODE"
                 }
+                .into()
             } else if self.derived {
-                "DERIVE PATTERN"
+                "DERIVE NODE".into()
             } else {
-                "NEW PATTERN"
-            }
-            .into(),
+                "NEW NODE".into()
+            },
             fields,
             field: self.field,
             field_label: self.field.label().into(),
@@ -166,7 +217,7 @@ impl Draft {
             } else if matches!(
                 self.field,
                 DraftField::Name
-                    | DraftField::MiniCode
+                    | DraftField::ControlTarget
                     | DraftField::LowMidi
                     | DraftField::HighMidi
             ) {
@@ -187,6 +238,67 @@ impl Draft {
         }
     }
 
+    fn wrap_instrument<'a>(
+        &self,
+        project: &'a Project,
+    ) -> Option<&'a cadence_core::material::InstrumentInstance> {
+        let (site, ..) = self.wrap.as_ref()?;
+        let lane_id = match *site {
+            ChainSite::Placement(pid) => project.block(pid, None).map(|b| b.lane),
+            ChainSite::Launch { lane, .. } => Some(lane),
+            ChainSite::Node(_) => None,
+        }?;
+        let lane = project.lane(lane_id)?;
+        project.instrument(lane.instrument)
+    }
+
+    fn control_target_diagnostic(&self, project: &Project) -> Option<String> {
+        let inst = self.wrap_instrument(project)?;
+        let raw = self.control_target.trim();
+        if raw.is_empty() {
+            return Some(format!(
+                "Enter a pin or parameter name on {} (e.g. cutoff, resonance, Module.param)",
+                inst.name
+            ));
+        }
+        match resolve_control_for_rack(raw, &inst.rack) {
+            Ok(ip) => Some(format!(
+                "Resolves on {} → {}",
+                inst.name,
+                crate::links_ui::format_instrument_param_short(project, inst.id, ip)
+            )),
+            Err(ControlResolveError::Ambiguous(matches)) => Some(format!(
+                "Ambiguous on {} ({}) — qualify as Module.param",
+                inst.name,
+                matches.join(", ")
+            )),
+            Err(ControlResolveError::NotFound) => Some(format!(
+                "No match for '{raw}' on {} (ignored unless another lane's Rack matches)",
+                inst.name
+            )),
+        }
+    }
+
+    fn control_target_pins_hint(&self, project: &Project) -> Option<String> {
+        let inst = self.wrap_instrument(project)?;
+        let mut names: Vec<String> = inst
+            .rack
+            .panel_pins
+            .iter()
+            .filter(|pin| inst.rack.supports_automatable_param(pin.target))
+            .map(|pin| pin.display_label().to_string())
+            .take(6)
+            .collect();
+        if names.is_empty() {
+            names.extend(
+                cadence_core::rack::RackParam::ALL
+                    .iter()
+                    .map(|p| p.name().to_string()),
+            );
+        }
+        (!names.is_empty()).then(|| format!("{} pins: {}", inst.name, names.join(", ")))
+    }
+
     fn field_value(&self, project: &Project, field: DraftField) -> String {
         match field {
             DraftField::Kind => match self.kind {
@@ -196,14 +308,16 @@ impl Draft {
                 NewKind::Values => "Normalized values",
                 NewKind::Seed => "Seeded normalized values",
                 NewKind::SeedDegrees => "Seeded degree values",
-                NewKind::Mini => "Mini notation",
                 NewKind::Euclidean => "Euclidean rhythm",
             }
             .into(),
             DraftField::Operation => match self.operation {
-                Operation::Add => "Add degrees",
+                Operation::Follow => "Follow",
                 Operation::Mask => "Mask",
                 Operation::Transpose => "Transpose",
+                Operation::Velocity => "Velocity",
+                Operation::Shape => "Shape",
+                Operation::Control => "Control",
                 Operation::From => "Notes from values",
                 Operation::TimeScale => "Time scale",
                 Operation::Swing => "Swing",
@@ -216,7 +330,7 @@ impl Draft {
                 Operation::RangeFold => "Range fold",
                 Operation::Concat => "Concat",
                 Operation::Stack => "Stack",
-                Operation::Shape => "Shape",
+                Operation::Variation => "Variation",
             }
             .into(),
             DraftField::Interpolation => if self.interpolation == ValueMode::Hold {
@@ -232,15 +346,22 @@ impl Draft {
             }
             .into(),
             DraftField::ArpMode => self.arp_mode.label().into(),
+            DraftField::Name if self.name.trim().is_empty() && self.names_itself() => {
+                "automatic".into()
+            }
+            DraftField::Name if self.name.trim().is_empty() && self.allows_unnamed(project) => {
+                "inline (unnamed)".into()
+            }
             DraftField::Name => self.name.clone(),
             DraftField::Period => self.period.clone(),
-            DraftField::MiniCode => self.mini_code.clone(),
             DraftField::Pulses => self.pulses.clone(),
             DraftField::Rotation => self.rotation.clone(),
             DraftField::Seed => self.seed.clone(),
             DraftField::Minimum => self.minimum.clone(),
             DraftField::Maximum => self.maximum.clone(),
             DraftField::Semitones => self.semitones.clone(),
+            DraftField::VelocityScale => self.velocity_scale.clone(),
+            DraftField::ControlTarget => self.control_target.clone(),
             DraftField::DegreeOffset => self.degree_offset.clone(),
             DraftField::Velocity => self.velocity.clone(),
             DraftField::Gate => self.gate.clone(),
@@ -258,20 +379,20 @@ impl Draft {
                 || "None (keep source)".into(),
                 |id| {
                     project
-                        .pattern(id)
-                        .map_or_else(|| format!("Missing #{id}"), |p| p.name.clone())
+                        .node(id)
+                        .map_or_else(|| format!("Missing #{id}"), |n| n.display_name())
                 },
             ),
-            DraftField::ExtraParts => {
-                if self.extra_parts.is_empty() {
-                    "None (2 parts)".into()
+            DraftField::ExtraNodes => {
+                if self.extra_nodes.is_empty() {
+                    "None (2 nodes)".into()
                 } else {
-                    self.extra_parts
+                    self.extra_nodes
                         .iter()
                         .map(|&id| {
                             project
-                                .pattern(id)
-                                .map_or_else(|| format!("#{id}"), |p| p.name.clone())
+                                .node(id)
+                                .map_or_else(|| format!("#{id}"), |n| n.display_name())
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -280,41 +401,21 @@ impl Draft {
             reference => self.reference(reference).map_or_else(
                 || "Choose…".into(),
                 |id| {
-                    project
-                        .pattern(id)
-                        .map_or_else(|| format!("Missing #{id}"), |p| p.name.clone())
+                    if id == INLINE_SIDE_PLACEHOLDER_ID {
+                        "+ New inline curve".into()
+                    } else {
+                        project
+                            .node(id)
+                            .map_or_else(|| format!("Missing #{id}"), |n| n.display_name())
+                    }
                 },
             ),
         }
     }
 }
 
-pub(super) fn type_label(kind: PatternType) -> &'static str {
-    match kind {
-        PatternType::Notes => "Notes",
-        PatternType::Rhythm => "Rhythm",
-        PatternType::Values(ValueUnit::Degrees) => "Degree values",
-        PatternType::Values(ValueUnit::Normalized) => "Normalized values",
-    }
-}
-
-pub(super) fn depends_on(project: &Project, source: Id, target: Id) -> bool {
-    let mut visited = HashSet::new();
-    let mut pending = VecDeque::from([source]);
-    while let Some(id) = pending.pop_front() {
-        if id == target {
-            return true;
-        }
-        if visited.insert(id) {
-            if visited.len() > MAX_PATTERNS {
-                return true;
-            }
-            if let Some(pattern) = project.pattern(id) {
-                pending.extend(pattern.kind.sources());
-            }
-        }
-    }
-    false
+pub(super) fn type_label(kind: NodeType) -> &'static str {
+    crate::node_type_label(kind)
 }
 
 /// Build only the draft's needed source graph, with no instrument, mixer,
@@ -322,53 +423,79 @@ pub(super) fn depends_on(project: &Project, source: Id, target: Id) -> bool {
 /// the miniature result instead of a second implementation of musical semantics.
 pub(super) fn preview_project(
     project: &Project,
-    kind: &PatternKind,
+    body: &NodeBody,
+    inline_sides: &[(usize, NodeBody)],
     target: Option<Id>,
 ) -> Result<(Project, Id)> {
     let mut preview = Project::empty();
     preview.root_midi = project.root_midi;
     preview.scale = project.scale.clone();
     let mut needed = HashSet::new();
-    let mut pending = VecDeque::from(kind.sources());
+    let mut pending = VecDeque::new();
+    for id in body.sources() {
+        if id != INLINE_SIDE_PLACEHOLDER_ID {
+            pending.push_back(id);
+        }
+    }
     while let Some(id) = pending.pop_front() {
         ensure!(Some(id) != target, "A derivation cannot depend on itself");
         if needed.insert(id) {
             ensure!(
-                needed.len() <= MAX_PATTERNS,
+                needed.len() <= MAX_NODES,
                 "Draft source graph exceeds bounds"
             );
-            let source = project.pattern(id).context("A draft source was removed")?;
-            pending.extend(source.kind.sources());
-            preview.patterns.push(source.clone());
+            let source = project.node(id).context("A draft source was removed")?;
+            pending.extend(source.body.sources());
+            preview.nodes.push(source.clone());
+        }
+    }
+    let next_synth_id = |used: &mut HashSet<Id>| -> Result<Id> {
+        let id = (1..=MAX_NODES as u64 + 16)
+            .find(|id| !used.contains(id) && Some(*id) != target)
+            .context("Draft node ID space exhausted")?;
+        used.insert(id);
+        Ok(id)
+    };
+    let mut patched_body = body.clone();
+    if !inline_sides.is_empty() {
+        if let NodeBody::Apply { side, .. } = &mut patched_body {
+            for (idx, side_body) in inline_sides {
+                let side_id = next_synth_id(&mut needed)?;
+                preview.nodes.push(Node::new(side_id, side_body.clone()));
+                if let Some(slot) = side.get_mut(*idx) {
+                    *slot = side_id;
+                }
+            }
         }
     }
     let root = match target {
         Some(id) => id,
-        None => (1..=MAX_PATTERNS as u64 + 1)
-            .find(|id| !needed.contains(id))
-            .context("Draft pattern ID space exhausted")?,
+        None => next_synth_id(&mut needed)?,
     };
-    preview.patterns.push(Pattern {
-        id: root,
-        name: "Draft result".into(),
-        kind: kind.clone(),
-    });
+    preview
+        .nodes
+        .push(Node::named(root, "Draft result", patched_body));
     Ok((preview, root))
 }
 
-fn format_preview(project: &Project, value: &PatternValue) -> String {
+fn format_preview(project: &Project, value: &NodeValue) -> String {
     match value {
-        PatternValue::Notes(step) if step.active => {
-            let first = note_name(project.pitch_midi(step.degree, step.accidental, 0));
-            if step.chord.is_empty() {
-                first
-            } else {
-                format!("{first}+{}", step.chord.len())
+        NodeValue::Notes(events) if !events.is_empty() => {
+            let ev = &events[0];
+            let mut label = note_name(project.midi_of(ev.pitch));
+            if !ev.chord.is_empty() {
+                label.push_str(&format!("+{}", ev.chord.len()));
             }
+            if events.len() > 1 {
+                label.push_str(&format!("…×{}", events.len()));
+            } else if ev.retrigger > 1 {
+                label.push_str(&format!("×{}", ev.retrigger));
+            }
+            label
         }
-        PatternValue::Rhythm(true) => "x".into(),
-        PatternValue::Value(v) if v.fract() == 0.0 => format!("{v:+.0}"),
-        PatternValue::Value(v) => format!("{v:.2}"),
+        NodeValue::Rhythm(true) => "x".into(),
+        NodeValue::Value(v) if v.fract() == 0.0 => format!("{v:+.0}"),
+        NodeValue::Value(v) => format!("{v:.2}"),
         _ => "·".into(),
     }
 }
@@ -378,7 +505,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pattern_draft_choice_shortcuts_never_collide_with_navigation_or_each_other() {
+    fn node_draft_choice_shortcuts_never_collide_with_navigation_or_each_other() {
         // Reserved choice navigation keys matched before shortcut lookup in `Draft::handle_key`.
         const RESERVED: [char; 3] = ['j', 'k', '/'];
         let mut total_shortcuts = 0usize;
@@ -403,7 +530,7 @@ mod tests {
         }
         assert!(
             total_shortcuts >= 30,
-            "expected at least 30 pattern draft choice shortcuts across DraftField::ALL, got {total_shortcuts}"
+            "expected at least 30 node draft choice shortcuts across DraftField::ALL, got {total_shortcuts}"
         );
     }
 }

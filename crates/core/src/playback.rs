@@ -4,9 +4,8 @@
 //! from note-on events. The UI supplies the engine's observed position; this module
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
 use crate::material::{
-    Audition, Id, Override, PatternKind, PhaseMode, Project, MAX_BARS, MAX_DEPTH,
-    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LINKS, MAX_PARTS, MAX_PATTERNS, MAX_PLACEMENTS,
-    STEPS_PER_BAR,
+    Audition, Id, NodeBody, Override, PhaseMode, Project, TransformOp, MAX_BARS, MAX_DEPTH,
+    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
 };
 use crate::mixer::{EffectKind, LiveFlags};
 use crate::timeline::Segment;
@@ -21,7 +20,7 @@ pub enum PlaybackClock {
     /// Solo audition root and finite loop length. Arrangement uses
     /// and song-global modulations are not active in this clock domain.
     Audition {
-        pattern: Id,
+        node: Id,
         step: f64,
         length: usize,
     },
@@ -29,7 +28,7 @@ pub enum PlaybackClock {
     PastEnd,
 }
 
-/// Optional live performance context layered onto pattern playback projection.
+/// Optional live performance context layered onto node playback projection.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LiveProjection<'a> {
     pub transport_step: u64,
@@ -46,7 +45,7 @@ pub enum PlaybackScope {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaybackRequest {
-    pub pattern: Id,
+    pub node: Id,
     pub scope: PlaybackScope,
     pub preferred_placement: Option<Id>,
     pub clock: PlaybackClock,
@@ -55,11 +54,8 @@ pub struct PlaybackRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaybackUse {
     Placement,
-    /// Active live lane override playing a part by value.
+    /// Active live lane override playing a node by value.
     Override,
-    /// The placement clock at which per-note values are sampled on eligible
-    /// onsets. It is not an effective-value cursor for already-sounding voices.
-    ParameterLink,
     Modulation,
     Audition,
 }
@@ -77,7 +73,6 @@ pub struct PlaybackMarker {
     pub cycle: i64,
     pub lane: Option<Id>,
     pub placement: Option<Id>,
-    pub part: Option<Id>,
     pub modulation: Option<Id>,
     pub effect: Option<Id>,
     pub kind: PlaybackUse,
@@ -96,10 +91,10 @@ pub struct PatternPlayback {
     pub markers: Vec<PlaybackMarker>,
 }
 
-/// Project the observed transport into one selected authored pattern/editor.
+/// Project the observed transport into one selected authored node/editor.
 ///
 /// Propagates incoming placement/override/modulation clocks through temporal
-/// pattern operators (`Shift`, `Reverse`, `TimeScale`, `Concat`, `Every`) to
+/// transform operators (`Shift`, `Reverse`, `TimeScale`, `Concat`, `Every`) to
 /// match their evaluation semantics.
 pub fn pattern_playback(
     project: &Project,
@@ -110,7 +105,7 @@ pub fn pattern_playback(
 }
 
 /// Project observed transport plus active live overrides and layered audition
-/// into one selected authored pattern/editor.
+/// into one selected authored node/editor.
 pub fn pattern_playback_live(
     project: &Project,
     flags: &LiveFlags,
@@ -118,8 +113,7 @@ pub fn pattern_playback_live(
     request: PlaybackRequest,
 ) -> Result<PatternPlayback> {
     ensure!(
-        project.patterns.len() <= MAX_PATTERNS
-            && project.parts.len() <= MAX_PARTS
+        project.nodes.len() <= MAX_NODES
             && project.lanes.len() <= MAX_LANES
             && project
                 .lanes
@@ -135,13 +129,13 @@ pub fn pattern_playback_live(
         "Invalid song horizon"
     );
     let period = match request.scope {
-        PlaybackScope::Definition => project.editor_period(request.pattern)?,
+        PlaybackScope::Definition => project.editor_period(request.node)?,
         PlaybackScope::Placement(id) => {
-            let (_, placement) = project.placement(id).context("Placement missing")?;
-            let part = project.part(placement.part).context("Part missing")?;
+            let block = project.block(id, None).context("Placement missing")?;
+            let placement = block.as_play().context("Placement missing")?;
             ensure!(
-                part.pattern == request.pattern,
-                "Local editor pattern does not match its placement"
+                placement.node == request.node,
+                "Local editor node does not match its placement"
             );
             ensure!(
                 placement.length_steps > 0,
@@ -154,32 +148,26 @@ pub fn pattern_playback_live(
         period,
         markers: Vec::new(),
     };
-    let roots = consuming_patterns(project, request.pattern);
+    let roots = consuming_nodes(project, request.node);
     let mut projected = Vec::with_capacity(4);
     match request.clock {
-        PlaybackClock::Audition {
-            pattern,
-            step,
-            length,
-        } => {
+        PlaybackClock::Audition { node, step, length } => {
             ensure!(
                 step.is_finite() && step >= 0.0,
                 "Invalid observed audition position"
             );
             ensure!(
-                length > 0 && length <= MAX_BARS * STEPS_PER_BAR,
+                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
                 "Invalid audition length"
             );
-            project
-                .pattern(pattern)
-                .context("Audition pattern missing")?;
-            if request.scope == PlaybackScope::Definition && roots.contains(&pattern) {
+            project.node(node).context("Audition node missing")?;
+            if request.scope == PlaybackScope::Definition && roots.contains(&node) {
                 let time = step.rem_euclid(length as f64);
                 projected.clear();
                 project_clock_to_target(
                     project,
-                    pattern,
-                    request.pattern,
+                    node,
+                    request.node,
                     time,
                     0,
                     &roots,
@@ -208,56 +196,33 @@ pub fn pattern_playback_live(
                 PlaybackClock::PastEnd => (None, 0.0),
                 PlaybackClock::Audition { .. } => unreachable!(),
             };
-            let song_len = project.arrangement_steps() as u64;
+            let sheets = project.sheets();
             for lane in &project.lanes {
                 if !flags.lane_enabled(lane.id) {
                     continue;
                 }
                 if let Some(ov) = live.active.iter().find(|a| a.lane == lane.id) {
-                    if request.scope == PlaybackScope::Definition {
-                        if let Some(part) = project.part(ov.part.part) {
-                            if let Some(pattern_time) =
-                                ov.pattern_time(live.transport_step, live.segment, song_len)
-                            {
-                                let pt = pattern_time as f64 + sub_frac;
-                                if roots.contains(&part.pattern) {
-                                    projected.clear();
-                                    project_clock_to_target(
-                                        project,
-                                        part.pattern,
-                                        request.pattern,
-                                        pt,
-                                        0,
-                                        &roots,
-                                        &mut projected,
-                                    )?;
-                                    for &clock in &projected {
-                                        let mut point =
-                                            marker(clock, period, PlaybackUse::Override);
-                                        point.lane = Some(lane.id);
-                                        point.part = Some(part.id);
-                                        result.markers.push(point);
-                                    }
-                                }
+                    if request.scope == PlaybackScope::Definition
+                        && project.node(ov.entry.node).is_some()
+                    {
+                        if let Some(pattern_time) =
+                            ov.pattern_time_in(project, live.transport_step, live.segment)
+                        {
+                            let pt = pattern_time as f64 + sub_frac;
+                            if roots.contains(&ov.entry.node) {
                                 projected.clear();
-                                for link in &part.parameter_links {
-                                    if roots.contains(&link.pattern) {
-                                        project_clock_to_target(
-                                            project,
-                                            link.pattern,
-                                            request.pattern,
-                                            pt,
-                                            0,
-                                            &roots,
-                                            &mut projected,
-                                        )?;
-                                    }
-                                }
+                                project_clock_to_target(
+                                    project,
+                                    ov.entry.node,
+                                    request.node,
+                                    pt,
+                                    0,
+                                    &roots,
+                                    &mut projected,
+                                )?;
                                 for &clock in &projected {
-                                    let mut point =
-                                        marker(clock, period, PlaybackUse::ParameterLink);
+                                    let mut point = marker(clock, period, PlaybackUse::Override);
                                     point.lane = Some(lane.id);
-                                    point.part = Some(part.id);
                                     result.markers.push(point);
                                 }
                             }
@@ -268,22 +233,20 @@ pub fn pattern_playback_live(
                 let Some(time) = song_time else {
                     continue;
                 };
-                for place in &lane.placements {
-                    let end = place.end_step().context("Placement clock overflow")?;
-                    if time < f64::from(place.start_step) || time >= f64::from(end) {
+                for played in sheets.lane(lane.id) {
+                    let Some(place) = played.as_play() else {
+                        continue;
+                    };
+                    if time < f64::from(played.from) || time >= f64::from(played.until) {
                         continue;
                     }
                     if matches!(request.scope, PlaybackScope::Placement(id) if id != place.id) {
                         continue;
                     }
-                    let part = project.part(place.part).context("Part missing")?;
-                    ensure!(
-                        part.parameter_links.len() <= MAX_LINKS,
-                        "Too many part parameter links"
-                    );
+                    project.node(place.node).context("Placement node missing")?;
                     let local_time = time - f64::from(place.start_step);
                     let pattern_time = match place.phase {
-                        PhaseMode::Song => time,
+                        PhaseMode::Song | PhaseMode::Section => time,
                         PhaseMode::Restart => local_time,
                     } + f64::from(place.offset_steps);
                     let local_exception = place
@@ -294,7 +257,6 @@ pub fn pattern_playback_live(
                         let mut point = marker(clock, period, kind);
                         point.lane = Some(lane.id);
                         point.placement = Some(place.id);
-                        point.part = Some(part.id);
                         point.preferred = request.preferred_placement == Some(place.id)
                             || matches!(request.scope, PlaybackScope::Placement(_));
                         point.local_exception = local_exception;
@@ -302,38 +264,19 @@ pub fn pattern_playback_live(
                     };
                     if matches!(request.scope, PlaybackScope::Placement(_)) {
                         add_use(PlaybackUse::Placement, local_time);
-                    } else {
-                        if roots.contains(&part.pattern) {
-                            projected.clear();
-                            project_clock_to_target(
-                                project,
-                                part.pattern,
-                                request.pattern,
-                                pattern_time,
-                                0,
-                                &roots,
-                                &mut projected,
-                            )?;
-                            for &clock in &projected {
-                                add_use(PlaybackUse::Placement, clock);
-                            }
-                        }
+                    } else if roots.contains(&place.node) {
                         projected.clear();
-                        for link in &part.parameter_links {
-                            if roots.contains(&link.pattern) {
-                                project_clock_to_target(
-                                    project,
-                                    link.pattern,
-                                    request.pattern,
-                                    pattern_time,
-                                    0,
-                                    &roots,
-                                    &mut projected,
-                                )?;
-                            }
-                        }
+                        project_clock_to_target(
+                            project,
+                            place.node,
+                            request.node,
+                            pattern_time,
+                            0,
+                            &roots,
+                            &mut projected,
+                        )?;
                         for &clock in &projected {
-                            add_use(PlaybackUse::ParameterLink, clock);
+                            add_use(PlaybackUse::Placement, clock);
                         }
                     }
                 }
@@ -343,15 +286,15 @@ pub fn pattern_playback_live(
                     .audition
                     .filter(|a| !a.solo && live.transport_step >= a.anchor)
                 {
-                    if roots.contains(&aud.pattern) {
+                    if roots.contains(&aud.node) {
                         let aud_time =
                             ((live.transport_step - aud.anchor) % aud.length.max(1) as u64) as f64
                                 + sub_frac;
                         projected.clear();
                         project_clock_to_target(
                             project,
-                            aud.pattern,
-                            request.pattern,
+                            aud.node,
+                            request.node,
                             aud_time,
                             0,
                             &roots,
@@ -365,13 +308,33 @@ pub fn pattern_playback_live(
                     }
                 }
                 if let Some(time) = song_time {
-                    for modulation in &project.modulations {
-                        if roots.contains(&modulation.pattern) {
+                    if let Some((harmony_node, h_step)) = project.harmony_at(time.floor() as u64) {
+                        if roots.contains(&harmony_node) {
+                            let h_time = h_step as f64 + (time - time.floor());
                             projected.clear();
                             project_clock_to_target(
                                 project,
-                                modulation.pattern,
-                                request.pattern,
+                                harmony_node,
+                                request.node,
+                                h_time,
+                                0,
+                                &roots,
+                                &mut projected,
+                            )?;
+                            for &clock in &projected {
+                                result
+                                    .markers
+                                    .push(marker(clock, period, PlaybackUse::Modulation));
+                            }
+                        }
+                    }
+                    for modulation in &project.modulations {
+                        if roots.contains(&modulation.node) {
+                            projected.clear();
+                            project_clock_to_target(
+                                project,
+                                modulation.node,
+                                request.node,
                                 time,
                                 0,
                                 &roots,
@@ -386,13 +349,13 @@ pub fn pattern_playback_live(
                     }
                     for dev in project.all_inserts() {
                         if let EffectKind::Filter(patch) = dev.kind {
-                            if let Some(env_pat) = patch.env_pattern_id {
+                            if let Some(env_pat) = patch.env_node_id {
                                 if roots.contains(&env_pat) {
                                     projected.clear();
                                     project_clock_to_target(
                                         project,
                                         env_pat,
-                                        request.pattern,
+                                        request.node,
                                         time,
                                         0,
                                         &roots,
@@ -417,7 +380,7 @@ pub fn pattern_playback_live(
     Ok(result)
 }
 
-/// Propagate an incoming fractional clock `time` from root pattern `from` down to
+/// Propagate an incoming fractional clock `time` from root node `from` down to
 /// `target`, transforming through temporal operators (`Shift`, `Reverse`, `TimeScale`,
 /// `Concat`, `Every`) and deduplicating identical projected clocks across diamond DAGs.
 fn project_clock_to_target(
@@ -429,10 +392,7 @@ fn project_clock_to_target(
     ancestors: &HashSet<Id>,
     out: &mut Vec<f64>,
 ) -> Result<()> {
-    ensure!(
-        depth < MAX_DEPTH,
-        "Playback projection exceeds pattern depth"
-    );
+    ensure!(depth < MAX_DEPTH, "Playback projection exceeds node depth");
     if from == target {
         if !out.iter().any(|&existing| (existing - time).abs() < 1e-9) {
             out.push(time);
@@ -442,12 +402,24 @@ fn project_clock_to_target(
     if !ancestors.contains(&from) {
         return Ok(());
     }
-    let pattern = project.pattern(from).context("Pattern missing")?;
-    match &pattern.kind {
-        PatternKind::Shift { source, steps } => {
+    let node = project.node(from).context("Node missing")?;
+    match &node.body {
+        NodeBody::Apply {
+            op,
+            bypassed: true,
+            main,
+            ..
+        } if op.can_bypass() => {
+            project_clock_to_target(project, *main, target, time, depth + 1, ancestors, out)?;
+        }
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps },
+            main,
+            ..
+        } => {
             project_clock_to_target(
                 project,
-                *source,
+                *main,
                 target,
                 time - f64::from(*steps),
                 depth + 1,
@@ -455,46 +427,55 @@ fn project_clock_to_target(
                 out,
             )?;
         }
-        PatternKind::Reverse { source } => {
-            let p = project.pattern_period(*source)? as f64;
+        NodeBody::Apply {
+            op: TransformOp::Reverse,
+            main,
+            ..
+        } => {
+            let p = project.node_period(*main)? as f64;
             let cycle = (time / p).floor();
             let idx = time.rem_euclid(p);
             let step = idx.floor();
             let frac = idx - step;
             let rev_time = cycle * p + (p - 1.0 - step) + frac;
-            project_clock_to_target(
-                project,
-                *source,
-                target,
-                rev_time,
-                depth + 1,
-                ancestors,
-                out,
-            )?;
+            project_clock_to_target(project, *main, target, rev_time, depth + 1, ancestors, out)?;
         }
-        PatternKind::TimeScale { source, num, den } => {
-            let scaled = (time * f64::from((*num).max(1))) / f64::from((*den).max(1));
-            project_clock_to_target(project, *source, target, scaled, depth + 1, ancestors, out)?;
-        }
-        PatternKind::Every {
-            interval,
-            base,
-            alt,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num, den },
+            main,
+            ..
         } => {
-            let period = project.pattern_period(*base)? as i64;
+            let scaled = (time * f64::from((*num).max(1))) / f64::from((*den).max(1));
+            project_clock_to_target(project, *main, target, scaled, depth + 1, ancestors, out)?;
+        }
+        NodeBody::Apply {
+            op: TransformOp::Every { interval },
+            main,
+            side,
+            ..
+        } => {
+            let period = project.node_period(*main)? as i64;
             let cycle = (time.floor() as i64).div_euclid(period);
             let chosen = if cycle.rem_euclid(i64::from(*interval)) == i64::from(*interval) - 1 {
-                *alt
+                side.first().copied().unwrap_or(*main)
             } else {
-                *base
+                *main
             };
             project_clock_to_target(project, chosen, target, time, depth + 1, ancestors, out)?;
         }
-        PatternKind::Concat { parts } => {
+        NodeBody::Apply {
+            op: TransformOp::Concat,
+            main,
+            side,
+            ..
+        } => {
+            let mut parts = Vec::with_capacity(1 + side.len());
+            parts.push(*main);
+            parts.extend_from_slice(side);
             let mut periods = Vec::with_capacity(parts.len());
             let mut total = 0.0_f64;
-            for &part in parts {
-                let p = project.pattern_period(part)? as f64;
+            for &part in &parts {
+                let p = project.node_period(part)? as f64;
                 periods.push(p);
                 total += p;
             }
@@ -528,14 +509,13 @@ fn project_clock_to_target(
     Ok(())
 }
 
-/// Reverse dependency traversal visits each definition once, including shared
-/// DAG branches. Returns `selected` plus every derived pattern that transitively
-/// consumes it. A validated Project has at most MAX_PATTERNS definitions.
-pub fn consuming_patterns(project: &Project, selected: Id) -> HashSet<Id> {
+/// Reverse dependency traversal visits each node once, including shared DAG branches.
+/// Returns `selected` plus every derived node that transitively consumes it.
+pub fn consuming_nodes(project: &Project, selected: Id) -> HashSet<Id> {
     let mut consumers: HashMap<Id, Vec<Id>> = HashMap::new();
-    for pattern in &project.patterns {
-        for source in pattern.kind.sources() {
-            consumers.entry(source).or_default().push(pattern.id);
+    for node in &project.nodes {
+        for source in node.body.sources() {
+            consumers.entry(source).or_default().push(node.id);
         }
     }
     let mut roots = HashSet::from([selected]);
@@ -564,7 +544,6 @@ fn marker(time: f64, period: usize, kind: PlaybackUse) -> PlaybackMarker {
         cycle: integer.div_euclid(period as i128) as i64,
         lane: None,
         placement: None,
-        part: None,
         modulation: None,
         effect: None,
         kind,
@@ -576,15 +555,15 @@ fn marker(time: f64, period: usize, kind: PlaybackUse) -> PlaybackMarker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{LanePart, Modulation, ModulationTarget, Pattern, PatternKind};
-    use crate::params::InstrumentParam;
+    use crate::material::{Launchable, Modulation, Node, NodeBody, TransformOp};
+    use crate::params::{InstrumentParam, ParamAddress};
 
     #[test]
     fn playback_accepts_over_32_modulations_projects_temporal_ops_and_substep_overrides() {
         let mut project = Project::demo();
         let flags = LiveFlags::default();
         // Add 40 global modulations across Rack module/cable params.
-        let val_pat = project.patterns[6].id;
+        let val_node = project.nodes[6].id;
         let mut next_id = project.max_id() + 1;
         let targets: Vec<(Id, InstrumentParam)> = project
             .instruments
@@ -629,10 +608,7 @@ mod tests {
             if project.modulations.len() >= 40 {
                 break;
             }
-            let target = ModulationTarget::Instrument {
-                instrument: inst_id,
-                parameter,
-            };
+            let target = ParamAddress::from_instrument(inst_id, parameter);
             if project.modulations.iter().any(|m| m.target == target) {
                 continue;
             }
@@ -640,7 +616,7 @@ mod tests {
                 id: next_id,
                 name: format!("Mod {next_id}"),
                 target,
-                pattern: val_pat,
+                node: val_node,
             });
             next_id += 1;
         }
@@ -651,7 +627,7 @@ mod tests {
             &project,
             &flags,
             PlaybackRequest {
-                pattern: 1,
+                node: 1,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 4.5 },
@@ -663,37 +639,58 @@ mod tests {
         // Temporal Shift/Reverse/TimeScale project exact transformed coordinates into source.
         let shift_id = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: shift_id,
-            name: "ShiftedMotif".into(),
-            kind: PatternKind::Shift {
-                source: 1,
-                steps: 2,
+        project.nodes.push(Node::named(
+            shift_id,
+            "ShiftedMotif",
+            NodeBody::Apply {
+                op: TransformOp::Shift { steps: 2 },
+                bypassed: false,
+                main: 1,
+                side: Vec::new(),
             },
-        });
+        ));
+        let bypassed_shift_id = next_id;
+        next_id += 1;
+        project.nodes.push(Node::named(
+            bypassed_shift_id,
+            "BypassedShift",
+            NodeBody::Apply {
+                op: TransformOp::Shift { steps: 2 },
+                bypassed: true,
+                main: 1,
+                side: Vec::new(),
+            },
+        ));
         let rev_id = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: rev_id,
-            name: "ReversedMotif".into(),
-            kind: PatternKind::Reverse { source: 1 },
-        });
-        let fast_id = next_id;
-        project.patterns.push(Pattern {
-            id: fast_id,
-            name: "DoubleMotif".into(),
-            kind: PatternKind::TimeScale {
-                source: 1,
-                num: 2,
-                den: 1,
+        project.nodes.push(Node::named(
+            rev_id,
+            "ReversedMotif",
+            NodeBody::Apply {
+                op: TransformOp::Reverse,
+                bypassed: false,
+                main: 1,
+                side: Vec::new(),
             },
-        });
-        project.parts[0].pattern = shift_id;
+        ));
+        let fast_id = next_id;
+        project.nodes.push(Node::named(
+            fast_id,
+            "DoubleMotif",
+            NodeBody::Apply {
+                op: TransformOp::TimeScale { num: 2, den: 1 },
+                bypassed: false,
+                main: 1,
+                side: Vec::new(),
+            },
+        ));
+
+        project.lanes[0].placements[0].node = shift_id;
         let shifted = pattern_playback(
             &project,
             &flags,
             PlaybackRequest {
-                pattern: 1,
+                node: 1,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 4.25 },
@@ -702,12 +699,27 @@ mod tests {
         .unwrap();
         assert!((shifted.markers[0].position - 2.25).abs() < 1e-6);
 
-        project.parts[0].pattern = rev_id;
+        // Bypassed Shift passes the clock straight through to source without shifting.
+        project.lanes[0].placements[0].node = bypassed_shift_id;
+        let bypassed = pattern_playback(
+            &project,
+            &flags,
+            PlaybackRequest {
+                node: 1,
+                scope: PlaybackScope::Definition,
+                preferred_placement: None,
+                clock: PlaybackClock::Song { step: 4.25 },
+            },
+        )
+        .unwrap();
+        assert!((bypassed.markers[0].position - 4.25).abs() < 1e-6);
+
+        project.lanes[0].placements[0].node = rev_id;
         let reversed = pattern_playback(
             &project,
             &flags,
             PlaybackRequest {
-                pattern: 1,
+                node: 1,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 0.25 },
@@ -717,12 +729,12 @@ mod tests {
         // Reversing 5-step Motif at step 0.25 plays source step 4 (4.25)!
         assert!((reversed.markers[0].position - 4.25).abs() < 1e-6);
 
-        project.parts[0].pattern = fast_id;
+        project.lanes[0].placements[0].node = fast_id;
         let doubled = pattern_playback(
             &project,
             &flags,
             PlaybackRequest {
-                pattern: 1,
+                node: 1,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 1.25 },
@@ -732,10 +744,10 @@ mod tests {
         assert!((doubled.markers[0].position - 2.5).abs() < 1e-6);
 
         // Live Override preserves fractional sub-step playhead.
-        project.parts[0].pattern = 1;
+        project.lanes[0].placements[0].node = 1;
         let active = [Override {
             lane: 1,
-            part: LanePart::new(1),
+            entry: Launchable::new(1),
             anchor: 0,
         }];
         let ov_proj = pattern_playback_live(
@@ -748,7 +760,7 @@ mod tests {
                 audition: None,
             },
             PlaybackRequest {
-                pattern: 1,
+                node: 1,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 6.375 },
@@ -768,41 +780,42 @@ mod tests {
         let mut flags = LiveFlags::default();
         let mut next_id = project.max_id() + 1;
 
-        // Add an unplaced Rhythm pattern and a double-speed derived TimeScale pattern.
+        // Add an unplaced Rhythm node and a double-speed derived TimeScale node.
         let base_rhythm_id = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: base_rhythm_id,
-            name: "FilterTrigBase".into(),
-            kind: PatternKind::Rhythm {
+        project.nodes.push(Node::named(
+            base_rhythm_id,
+            "FilterTrigBase",
+            NodeBody::Rhythm {
                 steps: (0..16).map(|i| i % 4 == 0).collect(),
             },
-        });
+        ));
         let fast_rhythm_id = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: fast_rhythm_id,
-            name: "FilterTrigFast".into(),
-            kind: PatternKind::TimeScale {
-                source: base_rhythm_id,
-                num: 2,
-                den: 1,
+        project.nodes.push(Node::named(
+            fast_rhythm_id,
+            "FilterTrigFast",
+            NodeBody::Apply {
+                op: TransformOp::TimeScale { num: 2, den: 1 },
+                bypassed: false,
+                main: base_rhythm_id,
+                side: Vec::new(),
             },
-        });
+        ));
 
-        // Attach channel Filter driven by direct pattern and Master Filter driven by derived pattern.
+        // Attach channel Filter driven by direct node and Master Filter driven by derived node.
         let ch_filter_id = next_id;
         next_id += 1;
         let mut ch_filter = EffectDevice::filter(ch_filter_id);
         if let EffectKind::Filter(ref mut fp) = ch_filter.kind {
-            fp.env_pattern_id = Some(base_rhythm_id);
+            fp.env_node_id = Some(base_rhythm_id);
         }
         project.mixer.channels[0].inserts.push(ch_filter);
 
         let master_filter_id = next_id;
         let mut master_filter = EffectDevice::filter(master_filter_id);
         if let EffectKind::Filter(ref mut fp) = master_filter.kind {
-            fp.env_pattern_id = Some(fast_rhythm_id);
+            fp.env_node_id = Some(fast_rhythm_id);
         }
         project.mixer.master.inserts.push(master_filter);
         project.validate().unwrap();
@@ -812,13 +825,13 @@ mod tests {
             flags.set_lane_muted(lane.id, true);
         }
 
-        // Direct pattern is consumed both directly by channel filter (step 3.25) and via 2x TimeScale
+        // Direct node is consumed both directly by channel filter (step 3.25) and via 2x TimeScale
         // by master filter (step 6.5).
         let base_res = pattern_playback(
             &project,
             &flags,
             PlaybackRequest {
-                pattern: base_rhythm_id,
+                node: base_rhythm_id,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::Song { step: 3.25 },
@@ -848,7 +861,7 @@ mod tests {
             &project,
             &flags,
             PlaybackRequest {
-                pattern: base_rhythm_id,
+                node: base_rhythm_id,
                 scope: PlaybackScope::Definition,
                 preferred_placement: None,
                 clock: PlaybackClock::PastEnd,

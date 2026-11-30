@@ -1,9 +1,9 @@
 //! GPU Assignable Project Macros Deck (`gk`):
 //! 8-slot studio Macro console (`M1..M8`) with tactile 270° rotary arc gauges,
-//! glowing live modulated ghost arcs when automated via `ModulationTarget::Macro`,
+//! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{
     MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
@@ -111,24 +111,15 @@ fn macro_strip_window(
     }
     let inner_w = (area_w - gutter_w * 2.0).max(min_card_w);
     let visible = (((inner_w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total);
-    let sel = selected.min(total.saturating_sub(1));
-    let first = sel
-        .saturating_sub(visible / 2)
-        .min(total.saturating_sub(visible));
+    let first = centered_window_start(selected, total, visible);
     (first, visible, visible < total)
 }
 
 /// Compute vertical `(first_row, visible_rows)` window for the Bindings list keeping
 /// `selected` centered/visible when the list exceeds the panel viewport.
 fn bindings_scroll_window(total: usize, selected: Option<usize>, visible: usize) -> usize {
-    if total <= visible {
-        return 0;
-    }
     match selected {
-        Some(sel) => sel
-            .min(total.saturating_sub(1))
-            .saturating_sub(visible / 2)
-            .min(total.saturating_sub(visible)),
+        Some(sel) => centered_window_start(sel, total, visible),
         None => 0,
     }
 }
@@ -233,9 +224,9 @@ fn draw_macro_card(
     let accent = theme.track_color(usize::from(slot.index));
     let automated = slot.effective_value.is_some();
     let card_bg = if slot.learning {
-        theme.accent.warning_key.with_alpha(0.16)
+        theme.surface.recessed.mix(theme.accent.warning_key, 0.22)
     } else if slot.selected {
-        accent.with_alpha(0.14)
+        theme.surface.recessed.mix(accent, 0.20)
     } else if slot.configured {
         theme.surface.recessed
     } else {
@@ -314,10 +305,14 @@ fn draw_macro_card(
     } else if automated {
         dl.text(
             top_row,
-            "MOD",
+            if slot.live_value { "LIVE" } else { "MOD" },
             theme.font.small - 1.5,
             true,
-            theme.accent.modulation,
+            if slot.live_value {
+                theme.accent.warning_key
+            } else {
+                theme.accent.modulation
+            },
             TextAlign::Right,
         );
     }
@@ -369,7 +364,7 @@ fn draw_macro_card(
             None,
         );
 
-        // Glowing live modulated ghost arc + dot when automated via `ModulationTarget::Macro`!
+        // Glowing live modulated ghost arc + dot when automated via `ParamAddress::Macro`.
         if let Some(eff) = slot.effective_value {
             if eff > 0.004 {
                 let eff_steps = ((eff * ARC_SEGMENTS as f32).ceil() as usize).max(2);
@@ -420,10 +415,14 @@ fn draw_macro_card(
         if automated {
             dl.text(
                 Rect::new(dial_area.x, cy + 7.0, dial_area.w, 12.0),
-                "MOD",
+                if slot.live_value { "LIVE" } else { "MOD" },
                 theme.font.small - 2.0,
                 true,
-                theme.accent.modulation,
+                if slot.live_value {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.modulation
+                },
                 TextAlign::Center,
             );
         }
@@ -465,7 +464,11 @@ fn draw_macro_card(
     );
     if sub_row.h >= 12.0 {
         let sub_text = if let Some(pat) = &slot.mod_pattern_name {
-            format!("∾ {} · {}t", pat, slot.bindings.len())
+            if slot.live_value {
+                format!("◆ live · {pat}")
+            } else {
+                format!("∾ {} · {}t", pat, slot.bindings.len())
+            }
         } else if !slot.bindings.is_empty() {
             format!(
                 "{} target{}",
@@ -497,14 +500,7 @@ fn draw_macro_card(
 }
 
 fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
-    match kind {
-        MacroTargetKind::Rack | MacroTargetKind::Module => theme.accent.routing,
-        MacroTargetKind::Cable => theme.accent.jam,
-        MacroTargetKind::Zone => theme.accent.focus,
-        MacroTargetKind::Effect => theme.accent.modulation,
-        MacroTargetKind::Channel => theme.accent.playhead,
-        MacroTargetKind::Send => theme.accent.warning_key,
-    }
+    theme.macro_target_color(kind)
 }
 
 fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, theme: &Theme) {
@@ -544,12 +540,16 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
 
     let right_info =
         if let Some((eff, pat)) = slot.effective_value.zip(slot.mod_pattern_name.as_deref()) {
-            format!(
-                "MOD: {}  ·  LIVE {:.0}% (BASE {:.0}%)",
-                pat,
-                eff * 100.0,
-                slot.value * 100.0
-            )
+            if slot.live_value {
+                format!("LIVE VALUE {:.0}%  ·  OVER {}", eff * 100.0, pat)
+            } else {
+                format!(
+                    "MOD: {}  ·  NOW {:.0}% (BASE {:.0}%)",
+                    pat,
+                    eff * 100.0,
+                    slot.value * 100.0
+                )
+            }
         } else {
             format!("STATIC VALUE  ·  {:.0}%", slot.value * 100.0)
         };
@@ -914,6 +914,7 @@ mod tests {
                     value: 0.5,
                     effective_value: None,
                     mod_pattern_name: None,
+                    live_value: false,
                     midi_badge: None,
                     learning: false,
                     selected: usize::from(i) == selected_slot,

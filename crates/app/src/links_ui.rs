@@ -1,25 +1,21 @@
-//! Universal `e` Links/Modulation/Macro/Part P-Lock controller, fuzzy Macro target picker,
+//! Universal `&` Links/Modulation/Macro/Control-Transform controller, fuzzy Macro target picker,
 //! exact parameter deck jump, and downstream `Values` consumer projection.
 use super::*;
 use crate::drafts::WorkflowContext;
 use crate::view::PatternConsumerChip;
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
-use cadence_core::material::{ParameterLink, MAX_LINKS};
 use cadence_core::mixer::EffectKind;
+use cadence_core::params::resolve_control_for_rack;
 
-/// Action executed when the user chooses an item inside the unified `e` Links menu picker.
+/// Action executed when the user chooses an item inside the unified `&` Links menu picker.
 #[derive(Clone, Debug)]
 pub(crate) enum LinkMenuAction {
     JumpToMacro {
         index: u8,
         binding: Option<usize>,
     },
-    JumpToPattern(Id),
+    JumpToNode(Id),
     JumpToParam(ParamAddress),
-    JumpToPart {
-        part: Id,
-        link_index: Option<usize>,
-    },
     JumpToEffect(Id),
     BindParamToMacroSlot {
         target: ParamAddress,
@@ -31,44 +27,50 @@ pub(crate) enum LinkMenuAction {
         binding: usize,
     },
     AttachModulation {
-        target: ModulationTarget,
-        pattern: Option<Id>,
+        target: ParamAddress,
+        node: Option<Id>,
     },
     EditModulation(Id),
     UnlinkModulation(Id),
-    PickPartForParamLink {
+    ToggleControlBypass(Id),
+    UnwrapControlStage {
+        site: ChainSite,
+        stage: Id,
+    },
+    PickSiteForControlTransform {
         instrument: Id,
-        target: InstrumentParam,
+        target_name: String,
     },
-    PickPatternForPartLink {
-        part: Id,
-        target: InstrumentParam,
+    WrapControlAtSite {
+        site: ChainSite,
+        target_name: String,
+        curve: Option<Id>,
     },
-    PickParamForPartLink {
-        part: Id,
-        replace_index: Option<usize>,
-        preset_pattern: Option<Id>,
+    PickControlCurveForSite {
+        site: ChainSite,
+        target_name: String,
     },
-    ApplyPartLink {
-        part: Id,
-        target: InstrumentParam,
-        /// `None` creates a new 16-step normalized Ramp `Values` pattern atomically.
-        pattern: Option<Id>,
+    PinSectionValue {
+        section: Id,
+        address: ParamAddress,
     },
-    ReplacePartLinkTarget {
-        part: Id,
-        index: usize,
-        new_target: InstrumentParam,
+    PinInstanceValue {
+        instance: Id,
+        address: ParamAddress,
     },
-    UnlinkPartLink {
-        part: Id,
-        index: usize,
+    ClearSectionValue {
+        section: Id,
+        address: ParamAddress,
+    },
+    ClearInstanceValue {
+        instance: Id,
+        address: ParamAddress,
     },
     UnlinkFilterEnv {
         device: Id,
     },
-    AttachPatternAsModulation(Id),
-    PickPartForPatternLink(Id),
+    AttachNodeAsModulation(Id),
+    PickSiteForCurveControl(Id),
 }
 
 /// Single source of truth for human-readable short instrument parameter labels
@@ -125,6 +127,55 @@ pub(crate) fn format_instrument_param_short(
     }
 }
 
+/// Pick the shortest unambiguous `TransformOp::Control { target }` string for `param` on `rack`
+/// that round-trips cleanly through `resolve_control_for_rack`.
+pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentParam) -> String {
+    if let Some(pin) = rack.panel_pins.iter().find(|p| p.target == param) {
+        let label = pin.display_label();
+        if resolve_control_for_rack(label, rack).ok() == Some(param) {
+            return label.to_string();
+        }
+    }
+    match param {
+        InstrumentParam::Rack { param } => param.name().to_string(),
+        InstrumentParam::Module {
+            zone,
+            module,
+            param: mp,
+        } => {
+            if resolve_control_for_rack(mp.name(), rack).ok() == Some(param) {
+                return mp.name().to_string();
+            }
+            if let Some(z) = rack.zone(zone) {
+                if let Some(m) = z.module(module) {
+                    let mod_qual = format!("{}.{}", m.name, mp.name());
+                    if resolve_control_for_rack(&mod_qual, rack).ok() == Some(param) {
+                        return mod_qual;
+                    }
+                    return format!("z{zone}.{}.{}", m.name, mp.name());
+                }
+            }
+            mp.name().to_string()
+        }
+        InstrumentParam::Zone { zone, param: zp } => {
+            if let Some(z) = rack.zone(zone) {
+                let named = format!("{}.{}", z.name, zp.name());
+                if resolve_control_for_rack(&named, rack).ok() == Some(param) {
+                    return named;
+                }
+            }
+            format!("z{zone}.{}", zp.name())
+        }
+        InstrumentParam::Cable { zone, cable } => {
+            if rack.zones.len() == 1 {
+                format!("c{cable}")
+            } else {
+                format!("z{zone}.c{cable}")
+            }
+        }
+    }
+}
+
 fn channel_label(project: &Project, ch: ChannelRef) -> String {
     match ch {
         ChannelRef::Master => "Master".into(),
@@ -137,69 +188,63 @@ fn channel_label(project: &Project, ch: ChannelRef) -> String {
     }
 }
 
-/// Single source of truth for human-readable `ModulationTarget` labels across
-/// links menus, pattern consumer chips, action palette, and modulation workflows.
-pub(crate) fn format_modulation_target(project: &Project, target: ModulationTarget) -> String {
+/// Single source of truth for human-readable `ParamAddress` target labels across
+/// links menus, node consumer chips, action palette, and modulation workflows (all 12 variants).
+pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) -> String {
+    if let Some((instrument, ip)) = target.as_instrument() {
+        let iname = project
+            .instrument(instrument)
+            .map_or_else(|| format!("Inst #{instrument}"), |i| i.name.clone());
+        return format!(
+            "{iname} · {}",
+            format_instrument_param_short(project, instrument, ip)
+        );
+    }
     match target {
-        ModulationTarget::Macro { index } => {
+        ParamAddress::Macro { index } => {
             let mname = project
                 .macro_control(index)
                 .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
             format!("M{} {mname}", usize::from(index) + 1)
         }
-        ModulationTarget::Instrument {
-            instrument,
-            parameter,
-        } => {
-            let iname = project
-                .instrument(instrument)
-                .map_or_else(|| format!("Inst #{instrument}"), |i| i.name.clone());
-            format!(
-                "{iname} · {}",
-                format_instrument_param_short(project, instrument, parameter)
-            )
-        }
-        ModulationTarget::Effect { device, parameter } => {
+        ParamAddress::Effect { device, param } => {
             let dev_lbl = project.device(device).map_or_else(
                 || format!("FX #{device}"),
                 |(ch, d)| format!("{} · {}", channel_label(project, ch), d.name),
             );
-            format!("{dev_lbl} · {}", parameter.label())
+            format!("{dev_lbl} · {}", param.label())
         }
-        ModulationTarget::ChannelGain { channel } => {
-            format!("{} · Gain", channel_label(project, channel))
+        ParamAddress::Channel { channel, param } => {
+            format!("{} · {}", channel_label(project, channel), param.label())
         }
-        ModulationTarget::ChannelPan { channel } => {
-            format!("{} · Pan", channel_label(project, channel))
-        }
-        ModulationTarget::Send { channel, target } => format!(
+        ParamAddress::Send { channel, target } => format!(
             "{} · Send → {}",
             channel_label(project, channel),
             channel_label(project, ChannelRef::Channel(target))
         ),
-    }
-}
-
-fn modulation_target_to_param_address(target: ModulationTarget) -> Option<ParamAddress> {
-    match target {
-        ModulationTarget::Instrument {
-            instrument,
-            parameter,
-        } => Some(ParamAddress::from_instrument(instrument, parameter)),
-        ModulationTarget::Effect { device, parameter } => Some(ParamAddress::Effect {
-            device,
-            param: parameter,
-        }),
-        ModulationTarget::ChannelGain { channel } => Some(ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
-        }),
-        ModulationTarget::ChannelPan { channel } => Some(ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Pan,
-        }),
-        ModulationTarget::Send { channel, target } => Some(ParamAddress::Send { channel, target }),
-        ModulationTarget::Macro { .. } => None,
+        ParamAddress::Node { node, param } => {
+            let name = project
+                .node(node)
+                .map_or_else(|| format!("Node #{node}"), Node::display_name);
+            format!("{name} · {}", param.label())
+        }
+        ParamAddress::Lane { lane, slot } => {
+            let name = project
+                .lane(lane)
+                .map_or_else(|| format!("Lane #{lane}"), |l| l.name.clone());
+            format!("{name} · {}", slot.label())
+        }
+        ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
+        ParamAddress::Section { section, slot } => {
+            let name = project
+                .section(section)
+                .map_or_else(|| format!("Section #{section}"), |s| s.name.clone());
+            format!("{name} · {}", slot.label())
+        }
+        ParamAddress::Rack { .. }
+        | ParamAddress::Zone { .. }
+        | ParamAddress::Module { .. }
+        | ParamAddress::Cable { .. } => unreachable!(),
     }
 }
 
@@ -214,8 +259,9 @@ impl App {
         format_instrument_param_short(self.doc.project(), instrument, param)
     }
 
-    /// Enumerate every automatable `ParamAddress` across all 7 `MacroTargetKind`s
-    /// (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`) for fuzzy binding pickers.
+    /// Enumerate every automatable `ParamAddress` across Sound and Score addresses
+    /// (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`, `Node`, `Lane`, `Song`,
+    /// `Section`) for fuzzy Macro/Section-Value binding pickers.
     pub(crate) fn all_bindable_macro_targets(&self) -> Vec<(ParamAddress, String, String)> {
         let project = self.project();
         let mut out = Vec::new();
@@ -224,7 +270,14 @@ impl App {
             let cur = self
                 .read_param_normalized(addr)
                 .map(|n| self.format_param_normalized_value(addr, n))
-                .unwrap_or_else(|| "0%".into());
+                .unwrap_or_else(|| match addr {
+                    ParamAddress::Lane {
+                        slot: VoiceSlotParam::Feel,
+                        ..
+                    }
+                    | ParamAddress::Section { .. } => "Inherited".into(),
+                    _ => "0%".into(),
+                });
             out.push((addr, format!("[{}] {label}", kind.badge()), cur));
         };
 
@@ -327,70 +380,39 @@ impl App {
             }
         }
 
-        out
-    }
+        // 8. Score-level Node parameters across transform nodes.
+        for node in &project.nodes {
+            for &param in node.body.supported_params() {
+                push_addr(ParamAddress::Node {
+                    node: node.id,
+                    param,
+                });
+            }
+        }
 
-    /// Enumerate all automatable `InstrumentParam`s on `instrument` (for Part P-lock picker).
-    pub(crate) fn instrument_automatable_params(
-        &self,
-        instrument: Id,
-    ) -> Vec<(InstrumentParam, String, String)> {
-        let Some(inst) = self.instrument(instrument) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut push_param = |ip: InstrumentParam, badge: &'static str| {
-            let addr = ParamAddress::from_instrument(instrument, ip);
-            let label = self.format_instrument_param_short(instrument, ip);
-            let cur = self
-                .read_param_normalized(addr)
-                .map(|n| self.format_param_normalized_value(addr, n))
-                .unwrap_or_else(|| "—".into());
-            out.push((ip, format!("[{badge}] {label}"), cur));
-        };
-        for p in RackParam::ALL {
-            if p.is_automatable() {
-                push_param(InstrumentParam::Rack { param: p }, "RACK");
+        // 9. Lane voice slots (Transpose, Dynamics, Feel).
+        for lane in &project.lanes {
+            for &slot in VoiceSlotParam::ALL {
+                push_addr(ParamAddress::Lane {
+                    lane: lane.id,
+                    slot,
+                });
             }
         }
-        for zone in &inst.rack.zones {
-            for zp in ZoneParam::ALL
-                .iter()
-                .copied()
-                .filter(|p| p.is_automatable())
-            {
-                push_param(
-                    InstrumentParam::Zone {
-                        zone: zone.id,
-                        param: zp,
-                    },
-                    "ZONE",
-                );
-            }
-            for m in &zone.modules {
-                for &mp in m.kind.tag().params() {
-                    if mp.is_automatable() {
-                        push_param(
-                            InstrumentParam::Module {
-                                zone: zone.id,
-                                module: m.id,
-                                param: mp,
-                            },
-                            m.kind.tag().short_badge(),
-                        );
-                    }
-                }
-            }
-            for c in &zone.cables {
-                push_param(
-                    InstrumentParam::Cable {
-                        zone: zone.id,
-                        cable: c.id,
-                    },
-                    "CABLE",
-                );
+
+        // 10. Song & Section conductor slots (Tempo, Feel).
+        for &slot in ConductorSlotParam::ALL {
+            push_addr(ParamAddress::Song { slot });
+        }
+        for sec in &project.sections {
+            for &slot in ConductorSlotParam::ALL {
+                push_addr(ParamAddress::Section {
+                    section: sec.id,
+                    slot,
+                });
             }
         }
+
         out
     }
 
@@ -417,7 +439,6 @@ impl App {
                 self.rack_ui.tab = RackTab::Zones;
                 self.rack_ui.patchbay_cable_id = None;
                 if !self.focus_control_for_param(target) {
-                    // Fallback to Out module on Panel if ZoneParam is not listed on Zones tab.
                     let out_mod = self
                         .instrument(instrument)
                         .and_then(|i| i.rack.zone(zone))
@@ -478,6 +499,29 @@ impl App {
                 self.open_channel(channel)?;
                 self.focus_control_for_param(target);
             }
+            ParamAddress::Macro { index } => {
+                self.push_back();
+                self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
+                self.view_state.macro_binding_cursor = None;
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
+            }
+            ParamAddress::Node { node, .. } => {
+                self.select_node(node)?;
+            }
+            ParamAddress::Lane { lane, .. } => {
+                self.open_lane(lane)?;
+                self.focus_control_for_param(target);
+            }
+            ParamAddress::Song { slot } => {
+                let row = match slot {
+                    ConductorSlotParam::Tempo => crate::song_props::SongPropRow::Tempo,
+                    ConductorSlotParam::Feel => crate::song_props::SongPropRow::Feel,
+                };
+                self.open_song_properties(row, false);
+            }
+            ParamAddress::Section { section, .. } => {
+                let _ = self.begin_workflow(WorkflowKind::EditSection(section))?;
+            }
         }
         Ok(())
     }
@@ -494,36 +538,34 @@ impl App {
         false
     }
 
-    /// Downstream consumer chips rendered on `Values` patterns in `gp`.
-    pub(crate) fn values_pattern_consumers(&self, pattern_id: Id) -> Vec<PatternConsumerChip> {
+    /// Downstream consumer chips rendered on `Values` nodes in `gp`.
+    pub(crate) fn values_node_consumers(&self, node_id: Id) -> Vec<PatternConsumerChip> {
         let project = self.project();
         let mut chips = Vec::new();
-        for m in project
-            .modulations
-            .iter()
-            .filter(|m| m.pattern == pattern_id)
-        {
+        for m in project.modulations.iter().filter(|m| m.node == node_id) {
             let label = format!("Drives {}", format_modulation_target(project, m.target));
             chips.push(PatternConsumerChip {
                 label,
                 detail: m.name.clone(),
             });
         }
-        for part in &project.parts {
-            for link in &part.parameter_links {
-                if link.pattern == pattern_id {
-                    let plbl = self.format_instrument_param_short(part.instrument, link.target);
-                    chips.push(PatternConsumerChip {
-                        label: format!("P-Lock {} · {plbl}", part.name),
-                        detail: part.name.clone(),
-                    });
-                }
+        if project.harmony == Some(node_id) {
+            chips.push(PatternConsumerChip {
+                label: "Song Harmony".into(),
+                detail: "Conductor".into(),
+            });
+        }
+        for sec in &project.sections {
+            if sec.conductor.harmony == Some(node_id) {
+                chips.push(PatternConsumerChip {
+                    label: format!("Section {} Harmony", sec.name),
+                    detail: "Conductor".into(),
+                });
             }
         }
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(pattern_id))
-                {
+                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                     chips.push(PatternConsumerChip {
                         label: format!("Filter Env · {}", dev.name),
                         detail: ch.name.clone(),
@@ -532,26 +574,166 @@ impl App {
             }
         }
         for dev in &project.mixer.master.inserts {
-            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(pattern_id)) {
+            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 chips.push(PatternConsumerChip {
                     label: format!("Filter Env · {}", dev.name),
                     detail: "Master".into(),
                 });
             }
         }
-        for p in &project.patterns {
-            if p.kind.sources().contains(&pattern_id) {
+        for n in &project.nodes {
+            if n.body.sources().contains(&node_id) {
+                let label = match &n.body {
+                    NodeBody::Apply {
+                        op: TransformOp::Control { target },
+                        ..
+                    } => format!("Control {target}"),
+                    _ => format!("Feeds {}", n.display_name()),
+                };
                 chips.push(PatternConsumerChip {
-                    label: format!("Feeds {}", p.name),
-                    detail: kind_label(&p.kind).into(),
+                    label,
+                    detail: kind_label(&n.body).into(),
                 });
             }
         }
         chips
     }
 
-    /// Universal `e` entry point across Rack (`Panel`/`Patchbay`/`Zones`), `Detail::Channel`,
-    /// `Detail::Effect`, `Detail::Part`, `Mixer` slots, `Macros`, and `Values` patterns.
+    /// Collect candidate chain sites (placements / launch slots) on lanes naming `instrument_id`
+    /// (or across all lanes if `instrument_id` is `None`).
+    fn candidate_control_sites(
+        &self,
+        instrument_id: Option<Id>,
+    ) -> Vec<(ChainSite, String, String)> {
+        let project = self.project();
+        let mut out = Vec::new();
+        for lane in &project.lanes {
+            if instrument_id.is_some_and(|id| lane.instrument != id) {
+                continue;
+            }
+            let inst_name = self
+                .instrument(lane.instrument)
+                .map_or("?", |i| i.name.as_str());
+            for (slot, entry) in lane.launch.iter().enumerate() {
+                let nname = self.node_name(entry.node);
+                out.push((
+                    ChainSite::Launch {
+                        lane: lane.id,
+                        slot,
+                    },
+                    format!("{} · Launch {}: {nname}", lane.name, slot + 1),
+                    inst_name.into(),
+                ));
+            }
+            let bar_map = project.bar_map();
+            for pl in &lane.placements {
+                let nname = self.node_name(pl.node);
+                let bar = bar_map.bar_at_step(pl.start_step.max(0) as u64).bar + 1;
+                out.push((
+                    ChainSite::Placement(pl.id),
+                    format!("{} · B{bar} {nname}", lane.name),
+                    inst_name.into(),
+                ));
+            }
+            for item in project.sheet_items() {
+                if item.lane() == lane.id {
+                    if let Some(pl) = item.as_play() {
+                        let nname = self.node_name(pl.node);
+                        out.push((
+                            ChainSite::Placement(pl.id),
+                            format!("{} · § {nname}", lane.name),
+                            inst_name.into(),
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Resolve the focused `ParamAddress` across Macros, Mixer, Patchbay, Pattern, and detail
+    /// decks when the current focus points at an addressable parameter.
+    pub(crate) fn focused_param_address(&self) -> Option<ParamAddress> {
+        if self.macros_focused() {
+            let slot = self.view_state.macro_cursor as u8;
+            if let Some(b_idx) = self.view_state.macro_binding_cursor {
+                if let Some(target) = self
+                    .project()
+                    .macro_control(slot)
+                    .and_then(|m| m.bindings.get(b_idx))
+                    .map(|b| b.target)
+                {
+                    return Some(target);
+                }
+            }
+            return Some(ParamAddress::Macro { index: slot });
+        }
+        if self.mixer_canvas_focused() {
+            return match self.view_state.mixer_slot {
+                MixerSlot::Fader => Some(ParamAddress::Channel {
+                    channel: self.selected_channel,
+                    param: ChannelParam::Gain,
+                }),
+                MixerSlot::Pan => Some(ParamAddress::Channel {
+                    channel: self.selected_channel,
+                    param: ChannelParam::Pan,
+                }),
+                MixerSlot::Send(idx) => {
+                    self.mixer_focused_send(idx)
+                        .map(|(ch, target)| ParamAddress::Send {
+                            channel: ChannelRef::Channel(ch),
+                            target,
+                        })
+                }
+                _ => None,
+            };
+        }
+        if self.deck_focused() {
+            if let Detail::Instrument(inst_id) = self.detail {
+                if self.rack_ui.tab == RackTab::Patchbay {
+                    if let (Some(zone), Some(cable)) = (
+                        self.active_rack_zone(inst_id),
+                        self.rack_ui.patchbay_cable_id,
+                    ) {
+                        return Some(ParamAddress::Cable {
+                            instrument: inst_id,
+                            zone: zone.id,
+                            cable,
+                        });
+                    }
+                }
+            }
+            if let Some(ctrl) = self.selected_control() {
+                match ctrl.target {
+                    ControlTarget::Param(addr)
+                    | ControlTarget::SectionValue { address: addr, .. }
+                    | ControlTarget::InstanceValue { address: addr, .. } => return Some(addr),
+                    ControlTarget::Chain { node, .. } => {
+                        if let Some(param) =
+                            self.node(node).and_then(|n| n.body.primary_node_param())
+                        {
+                            return Some(ParamAddress::Node { node, param });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.pattern_canvas_focused() {
+            if let Some(node) = self.selected_node_object() {
+                if let Some(param) = node.body.primary_node_param() {
+                    return Some(ParamAddress::Node {
+                        node: node.id,
+                        param,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Universal `&` entry point across Rack (`Panel`/`Patchbay`/`Zones`), `Detail::Channel`,
+    /// `Detail::Effect`, `Detail::Lane`, `Detail::Placement`, `Mixer` slots, `Macros`, and `Values` nodes.
     pub(crate) fn open_focused_links_menu(&mut self) -> Result<Outcome> {
         if self.macros_focused() {
             self.clamp_macro_binding_cursor();
@@ -591,20 +773,12 @@ impl App {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::Channel(_) | Detail::Effect(_) => {
+                Detail::Channel(_) | Detail::Effect(_) | Detail::Lane(_) | Detail::Placement(_) => {
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::Part(part_id) => {
-                    if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::PartParamLink { part, index, .. } = ctrl.target {
-                            return self.open_part_link_item_menu(part, index);
-                        }
-                    }
-                    return self.open_part_links_overview_menu(part_id);
-                }
-                Detail::Placement(_) | Detail::None => {}
+                Detail::None => {}
             }
         }
 
@@ -645,7 +819,7 @@ impl App {
                 }
                 MixerSlot::Output => {
                     self.status =
-                        "Output bus route · Enter opens bus picker · focus Fader/Pan/Send/FX for links (e)"
+                        "Output bus route · Enter opens bus picker · focus Fader/Pan/Send/FX for links (&)"
                             .into();
                     Ok(Outcome::default())
                 }
@@ -655,18 +829,21 @@ impl App {
         if self.pattern_canvas_focused()
             || (self.bank_focused() && self.view_state.bank_mode == BankMode::Material)
         {
-            if let Some(pat_id) = self.selected_pattern {
-                if matches!(
-                    self.project().pattern_type(pat_id),
-                    Ok(PatternType::Values(_))
-                ) {
-                    return self.open_pattern_consumers_menu(pat_id);
+            if let Some(node_id) = self.selected_node {
+                if matches!(self.project().node_type(node_id), Ok(NodeType::Values(_))) {
+                    return self.open_node_consumers_menu(node_id);
+                }
+                if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
+                    return self.open_param_links_menu(ParamAddress::Node {
+                        node: node_id,
+                        param,
+                    });
                 }
             }
         }
 
         self.status =
-            "Focus a continuous parameter, Macro slot, Part, or Values pattern · press e for links"
+            "Focus a continuous parameter, transform, Macro slot, or Values node · press & for links"
                 .into();
         Ok(Outcome::default())
     }
@@ -675,8 +852,65 @@ impl App {
         match target {
             ControlTarget::Param(addr) => self.open_param_links_menu(addr),
             ControlTarget::ModulationLink { id, .. } => self.open_modulation_item_menu(id),
-            ControlTarget::PartParamLink { part, index, .. } => {
-                self.open_part_link_item_menu(part, index)
+            ControlTarget::ControlStage { stage, curve } => {
+                self.open_control_stage_menu(stage, curve)
+            }
+            ControlTarget::Chain { node, .. } => {
+                if let Some(Node {
+                    body:
+                        NodeBody::Apply {
+                            op: TransformOp::Control { .. },
+                            side,
+                            ..
+                        },
+                    ..
+                }) = self.node(node)
+                {
+                    if let Some(&curve) = side.first() {
+                        return self.open_control_stage_menu(node, curve);
+                    }
+                }
+                if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
+                    return self.open_param_links_menu(ParamAddress::Node { node, param });
+                }
+                if let Some(site) = self.outer_chain_site_for_detail() {
+                    return self.begin_wrap_control(site, None);
+                }
+                self.status =
+                    "This chain stage has no automatable parameter · press d to wrap".into();
+                Ok(Outcome::default())
+            }
+            ControlTarget::SectionValue { section, address } => {
+                let lbl = self.param_label(address);
+                let entries = vec![
+                    (
+                        LinkMenuAction::JumpToParam(address),
+                        format!("Jump to {lbl}"),
+                        "open target parameter".into(),
+                    ),
+                    (
+                        LinkMenuAction::ClearSectionValue { section, address },
+                        format!("Unpin {lbl} from section"),
+                        "revert to inherited/written value".into(),
+                    ),
+                ];
+                self.open_link_menu_picker(format!("SECTION PIN · {lbl}"), entries)
+            }
+            ControlTarget::InstanceValue { instance, address } => {
+                let lbl = self.param_label(address);
+                let entries = vec![
+                    (
+                        LinkMenuAction::JumpToParam(address),
+                        format!("Jump to {lbl}"),
+                        "open target parameter".into(),
+                    ),
+                    (
+                        LinkMenuAction::ClearInstanceValue { instance, address },
+                        format!("Unpin {lbl} from instance"),
+                        "revert to section/written value".into(),
+                    ),
+                ];
+                self.open_link_menu_picker(format!("INSTANCE PIN · {lbl}"), entries)
             }
             ControlTarget::MacroBinding { index, binding } => {
                 if let Some(addr) = self
@@ -697,52 +931,92 @@ impl App {
             ControlTarget::Effect(dev_id) => self.open_effect_links_overview_menu(dev_id),
             _ => {
                 self.status =
-                    "Focus a continuous parameter or link row · press e to manage Macro/Mod/P-lock links"
+                    "Focus a continuous parameter or link row · press & to manage Macro/Mod/Control links"
                         .into();
                 Ok(Outcome::default())
             }
         }
     }
 
-    /// `e` on Macros Dial header (`M1..M8`): attach / edit / unlink / jump to driving Modulation.
+    fn open_control_stage_menu(&mut self, stage: Id, curve: Id) -> Result<Outcome> {
+        let Some(node) = self.node(stage) else {
+            bail!("Control transform missing");
+        };
+        let (target_name, bypassed) = match &node.body {
+            NodeBody::Apply {
+                op: TransformOp::Control { target },
+                bypassed,
+                ..
+            } => (target.clone(), *bypassed),
+            _ => bail!("Node is not a Control transform"),
+        };
+        let curve_name = self.node_name(curve);
+        let mut entries = vec![
+            (
+                LinkMenuAction::JumpToNode(curve),
+                format!("Jump to curve: {curve_name}"),
+                "open per-note Values curve".into(),
+            ),
+            (
+                LinkMenuAction::ToggleControlBypass(stage),
+                if bypassed {
+                    format!("Enable Control {target_name}")
+                } else {
+                    format!("Bypass Control {target_name}")
+                },
+                "toggle transform bypass".into(),
+            ),
+        ];
+        if let Ok(site) = self.sole_reader_site(stage) {
+            entries.push((
+                LinkMenuAction::UnwrapControlStage { site, stage },
+                format!("Unwrap Control {target_name}"),
+                "remove per-note control stage".into(),
+            ));
+        }
+        self.open_link_menu_picker(format!("CONTROL · {target_name}"), entries)
+    }
+
+    /// `&` on Macros Dial header (`M1..M8`): attach / edit / unlink / jump to driving Modulation.
     pub(crate) fn open_macro_slot_links_menu(&mut self, slot: u8) -> Result<Outcome> {
         let project = self.project();
         let slot1 = usize::from(slot) + 1;
         let mname = project
             .macro_control(slot)
             .map_or_else(|| MacroControl::default_name(slot), |m| m.name.clone());
+        let addr = ParamAddress::Macro { index: slot };
         let mut entries: Vec<(LinkMenuAction, String, String)> = Vec::new();
         let drivers: Vec<(Id, String, Id, String)> = project
             .modulations
             .iter()
-            .filter(|m| m.target == ModulationTarget::Macro { index: slot })
+            .filter(|m| m.target == addr)
             .map(|m| {
-                let pname = project
-                    .pattern(m.pattern)
-                    .map_or_else(|| format!("Pattern #{}", m.pattern), |p| p.name.clone());
-                (m.id, m.name.clone(), m.pattern, pname)
+                let nname = project
+                    .node(m.node)
+                    .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+                (m.id, m.name.clone(), m.node, nname)
             })
             .collect();
         if drivers.is_empty() {
             entries.push((
                 LinkMenuAction::AttachModulation {
-                    target: ModulationTarget::Macro { index: slot },
-                    pattern: None,
+                    target: addr,
+                    node: None,
                 },
-                format!("+ Attach global Modulation to M{slot1}…"),
-                "Values pattern → automate macro dial".into(),
+                format!("+ Attach song-clock Modulation to M{slot1}…"),
+                "Values node → automate macro dial".into(),
             ));
         } else {
-            for (mod_id, mod_name, pat_id, pat_name) in drivers {
+            for (mod_id, mod_name, node_id, node_name) in drivers {
                 entries.push((
-                    LinkMenuAction::JumpToPattern(pat_id),
-                    format!("Jump to pattern: {pat_name}"),
+                    LinkMenuAction::JumpToNode(node_id),
+                    format!("Jump to node: {node_name}"),
                     format!("MOD {mod_name} · open Values"),
                 ));
                 entries.push((
                     LinkMenuAction::EditModulation(mod_id),
                     format!("Edit modulation: {mod_name}"),
-                    "change source pattern or name".into(),
+                    "change source node or name".into(),
                 ));
                 entries.push((
                     LinkMenuAction::UnlinkModulation(mod_id),
@@ -754,8 +1028,8 @@ impl App {
         self.open_link_menu_picker(format!("LINKS · M{slot1} {mname}"), entries)
     }
 
-    /// `e` on any continuous `ParamAddress`: inspect/jump/edit/unlink active Macros, Modulations,
-    /// and Part P-locks, or bind to `M1–M8`, attach Modulation, or add Part P-lock.
+    /// `&` on any continuous `ParamAddress`: inspect/jump/edit/unlink active Macros, Modulations,
+    /// Section pins, and per-note Control transforms, or add new links.
     pub(crate) fn open_param_links_menu(&mut self, address: ParamAddress) -> Result<Outcome> {
         let (_, label) = self.format_macro_target(address);
         if !address.is_automatable() {
@@ -797,112 +1071,146 @@ impl App {
             }
         }
 
-        // 2. Active global Modulation targeting `address`.
-        let mod_target = self.param_address_to_mod_target(address);
+        // 2. Active song-clock Modulation targeting `address`.
         let mut has_direct_mod = false;
-        if let Some(mt) = mod_target {
-            for m in project.modulations.iter().filter(|m| m.target == mt) {
-                has_direct_mod = true;
-                let pname = project
-                    .pattern(m.pattern)
-                    .map_or_else(|| format!("Pattern #{}", m.pattern), |p| p.name.clone());
-                entries.push((
-                    LinkMenuAction::JumpToPattern(m.pattern),
-                    format!("Jump to Mod pattern: {pname}"),
-                    format!("MOD {} · open Values", m.name),
-                ));
-                entries.push((
-                    LinkMenuAction::EditModulation(m.id),
-                    format!("Edit modulation: {}", m.name),
-                    "change source pattern or target".into(),
-                ));
-                entries.push((
-                    LinkMenuAction::UnlinkModulation(m.id),
-                    format!("Unlink modulation: {}", m.name),
-                    "remove global modulation".into(),
-                ));
-            }
+        for m in project.modulations.iter().filter(|m| m.target == address) {
+            has_direct_mod = true;
+            let nname = project
+                .node(m.node)
+                .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+            entries.push((
+                LinkMenuAction::JumpToNode(m.node),
+                format!("Jump to Mod node: {nname}"),
+                format!("MOD {} · open Values", m.name),
+            ));
+            entries.push((
+                LinkMenuAction::EditModulation(m.id),
+                format!("Edit modulation: {}", m.name),
+                "change source node or target".into(),
+            ));
+            entries.push((
+                LinkMenuAction::UnlinkModulation(m.id),
+                format!("Unlink modulation: {}", m.name),
+                "remove modulation".into(),
+            ));
         }
 
-        // 3. Active Part P-locks (`Part.parameter_links`) targeting `(inst_id, inst_param)`.
+        // 3. Active per-note `TransformOp::Control` stages resolving to this instrument param.
         if let Some((inst_id, inst_param)) = address.as_instrument() {
-            for part in project.parts.iter().filter(|p| p.instrument == inst_id) {
-                for (l_idx, link) in part.parameter_links.iter().enumerate() {
-                    if link.target == inst_param {
-                        let pname = project.pattern(link.pattern).map_or_else(
-                            || format!("Pattern #{}", link.pattern),
-                            |p| p.name.clone(),
-                        );
+            if let Some(inst) = self.instrument(inst_id) {
+                let rack = &inst.rack;
+                for (stage_id, target_name, curve_id, bypassed) in
+                    self.instrument_control_stages(inst_id)
+                {
+                    if resolve_control_for_rack(&target_name, rack).ok() == Some(inst_param) {
+                        let cname = self.node_name(curve_id);
                         entries.push((
-                            LinkMenuAction::JumpToPattern(link.pattern),
-                            format!("Jump to P-lock pattern: {pname}"),
-                            format!("Part {} · open Values", part.name),
+                            LinkMenuAction::JumpToNode(curve_id),
+                            format!("Jump to Control curve: {cname}"),
+                            format!(
+                                "per-note {target_name}{}",
+                                if bypassed { " (bypassed)" } else { "" }
+                            ),
                         ));
                         entries.push((
-                            LinkMenuAction::PickPatternForPartLink {
-                                part: part.id,
-                                target: inst_param,
+                            LinkMenuAction::ToggleControlBypass(stage_id),
+                            if bypassed {
+                                format!("Enable Control {target_name}")
+                            } else {
+                                format!("Bypass Control {target_name}")
                             },
-                            format!("Edit P-lock on {}", part.name),
-                            "change per-note Values pattern".into(),
+                            "toggle transform bypass".into(),
                         ));
-                        entries.push((
-                            LinkMenuAction::UnlinkPartLink {
-                                part: part.id,
-                                index: l_idx,
-                            },
-                            format!("Unlink P-lock on {}", part.name),
-                            "remove per-note parameter link".into(),
-                        ));
+                        if let Ok(site) = self.sole_reader_site(stage_id) {
+                            entries.push((
+                                LinkMenuAction::UnwrapControlStage {
+                                    site,
+                                    stage: stage_id,
+                                },
+                                format!("Unwrap Control {target_name}"),
+                                "remove per-note control stage".into(),
+                            ));
+                        }
                     }
                 }
             }
         }
 
-        // 4. Add / Bind actions.
-        entries.push((
-            LinkMenuAction::PickMacroSlotForParam(address),
-            "+ Bind to Macro M1–M8…".into(),
-            "map onto a Project Macro slot (0% → 100%)".into(),
-        ));
-        if let Some(mt) = mod_target {
-            if !has_direct_mod {
-                entries.push((
-                    LinkMenuAction::AttachModulation {
-                        target: mt,
-                        pattern: None,
-                    },
-                    "+ Attach global Modulation…".into(),
-                    "Values pattern → continuous modulation".into(),
-                ));
-            }
+        // 4. Add / Bind / Pin actions.
+        if !matches!(address, ParamAddress::Macro { .. }) {
+            entries.push((
+                LinkMenuAction::PickMacroSlotForParam(address),
+                "+ Bind to Macro M1–M8…".into(),
+                "map onto a Project Macro slot (0% → 100%)".into(),
+            ));
+        }
+        if !has_direct_mod {
+            entries.push((
+                LinkMenuAction::AttachModulation {
+                    target: address,
+                    node: None,
+                },
+                "+ Attach song-clock Modulation…".into(),
+                "Values node → continuous modulation".into(),
+            ));
+        }
+        if let Some(sec) = self.section_at_cursor() {
+            let already_sec = project
+                .section(sec.section)
+                .is_some_and(|s| s.values.iter().any(|(a, _)| *a == address));
+            entries.push((
+                LinkMenuAction::PinSectionValue {
+                    section: sec.section,
+                    address,
+                },
+                if already_sec {
+                    format!("Update pin on every {}…", sec.name)
+                } else {
+                    format!("+ Pin value on every {}…", sec.name)
+                },
+                "section value override".into(),
+            ));
+            let sec_bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(sec.start_step))
+                .bar
+                + 1;
+            entries.push((
+                LinkMenuAction::PinInstanceValue {
+                    instance: sec.instance,
+                    address,
+                },
+                format!("+ Pin value on this {} (B{sec_bar})…", sec.name),
+                "instance value override".into(),
+            ));
         }
         if let Some((inst_id, inst_param)) = address.as_instrument() {
-            let matching_parts: Vec<(Id, String)> = project
-                .parts
-                .iter()
-                .filter(|p| p.instrument == inst_id)
-                .map(|p| (p.id, p.name.clone()))
-                .collect();
-            if matching_parts.len() == 1 {
-                let (pid, pname) = &matching_parts[0];
-                entries.push((
-                    LinkMenuAction::PickPatternForPartLink {
-                        part: *pid,
-                        target: inst_param,
-                    },
-                    format!("+ Set Part P-lock on {pname}…"),
-                    "per-note Values pattern".into(),
-                ));
-            } else if matching_parts.len() > 1 {
-                entries.push((
-                    LinkMenuAction::PickPartForParamLink {
-                        instrument: inst_id,
-                        target: inst_param,
-                    },
-                    "+ Set Part P-lock…".into(),
-                    format!("choose from {} parts", matching_parts.len()),
-                ));
+            if let Some(inst) = self.instrument(inst_id) {
+                let target_name = canonical_control_target_name(&inst.rack, inst_param);
+                if resolve_control_for_rack(&target_name, &inst.rack).is_ok() {
+                    let sites = self.candidate_control_sites(Some(inst_id));
+                    if sites.len() == 1 {
+                        entries.push((
+                            LinkMenuAction::PickControlCurveForSite {
+                                site: sites[0].0,
+                                target_name: target_name.clone(),
+                            },
+                            format!("+ Add per-note Control '{target_name}'…"),
+                            sites[0].1.clone(),
+                        ));
+                    } else if sites.len() > 1 {
+                        entries.push((
+                            LinkMenuAction::PickSiteForControlTransform {
+                                instrument: inst_id,
+                                target_name: target_name.clone(),
+                            },
+                            format!("+ Add per-note Control '{target_name}'…"),
+                            format!("choose from {} chains", sites.len()),
+                        ));
+                    }
+                }
             }
         }
 
@@ -917,24 +1225,22 @@ impl App {
             .find(|m| m.id == mod_id)
             .context("Modulation missing")?
             .clone();
-        let pname = self
-            .pattern(m.pattern)
-            .map_or_else(|| format!("Pattern #{}", m.pattern), |p| p.name.clone());
+        let nname = self.node_name(m.node);
         let entries = vec![
             (
-                LinkMenuAction::JumpToPattern(m.pattern),
-                format!("Jump to pattern: {pname}"),
+                LinkMenuAction::JumpToNode(m.node),
+                format!("Jump to node: {nname}"),
                 "open Values source".into(),
             ),
             (
                 LinkMenuAction::EditModulation(m.id),
                 format!("Edit modulation: {}", m.name),
-                "change source pattern or target".into(),
+                "change source node or target".into(),
             ),
             (
                 LinkMenuAction::UnlinkModulation(m.id),
                 format!("Unlink modulation: {}", m.name),
-                "remove global modulation".into(),
+                "remove modulation".into(),
             ),
         ];
         self.open_link_menu_picker(format!("MODULATION · {}", m.name), entries)
@@ -943,28 +1249,26 @@ impl App {
     fn open_filter_env_links_menu(&mut self, device: Id) -> Result<Outcome> {
         let (_, dev) = self.effect(device).context("Effect missing")?;
         let dev_name = dev.name.clone();
-        let env_pat = match dev.kind {
-            EffectKind::Filter(fp) => fp.env_pattern_id,
+        let env_node = match dev.kind {
+            EffectKind::Filter(fp) => fp.env_node_id,
             _ => None,
         };
         let mut entries = Vec::new();
-        if let Some(pid) = env_pat {
-            let pname = self
-                .pattern(pid)
-                .map_or_else(|| format!("Pattern #{pid}"), |p| p.name.clone());
+        if let Some(nid) = env_node {
+            let nname = self.node_name(nid);
             entries.push((
-                LinkMenuAction::JumpToPattern(pid),
-                format!("Jump to Filter Env pattern: {pname}"),
-                "open linked pattern".into(),
+                LinkMenuAction::JumpToNode(nid),
+                format!("Jump to Filter Env node: {nname}"),
+                "open linked node".into(),
             ));
             entries.push((
                 LinkMenuAction::UnlinkFilterEnv { device },
-                format!("Unlink Filter Env pattern ({pname})"),
+                format!("Unlink Filter Env node ({nname})"),
                 "revert to Groove Bank".into(),
             ));
         } else {
             self.status =
-                "Filter Env uses Groove Bank · press P for Groove Browser or Alt+h/l to select pattern"
+                "Filter Env uses Groove Bank · press P for Groove Browser or e edit (h/l) to select node"
                     .into();
             return Ok(Outcome::default());
         }
@@ -1005,41 +1309,39 @@ impl App {
                 }
             }
         }
-        for m in project.modulations.iter().filter(
-            |m| matches!(m.target, ModulationTarget::Effect { device: d, .. } if d == device),
-        ) {
-            let pname = project
-                .pattern(m.pattern)
-                .map_or_else(|| format!("Pattern #{}", m.pattern), |p| p.name.clone());
+        for m in project
+            .modulations
+            .iter()
+            .filter(|m| matches!(m.target, ParamAddress::Effect { device: d, .. } if d == device))
+        {
+            let nname = self.node_name(m.node);
             entries.push((
-                LinkMenuAction::JumpToPattern(m.pattern),
-                format!("Jump to Mod pattern: {pname}"),
+                LinkMenuAction::JumpToNode(m.node),
+                format!("Jump to Mod node: {nname}"),
                 format!("MOD {}", m.name),
             ));
             entries.push((
                 LinkMenuAction::EditModulation(m.id),
                 format!("Edit modulation: {}", m.name),
-                "change source pattern or parameter".into(),
+                "change source node or parameter".into(),
             ));
             entries.push((
                 LinkMenuAction::UnlinkModulation(m.id),
                 format!("Unlink modulation: {}", m.name),
-                "remove global modulation".into(),
+                "remove modulation".into(),
             ));
         }
         if let EffectKind::Filter(fp) = dev.kind {
-            if let Some(pid) = fp.env_pattern_id {
-                let pname = project
-                    .pattern(pid)
-                    .map_or_else(|| format!("Pattern #{pid}"), |p| p.name.clone());
+            if let Some(nid) = fp.env_node_id {
+                let nname = self.node_name(nid);
                 entries.push((
-                    LinkMenuAction::JumpToPattern(pid),
-                    format!("Jump to Filter Env: {pname}"),
-                    "open linked pattern".into(),
+                    LinkMenuAction::JumpToNode(nid),
+                    format!("Jump to Filter Env: {nname}"),
+                    "open linked node".into(),
                 ));
                 entries.push((
                     LinkMenuAction::UnlinkFilterEnv { device },
-                    format!("Unlink Filter Env ({pname})"),
+                    format!("Unlink Filter Env ({nname})"),
                     "revert to Groove Bank".into(),
                 ));
             }
@@ -1047,14 +1349,14 @@ impl App {
         if let Some(&first_param) = dev.params().first() {
             entries.push((
                 LinkMenuAction::AttachModulation {
-                    target: ModulationTarget::Effect {
+                    target: ParamAddress::Effect {
                         device,
-                        parameter: first_param,
+                        param: first_param,
                     },
-                    pattern: None,
+                    node: None,
                 },
-                format!("+ Attach global Modulation to {dev_name}…"),
-                "Values pattern → effect parameter".into(),
+                format!("+ Attach song-clock Modulation to {dev_name}…"),
+                "Values node → effect parameter".into(),
             ));
         }
         entries.push((
@@ -1065,199 +1367,24 @@ impl App {
         self.open_link_menu_picker(format!("LINKS · FX {dev_name}"), entries)
     }
 
-    /// `a` on `Detail::Part(part_id)`: add a new per-note P-lock (`Part.parameter_links`).
-    pub(crate) fn open_add_part_param_link_picker(&mut self, part_id: Id) -> Result<Outcome> {
-        let part = self.part(part_id).context("Part missing")?;
-        ensure!(
-            part.parameter_links.len() < MAX_LINKS,
-            "Part '{}' already has the maximum {MAX_LINKS} P-lock links",
-            part.name
-        );
-        self.open_part_link_param_picker(part_id, None, None)
-    }
-
-    fn open_part_link_param_picker(
-        &mut self,
-        part_id: Id,
-        replace_index: Option<usize>,
-        preset_pattern: Option<Id>,
-    ) -> Result<Outcome> {
-        let part = self.part(part_id).context("Part missing")?.clone();
-        let params = self.instrument_automatable_params(part.instrument);
-        ensure!(
-            !params.is_empty(),
-            "Instrument has no automatable parameters to P-lock"
-        );
-        let mut entries = Vec::with_capacity(params.len());
-        for (ip, name, cur) in params {
-            let existing = part.parameter_links.iter().any(|l| l.target == ip);
-            let detail = if existing {
-                format!("{cur} · [linked]")
-            } else {
-                cur
-            };
-            let action = if let Some(idx) = replace_index {
-                LinkMenuAction::ReplacePartLinkTarget {
-                    part: part_id,
-                    index: idx,
-                    new_target: ip,
-                }
-            } else if let Some(pat_id) = preset_pattern {
-                LinkMenuAction::ApplyPartLink {
-                    part: part_id,
-                    target: ip,
-                    pattern: Some(pat_id),
-                }
-            } else {
-                LinkMenuAction::PickPatternForPartLink {
-                    part: part_id,
-                    target: ip,
-                }
-            };
-            entries.push((action, name, detail));
-        }
-        let title = if replace_index.is_some() {
-            format!("CHANGE P-LOCK TARGET · {}", part.name)
-        } else {
-            format!("ADD P-LOCK PARAM · {}", part.name)
-        };
-        self.open_link_menu_picker(title, entries)
-    }
-
-    fn open_part_link_item_menu(&mut self, part_id: Id, index: usize) -> Result<Outcome> {
-        let part = self.part(part_id).context("Part missing")?.clone();
-        let link = part
-            .parameter_links
-            .get(index)
-            .cloned()
-            .context("Parameter link missing")?;
-        let param_lbl = self.format_instrument_param_short(part.instrument, link.target);
-        let pat_name = self
-            .pattern(link.pattern)
-            .map_or_else(|| format!("Pattern #{}", link.pattern), |p| p.name.clone());
-        let inst_name = self
-            .instrument(part.instrument)
-            .map_or_else(|| format!("Inst #{}", part.instrument), |i| i.name.clone());
-        let entries = vec![
-            (
-                LinkMenuAction::JumpToPattern(link.pattern),
-                format!("Jump to Values pattern: {pat_name}"),
-                "open per-note curve".into(),
-            ),
-            (
-                LinkMenuAction::PickPatternForPartLink {
-                    part: part_id,
-                    target: link.target,
-                },
-                "Change Values pattern…".into(),
-                format!("currently {pat_name}"),
-            ),
-            (
-                LinkMenuAction::PickParamForPartLink {
-                    part: part_id,
-                    replace_index: Some(index),
-                    preset_pattern: None,
-                },
-                "Change target parameter…".into(),
-                format!("currently {param_lbl}"),
-            ),
-            (
-                LinkMenuAction::JumpToParam(ParamAddress::from_instrument(
-                    part.instrument,
-                    link.target,
-                )),
-                format!("Jump to {param_lbl} on {inst_name}"),
-                "open Rack parameter".into(),
-            ),
-            (
-                LinkMenuAction::UnlinkPartLink {
-                    part: part_id,
-                    index,
-                },
-                format!("Unlink P-lock ({param_lbl})"),
-                "remove from Part".into(),
-            ),
-        ];
-        self.open_link_menu_picker(format!("P-LOCK · {} · {param_lbl}", part.name), entries)
-    }
-
-    fn open_part_links_overview_menu(&mut self, part_id: Id) -> Result<Outcome> {
-        let part = self.part(part_id).context("Part missing")?.clone();
-        let mut entries = Vec::new();
-        for (idx, link) in part.parameter_links.iter().enumerate() {
-            let param_lbl = self.format_instrument_param_short(part.instrument, link.target);
-            let pat_name = self
-                .pattern(link.pattern)
-                .map_or_else(|| format!("Pattern #{}", link.pattern), |p| p.name.clone());
-            entries.push((
-                LinkMenuAction::JumpToPattern(link.pattern),
-                format!("Jump to {pat_name} ({param_lbl})"),
-                "open Values curve".into(),
-            ));
-            entries.push((
-                LinkMenuAction::PickPatternForPartLink {
-                    part: part_id,
-                    target: link.target,
-                },
-                format!("Edit P-lock: {param_lbl}"),
-                format!("rebind pattern (currently {pat_name})"),
-            ));
-            entries.push((
-                LinkMenuAction::UnlinkPartLink {
-                    part: part_id,
-                    index: idx,
-                },
-                format!("Unlink P-lock: {param_lbl}"),
-                "remove per-note link".into(),
-            ));
-        }
-        if part.parameter_links.len() < MAX_LINKS {
-            entries.push((
-                LinkMenuAction::PickParamForPartLink {
-                    part: part_id,
-                    replace_index: None,
-                    preset_pattern: None,
-                },
-                format!("+ Add Part P-lock on {}…", part.name),
-                "link a normalized Values pattern to a Rack parameter".into(),
-            ));
-        }
-        self.open_link_menu_picker(format!("PART P-LOCKS · {}", part.name), entries)
-    }
-
-    /// `e` on a `Values` pattern in `gp` or `gb` Material: inspect/jump/edit/unlink consumers or attach new ones.
-    pub(crate) fn open_pattern_consumers_menu(&mut self, pattern_id: Id) -> Result<Outcome> {
+    /// `&` on a `Values` node in `gp` or `gb` Material: inspect/jump/edit/unlink consumers or attach new ones.
+    pub(crate) fn open_node_consumers_menu(&mut self, node_id: Id) -> Result<Outcome> {
         let project = self.project();
-        let pat = self.pattern(pattern_id).context("Pattern missing")?;
-        let pat_name = pat.name.clone();
-        let is_norm_values = project.pattern_type(pattern_id).ok()
-            == Some(PatternType::Values(ValueUnit::Normalized));
+        let node = self.node(node_id).context("Node missing")?;
+        let node_name = node.display_name();
+        let is_norm_values =
+            project.node_type(node_id).ok() == Some(NodeType::Values(ValueUnit::Normalized));
 
         let mut entries: Vec<(LinkMenuAction, String, String)> = Vec::new();
 
-        // 1. Global Modulations driven by this pattern.
-        for m in project
-            .modulations
-            .iter()
-            .filter(|m| m.pattern == pattern_id)
-        {
+        // 1. Song-clock Modulations driven by this node.
+        for m in project.modulations.iter().filter(|m| m.node == node_id) {
             let target_label = format_modulation_target(project, m.target);
-            if let ModulationTarget::Macro { index } = m.target {
-                entries.push((
-                    LinkMenuAction::JumpToMacro {
-                        index,
-                        binding: None,
-                    },
-                    format!("Jump to {target_label}"),
-                    format!("MOD {} · open Macros", m.name),
-                ));
-            } else if let Some(addr) = modulation_target_to_param_address(m.target) {
-                entries.push((
-                    LinkMenuAction::JumpToParam(addr),
-                    format!("Jump to {target_label}"),
-                    format!("MOD {}", m.name),
-                ));
-            }
+            entries.push((
+                LinkMenuAction::JumpToParam(m.target),
+                format!("Jump to {target_label}"),
+                format!("MOD {}", m.name),
+            ));
             entries.push((
                 LinkMenuAction::EditModulation(m.id),
                 format!("Edit modulation: {}", m.name),
@@ -1266,40 +1393,14 @@ impl App {
             entries.push((
                 LinkMenuAction::UnlinkModulation(m.id),
                 format!("Unlink modulation: {}", m.name),
-                "remove global modulation".into(),
+                "remove modulation".into(),
             ));
         }
 
-        // 2. Part P-locks driven by this pattern.
-        for part in &project.parts {
-            for (idx, link) in part.parameter_links.iter().enumerate() {
-                if link.pattern == pattern_id {
-                    let plbl = self.format_instrument_param_short(part.instrument, link.target);
-                    entries.push((
-                        LinkMenuAction::JumpToPart {
-                            part: part.id,
-                            link_index: Some(idx),
-                        },
-                        format!("Jump to Part {} · {plbl}", part.name),
-                        "open Part P-lock".into(),
-                    ));
-                    entries.push((
-                        LinkMenuAction::UnlinkPartLink {
-                            part: part.id,
-                            index: idx,
-                        },
-                        format!("Unlink P-lock from {} ({plbl})", part.name),
-                        "remove per-note link".into(),
-                    ));
-                }
-            }
-        }
-
-        // 3. Filter FX envelope triggers using this pattern.
+        // 2. Filter FX envelope triggers using this node.
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(pattern_id))
-                {
+                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                     entries.push((
                         LinkMenuAction::JumpToEffect(dev.id),
                         format!("Jump to Filter FX: {} ({})", dev.name, ch.name),
@@ -1314,7 +1415,7 @@ impl App {
             }
         }
         for dev in &project.mixer.master.inserts {
-            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(pattern_id)) {
+            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 entries.push((
                     LinkMenuAction::JumpToEffect(dev.id),
                     format!("Jump to Filter FX: {} (Master)", dev.name),
@@ -1328,51 +1429,38 @@ impl App {
             }
         }
 
-        // 4. Derived patterns consuming this pattern.
-        for p in &project.patterns {
-            if p.kind.sources().contains(&pattern_id) {
+        // 3. Downstream transform nodes consuming this node (including `Control`).
+        for n in &project.nodes {
+            if n.body.sources().contains(&node_id) {
                 entries.push((
-                    LinkMenuAction::JumpToPattern(p.id),
-                    format!("Jump to derived: {}", p.name),
-                    kind_label(&p.kind).into(),
+                    LinkMenuAction::JumpToNode(n.id),
+                    format!("Jump to derived: {}", n.display_name()),
+                    kind_label(&n.body).into(),
                 ));
             }
         }
 
-        // 5. Attach as new Modulation or Part P-lock (when normalized Values).
+        // 4. Attach as new Modulation or per-note Control transform (when normalized Values).
         if is_norm_values {
             entries.push((
-                LinkMenuAction::AttachPatternAsModulation(pattern_id),
-                format!("+ Attach '{pat_name}' as global Modulation…"),
-                "modulate Rack, FX, Channel, or Macro".into(),
+                LinkMenuAction::AttachNodeAsModulation(node_id),
+                format!("+ Attach '{node_name}' as song-clock Modulation…"),
+                "modulate Sound or Score parameter".into(),
             ));
-            if !project.parts.is_empty() {
+            if !self.candidate_control_sites(None).is_empty() {
                 entries.push((
-                    LinkMenuAction::PickPartForPatternLink(pattern_id),
-                    format!("+ Attach '{pat_name}' as Part P-lock…"),
-                    "link to a Part's instrument parameter".into(),
+                    LinkMenuAction::PickSiteForCurveControl(node_id),
+                    format!("+ Attach '{node_name}' as per-note Control…"),
+                    "wrap a placement or launch chain".into(),
                 ));
             }
         }
 
         if entries.is_empty() {
-            self.status = format!("'{pat_name}' has no downstream consumers");
+            self.status = format!("'{node_name}' has no downstream consumers");
             return Ok(Outcome::default());
         }
-        self.open_link_menu_picker(format!("CONSUMERS · {pat_name}"), entries)
-    }
-
-    /// Unlink a Part `parameter_link` by index in one undoable edit (`x` on `Detail::Part` or menu).
-    pub(crate) fn unlink_part_param_link(&mut self, part_id: Id, index: usize) -> Result<Outcome> {
-        let mut part = self.part(part_id).context("Part missing")?.clone();
-        ensure!(index < part.parameter_links.len(), "Parameter link missing");
-        let removed = part.parameter_links.remove(index);
-        let plbl = self.format_instrument_param_short(part.instrument, removed.target);
-        let pname = part.name.clone();
-        self.commit(
-            vec![Edit::PutPart { part }],
-            format!("Unlinked P-lock {plbl} from '{pname}' · u restores"),
-        )
+        self.open_link_menu_picker(format!("CONSUMERS · {node_name}"), entries)
     }
 
     /// Execute the selected `LinkMenuAction` from `Purpose::LinkMenu`.
@@ -1385,25 +1473,12 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
-            LinkMenuAction::JumpToPattern(id) => {
-                self.select_pattern(id)?;
+            LinkMenuAction::JumpToNode(id) => {
+                self.select_node(id)?;
                 Ok(Outcome::default())
             }
             LinkMenuAction::JumpToParam(addr) => {
                 self.jump_to_param_address(addr)?;
-                Ok(Outcome::default())
-            }
-            LinkMenuAction::JumpToPart { part, link_index } => {
-                self.push_back();
-                self.selected_part = Some(part);
-                self.show_detail(Detail::Part(part));
-                if let Some(idx) = link_index {
-                    if let Some(pos) = self.control_descriptors().iter().position(|c| {
-                        matches!(c.target, ControlTarget::PartParamLink { part: p, index: i, .. } if p == part && i == idx)
-                    }) {
-                        self.control_cursor = pos;
-                    }
-                }
                 Ok(Outcome::default())
             }
             LinkMenuAction::JumpToEffect(device) => {
@@ -1449,13 +1524,13 @@ impl App {
                 index,
                 binding: Some(binding),
             }),
-            LinkMenuAction::AttachModulation { target, pattern } => {
+            LinkMenuAction::AttachModulation { target, node } => {
                 let mut ctx = self.workflow_context();
                 ctx.mod_target = Some(target);
-                if let Some(pid) = pattern {
-                    ctx.pattern = Some(pid);
+                if let Some(nid) = node {
+                    ctx.node = Some(nid);
                 }
-                if let ModulationTarget::Macro { index } = target {
+                if let ParamAddress::Macro { index } = target {
                     ctx.macro_slot = Some(index);
                 }
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
@@ -1464,251 +1539,235 @@ impl App {
                 self.begin_workflow(WorkflowKind::EditModulation(id))
             }
             LinkMenuAction::UnlinkModulation(id) => {
-                let name = self
-                    .project()
-                    .modulations
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map_or_else(|| format!("#{id}"), |m| m.name.clone());
-                self.commit(
-                    vec![Edit::RemoveModulation { id }],
-                    format!("Unlinked modulation '{name}' · u restores"),
-                )
+                self.apply(Action::DeleteModulation { modulation: id })
             }
-            LinkMenuAction::PickPartForParamLink { instrument, target } => {
-                let plbl = self.format_instrument_param_short(instrument, target);
-                let entries: Vec<_> = self
-                    .project()
-                    .parts
-                    .iter()
-                    .filter(|p| p.instrument == instrument)
-                    .map(|p| {
-                        let linked = p
-                            .parameter_links
-                            .iter()
-                            .find(|l| l.target == target)
-                            .and_then(|l| self.pattern(l.pattern))
-                            .map(|pat| format!("linked → {}", pat.name))
-                            .unwrap_or_else(|| format!("{} P-locks", p.parameter_links.len()));
+            LinkMenuAction::ToggleControlBypass(stage) => {
+                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
+                self.apply(Action::SetNodeBypass {
+                    node: stage,
+                    bypassed: !bypassed,
+                })
+            }
+            LinkMenuAction::UnwrapControlStage { site, stage } => {
+                self.apply(Action::Unwrap { site, stage })
+            }
+            LinkMenuAction::PickSiteForControlTransform {
+                instrument,
+                target_name,
+            } => {
+                let sites = self.candidate_control_sites(Some(instrument));
+                let entries: Vec<_> = sites
+                    .into_iter()
+                    .map(|(site, name, detail)| {
                         (
-                            LinkMenuAction::PickPatternForPartLink { part: p.id, target },
-                            p.name.clone(),
-                            linked,
+                            LinkMenuAction::PickControlCurveForSite {
+                                site,
+                                target_name: target_name.clone(),
+                            },
+                            name,
+                            detail,
                         )
                     })
                     .collect();
-                self.open_link_menu_picker(format!("P-LOCK PART · {plbl}"), entries)
+                self.open_link_menu_picker(format!("CONTROL CHAIN · {target_name}"), entries)
             }
-            LinkMenuAction::PickPatternForPartLink { part, target } => {
-                let part_obj = self.part(part).context("Part missing")?;
-                let part_name = part_obj.name.clone();
-                let plbl = self.format_instrument_param_short(part_obj.instrument, target);
-                let current_pat = part_obj
-                    .parameter_links
+            LinkMenuAction::PickControlCurveForSite { site, target_name } => {
+                let project = self.project();
+                let counts = project.pointer_counts();
+                let mut entries: Vec<(LinkMenuAction, String, String)> = project
+                    .nodes
                     .iter()
-                    .find(|l| l.target == target)
-                    .map(|l| l.pattern);
-                let mut entries: Vec<(LinkMenuAction, String, String)> = self
-                    .project()
-                    .patterns
-                    .iter()
-                    .filter(|p| {
-                        self.project().pattern_type(p.id).ok()
-                            == Some(PatternType::Values(ValueUnit::Normalized))
+                    .filter(|n| n.is_named() || counts.get(&n.id).copied().unwrap_or(0) >= 2)
+                    .filter(|n| {
+                        project.node_type(n.id).ok()
+                            == Some(NodeType::Values(ValueUnit::Normalized))
                     })
-                    .map(|p| {
-                        let suffix = if current_pat == Some(p.id) {
-                            " · [current]"
-                        } else {
-                            ""
-                        };
+                    .map(|n| {
                         (
-                            LinkMenuAction::ApplyPartLink {
-                                part,
-                                target,
-                                pattern: Some(p.id),
+                            LinkMenuAction::WrapControlAtSite {
+                                site,
+                                target_name: target_name.clone(),
+                                curve: Some(n.id),
                             },
-                            p.name.clone(),
-                            format!("Values · {} steps{suffix}", self.pattern_period(p.id)),
+                            n.display_name(),
+                            format!("Values · {} steps", self.node_period(n.id)),
                         )
                     })
                     .collect();
                 entries.push((
-                    LinkMenuAction::ApplyPartLink {
-                        part,
-                        target,
-                        pattern: None,
+                    LinkMenuAction::WrapControlAtSite {
+                        site,
+                        target_name: target_name.clone(),
+                        curve: None,
                     },
-                    "+ New Values pattern".into(),
-                    "16-step normalized Ramp curve".into(),
+                    "+ New inline Values curve".into(),
+                    "16-step normalized Ramp curve (unnamed)".into(),
                 ));
-                self.open_link_menu_picker(
-                    format!("P-LOCK PATTERN · {part_name} · {plbl}"),
-                    entries,
-                )
+                self.open_link_menu_picker(format!("CONTROL CURVE · {target_name}"), entries)
             }
-            LinkMenuAction::PickParamForPartLink {
-                part,
-                replace_index,
-                preset_pattern,
-            } => self.open_part_link_param_picker(part, replace_index, preset_pattern),
-            LinkMenuAction::ApplyPartLink {
-                part: part_id,
-                target,
-                pattern,
+            LinkMenuAction::WrapControlAtSite {
+                site,
+                target_name,
+                curve,
             } => {
-                let mut part = self.part(part_id).context("Part missing")?.clone();
-                let plbl = self.format_instrument_param_short(part.instrument, target);
-                let mut edits = Vec::new();
-                let pat_id = match pattern {
-                    Some(pid) => pid,
+                let curve_id = match curve {
+                    Some(cid) => cid,
                     None => {
-                        let pid = self.doc.fresh_ids(1)?[0];
-                        let pat_name = crate::unique_name(
-                            &format!("{} {plbl}", part.name),
-                            self.project().patterns.iter().map(|p| p.name.as_str()),
-                            Some(120),
-                        );
-                        edits.push(Edit::PutPattern {
-                            pattern: Pattern {
-                                id: pid,
-                                name: pat_name,
-                                kind: PatternKind::Values {
-                                    unit: ValueUnit::Normalized,
-                                    period: 16,
-                                    mode: ValueMode::Ramp,
-                                    points: vec![ValuePoint {
-                                        step: 0,
-                                        value: 0.5,
-                                    }],
-                                },
+                        // Create a new unnamed 16-step Ramp Values curve + wrap atomically via WrapControl.
+                        let (input, _reader) = self.chain_site_input_and_reader(site)?;
+                        let ids = self.doc.fresh_ids(2)?;
+                        let (curve_id, stage_id) = (ids[0], ids[1]);
+                        let curve_node = Node::new(
+                            curve_id,
+                            NodeBody::Values {
+                                unit: ValueUnit::Normalized,
+                                period: 16,
+                                mode: ValueMode::Ramp,
+                                points: vec![ValuePoint {
+                                    step: 0,
+                                    value: 0.5,
+                                }],
                             },
-                        });
-                        pid
+                        );
+                        let stage_node = Node::new(
+                            stage_id,
+                            NodeBody::Apply {
+                                op: TransformOp::Control {
+                                    target: target_name.clone(),
+                                },
+                                bypassed: false,
+                                main: input,
+                                side: vec![curve_id],
+                            },
+                        );
+                        let redirect = self.chain_site_redirect_edit(site, stage_id)?;
+                        let out = self.commit(
+                            vec![
+                                Edit::PutNode { node: curve_node },
+                                Edit::PutNode { node: stage_node },
+                                redirect,
+                            ],
+                            format!("Added per-note Control '{target_name}' with inline curve"),
+                        )?;
+                        self.select_node(curve_id)?;
+                        return Ok(out);
                     }
                 };
-                if let Some(existing) = part.parameter_links.iter_mut().find(|l| l.target == target)
-                {
-                    existing.pattern = pat_id;
-                } else {
-                    ensure!(
-                        part.parameter_links.len() < MAX_LINKS,
-                        "Part '{}' already has the maximum {MAX_LINKS} P-lock links",
-                        part.name
-                    );
-                    part.parameter_links.push(ParameterLink {
-                        target,
-                        pattern: pat_id,
-                    });
-                }
-                let pname = part.name.clone();
-                edits.push(Edit::PutPart { part });
-                let out = self.commit(edits, format!("Linked P-lock {pname} · {plbl}"))?;
-                if pattern.is_none() {
-                    self.select_pattern(pat_id)?;
-                }
-                Ok(out)
+                self.apply(Action::Wrap {
+                    site,
+                    transform: TransformOp::Control {
+                        target: target_name,
+                    },
+                    side: vec![curve_id],
+                    name: None,
+                })
             }
-            LinkMenuAction::ReplacePartLinkTarget {
-                part: part_id,
-                index,
-                new_target,
-            } => {
-                let mut part = self.part(part_id).context("Part missing")?.clone();
-                ensure!(index < part.parameter_links.len(), "Parameter link missing");
-                let pat_id = part.parameter_links[index].pattern;
-                ensure!(
-                    !part
-                        .parameter_links
-                        .iter()
-                        .enumerate()
-                        .any(|(i, l)| i != index && l.target == new_target),
-                    "Part '{}' already has a P-lock on that parameter",
-                    part.name
-                );
-                part.parameter_links[index] = ParameterLink {
-                    target: new_target,
-                    pattern: pat_id,
-                };
-                let plbl = self.format_instrument_param_short(part.instrument, new_target);
-                let pname = part.name.clone();
-                self.commit(
-                    vec![Edit::PutPart { part }],
-                    format!("Retargeted P-lock on {pname} → {plbl}"),
-                )
+            LinkMenuAction::PinSectionValue { section, address } => {
+                self.begin_section_value_input(section, address, String::new())
             }
-            LinkMenuAction::UnlinkPartLink { part, index } => {
-                self.unlink_part_param_link(part, index)
+            LinkMenuAction::PinInstanceValue { instance, address } => {
+                self.begin_instance_value_input(instance, address, String::new())
             }
-            LinkMenuAction::UnlinkFilterEnv { device } => {
-                let edit = self.effect_edit(device, |d| {
-                    if let EffectKind::Filter(fp) = &mut d.kind {
-                        fp.env_pattern_id = None;
-                    }
-                    Ok(())
-                })?;
-                self.commit(
-                    vec![edit],
-                    "Unlinked filter envelope pattern · u restores".into(),
-                )
+            LinkMenuAction::ClearSectionValue { section, address } => {
+                self.apply(Action::SetSectionValue {
+                    section,
+                    address,
+                    value: None,
+                })
             }
-            LinkMenuAction::AttachPatternAsModulation(pat_id) => {
+            LinkMenuAction::ClearInstanceValue { instance, address } => {
+                self.apply(Action::SetInstanceValue {
+                    instance,
+                    address,
+                    value: None,
+                })
+            }
+            LinkMenuAction::UnlinkFilterEnv { device } => self.set_filter_env_source(device, None),
+            LinkMenuAction::AttachNodeAsModulation(node_id) => {
                 let mut ctx = WorkflowContext {
-                    pattern: Some(pat_id),
+                    node: Some(node_id),
                     ..self.workflow_context()
                 };
-                // Avoid pre-filling an unrelated channel when invoked from Pattern/Bank.
                 if !self.mixer_canvas_focused() {
                     ctx.mixer_channel = None;
                 }
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             }
-            LinkMenuAction::PickPartForPatternLink(pat_id) => {
-                let pat_name = self
-                    .pattern(pat_id)
-                    .map_or_else(|| format!("Pattern #{pat_id}"), |p| p.name.clone());
-                let entries: Vec<_> = self
-                    .project()
-                    .parts
-                    .iter()
-                    .map(|p| {
-                        let iname = self
-                            .instrument(p.instrument)
-                            .map_or("?", |i| i.name.as_str());
+            LinkMenuAction::PickSiteForCurveControl(curve_id) => {
+                let sites = self.candidate_control_sites(None);
+                let cname = self.node_name(curve_id);
+                let entries: Vec<_> = sites
+                    .into_iter()
+                    .map(|(site, name, detail)| {
                         (
-                            LinkMenuAction::PickParamForPartLink {
-                                part: p.id,
-                                replace_index: None,
-                                preset_pattern: Some(pat_id),
+                            LinkMenuAction::WrapControlAtSite {
+                                site,
+                                target_name: "cutoff".into(),
+                                curve: Some(curve_id),
                             },
-                            p.name.clone(),
-                            format!("{iname} · {} P-locks", p.parameter_links.len()),
+                            name,
+                            format!("{detail} · Control cutoff"),
                         )
                     })
                     .collect();
-                self.open_link_menu_picker(format!("P-LOCK PART · {pat_name}"), entries)
+                self.open_link_menu_picker(format!("CONTROL CHAIN · {cname}"), entries)
             }
         }
     }
 
-    /// Unlink the focused link control row (`ModulationLink`, `PartParamLink`, or `MacroBinding`).
+    fn chain_site_redirect_edit(&self, site: ChainSite, new_node: Id) -> Result<Edit> {
+        match site {
+            ChainSite::Placement(id) => {
+                let (lane, mut pl) = self.placement(id).context("Placement missing")?;
+                let lane_id = lane.id;
+                pl.node = new_node;
+                self.put_placement(lane_id, pl)
+            }
+            ChainSite::Node(id) => {
+                let mut node = self.node(id).context("Node missing")?.clone();
+                node.body = node
+                    .body
+                    .with_main_source(new_node)
+                    .context("Target node has no main input")?;
+                Ok(Edit::PutNode { node })
+            }
+            ChainSite::Launch { lane, slot } => {
+                let mut lane_obj = self.lane(lane).context("Lane missing")?.clone();
+                let entry = lane_obj
+                    .launch
+                    .get_mut(slot)
+                    .context("Launch slot missing")?;
+                entry.node = new_node;
+                Ok(Edit::PutLane { lane: lane_obj })
+            }
+        }
+    }
+
+    /// Unlink the focused link control row (`ModulationLink`, `ControlStage`, `SectionValue`,
+    /// `InstanceValue`, `MacroBinding`, or `FilterEnvSource`).
     pub(crate) fn unlink_focused_control_link(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_control().map(|c| c.target)?;
         match target {
-            ControlTarget::PartParamLink { part, index, .. } => {
-                Some(self.unlink_part_param_link(part, index))
-            }
             ControlTarget::ModulationLink { id, .. } => {
-                let name = self
-                    .project()
-                    .modulations
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map_or_else(|| format!("#{id}"), |m| m.name.clone());
-                Some(self.commit(
-                    vec![Edit::RemoveModulation { id }],
-                    format!("Unlinked modulation '{name}' · u restores"),
-                ))
+                Some(self.apply(Action::DeleteModulation { modulation: id }))
+            }
+            ControlTarget::ControlStage { stage, .. } => self
+                .sole_reader_site(stage)
+                .ok()
+                .map(|site| self.apply(Action::Unwrap { site, stage })),
+            ControlTarget::SectionValue { section, address } => {
+                Some(self.apply(Action::SetSectionValue {
+                    section,
+                    address,
+                    value: None,
+                }))
+            }
+            ControlTarget::InstanceValue { instance, address } => {
+                Some(self.apply(Action::SetInstanceValue {
+                    instance,
+                    address,
+                    value: None,
+                }))
             }
             ControlTarget::MacroBinding { index, binding } => {
                 Some(self.apply(Action::UnbindMacro {
@@ -1717,13 +1776,13 @@ impl App {
                 }))
             }
             ControlTarget::FilterEnvSource(device) => {
-                let has_custom = self.effect(device).is_some_and(|(_, d)| {
-                    matches!(d.kind, EffectKind::Filter(fp) if fp.env_pattern_id.is_some())
-                });
+                let has_custom = self.effect(device).is_some_and(
+                    |(_, d)| matches!(d.kind, EffectKind::Filter(fp) if fp.env_node_id.is_some()),
+                );
                 if has_custom {
                     Some(self.set_filter_env_source(device, None))
                 } else {
-                    self.status = "Filter already uses Groove Bank · Enter picks a pattern".into();
+                    self.status = "Filter already uses Groove Bank · Enter picks a node".into();
                     Some(Ok(Outcome::default()))
                 }
             }

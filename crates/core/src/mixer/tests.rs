@@ -44,7 +44,7 @@ fn independent_audio_topology_and_envelopes_validate_as_a_bounded_graph() {
     mixer.ducks.push(Duck {
         id: 1,
         name: "Pump".into(),
-        source_part: 99,
+        source_lane: 99,
         target: ChannelRef::Channel(1),
         depth: 0.75,
         recovery_ms: 120.0,

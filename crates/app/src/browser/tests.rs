@@ -72,10 +72,10 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
         .unwrap(),
     );
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
-    app.press_keys("p<Enter>").unwrap();
+    app.press_keys(["p", "Enter"]).unwrap();
     settle(&mut app);
     assert_failed_without_edit(&app, "failed unexpectedly");
-    app.press_keys("r").unwrap();
+    app.press_keys(["r"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
     assert!(app.browser_view().unwrap().error.is_none());
@@ -93,14 +93,14 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
         active: Arc::new(AtomicU64::new(0)),
     });
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
-    app.press_keys("p<Enter>").unwrap();
+    app.press_keys(["p", "Enter"]).unwrap();
     assert!(app.modal.browser().unwrap().submitted);
     drop(jobs);
     drop(results);
     app.poll_browser_updates().unwrap();
     assert_failed_without_edit(&app, "disconnected");
     assert!(app.assets.browser_loader.is_none());
-    app.press_keys("r").unwrap();
+    app.press_keys(["r"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
     assert!(app.browser_view().unwrap().error.is_none());
@@ -120,7 +120,7 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
     });
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     assert_failed_without_edit(&app, "disconnected");
-    app.press_keys("<Esc>B").unwrap();
+    app.press_keys(["Esc", "B"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
     assert!(app.browser_view().unwrap().error.is_none());

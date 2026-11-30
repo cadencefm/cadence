@@ -1,14 +1,47 @@
 //! Session-only unified scalar entry (`Mode::ValueInput`) and authored-point navigation.
 //!
-//! Handles exact value entry across Pattern Values, Instrument / Effect / Channel / Send / Zone
-//! `ParamAddress` controls, Rack structural zone fields, Macro dials, Placement offsets,
-//! and Song Properties (BPM, Key Root, Length) with live keystroke parse validation.
+//! Handles exact value entry across Node Values, Instrument / Effect / Channel / Send / Zone /
+//! Score `ParamAddress` controls, Placement voice slots, Section/Instance pinned values, Rack
+//! structural zone fields, Macro dials, Placement spans, and Song Properties (BPM, Key Root,
+//! Length) with live keystroke parse validation.
 use super::*;
-use crate::param_ops::parse_normalized;
-use cadence_core::material::MAX_BARS;
-use cadence_core::music::{note_name, parse_root_midi};
+use crate::param_ops::{parse_normalized, parse_percent};
+use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
+use cadence_core::music::{note_name, parse_root_midi, TimeSignature, MAX_STEPS_PER_BAR};
 
 const MAX_COUNT: usize = 1_000_000;
+
+fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
+    let norm = parse_percent(trimmed).context("Enter 5%..100% (e.g. 60, 60%, or 0.6)")?;
+    ensure!(
+        (0.05..=1.0).contains(&norm),
+        "Sensitivity must be 5%..100% (0.05..1.0)"
+    );
+    Ok(norm)
+}
+
+fn parse_node_value_input(unit: ValueUnit, trimmed: &str) -> Result<f32> {
+    match unit {
+        ValueUnit::Normalized => parse_normalized(trimmed),
+        ValueUnit::Degrees => {
+            let v: f32 = trimmed.parse().context("Enter an integral degree offset")?;
+            let lo = f32::from(*DEGREE_OFFSET.start());
+            let hi = f32::from(*DEGREE_OFFSET.end());
+            ensure!(
+                v.is_finite() && v.fract().abs() < 1e-6 && (lo..=hi).contains(&v),
+                "Enter an integral degree offset ({lo:.0}..={hi:.0})"
+            );
+            Ok(v.round())
+        }
+    }
+}
+
+fn is_clear_keyword(trimmed: &str) -> bool {
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "clear" | "none" | "unpin" | "inherit" | "default"
+    )
+}
 
 fn parse_late_tolerance_steps(trimmed: &str) -> Result<u32> {
     let steps: u32 = trimmed
@@ -32,7 +65,7 @@ fn parse_late_tolerance_steps(trimmed: &str) -> Result<u32> {
 
 #[derive(Clone, Debug)]
 pub struct ValueCursorView {
-    pub pattern: Id,
+    pub node: Id,
     pub step: usize,
     pub offset: usize,
     pub unit: ValueUnit,
@@ -57,11 +90,15 @@ pub struct ValueInputView {
 
 #[derive(Clone, Debug)]
 pub(super) enum ValueInputTarget {
-    PatternValue {
-        pattern: Id,
+    NodeValue {
+        node: Id,
         step: usize,
         unit: ValueUnit,
         current_value: f32,
+    },
+    NoteOffset {
+        step: usize,
+        current_offset: f32,
     },
     Param {
         address: ParamAddress,
@@ -96,7 +133,8 @@ pub(super) enum ValueInputTarget {
     PlacementStart {
         placement: Id,
         title: String,
-        current_start: u32,
+        current_display: String,
+        section_name: Option<String>,
     },
     PlacementLength {
         placement: Id,
@@ -108,15 +146,28 @@ pub(super) enum ValueInputTarget {
         title: String,
         current_offset: i32,
     },
-    PartTranspose {
-        part: Id,
+    PlacementVoice {
+        placement: Id,
+        slot: VoiceSlotParam,
         title: String,
-        current_transpose: i16,
+        current_display: String,
+        units_hint: &'static str,
     },
-    PartVelocity {
-        part: Id,
+    SectionValue {
+        section: Id,
+        address: ParamAddress,
         title: String,
-        current_velocity: f32,
+        subtitle: String,
+        current_display: String,
+        units_hint: &'static str,
+    },
+    InstanceValue {
+        instance: Id,
+        address: ParamAddress,
+        title: String,
+        subtitle: String,
+        current_display: String,
+        units_hint: &'static str,
     },
     CueBar {
         current_bar: usize,
@@ -127,6 +178,14 @@ pub(super) enum ValueInputTarget {
     },
     SongBpm {
         current_bpm: f64,
+    },
+    SongTimeSignature {
+        current: TimeSignature,
+    },
+    SectionTimeSignature {
+        section: Id,
+        section_name: String,
+        current: Option<TimeSignature>,
     },
     SongKeyRoot {
         current_root: u8,
@@ -205,22 +264,20 @@ impl App {
         if self.scope != EditScope::Definition {
             return None;
         }
-        let pattern = self.selected_pattern_object()?;
-        let PatternKind::Values {
+        let node = self.selected_node_object()?;
+        let NodeBody::Values {
             unit,
             mode,
             points,
             period,
-        } = &pattern.kind
+        } = &node.body
         else {
             return None;
         };
         if points.is_empty() || self.cursor >= *period as usize {
             return None;
         }
-        let PatternValue::Value(value) =
-            self.resolve_pattern(pattern.id, self.cursor as i64).ok()?
-        else {
+        let NodeValue::Value(value) = self.resolve_node(node.id, self.cursor as i64).ok()? else {
             return None;
         };
         let point_index = points.iter().position(|p| p.step as usize == self.cursor);
@@ -231,7 +288,7 @@ impl App {
             after - 1
         };
         Some(ValueCursorView {
-            pattern: pattern.id,
+            node: node.id,
             step: self.cursor + 1,
             offset: self.cursor,
             unit: *unit,
@@ -250,16 +307,15 @@ impl App {
             .value_input()
             .filter(|_| self.input.mode == Mode::ValueInput)?;
         let (title, subtitle, units_hint, current_display) = match &input.target {
-            ValueInputTarget::PatternValue {
-                pattern,
+            ValueInputTarget::NodeValue {
+                node,
                 step,
                 unit,
                 current_value,
             } => {
                 let name = self
-                    .pattern(*pattern)
-                    .map_or("Missing source", |p| p.name.as_str())
-                    .to_string();
+                    .node(*node)
+                    .map_or_else(|| "Missing source".into(), |n| n.display_name());
                 let hint = if *unit == ValueUnit::Degrees {
                     "DEGREES · integer offset (e.g. -2, +4)".into()
                 } else {
@@ -272,6 +328,15 @@ impl App {
                     format!("{current_value:.3}"),
                 )
             }
+            ValueInputTarget::NoteOffset {
+                step,
+                current_offset,
+            } => (
+                "Sub-Step Offset".into(),
+                format!("PATTERN STEP {}", step + 1),
+                "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
+                crate::editing::format_sub_step_offset(*current_offset),
+            ),
             ValueInputTarget::Param {
                 title,
                 subtitle,
@@ -303,7 +368,7 @@ impl App {
             } => (
                 title.clone(),
                 "MACRO DIAL".into(),
-                "0..1 or 0%..100%".into(),
+                "0–100% (e.g. 60, 60%, or 0.6)".into(),
                 current_display.clone(),
             ),
             ValueInputTarget::DuckDepth {
@@ -313,7 +378,7 @@ impl App {
             } => (
                 title.clone(),
                 "SIDECHAIN DUCK DEPTH".into(),
-                "0..1 or 0%..100% (e.g. 0.65, 65%)".into(),
+                "0–100% (e.g. 65, 65%, or 0.65)".into(),
                 current_display.clone(),
             ),
             ValueInputTarget::DuckRecovery {
@@ -328,18 +393,25 @@ impl App {
             ),
             ValueInputTarget::PlacementStart {
                 title,
-                current_start,
+                current_display,
+                section_name,
                 ..
-            } => (
-                title.clone(),
-                "PLACEMENT START POSITION".into(),
-                format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
-                format!(
-                    "Bar {} · step {}",
-                    current_start / 16 + 1,
-                    current_start % 16 + 1
-                ),
-            ),
+            } => {
+                let hint = match section_name {
+                    Some(sec) => {
+                        format!(
+                            "bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"
+                        )
+                    }
+                    None => format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
+                };
+                (
+                    title.clone(),
+                    "PLACEMENT START POSITION".into(),
+                    hint,
+                    current_display.clone(),
+                )
+            }
             ValueInputTarget::PlacementLength {
                 title,
                 current_length,
@@ -360,25 +432,36 @@ impl App {
                 "signed integer steps (-1048576..1048576)".into(),
                 format!("{current_offset:+} steps"),
             ),
-            ValueInputTarget::PartTranspose {
+            ValueInputTarget::PlacementVoice {
                 title,
-                current_transpose,
+                slot,
+                current_display,
+                units_hint,
                 ..
             } => (
                 title.clone(),
-                "PART TRANSPOSE".into(),
-                "signed semitones (-96..96)".into(),
-                format!("{current_transpose:+} st"),
+                format!("PLACEMENT {}", slot.label().to_ascii_uppercase()),
+                format!("{units_hint} · or 'clear'"),
+                current_display.clone(),
             ),
-            ValueInputTarget::PartVelocity {
+            ValueInputTarget::SectionValue {
                 title,
-                current_velocity,
+                subtitle,
+                current_display,
+                units_hint,
+                ..
+            }
+            | ValueInputTarget::InstanceValue {
+                title,
+                subtitle,
+                current_display,
+                units_hint,
                 ..
             } => (
                 title.clone(),
-                "PART VELOCITY SCALE".into(),
-                "0..1 or 0%..100%".into(),
-                format!("{:.0}%", current_velocity * 100.0),
+                subtitle.clone(),
+                format!("{units_hint} · or 'clear' to unpin"),
+                current_display.clone(),
             ),
             ValueInputTarget::CueBar {
                 current_bar,
@@ -400,6 +483,29 @@ impl App {
                 "SONG PROPERTIES".into(),
                 "20..300 BPM (e.g. 128, 136.5)".into(),
                 format!("{current_bpm:.1} BPM"),
+            ),
+            ValueInputTarget::SongTimeSignature { current } => (
+                "Time Signature".into(),
+                "SONG PROPERTIES".into(),
+                "N/D meter (e.g. 4/4, 3/4, 6/8, 7/8, 5/4)".into(),
+                format!(
+                    "{} ({} steps/bar)",
+                    current.label(),
+                    current.steps_per_bar()
+                ),
+            ),
+            ValueInputTarget::SectionTimeSignature {
+                section_name,
+                current,
+                ..
+            } => (
+                format!("{section_name} · Meter"),
+                "SECTION TIME SIGNATURE".into(),
+                "N/D meter (e.g. 7/8, 6/8, 3/4) · or 'clear' to inherit song meter".into(),
+                match current {
+                    Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
+                    None => format!("Inherit ({})", self.doc.project().time_signature.label()),
+                },
             ),
             ValueInputTarget::SongKeyRoot { current_root } => (
                 "Key Root".into(),
@@ -500,7 +606,7 @@ impl App {
                 current_display,
             } => {
                 let hint = match field {
-                    SampleToolbarField::Sensitivity => "5%..100% or 0.05..1.0",
+                    SampleToolbarField::Sensitivity => "5–100% (e.g. 60, 60%, or 0.6)",
                     SampleToolbarField::MinGap => "10..500 ms (refractory gap)",
                     SampleToolbarField::GridDivisions => "2..32 equal divisions",
                     _ => "Value",
@@ -535,6 +641,11 @@ impl App {
         return_mode: Mode,
         status: String,
     ) -> Result<Outcome> {
+        let return_mode = if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
+            Mode::Edit
+        } else {
+            return_mode
+        };
         let mut state = ValueInput {
             target,
             text: initial,
@@ -562,8 +673,8 @@ impl App {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
         self.open_value_input_state(
-            ValueInputTarget::PatternValue {
-                pattern: value.pattern,
+            ValueInputTarget::NodeValue {
+                node: value.node,
                 step: value.offset,
                 unit: value.unit,
                 current_value: value.value,
@@ -683,8 +794,7 @@ impl App {
             .context("Duck missing")?;
         let title = format!("{} Depth", d.name);
         let cur = format!("{:.0}%", d.depth * 100.0);
-        let status =
-            format!("Exact {title} ({cur}) · 0..1 or 0%..100% · Enter applies · Esc cancels");
+        let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
         self.open_value_input_state(
             ValueInputTarget::DuckDepth {
                 duck,
@@ -733,22 +843,32 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
-        let current_start = pl.start_step;
+        let block = self.block(placement).context("Placement missing")?;
+        let node_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
+        let current_display = self.format_placement_starts(block.start_step(), block.home);
+        let section_name = self.placed_section_of(block.home).map(|p| p.name);
+        let status = match &section_name {
+            Some(sec) => format!(
+                "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec}) · Enter applies · Esc cancels"
+            ),
+            None => {
+                "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
+                    .into()
+            }
+        };
         self.open_value_input_state(
             ValueInputTarget::PlacementStart {
                 placement,
-                title: format!("{part_name} Start"),
-                current_start,
+                title: format!("{node_name} Start"),
+                current_display,
+                section_name,
             },
             initial,
             Mode::Normal,
-            "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
-                .into(),
+            status,
         )
     }
 
@@ -757,16 +877,16 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
-        let current_length = pl.length_steps;
+        let block = self.block(placement).context("Placement missing")?;
+        let node_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
+        let current_length = block.length_steps();
         self.open_value_input_state(
             ValueInputTarget::PlacementLength {
                 placement,
-                title: format!("{part_name} Length"),
+                title: format!("{node_name} Length"),
                 current_length,
             },
             initial,
@@ -781,16 +901,16 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
-        let current_offset = pl.offset_steps;
+        let block = self.block(placement).context("Placement missing")?;
+        let pl = block
+            .as_play()
+            .context("Silence block does not have a phase offset")?;
+        let node_name = self.node_name(pl.node);
+        let current_offset = block.offset_steps().unwrap_or(0);
         self.open_value_input_state(
             ValueInputTarget::PlacementOffset {
                 placement,
-                title: format!("{part_name} Offset"),
+                title: format!("{node_name} Offset"),
                 current_offset,
             },
             initial,
@@ -799,49 +919,146 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_part_transpose_value_input(
+    pub(crate) fn begin_placement_voice_value_input(
         &mut self,
-        part: Id,
+        placement: Id,
+        slot: VoiceSlotParam,
         initial: String,
     ) -> Result<Outcome> {
-        let target = self.part(part).context("Part missing")?;
-        let title = format!("{} Transpose", target.name);
-        let current_transpose = target.transpose;
+        let (lane, pl) = self.placement(placement).context("Placement missing")?;
+        let lane_id = lane.id;
+        let node_name = self.node_name(pl.node);
+        let current_display = match pl.voice.get_slot(slot) {
+            Some(v) => slot.format_native(v),
+            None => match slot {
+                VoiceSlotParam::Transpose => "+0 st".into(),
+                VoiceSlotParam::Dynamics => "100%".into(),
+                VoiceSlotParam::Feel => "Inherited".into(),
+            },
+        };
+        let units_hint = self.param_units_hint(ParamAddress::Lane {
+            lane: lane_id,
+            slot,
+        });
+        let title = format!("{node_name} · {}", slot.label());
+        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::PartTranspose {
-                part,
+            ValueInputTarget::PlacementVoice {
+                placement,
+                slot,
                 title,
-                current_transpose,
+                current_display,
+                units_hint,
             },
             initial,
             Mode::Normal,
-            "Exact part transpose (-96..96 st) · Enter applies · Esc cancels".into(),
+            status,
         )
     }
 
-    pub(crate) fn begin_part_velocity_value_input(
+    pub(crate) fn begin_section_value_input(
         &mut self,
-        part: Id,
+        section: Id,
+        address: ParamAddress,
         initial: String,
     ) -> Result<Outcome> {
-        let target = self.part(part).context("Part missing")?;
-        let title = format!("{} Velocity", target.name);
-        let current_velocity = target.velocity_scale;
+        let sec = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?;
+        let sec_name = sec.name.clone();
+        let pinned = sec
+            .values
+            .iter()
+            .find(|(a, _)| *a == address)
+            .map(|(_, v)| *v);
+        let param_label = self.param_label(address);
+        let current_display = match pinned {
+            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
+            None => self.read_param_native(address).map_or_else(
+                || "Unpinned".into(),
+                |v| format!("{} (default)", self.format_param(address, v)),
+            ),
+        };
+        let units_hint = self.param_units_hint(address);
+        let title = format!("{sec_name} · {param_label}");
+        let status = format!(
+            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
+        );
         self.open_value_input_state(
-            ValueInputTarget::PartVelocity {
-                part,
+            ValueInputTarget::SectionValue {
+                section,
+                address,
                 title,
-                current_velocity,
+                subtitle: format!("SECTION PINNED VALUE · {sec_name}"),
+                current_display,
+                units_hint,
             },
             initial,
             Mode::Normal,
-            "Exact part velocity scale (0..1 or 0%..100%) · Enter applies · Esc cancels".into(),
+            status,
+        )
+    }
+
+    pub(crate) fn begin_instance_value_input(
+        &mut self,
+        instance: Id,
+        address: ParamAddress,
+        initial: String,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let inst = project
+            .instance(instance)
+            .context("Section instance missing")?;
+        let sec_name = project
+            .section(inst.section)
+            .map_or("Section", |s| s.name.as_str())
+            .to_string();
+        let bar = project
+            .bar_map()
+            .bar_at_step(u64::from(inst.start_step))
+            .bar
+            + 1;
+        let inst_label = format!("{sec_name} @ bar {bar}");
+        let pinned = inst
+            .values
+            .iter()
+            .find(|(a, _)| *a == address)
+            .map(|(_, v)| *v);
+        let param_label = self.param_label(address);
+        let current_display = match pinned {
+            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
+            None => self.read_param_native(address).map_or_else(
+                || "Inherited".into(),
+                |v| format!("{} (inherited)", self.format_param(address, v)),
+            ),
+        };
+        let units_hint = self.param_units_hint(address);
+        let title = format!("{inst_label} · {param_label}");
+        let status = format!(
+            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
+        );
+        self.open_value_input_state(
+            ValueInputTarget::InstanceValue {
+                instance,
+                address,
+                title,
+                subtitle: format!("INSTANCE PINNED VALUE · {inst_label}"),
+                current_display,
+                units_hint,
+            },
+            initial,
+            Mode::Normal,
+            status,
         )
     }
 
     pub(crate) fn begin_cue_bar_value_input(&mut self) -> Result<Outcome> {
-        let max_bars = self.doc.project().bars.max(1);
-        let current_bar = (self.song_step_heard() as usize / 16 + 1).min(max_bars);
+        let project = self.doc.project();
+        let max_bars = project.bars.max(1);
+        let current_bar =
+            (project.bar_map().bar_at_step(self.song_step_heard()).bar + 1).min(max_bars);
         self.open_value_input_state(
             ValueInputTarget::CueBar {
                 current_bar,
@@ -863,6 +1080,31 @@ impl App {
         )
     }
 
+    pub(crate) fn begin_note_offset_value_input(&mut self) -> Result<Outcome> {
+        ensure!(
+            self.can_edit_current_node_notes(),
+            "Open a literal Notes node, Variation, or Placement scope first"
+        );
+        let events = self.current_notes()?;
+        ensure!(
+            !events.is_empty(),
+            "Empty step · press o or i to add a note first"
+        );
+        let voices = self.current_step_voices();
+        let current_offset = voices
+            .get(self.note_voice.min(voices.len().saturating_sub(1)))
+            .map_or(events[0].offset, |v| v.offset);
+        self.open_value_input_state(
+            ValueInputTarget::NoteOffset {
+                step: self.cursor,
+                current_offset,
+            },
+            String::new(),
+            Mode::Normal,
+            "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4) · Enter applies · Esc cancels".into(),
+        )
+    }
+
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
         self.open_value_input_state(
@@ -870,6 +1112,50 @@ impl App {
             initial,
             Mode::SongProperties,
             "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
+        )
+    }
+
+    pub(crate) fn begin_song_time_signature_value_input(
+        &mut self,
+        initial: String,
+    ) -> Result<Outcome> {
+        let current = self.doc.project().time_signature;
+        let return_mode = if self.input.mode == Mode::SongProperties {
+            Mode::SongProperties
+        } else {
+            Mode::Normal
+        };
+        self.open_value_input_state(
+            ValueInputTarget::SongTimeSignature { current },
+            initial,
+            return_mode,
+            "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4) · Enter applies · Esc cancels".into(),
+        )
+    }
+
+    pub(crate) fn begin_section_time_signature_value_input(
+        &mut self,
+        section: Id,
+        initial: String,
+    ) -> Result<Outcome> {
+        let sec = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?;
+        let section_name = sec.name.clone();
+        let current = sec.conductor.time_signature;
+        self.open_value_input_state(
+            ValueInputTarget::SectionTimeSignature {
+                section,
+                section_name: section_name.clone(),
+                current,
+            },
+            initial,
+            Mode::Normal,
+            format!(
+                "{section_name} time signature (e.g. 7/8, 6/8, 3/4, or 'clear' to inherit) · Enter applies · Esc cancels"
+            ),
         )
     }
 
@@ -1069,24 +1355,71 @@ impl App {
         )
     }
 
+    fn block_time_signature(&self, block: &Block) -> TimeSignature {
+        let project = self.doc.project();
+        if let Some(at) = block.home.instance() {
+            if let Some(ts) = project
+                .section(at.section)
+                .and_then(|s| s.conductor.time_signature)
+            {
+                return ts;
+            }
+        }
+        project.time_signature_at(block.start_step().max(0) as u64)
+    }
+
+    fn resolve_placement_start_input(&self, placement: Id, trimmed: &str) -> Result<i32> {
+        let block = self.block(placement).context("Placement missing")?;
+        let placed = self.placed_section_of(block.home);
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
+        let meter = self.block_time_signature(&block);
+        let start = match drafts::form::parse_placement_position_in(trimmed, &bar_map, meter)? {
+            drafts::form::PlacementPosition::Absolute(step) => i64::from(step),
+            drafts::form::PlacementPosition::Pickup(offset) => {
+                let Some(placed) = &placed else {
+                    bail!("Song placements cannot start before bar 1");
+                };
+                i64::from(placed.start_step) + i64::from(offset)
+            }
+        };
+        let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
+        let end_step = start
+            .checked_add(i64::from(block.length_steps()))
+            .context("Placement extends past arrangement bounds")?;
+        ensure!(end_step > 0, "Placement must end after bar 1");
+        let end_bar = bar_map.bars_covering(end_step as u64);
+        ensure!(
+            end_bar <= MAX_BARS,
+            "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
+        );
+        if let Some(placed) = &placed {
+            let local = start - i64::from(placed.start_step);
+            ensure!(
+                local.unsigned_abs() <= (MAX_BARS * MAX_STEPS_PER_BAR) as u64,
+                "Placement start exceeds arrangement bounds"
+            );
+        }
+        Ok(start_i32)
+    }
+
     fn preview_value_input(&self, target: &ValueInputTarget, raw: &str) -> Result<Option<String>> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Ok(None);
         }
         match target {
-            ValueInputTarget::PatternValue { unit, .. } => {
+            ValueInputTarget::NodeValue { unit, .. } => {
+                let v = parse_node_value_input(*unit, trimmed)?;
                 if *unit == ValueUnit::Normalized {
-                    let v = parse_normalized(trimmed)?;
                     Ok(Some(format!("{:.3} ({:.0}%)", v, v * 100.0)))
                 } else {
-                    let v: f32 = trimmed.parse().context("Enter an integral degree offset")?;
-                    ensure!(
-                        v.is_finite() && v.fract().abs() < 1e-6,
-                        "Enter an integral degree offset"
-                    );
                     Ok(Some(format!("{:+.0} deg", v)))
                 }
+            }
+            ValueInputTarget::NoteOffset { .. } => {
+                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
+                Ok(Some(crate::editing::format_sub_step_offset(offset)))
             }
             ValueInputTarget::Param { address, .. } => {
                 let native = self.parse_param_native(*address, trimmed)?;
@@ -1098,11 +1431,11 @@ impl App {
                 .preview_zone_field_text(*instrument, *field, trimmed)
                 .map(Some),
             ValueInputTarget::Macro { .. } | ValueInputTarget::DuckDepth { .. } => {
-                let v = parse_normalized(trimmed)?;
+                let v = parse_percent(trimmed)?;
                 Ok(Some(format!("{:.0}%", v * 100.0)))
             }
             ValueInputTarget::DuckRecovery { .. } => {
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     ms.is_finite()
                         && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
@@ -1115,44 +1448,32 @@ impl App {
                 Ok(Some(format!("{ms:.0}ms")))
             }
             ValueInputTarget::PlacementStart { placement, .. } => {
-                let start_step = drafts::form::parse_position(trimmed)?;
-                let (_, pl) = self.placement(*placement).context("Placement missing")?;
-                let end_step = start_step
-                    .checked_add(pl.length_steps)
-                    .context("Placement extends past arrangement bounds")?;
-                let end_bar = (end_step as usize).div_ceil(16).max(1);
-                ensure!(
-                    end_bar <= MAX_BARS,
-                    "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
-                );
-                Ok(Some(format!(
-                    "Bar {} · step {}",
-                    start_step / 16 + 1,
-                    start_step % 16 + 1
-                )))
+                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
+                let block = self.block(*placement).context("Placement missing")?;
+                Ok(Some(self.format_placement_starts(start_i32, block.home)))
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
-                let length = drafts::form::parse_duration(trimmed)?;
-                ensure!(
-                    length >= 4,
-                    "A placement is at least one beat (4 steps) long"
-                );
-                let (_, pl) = self.placement(*placement).context("Placement missing")?;
-                ensure!(
-                    pl.exceptions.iter().all(|e| e.step < length),
-                    "Local exception lies past the shortened end"
-                );
-                let end_step = pl
-                    .start_step
-                    .checked_add(length)
-                    .context("Placement extends past arrangement bounds")?;
-                let end_bar = (end_step as usize).div_ceil(16).max(1);
+                let block = self.block(*placement).context("Placement missing")?;
+                let meter = self.block_time_signature(&block);
+                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                ensure!(length >= 4, "A placement is at least 4 steps long");
+                if let Some(pl) = block.as_play() {
+                    ensure!(
+                        pl.exceptions.iter().all(|e| e.step < length),
+                        "Local exception lies past the shortened end"
+                    );
+                }
+                let end_step = i64::from(block.start_step()) + i64::from(length);
+                ensure!(end_step > 0, "Placement must end after bar 1");
+                let bar_map = self.doc.project().bar_map();
+                let end_bar = bar_map.bars_covering(end_step as u64);
                 ensure!(
                     end_bar <= MAX_BARS,
                     "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
                 );
-                let label = if length.is_multiple_of(16) {
-                    let bars = length / 16;
+                let spb = meter.steps_per_bar() as u32;
+                let label = if length.is_multiple_of(spb) {
+                    let bars = length / spb;
                     format!(
                         "{bars} bar{} ({length} steps)",
                         if bars == 1 { "" } else { "s" }
@@ -1172,22 +1493,20 @@ impl App {
                 );
                 Ok(Some(format!("{offset:+} steps")))
             }
-            ValueInputTarget::PartTranspose { .. } => {
-                let st: i16 = trimmed
-                    .trim_end_matches("st")
-                    .trim_end_matches("ST")
-                    .trim()
-                    .parse()
-                    .context("Enter signed semitones (-96..96)")?;
-                ensure!(
-                    (-96..=96).contains(&st),
-                    "Part transpose must be -96..96 semitones"
-                );
-                Ok(Some(format!("{st:+} st")))
+            ValueInputTarget::PlacementVoice { slot, .. } => {
+                if is_clear_keyword(trimmed) {
+                    return Ok(Some("Reset to inherited/default".into()));
+                }
+                let v = slot.parse_native(trimmed)?;
+                Ok(Some(slot.format_native(v)))
             }
-            ValueInputTarget::PartVelocity { .. } => {
-                let v = parse_normalized(trimmed)?;
-                Ok(Some(format!("{:.0}%", v * 100.0)))
+            ValueInputTarget::SectionValue { address, .. }
+            | ValueInputTarget::InstanceValue { address, .. } => {
+                if is_clear_keyword(trimmed) {
+                    return Ok(Some("Unpin (inherit)".into()));
+                }
+                let native = self.parse_param_native(*address, trimmed)?;
+                Ok(Some(self.describe_param(*address, native)))
             }
             ValueInputTarget::CueBar { max_bars, .. } => {
                 let bar: usize = trimmed
@@ -1199,7 +1518,7 @@ impl App {
                 Ok(Some(format!("Cue → Bar {bar}")))
             }
             ValueInputTarget::AudioLatencyTrim { .. } => {
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
                         ..=cadence_core::runtime::MAX_AUDIO_LATENCY_TRIM_MS)
@@ -1220,6 +1539,26 @@ impl App {
                     "Tempo must be 20..300 BPM"
                 );
                 Ok(Some(format!("{bpm:.1} BPM")))
+            }
+            ValueInputTarget::SongTimeSignature { .. } => {
+                let ts = TimeSignature::parse(trimmed)?;
+                Ok(Some(format!(
+                    "{} ({} steps/bar)",
+                    ts.label(),
+                    ts.steps_per_bar()
+                )))
+            }
+            ValueInputTarget::SectionTimeSignature { .. } => {
+                if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
+                    let song = self.doc.project().time_signature;
+                    return Ok(Some(format!("Inherit ({})", song.label())));
+                }
+                let ts = TimeSignature::parse(trimmed)?;
+                Ok(Some(format!(
+                    "{} ({} steps/bar)",
+                    ts.label(),
+                    ts.steps_per_bar()
+                )))
             }
             ValueInputTarget::SongKeyRoot { .. } => {
                 let midi = if let Ok(n) = trimmed.parse::<u8>() {
@@ -1242,7 +1581,8 @@ impl App {
                     (1..=MAX_BARS).contains(&bars),
                     "Song length must be 1..{MAX_BARS} bars"
                 );
-                Ok(Some(format!("{bars} bars ({} steps)", bars * 16)))
+                let steps = self.doc.project().bar_map().bar_start(bars);
+                Ok(Some(format!("{bars} bars ({steps} steps)")))
             }
             ValueInputTarget::SettingsDefaultBpm { .. } => {
                 use cadence_core::config::{MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
@@ -1313,20 +1653,7 @@ impl App {
             }
             ValueInputTarget::SampleToolbar { field, .. } => match field {
                 SampleToolbarField::Sensitivity => {
-                    let v: f32 = trimmed
-                        .trim_end_matches('%')
-                        .trim()
-                        .parse()
-                        .context("Enter 5%..100% or 0.05..1.0")?;
-                    let norm = if trimmed.ends_with('%') || v > 1.0 {
-                        v / 100.0
-                    } else {
-                        v
-                    };
-                    ensure!(
-                        (0.05..=1.0).contains(&norm),
-                        "Sensitivity must be 5%..100% (0.05..1.0)"
-                    );
+                    let norm = parse_sample_sensitivity(trimmed)?;
                     Ok(Some(format!("{:.0}%", norm * 100.0)))
                 }
                 SampleToolbarField::MinGap => {
@@ -1444,29 +1771,25 @@ impl App {
     fn commit_value_input(&mut self, input: &ValueInput) -> Result<Outcome> {
         let trimmed = input.text.trim();
         match &input.target {
-            ValueInputTarget::PatternValue {
-                pattern,
+            ValueInputTarget::NodeValue {
+                node,
                 step,
                 unit,
                 current_value,
             } => {
                 let value = if trimmed.is_empty() {
                     *current_value
-                } else if *unit == ValueUnit::Normalized {
-                    parse_amount(trimmed)?
                 } else {
-                    trimmed
-                        .parse::<f32>()
-                        .context("Enter an integral degree offset")?
+                    parse_node_value_input(*unit, trimmed)?
                 };
                 ensure!(
-                    self.pattern(*pattern).is_some_and(
-                        |p| matches!(&p.kind, PatternKind::Values { unit: u, .. } if u == unit)
+                    self.node(*node).is_some_and(
+                        |n| matches!(&n.body, NodeBody::Values { unit: u, .. } if u == unit)
                     ),
                     "The value source changed; cancel and reopen the field"
                 );
                 let edit = Edit::SetValue {
-                    pattern: *pattern,
+                    node: *node,
                     step: *step as u32,
                     value: Some(value),
                 };
@@ -1475,16 +1798,34 @@ impl App {
                 self.status = format!("Value committed at step {} / offset {step}", step + 1);
                 Ok(outcome)
             }
+            ValueInputTarget::NoteOffset { .. } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current sub-step offset".into();
+                    return Ok(Outcome::default());
+                }
+                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
+                self.set_selected_voice_offset(offset)
+            }
             ValueInputTarget::Param { address, .. } => {
                 if trimmed.is_empty() {
                     self.status = "Kept current value".into();
                     return Ok(Outcome::default());
                 }
                 let native = self.parse_param_native(*address, trimmed)?;
-                self.apply(Action::SetParam {
+                // A value typed into a control that a curve drives rides it.
+                if let Some(target) = self.driven_target(*address) {
+                    let norm = self
+                        .normalized_for_native(*address, native)
+                        .context("That value has no position on the control")?;
+                    let (_, name) = self.format_macro_target(*address);
+                    return self.ride(target, &name, norm);
+                }
+                let out = self.apply(Action::SetParam {
                     address: *address,
                     value: native,
-                })
+                })?;
+                self.append_macro_override_status(*address);
+                Ok(out)
             }
             ValueInputTarget::ZoneField {
                 instrument, field, ..
@@ -1500,18 +1841,15 @@ impl App {
                     self.status = "Kept current macro value".into();
                     return Ok(Outcome::default());
                 }
-                let val = parse_normalized(trimmed)?;
-                self.apply(Action::SetMacro {
-                    index: *index,
-                    value: val,
-                })
+                let val = parse_percent(trimmed)?;
+                self.set_macro_by_hand(*index, val, false)
             }
             ValueInputTarget::DuckDepth { duck, .. } => {
                 if trimmed.is_empty() {
                     self.status = "Kept current duck depth".into();
                     return Ok(Outcome::default());
                 }
-                let depth = parse_normalized(trimmed)?;
+                let depth = parse_percent(trimmed)?;
                 let mut updated = self
                     .doc
                     .project()
@@ -1529,7 +1867,7 @@ impl App {
                     self.status = "Kept current duck recovery".into();
                     return Ok(Outcome::default());
                 }
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     ms.is_finite()
                         && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
@@ -1556,30 +1894,24 @@ impl App {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
-                let start_step = drafts::form::parse_position(trimmed)?;
-                let current_start = self
-                    .placement(*placement)
-                    .context("Placement missing")?
-                    .1
-                    .start_step;
-                let shift = i64::from(start_step) - i64::from(current_start);
-                if shift == 0 {
+                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
+                let block = self.block(*placement).context("Placement missing")?;
+                if start_i32 == block.start_step() {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
-                self.reshape_placement(*placement, shift, 0, false)
+                let length = i64::from(block.length_steps());
+                self.set_placement_span(*placement, i64::from(start_i32), length, true, true, false)
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
                 if trimmed.is_empty() {
                     self.status = "Kept current placement length".into();
                     return Ok(Outcome::default());
                 }
-                let length = drafts::form::parse_duration(trimmed)?;
-                let current_length = self
-                    .placement(*placement)
-                    .context("Placement missing")?
-                    .1
-                    .length_steps;
+                let block = self.block(*placement).context("Placement missing")?;
+                let meter = self.block_time_signature(&block);
+                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                let current_length = block.length_steps();
                 let resize = i64::from(length) - i64::from(current_length);
                 if resize == 0 {
                     self.status = "Kept current placement length".into();
@@ -1599,52 +1931,72 @@ impl App {
                     offset.unsigned_abs() <= 1_048_576,
                     "Offset must be within ±1048576 steps"
                 );
-                let (lane, pl) = self.placement(*placement).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.offset_steps = offset;
+                let phase = self
+                    .block(*placement)
+                    .context("Placement missing")?
+                    .phase()
+                    .context("Silence block has no offset")?;
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
+                    vec![self.put_placement_clock(*placement, phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
                 )
             }
-            ValueInputTarget::PartTranspose { part, .. } => {
+            ValueInputTarget::PlacementVoice {
+                placement, slot, ..
+            } => {
                 if trimmed.is_empty() {
-                    self.status = "Kept current part transpose".into();
+                    self.status = format!("Kept current placement {}", slot.label().to_lowercase());
                     return Ok(Outcome::default());
                 }
-                let st: i16 = trimmed
-                    .trim_end_matches("st")
-                    .trim_end_matches("ST")
-                    .trim()
-                    .parse()
-                    .context("Enter signed semitones (-96..96)")?;
-                ensure!(
-                    (-96..=96).contains(&st),
-                    "Part transpose must be -96..96 semitones"
-                );
-                let mut updated = self.part(*part).context("Part missing")?.clone();
-                updated.transpose = st;
-                self.commit(
-                    vec![Edit::PutPart { part: updated }],
-                    format!("Part transpose → {st:+} st"),
-                )
+                let (lane, mut pl) = self.placement(*placement).context("Placement missing")?;
+                let lane_id = lane.id;
+                let (next, label) = if is_clear_keyword(trimmed) {
+                    (None, format!("Reset placement {} → default", slot.label()))
+                } else {
+                    let v = slot.parse_native(trimmed)?;
+                    (
+                        Some(v),
+                        format!("Placement {} → {}", slot.label(), slot.format_native(v)),
+                    )
+                };
+                pl.voice.set_slot(*slot, next)?;
+                self.commit(vec![self.put_placement(lane_id, pl)?], label)
             }
-            ValueInputTarget::PartVelocity { part, .. } => {
+            ValueInputTarget::SectionValue {
+                section, address, ..
+            } => {
                 if trimmed.is_empty() {
-                    self.status = "Kept current part velocity".into();
+                    self.status = "Kept current section value".into();
                     return Ok(Outcome::default());
                 }
-                let v = parse_normalized(trimmed)?;
-                let mut updated = self.part(*part).context("Part missing")?.clone();
-                updated.velocity_scale = v;
-                self.commit(
-                    vec![Edit::PutPart { part: updated }],
-                    format!("Part velocity → {:.0}%", v * 100.0),
-                )
+                let value = if is_clear_keyword(trimmed) {
+                    None
+                } else {
+                    Some(self.parse_param_native(*address, trimmed)?)
+                };
+                self.apply(Action::SetSectionValue {
+                    section: *section,
+                    address: *address,
+                    value,
+                })
+            }
+            ValueInputTarget::InstanceValue {
+                instance, address, ..
+            } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current instance value".into();
+                    return Ok(Outcome::default());
+                }
+                let value = if is_clear_keyword(trimmed) {
+                    None
+                } else {
+                    Some(self.parse_param_native(*address, trimmed)?)
+                };
+                self.apply(Action::SetInstanceValue {
+                    instance: *instance,
+                    address: *address,
+                    value,
+                })
             }
             ValueInputTarget::CueBar { max_bars, .. } => {
                 if trimmed.is_empty() {
@@ -1663,7 +2015,7 @@ impl App {
                 if trimmed.is_empty() {
                     return Ok(Outcome::default());
                 }
-                let ms = crate::commands::parse_ms(trimmed)?;
+                let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
                         ..=cadence_core::runtime::MAX_AUDIO_LATENCY_TRIM_MS)
@@ -1690,6 +2042,29 @@ impl App {
                     vec![Edit::SetTempo { bpm }],
                     format!("Tempo → {bpm:.1} BPM"),
                 )
+            }
+            ValueInputTarget::SongTimeSignature { .. } => {
+                if trimmed.is_empty() {
+                    return Ok(Outcome::default());
+                }
+                let time_signature = TimeSignature::parse(trimmed)?;
+                self.apply(Action::SetTimeSignature { time_signature })
+            }
+            ValueInputTarget::SectionTimeSignature { section, .. } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current section meter".into();
+                    return Ok(Outcome::default());
+                }
+                let time_signature =
+                    if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
+                        None
+                    } else {
+                        Some(TimeSignature::parse(trimmed)?)
+                    };
+                self.apply(Action::SetSectionTimeSignature {
+                    section: *section,
+                    time_signature,
+                })
             }
             ValueInputTarget::SongKeyRoot { .. } => {
                 if trimmed.is_empty() {
@@ -1889,20 +2264,7 @@ impl App {
                 }
                 match field {
                     SampleToolbarField::Sensitivity => {
-                        let v: f32 = trimmed
-                            .trim_end_matches('%')
-                            .trim()
-                            .parse()
-                            .context("Enter 5%..100% or 0.05..1.0")?;
-                        let norm = if trimmed.ends_with('%') || v > 1.0 {
-                            v / 100.0
-                        } else {
-                            v
-                        };
-                        ensure!(
-                            (0.05..=1.0).contains(&norm),
-                            "Sensitivity must be 5%..100% (0.05..1.0)"
-                        );
+                        let norm = parse_sample_sensitivity(trimmed)?;
                         self.sample_ui.sensitivity = norm;
                         self.status = format!(
                             "Transient sensitivity → {:.0}% · press d to re-slice",
@@ -2027,29 +2389,30 @@ impl App {
 
     pub(super) fn move_point(&mut self, forward: bool, count: usize) -> Result<Outcome> {
         ensure!(
-            self.pattern_canvas_focused() && self.scope == EditScope::Definition,
-            "Open a literal source to navigate authored points"
+            self.pattern_canvas_focused(),
+            "Focus the Pattern deck to navigate pattern events"
         );
-        let points: Vec<usize> = match &self
-            .selected_pattern_object()
-            .context("Select a source")?
-            .kind
-        {
-            PatternKind::Values { points, .. } => points.iter().map(|p| p.step as usize).collect(),
-            PatternKind::Notes { steps } => steps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| s.active.then_some(i))
-                .collect(),
-            PatternKind::Rhythm { steps } => steps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &on)| on.then_some(i))
-                .collect(),
-            _ => bail!("This preview has no authored points; follow one of its sources"),
+        let points: Vec<usize> = if self.scope == EditScope::Definition {
+            match &self.selected_node_object().context("Select a node")?.body {
+                NodeBody::Values { points, .. } => points.iter().map(|p| p.step as usize).collect(),
+                NodeBody::Notes { events, .. } => {
+                    let mut steps: Vec<usize> = events.iter().map(|e| e.step as usize).collect();
+                    steps.sort_unstable();
+                    steps.dedup();
+                    steps
+                }
+                NodeBody::Rhythm { steps } => steps
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &on)| on.then_some(i))
+                    .collect(),
+                _ => self.evaluated_active_steps(),
+            }
+        } else {
+            self.evaluated_active_steps()
         };
         if points.is_empty() {
-            self.status = "No authored points yet".into();
+            self.status = "No active steps in node".into();
             return Ok(Outcome::default());
         }
         if forward {
@@ -2065,12 +2428,41 @@ impl App {
                 self.cursor = points[after.saturating_sub(count.max(1))];
             }
         }
-        self.status = format!(
-            "Step {} / offset {} · navigation only",
-            self.cursor + 1,
-            self.cursor
-        );
+        self.clamp_note_voice();
+        self.status = if self.input.mode == Mode::Normal {
+            format!(
+                "Step {} / offset {} · navigation only",
+                self.cursor + 1,
+                self.cursor
+            )
+        } else {
+            format!("Step {} / offset {}", self.cursor + 1, self.cursor)
+        };
         Ok(Outcome::default())
+    }
+
+    fn evaluated_active_steps(&self) -> Vec<usize> {
+        let len = self.current_length();
+        let mut active = Vec::new();
+        let mut prev_val: Option<f32> = None;
+        for step in 0..len {
+            let Ok(val) = self.value_of(self.selected_node, self.scope, step) else {
+                continue;
+            };
+            let is_hit = match val {
+                NodeValue::Notes(events) => !events.is_empty(),
+                NodeValue::Rhythm(on) => on,
+                NodeValue::Value(v) => {
+                    let changed = prev_val.is_none_or(|p| (p - v).abs() > 1e-4);
+                    prev_val = Some(v);
+                    changed
+                }
+            };
+            if is_hit {
+                active.push(step);
+            }
+        }
+        active
     }
 
     pub(super) fn nudge_value(
@@ -2095,13 +2487,13 @@ impl App {
         let label = format!("Step {} value → {value:.2}", point.offset + 1);
         self.commit_coalesced(
             vec![Edit::SetValue {
-                pattern: point.pattern,
+                node: point.node,
                 step: point.offset as u32,
                 value: Some(value),
             }],
             label,
-            document::CoalesceKey::PatternValue {
-                pattern: point.pattern,
+            document::CoalesceKey::NodeValue {
+                node: point.node,
                 step: point.offset,
             },
             coalesce,
@@ -2116,11 +2508,11 @@ impl App {
         }
         ensure!(
             point.point_count > 1,
-            "A value pattern needs one point; edit its value instead of deleting the last point"
+            "A value curve needs one point; edit its value instead of deleting the last point"
         );
         self.apply(Action::Edit {
             edit: Edit::SetValue {
-                pattern: point.pattern,
+                node: point.node,
                 step: point.offset as u32,
                 value: None,
             },
@@ -2132,6 +2524,7 @@ impl App {
         if point.unit == ValueUnit::Degrees {
             self.status = "Degree offsets use Hold; normalized values also support Ramp".into();
         } else {
+            self.input.resume_mode = (self.input.mode == Mode::Edit).then_some(Mode::Edit);
             self.input.mode = Mode::Interpolation;
         }
         Ok(Outcome::default())
@@ -2139,24 +2532,21 @@ impl App {
 
     pub(crate) fn set_value_mode(
         &mut self,
-        pattern_id: Id,
+        node_id: Id,
         mode: Option<ValueMode>,
     ) -> Result<Outcome> {
-        let mut pattern = self
-            .pattern(pattern_id)
-            .context("Select a value source")?
-            .clone();
-        let name = pattern.name.clone();
-        let PatternKind::Values {
+        let mut node = self.node(node_id).context("Select a value source")?.clone();
+        let name = node.display_name();
+        let NodeBody::Values {
             unit,
             mode: interpolation,
             ..
-        } = &mut pattern.kind
+        } = &mut node.body
         else {
             bail!(
-                "Value mode (Hold/Ramp) applies to literal normalized Values patterns; '{}' is {}",
+                "Value mode (Hold/Ramp) applies to literal normalized Values nodes; '{}' is {}",
                 name,
-                kind_label(&pattern.kind)
+                node.body.label()
             );
         };
         ensure!(
@@ -2169,7 +2559,7 @@ impl App {
         });
         *interpolation = next;
         let out = self.apply(Action::Edit {
-            edit: Edit::PutPattern { pattern },
+            edit: Edit::PutNode { node },
         })?;
         self.status = format!(
             "Value mode for '{name}' → {}",
@@ -2190,7 +2580,7 @@ impl App {
             KeyCode::Char('r') => Some(Some(ValueMode::Ramp)),
             KeyCode::Char('m') => Some(None),
             KeyCode::Enter | KeyCode::Esc => {
-                self.input.mode = Mode::Normal;
+                self.input.mode = self.take_resume_mode();
                 None
             }
             _ => None,
@@ -2198,21 +2588,18 @@ impl App {
         let Some(mode) = mode else {
             return Ok(Outcome::default());
         };
-        let id = self.selected_pattern.context("Select a value source")?;
+        let id = self.selected_node.context("Select a value source")?;
         let outcome = self.set_value_mode(id, mode)?;
-        self.input.mode = Mode::Normal;
+        self.input.mode = self.take_resume_mode();
         Ok(outcome)
     }
 
-    /// Slide an authored breakpoint in time (`Alt+h/l` ±1, `Alt+H/L` ±4), or move the step cursor
+    /// Slide an authored breakpoint in time in `Mode::Edit` (`h`/`l` ±1, `H`/`L` ±4), or move the step cursor
     /// when parked on an interpolated step.
     pub(super) fn slide_value_point(&mut self, delta: isize, coalesce: bool) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
-        let mut pattern = self
-            .pattern(point.pattern)
-            .context("Value pattern missing")?
-            .clone();
-        let PatternKind::Values { period, points, .. } = &mut pattern.kind else {
+        let mut node = self.node(point.node).context("Value node missing")?.clone();
+        let NodeBody::Values { period, points, .. } = &mut node.body else {
             bail!("Open a literal value source");
         };
         let max_step = (*period as isize).saturating_sub(1).max(0);
@@ -2235,14 +2622,306 @@ impl App {
         entry.step = target;
         points.sort_by_key(|p| p.step);
         let out = self.commit_coalesced(
-            vec![Edit::PutPattern { pattern }],
+            vec![Edit::PutNode { node }],
             format!("Moved breakpoint → step {}", target + 1),
-            document::CoalesceKey::PatternValueSlide {
-                pattern: point.pattern,
-            },
+            document::CoalesceKey::NodeValueSlide { node: point.node },
             coalesce,
         )?;
         self.cursor = target as usize;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{Item, Placement, Section, SectionInstance};
+
+    #[test]
+    fn percent_value_input_targets_accept_bare_percent_and_prompt_uniformly() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pct-vi.json"))
+            .expect("init app");
+        let inst_id = app.doc.project().instruments[0].id;
+        let lane_id = app.doc.project().lanes[0].id;
+        let ch_id = app.doc.project().mixer.channels[0].id;
+        app.apply(Action::CreateChannel {
+            name: "Verb".into(),
+            kind: cadence_core::mixer::ChannelKind::Return,
+        })
+        .unwrap();
+        let ret_id = app
+            .doc
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .find(|c| c.name == "Verb")
+            .unwrap()
+            .id;
+        app.apply(Action::AddDuck {
+            name: "Pump".into(),
+            source_lane: lane_id,
+            target: ChannelRef::Channel(ch_id),
+            depth: 0.25,
+            recovery_ms: 120.0,
+        })
+        .unwrap();
+        let duck_id = app.doc.project().ducks.last().unwrap().id;
+
+        // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
+        app.begin_macro_value_input(0, String::new()).unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let mac_val = app.doc.project().macro_control(0).unwrap().value;
+        assert!((mac_val - 0.60).abs() < 1e-6);
+
+        // 2. Send (`ParamAddress::Send`): bare "60" -> 0.60.
+        let send_addr = ParamAddress::Send {
+            channel: ChannelRef::Channel(ch_id),
+            target: ret_id,
+        };
+        app.begin_param_value_input(send_addr, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.read_param_normalized(send_addr).unwrap() - 0.60).abs() < 1e-6);
+
+        // 3. DuckDepth: bare "60" -> 0.60.
+        app.begin_duck_depth_value_input(duck_id, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let depth = app
+            .doc
+            .project()
+            .ducks
+            .iter()
+            .find(|d| d.id == duck_id)
+            .unwrap()
+            .depth;
+        assert!((depth - 0.60).abs() < 1e-6);
+
+        // 4. Placement Dynamics: "60%" -> 0.60, "clear" -> None.
+        let pl_id = app.doc.project().lanes[0].placements[0].id;
+        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("60%"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.placement(pl_id).unwrap().1.voice.dynamics.unwrap() - 0.60).abs() < 1e-6);
+        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("clear"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!(app.placement(pl_id).unwrap().1.voice.dynamics.is_none());
+
+        // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
+        app.begin_zone_field_value_input(inst_id, ZoneControl::LowVel, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        app.begin_zone_field_value_input(inst_id, ZoneControl::HighVel, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("85"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+        assert!((zone.low_vel - 0.60).abs() < 1e-6);
+        assert!((zone.high_vel - 0.85).abs() < 1e-6);
+
+        // 6. Sample toolbar Sensitivity: bare "60" -> 0.60.
+        app.begin_sample_toolbar_value_input(SampleToolbarField::Sensitivity)
+            .unwrap();
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn node_value_input_preview_and_commit_share_normalized_and_degree_bounds() {
+        assert!((parse_node_value_input(ValueUnit::Normalized, "50%").unwrap() - 0.5).abs() < 1e-6);
+        assert!(parse_node_value_input(ValueUnit::Normalized, "1.5").is_err());
+        assert!(parse_node_value_input(ValueUnit::Normalized, "-0.1").is_err());
+        assert_eq!(
+            parse_node_value_input(ValueUnit::Degrees, "-4").unwrap(),
+            -4.0
+        );
+        assert!(parse_node_value_input(ValueUnit::Degrees, "1.5").is_err());
+        assert!(parse_node_value_input(ValueUnit::Degrees, "99").is_err());
+    }
+
+    #[test]
+    fn placement_start_value_input_accepts_signed_pickups_in_sections_and_rejects_on_song() {
+        use cadence_core::material::BarMap;
+        use cadence_core::music::TimeSignature;
+        use drafts::form::{parse_placement_position_in, PlacementPosition};
+
+        let bar_map = BarMap::uniform(TimeSignature::COMMON);
+        let parse_pos =
+            |text: &str| parse_placement_position_in(text, &bar_map, TimeSignature::COMMON);
+
+        assert_eq!(parse_pos("1").unwrap(), PlacementPosition::Absolute(0));
+        assert_eq!(parse_pos("2b").unwrap(), PlacementPosition::Absolute(16));
+        assert_eq!(parse_pos("17s").unwrap(), PlacementPosition::Absolute(16));
+        assert_eq!(parse_pos("-4s").unwrap(), PlacementPosition::Pickup(-4));
+        assert_eq!(parse_pos("-2").unwrap(), PlacementPosition::Pickup(-2));
+        assert_eq!(parse_pos("-1b").unwrap(), PlacementPosition::Pickup(-16));
+        for bad in ["0", "-0", "-0s", "-0b", "-+4s", "--4s", "-"] {
+            assert!(parse_pos(bad).is_err(), "expected '{bad}' to be rejected");
+        }
+
+        // 1. Song placement (`Home::Song`) rejects negative pickup entry and stays >= 0.
+        let mut song_app =
+            App::new_in_memory(Project::demo(), PathBuf::from("/tmp/song-start.json"))
+                .expect("init app");
+        let song_pl_id = song_app.doc.project().lanes[0].placements[0].id;
+        let orig_start = song_app.block(song_pl_id).unwrap().start_step();
+        song_app
+            .begin_placement_start_value_input(song_pl_id, String::new())
+            .unwrap();
+        song_app
+            .press_keys([KeyStep::text("-4s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(song_app.mode_name(), "VALUE ENTRY");
+        assert!(
+            song_app
+                .value_input_view()
+                .unwrap()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Song placements cannot start before bar 1")),
+            "song placement must reject negative pickup"
+        );
+        song_app.press_keys(["Esc"]).unwrap();
+        assert_eq!(song_app.block(song_pl_id).unwrap().start_step(), orig_start);
+
+        // 2. Section at bar 9 (step 128) accepts `-4s`, `-2`, `-1b`, and positive `"9"`.
+        let mut proj = Project::demo();
+        proj.sections.clear();
+        proj.instances.clear();
+        let lane_id = proj.lanes[0].id;
+        let node_id = proj.lanes[0].placements[0].node;
+        let base_id = proj.max_id() + 1;
+        let chorus_sec_id = base_id;
+        let chorus_inst_id = base_id + 1;
+        let chorus_item_id = base_id + 2;
+        let intro_sec_id = base_id + 3;
+        let intro_inst_id = base_id + 4;
+        let intro_item_id = base_id + 5;
+        let mut chorus = Section::new(chorus_sec_id, "Chorus", 64);
+        chorus.items.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(chorus_item_id, node_id, 0, 32),
+        });
+        let mut intro = Section::new(intro_sec_id, "Intro", 32);
+        intro.items.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(intro_item_id, node_id, 0, 24),
+        });
+        proj.sections.push(chorus);
+        proj.sections.push(intro);
+        proj.instances
+            .push(SectionInstance::new(intro_inst_id, intro_sec_id, 0));
+        proj.instances
+            .push(SectionInstance::new(chorus_inst_id, chorus_sec_id, 128));
+
+        let mut app =
+            App::new_in_memory(proj, PathBuf::from("/tmp/sec-pickup.json")).expect("init app");
+
+        // `-4s` on Chorus (bar 9 = step 128) -> song step 124 (local -4).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s")]).unwrap();
+        assert_eq!(
+            app.value_input_view().unwrap().live_preview.as_deref(),
+            Some("bar 8 · step 13 (-4 steps before Chorus)")
+        );
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -4
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 124);
+
+        // `-2` -> song step 126 (local -2).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-2"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -2
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 126);
+
+        // `-1b` -> song step 112 (local -16).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-1b"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -16
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 112);
+
+        // 3. Section at bar 1 (step 0) accepts `-4s` (clipped bar-1 pickup at song step -4)
+        //    and rejects `-24s` (would end at step 0).
+        app.begin_placement_start_value_input(intro_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s")]).unwrap();
+        assert_eq!(
+            app.value_input_view().unwrap().live_preview.as_deref(),
+            Some("4 steps before bar 1 (-4 steps before Intro)")
+        );
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(
+            app.doc.project().section(intro_sec_id).unwrap().items[0].start_step(),
+            -4
+        );
+        assert_eq!(app.block(intro_item_id).unwrap().start_step(), -4);
+
+        app.begin_placement_start_value_input(intro_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-24s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
+        assert!(app
+            .value_input_view()
+            .unwrap()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Placement must end after bar 1")));
+        app.press_keys(["Esc"]).unwrap();
+
+        // 4. Instance override (`Home::Instance`) also accepts `-4s` pickup cleanly.
+        app.apply(Action::SelectPlacement {
+            placement: chorus_item_id,
+        })
+        .unwrap();
+        app.apply(Action::OwnSectionBlock {
+            placement: Some(chorus_item_id),
+        })
+        .unwrap();
+        let own_id = app
+            .doc
+            .project()
+            .instances
+            .iter()
+            .find(|i| i.id == chorus_inst_id)
+            .unwrap()
+            .overrides[0]
+            .id();
+        app.begin_placement_start_value_input(own_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.block(own_id).unwrap().start_step(), 124);
     }
 }

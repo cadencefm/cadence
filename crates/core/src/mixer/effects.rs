@@ -340,7 +340,7 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
 
 /// Stereo resonant multi-mode insert filter (LP / BP / HP / Acid LP) with an
 /// optional rhythmic step envelope (external multi-groove bank `00..=127` or any
-/// bound project `Pattern`) and smooth parameter automation.
+/// bound project `Node`) and smooth parameter automation.
 ///
 /// When `env_amount == 0.0` (default), behaves identically to a static studio filter.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,12 +351,12 @@ pub struct FilterPatch {
     pub resonance: f32,
     pub drive: f32,
     pub mix: f32,
-    /// External rhythmic envelope groove ID (`0..=127`). Used when `env_pattern_id` is `None`.
+    /// External rhythmic envelope groove ID (`0..=127`). Used when `env_node_id` is `None`.
     pub env_pattern: u8,
-    /// Optional project `Pattern` ID (`Notes`, `Rhythm`, `Mini`, `Euclid`, `Values`, etc.)
-    /// driving the filter's rhythmic envelope directly from authored Cadence material.
+    /// Optional project `Node` ID (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or
+    /// transforms thereof) driving the filter's rhythmic envelope directly from authored material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_pattern_id: Option<u64>,
+    pub env_node_id: Option<u64>,
     /// Bipolar rhythmic envelope depth in octaves (`-4.0..=+4.0`). `0.0` = static filter.
     pub env_amount: f32,
     /// Rhythmic envelope exponential decay time in milliseconds (`15.0..=1500.0`).
@@ -372,7 +372,7 @@ impl Default for FilterPatch {
             drive: 0.0,
             mix: 1.0,
             env_pattern: 0,
-            env_pattern_id: None,
+            env_node_id: None,
             env_amount: 0.0,
             env_decay_ms: 240.0,
         }
@@ -535,7 +535,7 @@ impl EffectDevice {
         EffectKindTag::parse(kind).map(|tag| tag.default_device(id))
     }
 
-    /// Whether `name` is a recognized effect kind alias for `:fx` / `AddEffect`.
+    /// Whether `kind` is a recognized effect kind alias for `AddEffect`.
     pub fn is_kind_name(kind: &str) -> bool {
         EffectKindTag::parse(kind).is_some()
     }

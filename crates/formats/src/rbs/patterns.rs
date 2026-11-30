@@ -1,16 +1,30 @@
-//! Pattern builders, TR-909 flam mini-notation, dense-drum overflow stacking, deduplication,
-//! and TB-303 transposition sharing.
+//! Musical node builders, fixed-MIDI drum decoding with sub-step TR-909 flams,
+//! content deduplication, and TB-303 transposition sharing via `TransformOp::Transpose`.
 
 use super::calibration::{
     rbs_909_flam_offset, rbs_drum_velocities, RBS_303_ACCENT_VEL, RBS_303_NORMAL_VEL,
 };
 use super::controls::TR808_SELECTOR_SPECS;
 use super::model::{DrumPattern, Tb303Pattern, Tb303Step};
-use cadence_core::material::{Part, Pattern, PatternKind, MAX_PARTS};
-use cadence_core::music::{ChordTone, Step, MAX_CHORD_TONES};
+use cadence_core::material::{Node, NodeBody, TransformOp};
+use cadence_core::music::{NoteEvent, Pitch};
 use cadence_core::rack::drum_midi;
+use std::collections::{HashMap, HashSet};
 
-const MAX_STEP_HITS: usize = 1 + MAX_CHORD_TONES;
+/// Allocate a node name that does not collide with any existing named node in `used_names`.
+pub(super) fn alloc_unique_node_name(used_names: &mut HashSet<String>, base: &str) -> String {
+    if used_names.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base} {suffix}");
+        if used_names.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
 
 /// Next sounding boundary state following a slid TB-303 step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,10 +38,15 @@ pub(super) enum Tb303NextStep {
     Stop,
 }
 
-/// Convert a single TB-303 step into a Cadence `Step`, given what follows on the next step.
-pub(super) fn tb303_step_to_cadence(s: Tb303Step, next: Tb303NextStep) -> Step {
+/// Convert a single TB-303 step into a Cadence [`NoteEvent`] (or `None` on a rest),
+/// given what follows on the next step.
+pub(super) fn tb303_step_to_event(
+    step: u32,
+    s: Tb303Step,
+    next: Tb303NextStep,
+) -> Option<NoteEvent> {
     if s.rest {
-        return Step::default();
+        return None;
     }
     let mut semitones = i16::from(s.note);
     if s.up {
@@ -54,50 +73,52 @@ pub(super) fn tb303_step_to_cadence(s: Tb303Step, next: Tb303NextStep) -> Step {
     } else {
         0.52
     };
-    Step {
-        active: true,
-        degree,
-        accidental: 0,
-        velocity: if s.accent {
-            RBS_303_ACCENT_VEL
-        } else {
-            RBS_303_NORMAL_VEL
-        },
-        gate,
-        ..Step::default()
-    }
+    let velocity = if s.accent {
+        RBS_303_ACCENT_VEL
+    } else {
+        RBS_303_NORMAL_VEL
+    };
+    Some(
+        NoteEvent::degree(step, degree)
+            .with_velocity(velocity)
+            .with_gate(gate),
+    )
 }
 
-pub(super) fn tb303_pattern_to_steps(pat: &Tb303Pattern) -> Vec<Step> {
+pub(super) fn tb303_pattern_to_notes(pat: &Tb303Pattern) -> (u32, Vec<NoteEvent>) {
     let len = usize::from(pat.length.clamp(1, 16));
-    let mut steps = Vec::with_capacity(len);
+    let mut events = Vec::with_capacity(len);
     for (i, &s) in pat.steps[..len].iter().enumerate() {
         let next = if pat.steps[(i + 1) % len].rest {
             Tb303NextStep::Rest
         } else {
             Tb303NextStep::Note
         };
-        steps.push(tb303_step_to_cadence(s, next));
+        if let Some(ev) = tb303_step_to_event(i as u32, s, next) {
+            events.push(ev);
+        }
     }
-    steps
+    (len as u32, events)
 }
 
-fn drum_col_to_degree(is_909: bool, sel_mask_808: u8) -> [(usize, i16); 11] {
-    let deg = |midi: u8| i16::from(midi - drum_midi::BD) + 1;
+/// Map each ReBirth drum pattern voice column to its fixed GM/Cadence kit MIDI note.
+/// Drum hits use [`Pitch::Midi`] so imported kits remain immune to song key, harmony,
+/// and transposition changes.
+fn drum_col_to_midi(is_909: bool, sel_mask_808: u8) -> [(usize, u8); 11] {
     if is_909 {
         // 909 cols: 0=AC, 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CP, 8=CH, 9=OH, 10=CC, 11=RC
         [
-            (1, deg(drum_midi::BD)),
-            (2, deg(drum_midi::SD)),
-            (8, deg(drum_midi::CH)),
-            (9, deg(drum_midi::OH)),
-            (7, deg(drum_midi::CP)),
-            (6, deg(drum_midi::RS)),
-            (10, deg(drum_midi::CB_OR_CR)),
-            (11, deg(drum_midi::CY_OR_RD)),
-            (3, deg(drum_midi::LT)),
-            (4, deg(drum_midi::MT)),
-            (5, deg(drum_midi::HT)),
+            (1, drum_midi::BD),
+            (2, drum_midi::SD),
+            (8, drum_midi::CH),
+            (9, drum_midi::OH),
+            (7, drum_midi::CP),
+            (6, drum_midi::RS),
+            (10, drum_midi::CB_OR_CR),
+            (11, drum_midi::CY_OR_RD),
+            (3, drum_midi::LT),
+            (4, drum_midi::MT),
+            (5, drum_midi::HT),
         ]
     } else {
         // 808 cols: 0=AC, 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CP, 8=CB, 9=CY, 10=OH, 11=CH
@@ -110,50 +131,19 @@ fn drum_col_to_degree(is_909: bool, sel_mask_808: u8) -> [(usize, i16); 11] {
             }
         };
         [
-            (1, deg(drum_midi::BD)),
-            (2, deg(drum_midi::SD)),
-            (11, deg(drum_midi::CH)),
-            (10, deg(drum_midi::OH)),
-            (7, deg(sel_midi(4))),
-            (6, deg(sel_midi(3))),
-            (8, deg(drum_midi::CB_OR_CR)),
-            (9, deg(drum_midi::CY_OR_RD)),
-            (3, deg(sel_midi(0))),
-            (4, deg(sel_midi(1))),
-            (5, deg(sel_midi(2))),
+            (1, drum_midi::BD),
+            (2, drum_midi::SD),
+            (11, drum_midi::CH),
+            (10, drum_midi::OH),
+            (7, sel_midi(4)),
+            (6, sel_midi(3)),
+            (8, drum_midi::CB_OR_CR),
+            (9, drum_midi::CY_OR_RD),
+            (3, sel_midi(0)),
+            (4, sel_midi(1)),
+            (5, sel_midi(2)),
         ]
     }
-}
-
-fn hits_to_step(hits: &[(i16, f32)]) -> Step {
-    let Some(&(first_deg, first_vel)) = hits.first() else {
-        return Step::default();
-    };
-    let mut step = Step {
-        active: true,
-        degree: first_deg,
-        accidental: 0,
-        velocity: first_vel,
-        gate: 0.5,
-        ..Step::default()
-    };
-    for &(deg, vel) in hits.iter().skip(1).take(MAX_CHORD_TONES) {
-        step.chord.push(ChordTone {
-            degree: deg,
-            accidental: 0,
-            velocity: vel,
-            gate: 0.5,
-        });
-    }
-    step
-}
-
-/// Decoded drum pattern steps. Patterns with `<= 6` simultaneous hits per step leave `overflow`
-/// as `None` (flat `PatternKind::Notes`); steps with `7..=11` simultaneous voices split hits
-/// `6..len` into `overflow` so `PatternCatalog` combines them cleanly via `PatternKind::Stack`.
-pub(super) struct DrumPatternSteps {
-    pub primary: Vec<Step>,
-    pub overflow: Option<Vec<Step>>,
 }
 
 pub(super) fn drum_pattern_has_accent(pat: &DrumPattern, is_909: bool) -> bool {
@@ -164,128 +154,76 @@ pub(super) fn drum_pattern_has_accent(pat: &DrumPattern, is_909: bool) -> bool {
     })
 }
 
-pub(super) fn drum_pattern_to_steps(
+/// Decode a TR-808 or TR-909 drum pattern directly into a single flat `NodeBody::Notes`
+/// event list using fixed [`Pitch::Midi`] pitches.
+///
+/// All simultaneous drum voices (`1..=11`) live directly in the step slot with zero
+/// overflow stacking, and TR-909 flam triggers (`step[col] >= 3`) emit both the on-step
+/// grace hit (`offset = 0.0`) and the delayed main hit at BPM-calibrated sub-step offset
+/// `rbs_909_flam_offset(flam_interval, song_bpm)`.
+pub(super) fn drum_pattern_to_notes(
     pat: &DrumPattern,
     is_909: bool,
     sel_mask_808: u8,
     accent_knob: u8,
-) -> DrumPatternSteps {
-    let col_to_degree = drum_col_to_degree(is_909, sel_mask_808);
-    let vels = rbs_drum_velocities(accent_knob);
-    let len = usize::from(pat.length.clamp(1, 16));
-    let mut primary = Vec::with_capacity(len);
-    let mut overflow_steps: Vec<Step> = Vec::with_capacity(len);
-    let mut any_overflow = false;
-
-    for row in &pat.steps[..len] {
-        let global_accent = row[0] != 0;
-        let mut hits: Vec<(i16, f32)> = Vec::new();
-        for &(col, degree) in &col_to_degree {
-            let v = row[col];
-            if v != 0 {
-                // On TR-909: v==1 normal, v==2 accent, v>=3 flam (grace hit on step, main hit
-                // delayed by `flam_interval` via layered Mini sub-step pattern).
-                let vel = if is_909 && v >= 3 {
-                    if global_accent {
-                        vels.flam_grace_accent
-                    } else {
-                        vels.flam_grace_normal
-                    }
-                } else if global_accent || (is_909 && v == 2) {
-                    vels.accent
-                } else {
-                    vels.normal
-                };
-                hits.push((degree, vel));
-            }
-        }
-        let split = hits.len().min(MAX_STEP_HITS);
-        primary.push(hits_to_step(&hits[..split]));
-        if hits.len() > MAX_STEP_HITS {
-            any_overflow = true;
-            overflow_steps.push(hits_to_step(&hits[split..]));
-        } else {
-            overflow_steps.push(Step::default());
-        }
-    }
-
-    DrumPatternSteps {
-        primary,
-        overflow: any_overflow.then_some(overflow_steps),
-    }
-}
-
-/// Build native Cadence `PatternKind::Mini` sub-step flam layer(s) for TR-909 steps carrying
-/// flam triggers (`step[col] >= 3`), firing the delayed second hit at BPM-accurate micro-offset
-/// `rbs_909_flam_offset(flam_interval, song_bpm)`. Returns an empty `Vec` when no flams exist,
-/// 1 layer for normal patterns (`<= 6` simultaneous flams), or 2 layers if `7..=11` voices flam
-/// simultaneously on the same step.
-pub(super) fn tr909_flam_mini_codes(
-    pat: &DrumPattern,
     flam_interval: u8,
-    accent_knob: u8,
     song_bpm: f64,
-) -> Vec<String> {
-    let col_to_degree = drum_col_to_degree(true, 0);
+) -> (u32, Vec<NoteEvent>) {
+    let col_to_midi = drum_col_to_midi(is_909, sel_mask_808);
+    let vels = rbs_drum_velocities(accent_knob);
+    let flam_offset = rbs_909_flam_offset(flam_interval, song_bpm);
     let len = usize::from(pat.length.clamp(1, 16));
-    let offset = rbs_909_flam_offset(flam_interval, song_bpm);
-    // In `[~@1 hit@W]`, `hit` fires at fractional step offset `1 / (1 + W)`.
-    let hit_weight = ((1.0 / offset) - 1.0).clamp(1.08, 28.0);
-    let mut primary_tokens = Vec::with_capacity(len);
-    let mut overflow_tokens = Vec::with_capacity(len);
-    let mut has_flam = false;
-    let mut has_overflow_flam = false;
+    let mut events: Vec<NoteEvent> = Vec::with_capacity(len * 2);
 
-    let format_flam_token = |degs: &[i16], accent: bool| -> String {
-        if degs.is_empty() {
-            return "~".to_string();
-        }
-        let acc = if accent { "!" } else { "" };
-        let target = if degs.len() == 1 {
-            format!("{}", degs[0])
-        } else {
-            let joined = degs
-                .iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("[{joined}]")
-        };
-        format!("[~@1 {target}{acc}@{hit_weight:.2}]")
-    };
+    for (step_idx, row) in pat.steps[..len].iter().enumerate() {
+        let step = step_idx as u32;
+        let global_accent = row[0] != 0;
 
-    for row in &pat.steps[..len] {
-        let global_accent = row[0] != 0 && accent_knob > 0;
-        let mut flam_degs: Vec<i16> = Vec::new();
-        for &(col, degree) in &col_to_degree {
-            if row[col] >= 3 {
-                flam_degs.push(degree);
+        // 1. On-step hits (offset = 0.0) in canonical drum voice priority order.
+        for &(col, midi) in &col_to_midi {
+            let v = row[col];
+            if v == 0 {
+                continue;
             }
-        }
-        if flam_degs.is_empty() {
-            primary_tokens.push("~".to_string());
-            overflow_tokens.push("~".to_string());
-        } else {
-            has_flam = true;
-            let split = flam_degs.len().min(MAX_STEP_HITS);
-            primary_tokens.push(format_flam_token(&flam_degs[..split], global_accent));
-            if flam_degs.len() > MAX_STEP_HITS {
-                has_overflow_flam = true;
-                overflow_tokens.push(format_flam_token(&flam_degs[split..], global_accent));
+            let vel = if is_909 && v >= 3 {
+                if global_accent {
+                    vels.flam_grace_accent
+                } else {
+                    vels.flam_grace_normal
+                }
+            } else if global_accent || (is_909 && v == 2) {
+                vels.accent
             } else {
-                overflow_tokens.push("~".to_string());
+                vels.normal
+            };
+            events.push(
+                NoteEvent::midi(step, midi)
+                    .with_velocity(vel)
+                    .with_gate(0.5),
+            );
+        }
+
+        // 2. TR-909 delayed flam main hits at calibrated sub-step offset.
+        if is_909 {
+            for &(col, midi) in &col_to_midi {
+                if row[col] >= 3 {
+                    let main_vel = if global_accent {
+                        vels.accent
+                    } else {
+                        vels.normal
+                    };
+                    events.push(
+                        NoteEvent::midi(step, midi)
+                            .with_offset(flam_offset)
+                            .with_velocity(main_vel)
+                            .with_gate(0.5),
+                    );
+                }
             }
         }
     }
 
-    let mut out = Vec::new();
-    if has_flam {
-        out.push(primary_tokens.join(" "));
-    }
-    if has_overflow_flam {
-        out.push(overflow_tokens.join(" "));
-    }
-    out
+    (len as u32, events)
 }
 
 pub(super) fn tb303_pattern_non_empty(pat: &Tb303Pattern) -> bool {
@@ -301,30 +239,49 @@ pub(super) fn drum_pattern_non_empty(pat: &DrumPattern) -> bool {
 }
 
 /// Detect whether `cand` is an exact constant-semitone transposition (`Δ ∈ -36..=36`, `Δ != 0`)
-/// of an earlier TB-303 pattern `base` with identical length, rests, velocities, gates/slides,
-/// conditions, and chords. Since `.rbs` projects use chromatic `0..12` degrees, `degree` delta
-/// equals exact semitone MIDI transposition (`Part.transpose`).
-fn find_303_transposition(base: &[Step], cand: &[Step]) -> Option<i16> {
-    if base.len() != cand.len() {
+/// of an earlier TB-303 pattern `base` with identical length, step positions, offsets,
+/// velocities, gates/slides, conditions, probabilities, retriggers, and chords.
+/// Since `.rbs` projects use chromatic `0..12` degrees, `degree` delta equals exact
+/// semitone transposition (`TransformOp::Transpose { semitones: Δ }`).
+fn find_303_transposition(
+    base_len: u32,
+    base: &[NoteEvent],
+    cand_len: u32,
+    cand: &[NoteEvent],
+) -> Option<i16> {
+    if base_len != cand_len || base.len() != cand.len() || base.is_empty() {
         return None;
     }
     let mut delta: Option<i32> = None;
     for (a, b) in base.iter().zip(cand.iter()) {
-        if a.active != b.active {
-            return None;
-        }
-        if !a.active {
-            continue;
-        }
-        if a.accidental != b.accidental
+        if a.step != b.step
+            || a.offset != b.offset
             || a.velocity != b.velocity
             || a.gate != b.gate
             || a.condition != b.condition
+            || a.probability != b.probability
+            || a.retrigger != b.retrigger
             || a.chord != b.chord
         {
             return None;
         }
-        let d = i32::from(b.degree) - i32::from(a.degree);
+        let (
+            Pitch::Degree {
+                degree: from,
+                accidental: from_accidental,
+            },
+            Pitch::Degree {
+                degree: to,
+                accidental: to_accidental,
+            },
+        ) = (a.pitch, b.pitch)
+        else {
+            return None;
+        };
+        if from_accidental != to_accidental {
+            return None;
+        }
+        let d = i32::from(to) - i32::from(from);
         if d == 0 || !(-36..=36).contains(&d) {
             return None;
         }
@@ -339,45 +296,46 @@ fn find_303_transposition(base: &[Step], cand: &[Step]) -> Option<i16> {
 
 struct MaterializedBase {
     is_303: bool,
-    steps: Vec<Step>,
-    overflow_steps: Option<Vec<Step>>,
-    flam_minis: Vec<String>,
-    combined_pat_id: u64,
-    swing_pat_id: Option<u64>,
+    length_steps: u32,
+    events: Vec<NoteEvent>,
+    base_node_id: u64,
+    swing_node_id: Option<u64>,
+    /// Cached `TransformOp::Transpose` wrappers keyed by `(need_swing, semitones)` so
+    /// identical transposed motifs (including across 303A <-> 303B) share one node.
+    transposed_nodes: HashMap<(bool, i16), u64>,
     base_name: String,
 }
 
-pub(super) struct PatternCatalog {
+/// Deduplicating catalog of materialized musical [`Node`]s (`Notes`, `Swing`, `Transpose`).
+pub(super) struct NodeCatalog {
     bases: Vec<MaterializedBase>,
     swing_amount: f32,
-    pattern_budget: usize,
+    node_budget: usize,
 }
 
-impl PatternCatalog {
-    pub(super) fn new(swing_amount: f32, pattern_budget: usize) -> Self {
+impl NodeCatalog {
+    pub(super) fn new(swing_amount: f32, node_budget: usize) -> Self {
         Self {
             bases: Vec::new(),
             swing_amount,
-            pattern_budget,
+            node_budget,
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn materialize_part(
+    pub(super) fn materialize_node(
         &mut self,
         is_303: bool,
         pat_name: String,
-        inst_id: u64,
-        steps: Vec<Step>,
-        overflow_steps: Option<Vec<Step>>,
+        length_steps: u32,
+        events: Vec<NoteEvent>,
         pat_shuffle: bool,
-        flam_minis: Vec<String>,
-        patterns: &mut Vec<Pattern>,
-        parts: &mut Vec<Part>,
+        nodes: &mut Vec<Node>,
+        used_names: &mut HashSet<String>,
         fresh: &mut dyn FnMut() -> u64,
     ) -> Option<u64> {
         // Skip completely silent patterns to keep the arrangement & launchpads clean.
-        if steps.iter().all(|s| !s.active) || parts.len() >= MAX_PARTS {
+        if events.is_empty() {
             return None;
         }
         let need_swing = pat_shuffle && self.swing_amount > 0.01;
@@ -386,149 +344,163 @@ impl PatternCatalog {
         let exact_match = self
             .bases
             .iter()
-            .position(|b| {
-                b.steps == steps && b.overflow_steps == overflow_steps && b.flam_minis == flam_minis
-            })
+            .position(|b| b.length_steps == length_steps && b.events == events)
             .map(|idx| (idx, 0i16));
 
-        // 2. Exact TB-303 constant-semitone transposition (`Part.transpose = Δ`).
+        // 2. Exact TB-303 constant-semitone transposition (`TransformOp::Transpose`).
         let matched = exact_match.or_else(|| {
-            if !is_303 || overflow_steps.is_some() || !flam_minis.is_empty() {
+            if !is_303 {
                 return None;
             }
             self.bases.iter().enumerate().find_map(|(idx, b)| {
-                if !b.is_303 || b.overflow_steps.is_some() || !b.flam_minis.is_empty() {
+                if !b.is_303 {
                     return None;
                 }
-                find_303_transposition(&b.steps, &steps).map(|delta| (idx, delta))
+                find_303_transposition(b.length_steps, &b.events, length_steps, &events)
+                    .map(|delta| (idx, delta))
             })
         });
 
-        let (play_pat_id, transpose) = if let Some((base_idx, transpose)) = matched {
-            let play_id = if need_swing {
-                if let Some(sw_id) = self.bases[base_idx].swing_pat_id {
-                    sw_id
-                } else {
-                    if patterns.len() + 1 > self.pattern_budget {
-                        return None;
-                    }
-                    let sw_id = fresh();
-                    let combined_id = self.bases[base_idx].combined_pat_id;
-                    let sw_name = format!("{} Swing", self.bases[base_idx].base_name);
-                    patterns.push(Pattern {
-                        id: sw_id,
-                        name: sw_name,
-                        kind: PatternKind::Swing {
-                            source: combined_id,
-                            amount: self.swing_amount,
-                        },
-                    });
-                    self.bases[base_idx].swing_pat_id = Some(sw_id);
-                    sw_id
+        if let Some((base_idx, transpose)) = matched {
+            if transpose != 0 {
+                if let Some(&existing_tx) = self.bases[base_idx]
+                    .transposed_nodes
+                    .get(&(need_swing, transpose))
+                {
+                    return Some(existing_tx);
                 }
-            } else {
-                self.bases[base_idx].combined_pat_id
-            };
-            (play_id, transpose)
-        } else {
-            let extra_layers = usize::from(overflow_steps.is_some()) + flam_minis.len();
-            let need_stack = extra_layers > 0;
-            let reserve = 1 + extra_layers + usize::from(need_stack) + usize::from(need_swing);
-            if patterns.len() + reserve > self.pattern_budget {
+            }
+
+            let need_new_swing = need_swing && self.bases[base_idx].swing_node_id.is_none();
+            let need_new_tx = transpose != 0;
+            let reserve = usize::from(need_new_swing) + usize::from(need_new_tx);
+            if nodes.len() + reserve > self.node_budget {
                 return None;
             }
 
-            let base_pat_id = fresh();
-            let pat_len = steps.len() as u16;
-            patterns.push(Pattern {
-                id: base_pat_id,
-                name: if need_stack || need_swing {
-                    format!("{pat_name} Base")
+            let play_id = if need_swing {
+                if let Some(sw_id) = self.bases[base_idx].swing_node_id {
+                    sw_id
                 } else {
-                    pat_name.clone()
-                },
-                kind: PatternKind::Notes {
-                    steps: steps.clone(),
-                },
-            });
-
-            let combined_pat_id = if need_stack {
-                let mut stack_parts = Vec::with_capacity(1 + extra_layers);
-                stack_parts.push(base_pat_id);
-                if let Some(ref ov_steps) = overflow_steps {
-                    let ov_pat_id = fresh();
-                    patterns.push(Pattern {
-                        id: ov_pat_id,
-                        name: format!("{pat_name} Extra"),
-                        kind: PatternKind::Notes {
-                            steps: ov_steps.clone(),
-                        },
-                    });
-                    stack_parts.push(ov_pat_id);
-                }
-                for (i, code) in flam_minis.iter().enumerate() {
-                    let flam_pat_id = fresh();
-                    let flam_name = if i == 0 {
-                        format!("{pat_name} Flam")
+                    let sw_id = fresh();
+                    let base_id = self.bases[base_idx].base_node_id;
+                    let sw_label = if transpose == 0 {
+                        alloc_unique_node_name(used_names, &pat_name)
                     } else {
-                        format!("{pat_name} Flam {}", i + 1)
+                        alloc_unique_node_name(
+                            used_names,
+                            &format!("{} Swing", self.bases[base_idx].base_name),
+                        )
                     };
-                    patterns.push(Pattern {
-                        id: flam_pat_id,
-                        name: flam_name,
-                        kind: PatternKind::Mini {
-                            code: code.clone(),
-                            steps: pat_len,
+                    nodes.push(Node::named(
+                        sw_id,
+                        sw_label,
+                        NodeBody::Apply {
+                            op: TransformOp::Swing {
+                                amount: self.swing_amount,
+                            },
+                            bypassed: false,
+                            main: base_id,
+                            side: Vec::new(),
                         },
-                    });
-                    stack_parts.push(flam_pat_id);
+                    ));
+                    self.bases[base_idx].swing_node_id = Some(sw_id);
+                    sw_id
                 }
-                let stack_id = fresh();
-                patterns.push(Pattern {
-                    id: stack_id,
-                    name: if need_swing {
-                        format!("{pat_name} Raw")
-                    } else {
-                        pat_name.clone()
-                    },
-                    kind: PatternKind::Stack { parts: stack_parts },
-                });
-                stack_id
             } else {
-                base_pat_id
+                let base_id = self.bases[base_idx].base_node_id;
+                // If the base Notes node was created unnamed inside a single-consumer Swing chain,
+                // name it cleanly now that a second consumer points at it.
+                if let Some(base_node) = nodes.iter_mut().find(|n| n.id == base_id) {
+                    if !base_node.is_named() {
+                        let label = alloc_unique_node_name(
+                            used_names,
+                            &format!("{} Base", self.bases[base_idx].base_name),
+                        );
+                        base_node.name = Some(label);
+                    }
+                }
+                base_id
             };
 
-            let (play_pat_id, swing_pat_id) = if need_swing {
-                let sw_id = fresh();
-                patterns.push(Pattern {
-                    id: sw_id,
-                    name: pat_name.clone(),
-                    kind: PatternKind::Swing {
-                        source: combined_pat_id,
+            if transpose == 0 {
+                return Some(play_id);
+            }
+
+            let tx_id = fresh();
+            let tx_name = alloc_unique_node_name(used_names, &pat_name);
+            nodes.push(Node::named(
+                tx_id,
+                tx_name,
+                NodeBody::Apply {
+                    op: TransformOp::Transpose {
+                        semitones: transpose,
+                    },
+                    bypassed: false,
+                    main: play_id,
+                    side: Vec::new(),
+                },
+            ));
+            self.bases[base_idx]
+                .transposed_nodes
+                .insert((need_swing, transpose), tx_id);
+            return Some(tx_id);
+        }
+
+        // Brand-new base Notes node (+ optional Swing wrapper).
+        let reserve = 1 + usize::from(need_swing);
+        if nodes.len() + reserve > self.node_budget {
+            return None;
+        }
+
+        let base_id = fresh();
+        let (play_id, swing_id, base_name) = if need_swing {
+            // Keep the inner Notes node unnamed while only Swing points at it (renders inline
+            // in the chain without cluttering the Bank; promoted to named if shared later).
+            nodes.push(Node::new(
+                base_id,
+                NodeBody::Notes {
+                    length_steps,
+                    events: events.clone(),
+                },
+            ));
+            let sw_id = fresh();
+            let sw_name = alloc_unique_node_name(used_names, &pat_name);
+            nodes.push(Node::named(
+                sw_id,
+                sw_name.clone(),
+                NodeBody::Apply {
+                    op: TransformOp::Swing {
                         amount: self.swing_amount,
                     },
-                });
-                (sw_id, Some(sw_id))
-            } else {
-                (combined_pat_id, None)
-            };
-
-            self.bases.push(MaterializedBase {
-                is_303,
-                steps,
-                overflow_steps,
-                flam_minis,
-                combined_pat_id,
-                swing_pat_id,
-                base_name: pat_name.clone(),
-            });
-            (play_pat_id, 0i16)
+                    bypassed: false,
+                    main: base_id,
+                    side: Vec::new(),
+                },
+            ));
+            (sw_id, Some(sw_id), sw_name)
+        } else {
+            let name = alloc_unique_node_name(used_names, &pat_name);
+            nodes.push(Node::named(
+                base_id,
+                name.clone(),
+                NodeBody::Notes {
+                    length_steps,
+                    events: events.clone(),
+                },
+            ));
+            (base_id, None, name)
         };
 
-        let pid = fresh();
-        let mut part = Part::new(pid, pat_name, play_pat_id, inst_id);
-        part.transpose = transpose;
-        parts.push(part);
-        Some(pid)
+        self.bases.push(MaterializedBase {
+            is_303,
+            length_steps,
+            events,
+            base_node_id: base_id,
+            swing_node_id: swing_id,
+            transposed_nodes: HashMap::new(),
+            base_name,
+        });
+        Some(play_id)
     }
 }

@@ -6,6 +6,7 @@
 //! this layer directly without touching `App` internals or `model::Project`.
 mod arrange;
 mod bank;
+mod composition;
 pub mod effect;
 mod graph;
 mod instrument;
@@ -22,20 +23,27 @@ mod tests;
 
 pub use crate::{DevicesTab, MixerSlot, RackTab};
 pub use arrange::{
-    ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark,
-    ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
+    ArrangeBarView, ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow,
+    ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
 };
 pub use bank::{
-    BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, BankPatternItem, BankSectionItem,
+    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
+    BankSectionItem,
+};
+pub use composition::{
+    CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
+    CompositionTarget,
 };
 pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual};
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub use instrument::{
     ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectDeckView,
-    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
-    PatchbayNodeView, RackDeckView, RackModulePillView, RackZoneView,
+    ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind, PatchbayCableView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
+    RackZoneView,
 };
+pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
 pub use midi::{
     AudioDeckRowView, AudioDeckView, AudioInputView, MidiDeckView, MidiDeviceRowView,
@@ -61,6 +69,7 @@ pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiModeKind {
     Normal,
+    Edit,
     Jam,
     Overlay,
 }
@@ -70,7 +79,7 @@ use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::Change;
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::{note_name, scale_name};
+use cadence_core::music::{note_name, scale_label, EndRule};
 use cadence_core::runtime::AudioSnapshot;
 
 /// Complete semantic snapshot of one Cadence frame.
@@ -104,7 +113,7 @@ pub struct LaneLayerView {
     pub lane_index: usize,
     pub key_char: char,
     pub overriding: bool,
-    pub parts: Vec<(usize, String, bool, bool)>,
+    pub launches: Vec<(usize, String, bool, bool)>,
 }
 
 /// Top transport bar, trail, mode/hints bar, and status line.
@@ -120,6 +129,7 @@ pub struct ChromeView {
     pub source_label: &'static str,
     pub playing: bool,
     pub bpm: f64,
+    pub time_signature: String,
     pub song_step: u64,
     pub song_step_smooth: Option<f64>,
     pub bar: u64,
@@ -127,6 +137,8 @@ pub struct ChromeView {
     pub substep: u64,
     pub root_note: String,
     pub scale_name: &'static str,
+    /// What every lane inherits from the song, such as `follows Harmony · swing 18%`.
+    pub song_context: Option<String>,
     pub loop_label: String,
     pub live_timing_label: String,
     pub live_timing_cycle: bool,
@@ -154,6 +166,8 @@ pub struct ChromeView {
     pub midi_last: Option<String>,
     pub active_macro_count: usize,
     pub active_macro_automated: usize,
+    /// How many driven parameters have a live value heard in place of their curve.
+    pub live_values: usize,
     pub output_observed: bool,
     pub show_dsp_cpu: bool,
     pub show_compact_meter: bool,
@@ -194,6 +208,7 @@ pub enum DeckView {
     Mixer(MixerDeckView),
     Take(TakeDeckView),
     Graph(GraphDeckView),
+    Composition(CompositionDeckView),
     Midi(MidiDeckView),
     Macros(MacrosDeckView),
     Instrument(InstrumentDeckView),
@@ -212,13 +227,27 @@ pub(crate) fn format_db(peak: f32) -> String {
     cadence_core::dsp::format_db_value(peak)
 }
 
-pub(crate) fn loop_label(region: Option<(u32, u32)>) -> String {
+pub(crate) fn loop_label(
+    region: Option<(u32, u32)>,
+    end_rule: EndRule,
+    bar_map: &cadence_core::material::BarMap,
+) -> String {
     match region {
-        None => "loop song".into(),
-        Some((start_step, end_step)) if start_step % 16 == 0 && end_step % 16 == 0 => {
-            format!("loop B{:02}–{:02}", start_step / 16 + 1, end_step / 16)
+        None => match end_rule {
+            EndRule::Loop => "loop song".into(),
+            EndRule::Stop | EndRule::Continue => "no loop".into(),
+        },
+        Some((start_step, end_step)) => {
+            let start_span = bar_map.bar_at_step(u64::from(start_step));
+            let end_bar = bar_map.bars_covering(u64::from(end_step));
+            let aligned_start = u64::from(start_step) == start_span.start_step;
+            let aligned_end = u64::from(end_step) == bar_map.bar_start(end_bar);
+            if aligned_start && aligned_end && end_bar > start_span.bar {
+                format!("loop B{:02}–{:02}", start_span.bar + 1, end_bar)
+            } else {
+                format!("loop s{}–{}", start_step + 1, end_step)
+            }
         }
-        Some((start_step, end_step)) => format!("loop s{}–{}", start_step + 1, end_step),
     }
 }
 
@@ -273,24 +302,27 @@ impl App {
         let project = self.project();
         let bank_count = self.jam_bank_count();
         let bank = self.clamped_bank();
-        let heard = self.song_step_heard();
-        let queued_section = self.live.pending.iter().find_map(|p| match p.change {
-            Change::Timeline { segment } => Some(segment.song),
-            _ => None,
-        });
+        let heard_section = self.section_heard_at(self.song_step_heard());
+        let queued_section = self
+            .live
+            .pending
+            .iter()
+            .find_map(|p| match p.change {
+                Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            })
+            .and_then(|start| self.section_starting_at(start));
         let sections = self
             .effective_bank_sections()
             .into_iter()
             .enumerate()
             .filter_map(|(i, id)| {
-                let s = project.sections.iter().find(|s| s.id == id)?;
-                let start = u64::from(s.start_step);
-                let len = u64::from(s.length_steps.max(16));
+                let s = project.section(id)?;
                 Some((
                     SECTION_KEYS[i],
                     s.name.clone(),
-                    (start..start + len).contains(&heard),
-                    queued_section == Some(start),
+                    heard_section == Some(id),
+                    queued_section == Some(id),
                 ))
             })
             .collect();
@@ -332,26 +364,25 @@ impl App {
         let bank_lanes = self.play_bank_lanes();
         let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self.live.lane_state(lane_id).map(|s| s.part.part);
+        let active_ov = self.live.lane_state(lane_id).map(|s| s.entry.node);
         let heard = self.song_step_heard();
-        let arranged = lane
-            .placements
-            .iter()
-            .find(|p| {
-                (u64::from(p.start_step)..u64::from(p.start_step + p.length_steps)).contains(&heard)
-            })
-            .map(|p| p.part);
+        let arranged = self
+            .project()
+            .sheets()
+            .at(lane_id, heard)
+            .and_then(|played| played.as_play())
+            .map(|p| p.node);
         let parts = lane
-            .parts
+            .launch
             .iter()
             .enumerate()
             .take(9)
-            .map(|(i, lp)| {
+            .map(|(i, entry)| {
                 let name = self
-                    .part(lp.part)
-                    .map_or_else(|| "?".into(), |p| p.name.clone());
-                let is_ov = active_ov == Some(lp.part);
-                let is_active = is_ov || (active_ov.is_none() && arranged == Some(lp.part));
+                    .node(entry.node)
+                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
+                let is_ov = active_ov == Some(entry.node);
+                let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
                 (i + 1, name, is_active, is_ov)
             })
             .collect();
@@ -360,7 +391,7 @@ impl App {
             lane_index,
             key_char,
             overriding: active_ov.is_some(),
-            parts,
+            launches: parts,
         })
     }
 
@@ -378,10 +409,11 @@ impl App {
             self.song_position(self.observed_transport_step(snapshot))
         };
         let song_step_smooth = self.song_position_smooth(snapshot);
+        let bar_map = self.project().bar_map();
         let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
-            loop_label(Some((0, aud.length as u32)))
+            loop_label(Some((0, aud.length as u32)), self.end_rule(), &bar_map)
         } else {
-            loop_label(self.playing_loop())
+            loop_label(self.playing_loop(), self.end_rule(), &bar_map)
         };
         let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
         let master_meter = snapshot.channel_meter(ChannelRef::Master);
@@ -409,7 +441,7 @@ impl App {
             cadence_core::runtime::CapturePhase::Idle => None,
             cadence_core::runtime::CapturePhase::Armed => {
                 if let Some(req) = &self.recording.active_request {
-                    let bar = req.punch_in_song_step / 16 + 1;
+                    let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
                     } else {
@@ -429,13 +461,12 @@ impl App {
                 let secs = frames as f32 / sr as f32;
                 if let Some(req) = &self.recording.active_request {
                     if let Some(end) = req.punch_out_abs_step {
-                        let total_bars = end
-                            .saturating_sub(req.punch_in_abs_step)
-                            .div_ceil(16)
-                            .max(1);
-                        let done_bars =
-                            (snapshot.absolute_step.saturating_sub(req.punch_in_abs_step) / 16 + 1)
-                                .min(total_bars);
+                        let bar_map = self.project().bar_map();
+                        let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
+                        let end_bar = bar_map.bars_covering(end);
+                        let total_bars = end_bar.saturating_sub(start_bar).max(1);
+                        let cur_bar = bar_map.bar_at_step(snapshot.absolute_step).bar;
+                        let done_bars = (cur_bar.saturating_sub(start_bar) + 1).min(total_bars);
                         Some(format!("● REC {done_bars}/{total_bars}B · {secs:.1}s"))
                     } else {
                         Some(format!("● REC · {secs:.1}s"))
@@ -447,6 +478,9 @@ impl App {
             cadence_core::runtime::CapturePhase::Finishing => Some("● REC · saving…".into()),
         };
 
+        // The key and meter shown are those at the playhead: a section may set its own.
+        let (key_root, key_scale) = self.project().key_at(song_step);
+        let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
         ChromeView {
             theme: self.config.theme,
             title: self.project().title.clone(),
@@ -457,14 +491,16 @@ impl App {
             follow_mode: self.follow_mode(),
             source_label,
             playing: snapshot.playing,
-            bpm: self.project().bpm,
+            bpm: self.project().tempo_at(song_step, self.live.live_values()),
+            time_signature: self.project().time_signature_at(song_step).label(),
             song_step,
             song_step_smooth,
-            bar: song_step / 16 + 1,
-            beat: (song_step % 16) / 4 + 1,
-            substep: song_step % 4 + 1,
-            root_note: note_name(self.project().root_midi),
-            scale_name: scale_name(&self.project().scale),
+            bar: bar as u64,
+            beat: beat as u64,
+            substep: substep as u64,
+            root_note: note_name(key_root),
+            scale_name: scale_label(key_scale),
+            song_context: self.song_context_label(song_step),
             loop_label: loop_text,
             live_timing_label,
             live_timing_cycle,
@@ -496,12 +532,11 @@ impl App {
                 .macros
                 .iter()
                 .filter(|mc| {
-                    self.project().modulations.iter().any(|m| {
-                        m.target
-                            == cadence_core::material::ModulationTarget::Macro { index: mc.index }
-                    })
+                    self.project()
+                        .is_driven(cadence_core::params::ParamAddress::Macro { index: mc.index })
                 })
                 .count(),
+            live_values: self.live.live_values().len(),
             output_observed: output_observed(snapshot),
             show_dsp_cpu: self.config.show_top_bar_cpu,
             show_compact_meter: match self.config.top_bar_meter {
@@ -533,9 +568,9 @@ impl App {
         match deck.kind {
             DeckKind::Arrange => DeckView::Arrange(self.build_arrange_view(focused, snapshot)),
             DeckKind::Pattern => {
-                let pattern = match deck.target {
-                    Target::Pattern(id) => Some(id),
-                    _ => self.selected_pattern,
+                let node_id = match deck.target {
+                    Target::Node(id) => Some(id),
+                    _ => self.selected_node,
                 };
                 let (scope, cursor, source_cursor) = if focused {
                     (self.scope, self.cursor, self.source_cursor)
@@ -550,7 +585,7 @@ impl App {
                 };
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
-                        pattern_id: pattern,
+                        node_id,
                         scope,
                         cursor,
                         source_cursor,
@@ -573,7 +608,12 @@ impl App {
             DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
             DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
-            DeckKind::Graph => DeckView::Graph(self.build_graph_view(snapshot)),
+            DeckKind::Graph => match self.view_state.graph_mode {
+                crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(snapshot)),
+                crate::GraphMode::Composition => {
+                    DeckView::Composition(self.build_composition_view())
+                }
+            },
             DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
             DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
@@ -604,10 +644,10 @@ impl App {
                 };
                 DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
             }
-            DeckKind::Placement | DeckKind::Part | DeckKind::Channel => {
+            DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
                 let detail = match deck.target {
                     Target::Placement(id) => Detail::Placement(id),
-                    Target::Part(id) => Detail::Part(id),
+                    Target::Lane(id) => Detail::Lane(id),
                     Target::Channel(ch) => Detail::Channel(ch),
                     _ => self.detail,
                 };

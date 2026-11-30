@@ -4,16 +4,16 @@
 //! lane — with zero dependency on `Project::demo()` or bundled `examples/`.
 
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, ModulationTarget, ParameterLink, Part, Pattern,
-    PatternKind, Placement, Project, ValuePoint, ValueUnit,
+    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp,
+    ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, ChannelSend, ChorusPatch, CompressorPatch, DelayMode,
-    DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectKindTag, EffectParam,
-    EqPatch, FilterPatch, LimiterPatch, LiveFlags, ReverbPatch,
+    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, CompressorPatch,
+    DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectKindTag,
+    EffectParam, EqPatch, FilterPatch, LimiterPatch, LiveFlags, ReverbPatch,
 };
-use cadence_core::music::{ChordTone, EndRule, Step};
-use cadence_core::params::{InstrumentParam, RackParam, ValueMode};
+use cadence_core::music::{ChordTone, EndRule, NoteEvent};
+use cadence_core::params::{ParamAddress, RackParam, ValueMode};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape,
     ModuleKind, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
@@ -65,14 +65,10 @@ fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
     })
 }
 
-fn hit(degree: i16, velocity: f32, gate: f32) -> Step {
-    Step {
-        active: true,
-        degree,
-        velocity,
-        gate,
-        ..Step::default()
-    }
+fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
 fn drum_kit_rack() -> RackPatch {
@@ -509,7 +505,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             drive: 0.3,
             mix: 0.85,
             env_pattern: 0,
-            env_pattern_id: Some(200),
+            env_node_id: Some(200),
             env_amount: 2.6,
             env_decay_ms: 90.0,
         }),
@@ -713,151 +709,174 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         },
     ];
 
-    // Patterns:
-    // 1: Drum kit pattern (Kick + OpenHat choked by ClosedHat) mapped via `Project::midi_to_degree`.
-    let (bd_deg, bd_acc) = p.midi_to_degree(drum_midi::BD);
-    let (oh_deg, oh_acc) = p.midi_to_degree(drum_midi::OH);
-    let (ch_deg, ch_acc) = p.midi_to_degree(drum_midi::CH);
-    let mut kit_steps = vec![Step::default(); 16];
+    // Nodes:
+    // 1: Drum kit pattern (Kick + OpenHat choked by ClosedHat) using fixed MIDI pitches.
+    let mut kit_events = Vec::new();
     // Kick hits on 0, 4, 8, 12; OpenHat on 2, 10; ClosedHat choking OpenHat on 3, 11.
-    for &s in &[0usize, 4, 8, 12] {
-        kit_steps[s] = Step {
-            active: true,
-            degree: bd_deg,
-            accidental: bd_acc,
-            velocity: 0.95,
-            gate: 0.5,
-            ..Step::default()
-        };
+    for s in [0u32, 4, 8, 12] {
+        kit_events.push(
+            NoteEvent::midi(s, drum_midi::BD)
+                .with_velocity(0.95)
+                .with_gate(0.5),
+        );
     }
-    for &s in &[2usize, 10] {
-        kit_steps[s] = Step {
-            active: true,
-            degree: oh_deg,
-            accidental: oh_acc,
-            velocity: 0.8,
-            gate: 0.5,
-            ..Step::default()
-        };
+    for s in [2u32, 10] {
+        kit_events.push(
+            NoteEvent::midi(s, drum_midi::OH)
+                .with_velocity(0.8)
+                .with_gate(0.5),
+        );
     }
-    for &s in &[3usize, 11] {
-        kit_steps[s] = Step {
-            active: true,
-            degree: ch_deg,
-            accidental: ch_acc,
-            velocity: 0.85,
-            gate: 0.25,
-            ..Step::default()
-        };
+    for s in [3u32, 11] {
+        kit_events.push(
+            NoteEvent::midi(s, drum_midi::CH)
+                .with_velocity(0.85)
+                .with_gate(0.25),
+        );
     }
-    // Pattern 2: Mono legato bass with overlapping gates and velocity accents (> 0.85).
-    let mut bass_steps = vec![Step::default(); 16];
-    bass_steps[0] = hit(1, 0.96, 2.2);
-    bass_steps[2] = hit(3, 0.78, 1.5);
-    bass_steps[4] = hit(5, 0.94, 2.5);
-    bass_steps[7] = hit(4, 0.72, 1.2);
-    bass_steps[10] = hit(1, 0.92, 1.8);
-    bass_steps[12] = hit(6, 0.82, 2.0);
+    // Node 2: Mono legato bass with overlapping gates and velocity accents (> 0.85).
+    let bass_events = vec![
+        hit(0, 1, 0.96, 2.2),
+        hit(2, 3, 0.78, 1.5),
+        hit(4, 5, 0.94, 2.5),
+        hit(7, 4, 0.72, 1.2),
+        hit(10, 1, 0.92, 1.8),
+        hit(12, 6, 0.82, 2.0),
+    ];
 
-    // Pattern 3: TimeScaled bass/sub-step variant generating true fractional sub-step offsets (3/2).
-    // Pattern 4: Polyphonic chord pattern for Air (enters late on bar 1, sleeps bars 0 & 2, wakes bar 3).
-    let mut air_steps = vec![Step::default(); 16];
-    let mut chord_hit = hit(8, 0.85, 3.5);
-    chord_hit.chord = vec![
+    // Node 3: TimeScaled bass/sub-step variant generating true fractional sub-step offsets (3/2).
+    // Node 7: Per-hit Rack cutoff control transform wrapping node 3 with ramp node 201.
+    // Node 4: Polyphonic chord node for Air (enters late on bar 1, sleeps bars 0 & 2, wakes bar 3).
+    let chord_tones = vec![
         ChordTone {
-            degree: 10,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 10,
+                accidental: 0,
+            },
             velocity: 0.8,
             gate: 3.5,
         },
         ChordTone {
-            degree: 12,
-            accidental: 0,
+            pitch: cadence_core::music::Pitch::Degree {
+                degree: 12,
+                accidental: 0,
+            },
             velocity: 0.78,
             gate: 3.5,
         },
     ];
-    air_steps[0] = chord_hit.clone();
-    air_steps[8] = chord_hit;
+    let air_events = vec![
+        hit(0, 8, 0.85, 3.5).with_chord(chord_tones.clone()),
+        hit(8, 8, 0.85, 3.5).with_chord(chord_tones),
+    ];
 
-    // Pattern 5: Sampler pattern (plays bars 0 & 2, sleeps bars 1 & 3).
-    let mut smp_steps = vec![Step::default(); 16];
-    smp_steps[0] = hit(8, 0.85, 3.0);
-    smp_steps[8] = hit(10, 0.8, 2.5);
+    // Node 5: Sampler node (plays bars 0 & 2, sleeps bars 1 & 3).
+    let smp_events = vec![hit(0, 8, 0.85, 3.0), hit(8, 10, 0.8, 2.5)];
 
-    // Pattern 6: Muted channel live note pattern.
-    let mut muted_steps = vec![Step::default(); 16];
-    muted_steps[0] = hit(8, 0.9, 1.0);
-    muted_steps[4] = hit(10, 0.85, 1.0);
-    muted_steps[8] = hit(12, 0.9, 1.0);
-    muted_steps[12] = hit(8, 0.8, 1.0);
+    // Node 6: Muted channel live note node.
+    let muted_events = vec![
+        hit(0, 8, 0.9, 1.0),
+        hit(4, 10, 0.85, 1.0),
+        hit(8, 12, 0.9, 1.0),
+        hit(12, 8, 0.8, 1.0),
+    ];
 
-    // Pattern 200: Custom rhythmic filter trigger grid bound to AirFilter (`id=106`).
+    // Node 200: Custom rhythmic filter trigger grid bound to AirFilter (`id=106`).
     let filter_rhythm = vec![
         true, false, true, false, false, true, false, true, true, false, false, true, false, true,
         false, false,
     ];
 
-    // Value patterns for P-locks (201) and continuous modulation lanes (202..=207).
-    let ramp = |id: u64, name: &str, period: u32, a: f32, b: f32| Pattern {
-        id,
-        name: name.into(),
-        kind: PatternKind::Values {
-            unit: ValueUnit::Normalized,
-            period,
-            mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint { step: 0, value: a },
-                ValuePoint {
-                    step: period / 2,
-                    value: b,
-                },
-            ],
-        },
+    // Value nodes for P-locks (201) and continuous modulation lanes (202..=207).
+    let ramp = |id: u64, name: &str, period: u32, a: f32, b: f32| {
+        Node::named(
+            id,
+            name,
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period,
+                mode: ValueMode::Ramp,
+                points: vec![
+                    ValuePoint { step: 0, value: a },
+                    ValuePoint {
+                        step: period / 2,
+                        value: b,
+                    },
+                ],
+            },
+        )
     };
 
-    p.patterns = vec![
-        Pattern {
-            id: 1,
-            name: "KitPat".into(),
-            kind: PatternKind::Notes { steps: kit_steps },
-        },
-        Pattern {
-            id: 2,
-            name: "BassPat".into(),
-            kind: PatternKind::Notes { steps: bass_steps },
-        },
-        Pattern {
-            id: 3,
-            name: "BassSubStep".into(),
-            kind: PatternKind::TimeScale {
-                source: 2,
-                num: 3,
-                den: 2,
+    p.nodes = vec![
+        Node::named(
+            1,
+            "KitPat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: kit_events,
             },
-        },
-        Pattern {
-            id: 4,
-            name: "AirPat".into(),
-            kind: PatternKind::Notes { steps: air_steps },
-        },
-        Pattern {
-            id: 5,
-            name: "SamplerPat".into(),
-            kind: PatternKind::Notes { steps: smp_steps },
-        },
-        Pattern {
-            id: 6,
-            name: "MutedPat".into(),
-            kind: PatternKind::Notes { steps: muted_steps },
-        },
-        Pattern {
-            id: 200,
-            name: "FilterTrig".into(),
-            kind: PatternKind::Rhythm {
+        ),
+        Node::named(
+            2,
+            "BassPat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: bass_events,
+            },
+        ),
+        Node::named(
+            3,
+            "BassSubStep",
+            NodeBody::Apply {
+                op: TransformOp::TimeScale { num: 3, den: 2 },
+                bypassed: false,
+                main: 2,
+                side: Vec::new(),
+            },
+        ),
+        Node::named(
+            4,
+            "AirPat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: air_events,
+            },
+        ),
+        Node::named(
+            5,
+            "SamplerPat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: smp_events,
+            },
+        ),
+        Node::named(
+            6,
+            "MutedPat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: muted_events,
+            },
+        ),
+        Node::named(
+            7,
+            "BassCutoffLocked",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 3,
+                side: vec![201],
+            },
+        ),
+        Node::named(
+            200,
+            "FilterTrig",
+            NodeBody::Rhythm {
                 steps: filter_rhythm,
             },
-        },
+        ),
         ramp(201, "BassCutoffLock", 16, 0.25, 0.85),
         ramp(202, "ChorusRateMod", 64, 0.15, 0.85),
         ramp(203, "AirFilterCutoffMod", 64, 0.2, 0.85),
@@ -867,53 +886,37 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         ramp(207, "KickSendMod", 64, 0.15, 0.55),
     ];
 
-    // Parts (IDs 1..=5).
-    let mut part_bass = Part::new(2, "BassPart", 3, 2);
-    part_bass.parameter_links.push(ParameterLink {
-        target: InstrumentParam::Rack {
-            param: RackParam::Cutoff,
-        },
-        pattern: 201,
-    });
-    p.parts = vec![
-        Part::new(1, "KickPart", 1, 1),
-        part_bass,
-        Part::new(3, "AirPart", 4, 3),
-        Part::new(4, "SamplerPart", 5, 4),
-        Part::new(5, "MutedPart", 6, 5),
-    ];
-
     // Lanes with deliberate active + silent sleep windows across the 4 bars (0..64):
-    // - Kick: bars 0..4 (continuous, drives sidechain ducking on MusicBus)
-    // - Bass: bars 0..2 & bar 3 (sleeps across bar 2 = steps 32..47)
-    // - Air (Chorus + clocked RhythmicFilter): bars 1 & 3 (sleeps bar 0 = steps 0..15 AND bar 2 = steps 32..47!)
-    // - Sampler (PingPong + Resonator): bars 0 & 2 (sleeps bars 1 & 3)
-    // - MutedFX: bars 0..4 (muted live input metering + silent insert drain)
-    let mut lane_kick = Lane::new(1, "Kick");
+    // - Kick (inst 1): bars 0..4 (continuous, drives sidechain ducking on MusicBus)
+    // - Bass (inst 2): bars 0..2 & bar 3 (sleeps across bar 2 = steps 32..47)
+    // - Air (inst 3, Chorus + clocked RhythmicFilter): bars 1 & 3 (sleeps bar 0 = steps 0..15 AND bar 2 = steps 32..47!)
+    // - Sampler (inst 4, PingPong + Resonator): bars 0 & 2 (sleeps bars 1 & 3)
+    // - MutedFX (inst 5): bars 0..4 (muted live input metering + silent insert drain)
+    let mut lane_kick = Lane::new(1, "Kick", 1);
     lane_kick.placements.push(Placement::new(1, 1, 0, 64));
 
-    let mut lane_bass = Lane::new(2, "Bass");
-    lane_bass.placements.push(Placement::new(2, 2, 0, 32));
-    lane_bass.placements.push(Placement::new(3, 2, 48, 16));
+    let mut lane_bass = Lane::new(2, "Bass", 2);
+    lane_bass.placements.push(Placement::new(2, 7, 0, 32));
+    lane_bass.placements.push(Placement::new(3, 7, 48, 16));
 
-    let mut lane_air = Lane::new(3, "Air");
-    lane_air.placements.push(Placement::new(4, 3, 16, 16));
-    lane_air.placements.push(Placement::new(5, 3, 48, 16));
+    let mut lane_air = Lane::new(3, "Air", 3);
+    lane_air.placements.push(Placement::new(4, 4, 16, 16));
+    lane_air.placements.push(Placement::new(5, 4, 48, 16));
 
-    let mut lane_sampler = Lane::new(4, "Sampler");
-    lane_sampler.placements.push(Placement::new(6, 4, 0, 16));
-    lane_sampler.placements.push(Placement::new(7, 4, 32, 16));
+    let mut lane_sampler = Lane::new(4, "Sampler", 4);
+    lane_sampler.placements.push(Placement::new(6, 5, 0, 16));
+    lane_sampler.placements.push(Placement::new(7, 5, 32, 16));
 
-    let mut lane_muted = Lane::new(5, "Muted");
-    lane_muted.placements.push(Placement::new(8, 5, 0, 64));
+    let mut lane_muted = Lane::new(5, "Muted", 5);
+    lane_muted.placements.push(Placement::new(8, 6, 0, 64));
 
     p.lanes = vec![lane_kick, lane_bass, lane_air, lane_sampler, lane_muted];
 
-    // Sidechain duck from Kick Part (1) ducking Group 2 (MusicBus, id=31).
+    // Sidechain duck from Kick Lane (1) ducking Group 2 (MusicBus, id=31).
     p.ducks.push(Duck {
         id: 1,
         name: "KickDuckMusic".into(),
-        source_part: 1,
+        source_lane: 1,
         target: ChannelRef::Channel(31),
         depth: 0.6,
         recovery_ms: 140.0,
@@ -924,66 +927,65 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 1,
             name: "ChorusRate".into(),
-            target: ModulationTarget::Effect {
+            target: ParamAddress::Effect {
                 device: 105,
-                parameter: EffectParam::Rate,
+                param: EffectParam::Rate,
             },
-            pattern: 202,
+            node: 202,
         },
         Modulation {
             id: 2,
             name: "AirFilterCutoff".into(),
-            target: ModulationTarget::Effect {
+            target: ParamAddress::Effect {
                 device: 106,
-                parameter: EffectParam::Cutoff,
+                param: EffectParam::Cutoff,
             },
-            pattern: 203,
+            node: 203,
         },
         Modulation {
             id: 3,
             name: "DelayFeedback".into(),
-            target: ModulationTarget::Effect {
+            target: ParamAddress::Effect {
                 device: 111,
-                parameter: EffectParam::Feedback,
+                param: EffectParam::Feedback,
             },
-            pattern: 204,
+            node: 204,
         },
         Modulation {
             id: 4,
             name: "VerbDamping".into(),
-            target: ModulationTarget::Effect {
+            target: ParamAddress::Effect {
                 device: 112,
-                parameter: EffectParam::Damping,
+                param: EffectParam::Damping,
             },
-            pattern: 205,
+            node: 205,
         },
         Modulation {
             id: 5,
             name: "BassGain".into(),
-            target: ModulationTarget::ChannelGain {
+            target: ParamAddress::Channel {
                 channel: ChannelRef::Channel(11),
+                param: ChannelParam::Gain,
             },
-            pattern: 206,
+            node: 206,
         },
         Modulation {
             id: 6,
             name: "KickDelaySend".into(),
-            target: ModulationTarget::Send {
+            target: ParamAddress::Send {
                 channel: ChannelRef::Channel(10),
                 target: 40,
             },
-            pattern: 207,
+            node: 207,
         },
         Modulation {
             id: 7,
             name: "AirRackCutoff".into(),
-            target: ModulationTarget::Instrument {
+            target: ParamAddress::Rack {
                 instrument: 3,
-                parameter: InstrumentParam::Rack {
-                    param: RackParam::Cutoff,
-                },
+                param: RackParam::Cutoff,
             },
-            pattern: 203,
+            node: 203,
         },
     ];
 
@@ -997,7 +999,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             score
                 .events
                 .iter()
-                .any(|ev| ev.inst_idx == 0 && ev.part_id == Some(1) && ev.midi == required_midi),
+                .any(|ev| ev.inst_idx == 0 && ev.lane_id == Some(1) && ev.midi == required_midi),
             "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events"
         );
     }

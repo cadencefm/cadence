@@ -34,7 +34,6 @@ pub(super) const TRANSPORT_STEP_MASK: u64 = (1 << 40) - 1;
 /// Packed `(step: 48 bits, frac_u16: 16 bits)` for tear-free snapshot reads.
 pub(super) const STEP_POS_MASK: u64 = (1 << 48) - 1;
 pub(super) const EVENT_HAS_BINDING: u64 = 1 << 62;
-pub(super) const SCOPE_BUFFER_SAMPLES: usize = WAVE_SAMPLES * 2;
 /// Power-of-two stereo audio tap ring capacity (`262_144` frames ≈ 5.46 s @ 48 kHz, ~2 MiB heap-boxed).
 pub const AUDIO_TAP_CAPACITY: usize = 1 << 18;
 pub(super) const AUDIO_TAP_MASK: usize = AUDIO_TAP_CAPACITY - 1;
@@ -200,7 +199,7 @@ pub(super) struct LiveEvent {
     pub(super) track_id: u64,
     pub(super) sequence: u64,
     pub(super) project_generation: u64,
-    pub(super) source_part: Option<u64>,
+    pub(super) source_lane: Option<u64>,
 }
 
 /// The identity boundary travels with the score; coalescing publications cannot
@@ -484,7 +483,7 @@ pub(super) struct Shared {
     pub(super) mixer_meters: Box<[SharedChannelMeter]>,
     pub(super) effect_meters: Box<[SharedEffectMeter]>,
     pub(super) rack_activity: Box<SharedRackActivity>,
-    pub(super) track_waveform: Box<[[AtomicU32; SCOPE_BUFFER_SAMPLES]]>,
+    pub(super) track_waveform: Box<[[AtomicU32; WAVE_SAMPLES]]>,
     pub(super) note_owners: Box<[[AtomicU64; 128]]>,
     pub(super) note_owned: Box<[[AtomicBool; 128]]>,
     pub(super) waveform: Box<[AtomicU32]>,
@@ -507,6 +506,7 @@ pub(super) struct Shared {
     _pad_output_rt: CacheLineAlign,
     pub(super) step_position: AtomicU64,
     pub(super) next_step: AtomicU64,
+    pub(super) active_bpm_bits: AtomicU64,
     pub(super) wave_write: AtomicUsize,
     pub(super) peak: AtomicU32,
     pub(super) peak_left: AtomicU32,
@@ -514,8 +514,7 @@ pub(super) struct Shared {
     pub(super) mixer_meter_generation: AtomicU64,
     pub(super) track_count: AtomicUsize,
     pub(super) scope_generation: AtomicU64,
-    pub(super) scope_page: AtomicUsize,
-    pub(super) scope_sequence: AtomicU64,
+    pub(super) track_wave_write: AtomicUsize,
     pub(super) event_overflows: AtomicU64,
     pub(super) cpu_load_permille: AtomicU32,
     pub(super) peak_cpu_permille: AtomicU32,
@@ -702,6 +701,7 @@ impl Shared {
             _pad_output_rt: CacheLineAlign,
             step_position: AtomicU64::new(0),
             next_step: AtomicU64::new(0),
+            active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
             wave_write: AtomicUsize::new(0),
             peak: AtomicU32::new(0.0_f32.to_bits()),
             peak_left: AtomicU32::new(0.0_f32.to_bits()),
@@ -709,8 +709,7 @@ impl Shared {
             mixer_meter_generation: AtomicU64::new(0),
             track_count: AtomicUsize::new(0),
             scope_generation: AtomicU64::new(0),
-            scope_page: AtomicUsize::new(0),
-            scope_sequence: AtomicU64::new(0),
+            track_wave_write: AtomicUsize::new(0),
             event_overflows: AtomicU64::new(0),
             cpu_load_permille: AtomicU32::new(0),
             peak_cpu_permille: AtomicU32::new(0),
@@ -850,20 +849,29 @@ impl Shared {
         }
     }
 
+    /// Copy a `WAVE_SAMPLES` oscilloscope ring in chronological order (oldest -> newest)
+    /// into `dst` starting from write cursor `write_pos % len`.
+    pub(super) fn read_wave_ring(ring: &[AtomicU32], write_pos: usize, dst: &mut [f32]) {
+        let len = ring.len().min(dst.len());
+        if len == 0 {
+            return;
+        }
+        let end = write_pos % len;
+        for (i, sample) in dst.iter_mut().take(len).enumerate() {
+            *sample = f32::from_bits(ring[(end + i) % len].load(Ordering::Relaxed));
+        }
+    }
+
     /// Lock-free snapshot of the live hardware input oscilloscope ring (`WAVE_SAMPLES` frames),
     /// returning an empty `Vec` when no hardware input stream is running.
     pub(super) fn read_input_waveform(&self, input_status: AudioInputStatus) -> Vec<f32> {
         if input_status != AudioInputStatus::Running {
             return Vec::new();
         }
-        let end = self.input_wave_write.load(Ordering::Acquire) % WAVE_SAMPLES;
-        (0..WAVE_SAMPLES)
-            .map(|i| {
-                f32::from_bits(
-                    self.input_waveform[(end + i) % WAVE_SAMPLES].load(Ordering::Relaxed),
-                )
-            })
-            .collect()
+        let mut out = vec![0.0_f32; WAVE_SAMPLES];
+        let end = self.input_wave_write.load(Ordering::Acquire);
+        Self::read_wave_ring(&self.input_waveform, end, &mut out);
+        out
     }
 
     /// Recompute `input_monitoring_active` from current monitor policy, stream status, and capture phase.
@@ -971,8 +979,15 @@ impl Shared {
         self.peak_left.store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.peak_right.store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.rack_activity.clear();
+        self.wave_write.store(0, Ordering::Release);
+        self.track_wave_write.store(0, Ordering::Release);
         for sample in self.waveform.iter() {
             sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        }
+        for track in self.track_waveform.iter() {
+            for sample in track {
+                sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
+            }
         }
         self.step_position
             .store(pack_step_position(start_step, 0.0), Ordering::Release);
@@ -1030,7 +1045,7 @@ impl Shared {
 
     pub(super) fn publish_input_tracks(&self, project: &ScoreWindow) {
         // The control thread publishes desired identities before its score. Live
-        // events can then target an existing part across a queued reordering.
+        // events can then target an existing instrument across a queued reordering.
         for (index, slot) in self.input_track_ids.iter().enumerate() {
             slot.store(
                 project.instruments.get(index).map_or(0, |t| t.id),

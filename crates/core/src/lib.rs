@@ -12,7 +12,6 @@ pub mod live;
 pub mod macros;
 pub mod material;
 pub mod midi_map;
-pub mod mini;
 pub mod mixer;
 pub mod music;
 pub mod params;

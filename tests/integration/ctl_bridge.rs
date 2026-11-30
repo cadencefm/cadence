@@ -3,23 +3,22 @@
 //! - Unified `Outcome::merge` & headless `--script` bounce/export host dispatch.
 //! - CLI flag conflict guards, standalone `--output` rejection, and `--project foo.rbs --output`.
 //! - Live Unix `--ctl` socket (`0o600`), `cadence ctl` CLI client (`state --compact`,
-//!   `meters`, `cmd`, `action`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
+//!   `meters`, `action`, `keys`, `screenshot`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
 //!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
 use cadence::host::ctl::{send_ctl_request, CtlServer};
 use cadence::host::protocol::{HostRequest, ListenRequest};
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
-    load_project, load_project_with_io, Action, App, ExportMode, ExportRequest, FileDialogRequest,
-    HostIo, MemoryHostIo, MidiConnectRequest, Outcome,
+    load_project, load_project_with_io, workflow::SoundChoice, Action, App, ExportMode,
+    ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
+    Outcome,
 };
-use cadence_core::material::{
-    InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-};
+use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
 use cadence_core::midi_map::{MidiFeedback, MidiProfile};
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind,
 };
-use cadence_core::music::{EndRule, Step};
+use cadence_core::music::{EndRule, NoteEvent, Pitch};
 use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_engine::audio::AudioRuntime;
@@ -75,34 +74,36 @@ fn build_loud_synth_project() -> (Project, u64) {
         .channels
         .push(Channel::new(2, ChannelKind::Audio, "Lead"));
 
-    let bass_step = Step {
-        active: true,
-        degree: 1,
-        velocity: 1.0,
-        gate: 0.9,
-        ..Step::default()
-    };
-    let lead_step = Step {
-        active: true,
-        degree: 8,
-        velocity: 0.9,
-        gate: 0.8,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "BassPat".into(),
-        kind: PatternKind::Notes {
-            steps: vec![bass_step; 16],
+    let bass_events: Vec<NoteEvent> = (0..16u32)
+        .map(|step| {
+            NoteEvent::note(step, Pitch::degree(1))
+                .with_velocity(1.0)
+                .with_gate(0.9)
+        })
+        .collect();
+    let lead_events: Vec<NoteEvent> = (0..16u32)
+        .map(|step| {
+            NoteEvent::note(step, Pitch::degree(8))
+                .with_velocity(0.9)
+                .with_gate(0.8)
+        })
+        .collect();
+    p.nodes.push(Node::named(
+        1,
+        "BassNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: bass_events,
         },
-    });
-    p.patterns.push(Pattern {
-        id: 2,
-        name: "LeadPat".into(),
-        kind: PatternKind::Notes {
-            steps: vec![lead_step; 16],
+    ));
+    p.nodes.push(Node::named(
+        2,
+        "LeadNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: lead_events,
         },
-    });
+    ));
     let make_loud_rack = |cutoff_hz: f32| {
         let mut rack = RackPatch::default_synth();
         for m in &mut rack.zones[0].modules {
@@ -131,11 +132,9 @@ fn build_loud_synth_project() -> (Project, u64) {
         rack: make_loud_rack(4_000.0),
         channel: 2,
     });
-    p.parts.push(Part::new(1, "BassPart", 1, 1));
-    p.parts.push(Part::new(2, "LeadPart", 2, 2));
-    let mut l1 = Lane::new(1, "Bass");
+    let mut l1 = Lane::new(1, "Bass", 1);
     l1.placements.push(Placement::new(1, 1, 0, 64));
-    let mut l2 = Lane::new(2, "Lead");
+    let mut l2 = Lane::new(2, "Lead", 2);
     l2.placements.push(Placement::new(2, 2, 0, 64));
     p.lanes = vec![l1, l2];
     (p, comp_id)
@@ -155,7 +154,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     .unwrap();
 
     // Save project purely in memory, mutate BPM, reload from memory, verify round-trip.
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Save {
         path: "/virtual/studio/saved.json".into(),
     })
@@ -168,8 +167,12 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load InstrumentPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
-    app.execute_command(&format!("preset-save {}", preset_path.display()))
-        .unwrap();
+    let inst_id = app.project().instruments[0].id;
+    app.apply(Action::SavePreset {
+        instrument: inst_id,
+        path: preset_path.to_path_buf(),
+    })
+    .unwrap();
     let preset_bytes = io
         .read_file(preset_path)
         .expect("preset saved into MemoryHostIo");
@@ -178,14 +181,19 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.execute_command(&format!("midi profile-save {}", midi_path.display()))
-        .unwrap();
+    app.apply_file_dialog_result(
+        FileDialogRequest::SaveMidiProfile {
+            default_name: "controller.midi.json".into(),
+        },
+        midi_path.to_path_buf(),
+    )
+    .unwrap();
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
     let parsed_midi = MidiProfile::from_json_bytes(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
-    app.execute_command(&format!("midi profile-load {}", midi_path.display()))
+    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
         .unwrap();
 
     // Save portable bundle purely in memory.
@@ -199,7 +207,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     assert!(io.saved_config().is_some());
 
     // Open File Hub purely in memory and verify it lists & previews virtual files.
-    app.execute_command("files").unwrap();
+    app.open_file_hub(FileHubTab::Quick);
     let snap = cadence_core::runtime::AudioSnapshot::default();
     let frame = app.frame_view(&snap, "mem");
     assert!(
@@ -262,8 +270,15 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.execute_command("sampler VirtSampler samples/break.wav")
-        .unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "VirtSampler".into(),
+        sound: SoundChoice::Sampler {
+            path: Some("samples/break.wav".into()),
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
 
     // Sample decoded purely through MemoryHostIo with zero OS filesystem reads.
     assert!(
@@ -272,13 +287,19 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         app.sample_issues()
     );
     assert!(app.ready());
-    let inst_id = app
+    let inst = app
         .project()
         .instruments
         .iter()
         .find(|i| i.name == "VirtSampler")
-        .expect("VirtSampler created")
-        .id;
+        .expect("VirtSampler created");
+    let inst_id = inst.id;
+    let (zone_id, smp_mod_id) = inst
+        .rack
+        .sampler_modules()
+        .next()
+        .map(|(z, _, m, _)| (z, m))
+        .expect("VirtSampler sampler module");
     let loaded = app
         .sample_bank()
         .into_iter()
@@ -289,10 +310,23 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     assert_eq!(loaded.meta.slices.len(), 1);
     assert_eq!(loaded.meta.slices[0].label.as_deref(), Some("Start"));
 
-    // Split into 4 grid slices on the Sample Deck and write RIFF cue/labl metadata purely in memory.
-    app.execute_command("wave VirtSampler").unwrap();
-    app.execute_command("slice grid 4").unwrap();
-    app.execute_command("sample write-meta").unwrap();
+    // Split into 4 grid slices and write RIFF cue/labl metadata purely in memory.
+    let grid_slices = (0..4)
+        .map(|i| SampleSlice::new(i * (frames / 4), Some(format!("Slice {}", i + 1))))
+        .collect();
+    app.apply(Action::SetSamplerSlices {
+        instrument: inst_id,
+        zone: zone_id,
+        module: smp_mod_id,
+        slices: grid_slices,
+    })
+    .unwrap();
+    app.apply(Action::WriteSampleRiffMetadata {
+        instrument: inst_id,
+        zone: zone_id,
+        module: smp_mod_id,
+    })
+    .unwrap();
 
     // Verify MemoryHostIo holds updated RIFF cue/labl chunks AND cached SampleData refreshed.
     let updated_bytes = io
@@ -348,7 +382,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         .apply(Action::Bounce {
             scope: None,
             name: Some("MergeTest".into()),
-            create_part: false,
+            create_lane: false,
             target: None,
         })
         .unwrap();
@@ -425,8 +459,8 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let mut script = fs::File::create(&script_path).unwrap();
     for req in [
         json!({"id":"exp","action":{"op":"export","path":export_wav,"bars":1}}),
-        json!({"id":"bnc","action":{"op":"bounce","name":"ResampledBass","create_part":true}}),
-        json!({"id":"cmd","cmd":"bpm 134","compact":true}),
+        json!({"id":"bnc","action":{"op":"bounce","name":"ResampledBass","create_lane":true}}),
+        json!({"id":"tempo","action":{"op":"set_tempo","bpm":134.0},"compact":true}),
     ] {
         serde_json::to_writer(&mut script, &req).unwrap();
         writeln!(script).unwrap();
@@ -458,6 +492,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     assert_eq!(lines[1]["ok"], true);
     assert_eq!(lines[2]["ok"], true);
     assert_eq!(lines[2]["bpm"], 134.0);
+    assert_eq!(lines[2]["active_bpm"], 134.0);
     assert!(
         lines[2].get("project").is_none(),
         "compact response must omit full project JSON"
@@ -578,28 +613,29 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
 
 #[cfg(unix)]
 #[test]
-fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_listen() {
+fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_listen() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempdir().unwrap();
     let sock_path = dir.path().join("ctl.sock");
     let ear_path = dir.path().join("ear.wav");
+    let eye_path = dir.path().join("eye.png");
 
     // 1. Refuse to overwrite a non-socket regular file.
     let regular_file = dir.path().join("not_a_socket");
     fs::write(&regular_file, b"keep me").unwrap();
     assert!(
-        CtlServer::bind(regular_file.clone(), ear_path.clone()).is_err(),
+        CtlServer::bind(regular_file.clone(), ear_path.clone(), eye_path.clone()).is_err(),
         "CtlServer must refuse to overwrite a non-socket file"
     );
     assert_eq!(fs::read(&regular_file).unwrap(), b"keep me");
 
     // 2. Bind live CtlServer and verify 0o600 permissions + live collision guard.
-    let server = CtlServer::bind(sock_path.clone(), ear_path.clone()).unwrap();
+    let server = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).unwrap();
     let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "control socket must enforce 0600 permissions");
     assert!(
-        CtlServer::bind(sock_path.clone(), ear_path.clone()).is_err(),
+        CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).is_err(),
         "binding a second server on an active live socket must fail"
     );
 
@@ -633,7 +669,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
                 .unwrap();
         let mut hooks = HeadlessOutcomeHooks;
         while !host_stop.load(Ordering::Acquire) {
-            let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks);
+            let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks, None);
             if summary.handled > 0 {
                 host_handled.fetch_add(summary.handled, Ordering::Release);
             }
@@ -677,6 +713,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
     assert_eq!(state["ok"], true);
     assert_eq!(state["revision"], 0);
     assert_eq!(state["bpm"], 128.0);
+    assert_eq!(state["active_bpm"], 128.0);
+    assert_eq!(state["transport"]["active_bpm"], 128.0);
     assert!(
         state.get("project").is_none(),
         "state --compact must omit full project JSON"
@@ -703,27 +741,33 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         .unwrap();
     assert!(sess_out.status.success());
 
-    // 5. `cmd` with optimistic `expected_revision` + conflict rejection + `u` Undo via `action`!
-    //    Sent directly over the live Unix socket to avoid redundant debug-binary spawns.
+    // 5. `ctl action` with optimistic `expected_revision` + conflict rejection + `u` Undo via `action`!
+    let (action_cli_ok, action_ok) = run_ctl(&[
+        "action",
+        r#"{"op":"set_tempo","bpm":142.0}"#,
+        "--expected-revision",
+        "0",
+        "--compact",
+    ]);
+    assert!(
+        action_cli_ok,
+        "ctl action set_tempo 142 failed: {action_ok}"
+    );
+    assert_eq!(action_ok["ok"], true);
+    assert_eq!(action_ok["revision"], 1);
+    assert_eq!(action_ok["bpm"], 142.0);
+    assert_eq!(action_ok["active_bpm"], 142.0);
+    assert_eq!(action_ok["dirty"], true);
+
     let send_direct = |req: HostRequest| -> Value {
         send_ctl_request(&sock_path, &req).expect("direct Unix socket request must succeed")
     };
-    let cmd_ok = send_direct(HostRequest {
-        expected_revision: Some(0),
-        compact: true,
-        cmd: Some("bpm 142".into()),
-        ..HostRequest::default()
-    });
-    assert_eq!(cmd_ok["ok"], true, "cmd bpm 142 failed: {cmd_ok}");
-    assert_eq!(cmd_ok["revision"], 1);
-    assert_eq!(cmd_ok["bpm"], 142.0);
-    assert_eq!(cmd_ok["dirty"], true);
 
     // Stale expected_revision must fail cleanly with ok: false and leave BPM untouched.
     let conflict = send_direct(HostRequest {
         expected_revision: Some(0),
         compact: true,
-        cmd: Some("bpm 90".into()),
+        action: Some(Action::SetTempo { bpm: 90.0 }),
         ..HostRequest::default()
     });
     assert_eq!(conflict["ok"], false, "stale expected_revision must fail");
@@ -733,7 +777,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         .unwrap()
         .contains("Revision conflict"));
 
-    // Undo via typed `action` pops the Ex command cleanly off Document's undo stack!
+    // Undo via typed `action` pops the tempo mutation cleanly off Document's undo stack!
     let undone = send_direct(HostRequest {
         expected_revision: Some(1),
         compact: true,
@@ -825,6 +869,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
             ..HostRequest::default()
         });
         assert_eq!(meters["ok"], true, "meters failed: {meters}");
+        assert_eq!(meters["bpm"], 128.0);
+        assert_eq!(meters["active_bpm"], 128.0);
         let has_comp_gr = meters["effect_meters"].as_array().is_some_and(|arr| {
             arr.iter().any(|e| {
                 e["device_id"] == comp_id && e["gain_reduction_db"].as_f64().unwrap_or(0.0) > 0.5
@@ -919,7 +965,232 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         .samples::<i16>()
         .any(|s| s.unwrap().unsigned_abs() > 1000));
 
-    // 9. Shutdown server & verify BOTH `ctl.sock` and auto-cleaned `ear.wav` are removed on drop!
+    // 8b. `cadence ctl keys` drives the live keyboard router with zero-delimiter strokes and `--text`,
+    //     plus revision guard and explicit sustained `KeyStep::Event` press/release.
+    let state_before_keys = run_ctl(&["state", "--compact"]).1;
+    let rev_before_keys = state_before_keys["revision"].as_u64().unwrap();
+    let bpm_before_keys = state_before_keys["bpm"].as_f64().unwrap();
+    let (ok, keys_resp) = run_ctl(&["keys", "g", "G", "v"]);
+    assert!(ok, "ctl keys g G v failed: {keys_resp}");
+    assert_eq!(keys_resp["keys_sent"], 3);
+    assert_eq!(keys_resp["focused_deck"], "graph");
+    assert_eq!(keys_resp["mode"], "NORMAL");
+
+    // Open Song Properties (`g P`), move to Tempo (`j`), open Value Entry (`Enter`),
+    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to NORMAL.
+    let (ok, open_bpm_resp) = run_ctl(&["keys", "g", "P", "j", "Enter"]);
+    assert!(ok, "ctl keys g P j Enter failed: {open_bpm_resp}");
+    assert_eq!(open_bpm_resp["mode"], "VALUE ENTRY");
+    let (ok, text_keys_resp) = run_ctl(&["keys", "--text", "130", "Enter", "Esc"]);
+    assert!(ok, "ctl keys --text failed: {text_keys_resp}");
+    assert_eq!(text_keys_resp["bpm"], 130.0);
+    assert_eq!(text_keys_resp["active_bpm"], 130.0);
+    assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
+    assert_eq!(text_keys_resp["mode"], "NORMAL");
+
+    // Undo via bare `u` keystroke and verify revision conflict fails cleanly without mutating.
+    let (ok, undo_key_resp) = run_ctl(&["keys", "u"]);
+    assert!(ok, "ctl keys u failed: {undo_key_resp}");
+    assert_eq!(undo_key_resp["bpm"], bpm_before_keys);
+    let (conflict_ok, conflict_keys_resp) =
+        run_ctl(&["keys", "g", "a", "--expected-revision", "999"]);
+    assert!(!conflict_ok);
+    assert!(conflict_keys_resp["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Revision conflict"));
+
+    // Explicit `KeyStep::Event` press/release round-trips over the socket without sticking.
+    let sustained_resp = cadence::host::ctl::send_ctl_request(
+        &sock_path,
+        &cadence::host::HostRequest {
+            compact: true,
+            keys: Some(
+                serde_json::from_value(serde_json::json!([
+                    "g",
+                    "j",
+                    { "key": "z", "kind": "press" },
+                    { "key": "z", "kind": "release" },
+                    "Esc"
+                ]))
+                .unwrap(),
+            ),
+            ..cadence::host::HostRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sustained_resp["ok"], true);
+    assert_eq!(sustained_resp["keys_sent"], 5);
+    assert_eq!(sustained_resp["mode"], "NORMAL");
+
+    // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
+    //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG/WAV base64) to `--ctl`.
+    //     Headless Linux CI runners without a GPU adapter still run the full MCP protocol assertions
+    //     and verify clean GPU-unavailable error propagation; macOS always requires Metal rendering.
+    #[cfg(feature = "gui")]
+    {
+        let (ok, shot_default) = run_ctl(&["screenshot"]);
+        let gpu_unavailable_on_headless_host = !ok
+            && !cfg!(target_os = "macos")
+            && shot_default["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No GPU adapter available");
+        let has_gpu = !gpu_unavailable_on_headless_host;
+        if has_gpu {
+            assert!(ok, "ctl screenshot default failed: {shot_default}");
+            assert_eq!(
+                shot_default["screenshot"]["path"].as_str().unwrap(),
+                eye_path.to_str().unwrap()
+            );
+            let default_png = fs::read(&eye_path).expect("default eye.png written");
+            assert_eq!(
+                &default_png[..8],
+                b"\x89PNG\r\n\x1a\n",
+                "default screenshot must be a valid PNG"
+            );
+            assert!(default_png.len() > 2_048);
+
+            let custom_png_path = dir.path().join("custom-shot.png");
+            let (ok, shot_custom) = run_ctl(&[
+                "screenshot",
+                "--out",
+                custom_png_path.to_str().unwrap(),
+                "--width",
+                "960",
+                "--height",
+                "600",
+            ]);
+            assert!(ok, "ctl screenshot custom failed: {shot_custom}");
+            assert_eq!(shot_custom["screenshot"]["width"], 960);
+            assert_eq!(shot_custom["screenshot"]["height"], 600);
+            let custom_png = fs::read(&custom_png_path).expect("custom screenshot written");
+            assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
+        }
+
+        // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
+        let mcp_png_path = dir.path().join("mcp-shot.png");
+        let mcp_wav_path = dir.path().join("mcp-listen.wav");
+        let mcp_input = format!(
+            concat!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"g\",\"a\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_action\",\"arguments\":{{\"action\":{{\"op\":\"set_tempo\",\"bpm\":132.0}},\"compact\":true}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n"
+            ),
+            serde_json::to_string(mcp_png_path.to_str().unwrap()).unwrap(),
+            serde_json::to_string(mcp_wav_path.to_str().unwrap()).unwrap(),
+        );
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
+            .current_dir(dir.path())
+            .args(["mcp", "--sock"])
+            .arg(&sock_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(mcp_input.as_bytes()).unwrap();
+        }
+        let mcp_out = child.wait_with_output().unwrap();
+        assert!(
+            mcp_out.status.success(),
+            "cadence mcp failed: stderr={}",
+            String::from_utf8_lossy(&mcp_out.stderr)
+        );
+        let responses: Vec<serde_json::Value> = String::from_utf8(mcp_out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 7);
+        assert_eq!(responses[0]["id"], 1);
+        assert_eq!(responses[0]["result"]["serverInfo"]["name"], "cadence");
+        assert_eq!(responses[1]["id"], 2);
+        let mcp_tool_names: Vec<&str> = responses[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            mcp_tool_names,
+            vec![
+                "cadence_state",
+                "cadence_meters",
+                "cadence_keys",
+                "cadence_screenshot",
+                "cadence_action",
+                "cadence_listen",
+            ]
+        );
+        assert_eq!(responses[2]["id"], 3);
+        assert_eq!(responses[2]["result"]["isError"], false);
+        let keys_payload: serde_json::Value = serde_json::from_str(
+            responses[2]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(keys_payload["workspace"], "arrange");
+        assert_eq!(responses[3]["id"], 4);
+        if has_gpu {
+            assert_eq!(responses[3]["result"]["isError"], false);
+            let content = responses[3]["result"]["content"].as_array().unwrap();
+            assert_eq!(content.len(), 2);
+            assert_eq!(content[1]["type"], "image");
+            assert_eq!(content[1]["mimeType"], "image/png");
+            let b64 = content[1]["data"].as_str().unwrap();
+            assert!(
+                b64.starts_with("iVBORw0KGgo"),
+                "base64 PNG must start with PNG magic header, got {}",
+                &b64[..b64.len().min(20)]
+            );
+            assert!(mcp_png_path.is_file());
+        } else {
+            assert_eq!(responses[3]["result"]["isError"], true);
+            assert!(responses[3]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No GPU adapter available"));
+        }
+        // `cadence_listen` returns metadata plus an inline `audio/wav` base64 block (`RIFF` = `UklGR`).
+        assert_eq!(responses[4]["id"], 5);
+        assert_eq!(responses[4]["result"]["isError"], false);
+        let audio_content = responses[4]["result"]["content"].as_array().unwrap();
+        assert_eq!(audio_content.len(), 2);
+        assert_eq!(audio_content[1]["type"], "audio");
+        assert_eq!(audio_content[1]["mimeType"], "audio/wav");
+        let audio_b64 = audio_content[1]["data"].as_str().unwrap();
+        assert!(
+            audio_b64.starts_with("UklGR"),
+            "base64 WAV must start with RIFF header, got {}",
+            &audio_b64[..audio_b64.len().min(20)]
+        );
+        assert!(mcp_wav_path.is_file());
+        // `cadence_action` executes typed Action mutations cleanly over MCP.
+        assert_eq!(responses[5]["id"], 6);
+        assert_eq!(responses[5]["result"]["isError"], false);
+        let action_payload: serde_json::Value = serde_json::from_str(
+            responses[5]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(action_payload["bpm"], 132.0);
+        // Invalid stroke returns clean MCP tool error without crashing the server.
+        assert_eq!(responses[6]["id"], 7);
+        assert_eq!(responses[6]["result"]["isError"], true);
+    }
+
+    // 9. Shutdown server & verify `ctl.sock`, `ear.wav`, and `eye.png` are removed on drop!
     stop.store(true, Ordering::Release);
     {
         let (lock, cvar) = &*wake_pair;
@@ -934,6 +1205,10 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         !ear_path.exists(),
         "CtlServer drop must auto-clean default ear.wav"
     );
+    assert!(
+        !eye_path.exists(),
+        "CtlServer drop must auto-clean default eye.png"
+    );
 
     // 10. Simulate a stale socket left by a dead process: new CtlServer::bind must recover cleanly!
     {
@@ -941,7 +1216,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_cmd_undo_and_liste
         drop(listener); // leaves stale socket file on disk with no active listener!
         assert!(sock_path.exists());
     }
-    let recovered = CtlServer::bind(sock_path.clone(), ear_path.clone())
+    let recovered = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone())
         .expect("CtlServer::bind must cleanly replace a stale Unix socket");
     drop(recovered);
     assert!(!sock_path.exists());

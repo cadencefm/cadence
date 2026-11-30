@@ -588,7 +588,7 @@ impl RhythmicFilter {
             drive: drv as f32,
             mix: mix as f32,
             env_pattern: patch.env_pattern,
-            env_pattern_id: patch.env_pattern_id,
+            env_node_id: patch.env_node_id,
             env_amount: amt as f32,
             env_decay_ms: env_decay_ms as f32,
         };
@@ -1026,7 +1026,7 @@ mod tests {
             drive: 0.0,
             mix: 1.0,
             env_pattern: 0,
-            env_pattern_id: None,
+            env_node_id: None,
             env_amount: 3.5,
             env_decay_ms: 80.0,
         };

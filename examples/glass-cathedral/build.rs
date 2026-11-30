@@ -2,7 +2,7 @@
 //!
 //! 32 bars · 108 BPM · D Dorian (~1:11).
 //! Demonstrates polymetric 5/7/11/16 phasing, `SeededValues`, `RangeFold`, `Reverse`,
-//! `Every`, `TimeScale` triplets (`3/2`), `Arp(Random)`, `Chance`, inline `Mini` chimes,
+//! `Every`, `TimeScale` triplets (`3/2`), `Arp(Random)`, `Chance`, sub-step `NoteEvent` chimes,
 //! 4 playable Project Macros (`M1..M4`), automated `Send` swells, and lush
 //! `Chorus` + `Delay` + `Reverb` + `Eq` + studio `Drive(Tape)` / `Compressor` / `Limiter` mastering.
 //!
@@ -14,17 +14,18 @@
 use anyhow::Result;
 use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
+use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, ArpMode, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
-    MacroBinding, MacroControl, MixerGraph, Modulation, ModulationTarget, Part, Pattern,
-    PatternKind, PhaseMode, Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    write_document_json, ArpMode, Id, InstrumentInstance, Lane, Launchable, LiveFlags, LiveTiming,
+    MixerGraph, Modulation, Node, NodeBody, Placement, Project, Section, SectionInstance,
+    TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     channel_gain_to_norm, Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend,
     ChannelStrip, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch, EffectDevice,
     EffectKind, EffectParam, EqPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{ChordTone, EndRule, Step};
+use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{
     EnvMode, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, ModuleKind,
@@ -64,29 +65,23 @@ impl IdGen {
     }
 }
 
-fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
-    Step {
-        active: true,
-        degree,
-        accidental: 0,
-        velocity,
-        gate,
-        ..Step::default()
-    }
+fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
-fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
-    let mut s = step_note(degrees[0], velocity, gate);
-    s.chord = degrees[1..]
-        .iter()
-        .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
-            velocity,
-            gate,
-        })
-        .collect();
-    s
+fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
+    note_ev(step, degrees[0], velocity, gate).with_chord(
+        degrees[1..]
+            .iter()
+            .map(|&d| ChordTone {
+                pitch: Pitch::degree(d),
+                velocity,
+                gate,
+            })
+            .collect(),
+    )
 }
 
 fn single_zone_rack(zone: RackZone, panel_pins: Vec<PanelPin>) -> RackPatch {
@@ -1090,14 +1085,30 @@ fn build_glass_cathedral() -> Result<Project> {
         },
     ];
 
-    let mut patterns = Vec::new();
+    struct NodeList(Vec<Node>);
+    impl NodeList {
+        fn named(&mut self, id: Id, name: &str, body: NodeBody) -> Id {
+            self.0.push(Node::named(id, name, body));
+            id
+        }
+        fn inline(&mut self, id: Id, body: NodeBody) -> Id {
+            self.0.push(Node::new(id, body));
+            id
+        }
+    }
+    let mut nl = NodeList(Vec::new());
+    let apply = |op: TransformOp, main: Id, side: Vec<Id>| NodeBody::Apply {
+        op,
+        bypassed: false,
+        main,
+        side,
+    };
 
     // 4-bar Dorian modal drift: Dm9 (0) → G13 (+3) → Cmaj7 (-1) → Am7 (+4)
-    let pat_harmony = ids.next();
-    patterns.push(Pattern {
-        id: pat_harmony,
-        name: "Dorian Drift".into(),
-        kind: PatternKind::Values {
+    let node_harmony = nl.named(
+        ids.next(),
+        "Dorian Drift",
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 128,
             mode: ValueMode::Hold,
@@ -1120,167 +1131,184 @@ fn build_glass_cathedral() -> Result<Project> {
                 },
             ],
         },
-    });
+    );
 
-    let pat_chord_cell = ids.next();
-    let mut cc = vec![Step::default(); 32];
-    cc[0] = chord_step(&[1, 3, 5, 7, 9], 0.78, 15.8);
-    cc[16] = chord_step(&[1, 3, 5, 7, 9], 0.68, 15.8);
-    patterns.push(Pattern {
-        id: pat_chord_cell,
-        name: "Open 9th".into(),
-        kind: PatternKind::Notes { steps: cc },
-    });
-
-    let pat_chords = ids.next();
-    patterns.push(Pattern {
-        id: pat_chords,
-        name: "Cathedral Chords".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_chord_cell,
-            values: pat_harmony,
+    let node_chord_cell = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 32,
+            events: vec![
+                chord_ev(0, &[1, 3, 5, 7, 9], 0.78, 15.8),
+                chord_ev(16, &[1, 3, 5, 7, 9], 0.68, 15.8),
+            ],
         },
-    });
+    );
+    let node_chords = nl.named(
+        ids.next(),
+        "Cathedral Chords",
+        apply(TransformOp::Follow, node_chord_cell, vec![node_harmony]),
+    );
 
-    // Generative polymetric 7-step Seeded melody masked by Euclidean(5, 11) + Reverse every 3rd cycle!
-    let pat_seed_mel = ids.next();
-    patterns.push(Pattern {
-        id: pat_seed_mel,
-        name: "Seeded 7".into(),
-        kind: PatternKind::SeededValues {
+    // Generative polymetric 7-step Seeded melody gated by Euclidean(5, 11) + Reverse every 3rd cycle!
+    let node_seed_mel = nl.inline(
+        ids.next(),
+        NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             period: 7,
             seed: 2026,
             min: 0.0,
             max: 11.0,
         },
-    });
-    let pat_euc_11 = ids.next();
-    patterns.push(Pattern {
-        id: pat_euc_11,
-        name: "Euclid 5/11".into(),
-        kind: PatternKind::Euclidean {
+    );
+    let node_euc_11 = nl.inline(
+        ids.next(),
+        NodeBody::Euclidean {
             pulses: 5,
             steps: 11,
             rotation: 1,
         },
-    });
-    let pat_glass_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_glass_raw,
-        name: "Glass Stream".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_seed_mel,
-            rhythm: pat_euc_11,
-            degree_offset: 7,
-            velocity: 0.74,
-            gate: 2.2,
-        },
-    });
-    let pat_glass_rev = ids.next();
-    patterns.push(Pattern {
-        id: pat_glass_rev,
-        name: "Glass Mirror".into(),
-        kind: PatternKind::Reverse {
-            source: pat_glass_raw,
-        },
-    });
-    let pat_glass_every = ids.next();
-    patterns.push(Pattern {
-        id: pat_glass_every,
-        name: "Glass Phasing".into(),
-        kind: PatternKind::Every {
-            interval: 3,
-            base: pat_glass_raw,
-            alt: pat_glass_rev,
-        },
-    });
+    );
+    let node_glass_stream = nl.named(
+        ids.next(),
+        "Glass Stream",
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 7,
+                velocity: 0.74,
+                gate: 2.2,
+            },
+            node_seed_mel,
+            vec![node_euc_11],
+        ),
+    );
+    let node_glass_rev = nl.inline(
+        ids.next(),
+        apply(TransformOp::Reverse, node_glass_stream, vec![]),
+    );
+    let node_glass_every = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Every { interval: 3 },
+            node_glass_stream,
+            vec![node_glass_rev],
+        ),
+    );
+    let node_glass_phasing = nl.named(
+        ids.next(),
+        "Glass Phasing",
+        apply(
+            TransformOp::Velocity { scale: 0.80 },
+            node_glass_every,
+            vec![],
+        ),
+    );
 
-    // Random Arp twinkling softly across the held Dorian 9th chords + Triplet TimeScale option!
-    let pat_arp_rand = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_rand,
-        name: "Rain Arp".into(),
-        kind: PatternKind::Arp {
-            source: pat_chords,
-            mode: ArpMode::Random,
-            rate: 1,
-        },
-    });
-    let pat_arp_triplets = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_triplets,
-        name: "Triplet Rain".into(),
-        kind: PatternKind::TimeScale {
-            source: pat_arp_rand,
-            num: 3,
-            den: 2,
-        },
-    });
+    // Random Arp twinkling softly across held Dorian 9th chords → TimeScale(3/2) → +12 st → Velocity 52%
+    let node_arp_rand = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Arp {
+                mode: ArpMode::Random,
+                rate: 1,
+            },
+            node_chords,
+            vec![],
+        ),
+    );
+    let node_arp_triplets = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::TimeScale { num: 3, den: 2 },
+            node_arp_rand,
+            vec![],
+        ),
+    );
+    let node_arp_oct = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Transpose { semitones: 12 },
+            node_arp_triplets,
+            vec![],
+        ),
+    );
+    let node_triplet_rain = nl.named(
+        ids.next(),
+        "Triplet Rain",
+        apply(TransformOp::Velocity { scale: 0.52 }, node_arp_oct, vec![]),
+    );
 
-    // Shimmering inline Mini-Notation crystalline chimes
-    let pat_chime_mini = ids.next();
-    patterns.push(Pattern {
-        id: pat_chime_mini,
-        name: "Cathedral Bells".into(),
-        kind: PatternKind::Mini {
-            code: "d5 ~ [a5 c6] ~ ~ f5 [e5 d5] ~ a4 ~ [c5 e5 g5] ~ ~ [f5 a5] ~ ~".into(),
-            steps: 16,
+    // Shimmering crystalline chimes with sub-step pairs and triplet triad arpeggiations (D Dorian)
+    // Degrees (D3=1): A4=12, C5=14, D5=15, E5=16, F5=17, G5=18, A5=19, C6=21
+    let node_chime_bells = nl.named(
+        ids.next(),
+        "Cathedral Bells",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                note_ev(0, 15, 0.80, 0.85),
+                note_ev(2, 19, 0.80, 0.425),
+                note_ev(2, 21, 0.80, 0.425).with_offset(0.5),
+                note_ev(5, 17, 0.80, 0.85),
+                note_ev(6, 16, 0.80, 0.425),
+                note_ev(6, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(8, 12, 0.80, 0.85),
+                note_ev(10, 14, 0.80, 0.85 / 3.0),
+                note_ev(10, 16, 0.80, 0.85 / 3.0).with_offset(1.0 / 3.0),
+                note_ev(10, 18, 0.80, 0.85 / 3.0).with_offset(2.0 / 3.0),
+                note_ev(13, 17, 0.80, 0.425),
+                note_ev(13, 19, 0.80, 0.425).with_offset(0.5),
+            ],
         },
-    });
+    );
 
-    // Deep resonant Cello drone folded cleanly into D2..D3!
-    let pat_bass_rhy = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_rhy,
-        name: "Cello Bow".into(),
-        kind: PatternKind::Rhythm {
+    // Deep resonant Cello drone folded cleanly into C2..C3!
+    let node_bass_rhy = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: vec![
                 true, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false,
             ],
         },
-    });
-    let pat_bass_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_raw,
-        name: "Cello Root".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_harmony,
-            rhythm: pat_bass_rhy,
-            degree_offset: 0,
-            velocity: 0.78,
-            gate: 15.5,
-        },
-    });
-    let pat_bass_fold = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_fold,
-        name: "Cello Drone".into(),
-        kind: PatternKind::RangeFold {
-            source: pat_bass_raw,
-            low_midi: 36,
-            high_midi: 48,
-        },
-    });
+    );
+    let node_bass_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.78,
+                gate: 15.5,
+            },
+            node_harmony,
+            vec![node_bass_rhy],
+        ),
+    );
+    let node_cello_drone = nl.named(
+        ids.next(),
+        "Cello Drone",
+        apply(
+            TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 48,
+            },
+            node_bass_raw,
+            vec![],
+        ),
+    );
 
     // Subtle IDM micro-rhythm: Euclidean(5, 16) soft pulse + Chance-sculpted clicks
-    let pat_thump_euc = ids.next();
-    patterns.push(Pattern {
-        id: pat_thump_euc,
-        name: "Pulse 5/16".into(),
-        kind: PatternKind::Euclidean {
+    let node_thump_euc = nl.inline(
+        ids.next(),
+        NodeBody::Euclidean {
             pulses: 5,
             steps: 16,
             rotation: 0,
         },
-    });
-    let pat_zero = ids.next();
-    patterns.push(Pattern {
-        id: pat_zero,
-        name: "Root Degree".into(),
-        kind: PatternKind::Values {
+    );
+    let node_zero = nl.inline(
+        ids.next(),
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -1289,54 +1317,50 @@ fn build_glass_cathedral() -> Result<Project> {
                 value: 0.0,
             }],
         },
-    });
-    let pat_thump = ids.next();
-    patterns.push(Pattern {
-        id: pat_thump,
-        name: "IDM Pulse".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_zero,
-            rhythm: pat_thump_euc,
-            degree_offset: 0,
-            velocity: 0.72,
-            gate: 0.8,
-        },
-    });
+    );
+    let node_idm_pulse = nl.named(
+        ids.next(),
+        "IDM Pulse",
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.72,
+                gate: 0.8,
+            },
+            node_zero,
+            vec![node_thump_euc],
+        ),
+    );
 
-    let pat_click_base = ids.next();
-    patterns.push(Pattern {
-        id: pat_click_base,
-        name: "Click Grid".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step_note(1, 0.56, 0.4); 16],
+    let node_click_base = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32).map(|s| note_ev(s, 1, 0.56, 0.4)).collect(),
         },
-    });
-    let pat_click_swung = ids.next();
-    patterns.push(Pattern {
-        id: pat_click_swung,
-        name: "Swung Click".into(),
-        kind: PatternKind::Swing {
-            source: pat_click_base,
-            amount: 0.22,
-        },
-    });
-    let pat_click_chance = ids.next();
-    patterns.push(Pattern {
-        id: pat_click_chance,
-        name: "Micro Dust".into(),
-        kind: PatternKind::Chance {
-            source: pat_click_swung,
-            probability: 0.36,
-            seed: 909,
-        },
-    });
+    );
+    let node_click_swung = nl.inline(
+        ids.next(),
+        apply(TransformOp::Swing { amount: 0.22 }, node_click_base, vec![]),
+    );
+    let node_micro_dust = nl.named(
+        ids.next(),
+        "Micro Dust",
+        apply(
+            TransformOp::Chance {
+                probability: 0.36,
+                seed: 909,
+            },
+            node_click_swung,
+            vec![],
+        ),
+    );
 
     // 32-bar Vault Bloom macro arc (sweeps Pad cutoff + Chimes/Glass Reverb sends + Vault damping)
-    let pat_vault_bloom = ids.next();
-    patterns.push(Pattern {
-        id: pat_vault_bloom,
-        name: "Vault Bloom Arc".into(),
-        kind: PatternKind::Values {
+    let node_vault_bloom = nl.named(
+        ids.next(),
+        "Vault Bloom Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 512,
             mode: ValueMode::Ramp,
@@ -1383,14 +1407,13 @@ fn build_glass_cathedral() -> Result<Project> {
                 },
             ],
         },
-    });
+    );
 
     // 8-bar phrasing peak swell for Glass -> 5/16 Tap Delay (breathes across chord cadences)
-    let pat_tap_swell = ids.next();
-    patterns.push(Pattern {
-        id: pat_tap_swell,
-        name: "Tap Phrasing Swell".into(),
-        kind: PatternKind::Values {
+    let node_tap_swell = nl.named(
+        ids.next(),
+        "Tap Phrasing Swell",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 128,
             mode: ValueMode::Ramp,
@@ -1417,14 +1440,13 @@ fn build_glass_cathedral() -> Result<Project> {
                 },
             ],
         },
-    });
+    );
 
     // 32-bar Pad -> Cathedral Reverb spacious bloom & dissolving outro tail
-    let pat_pad_verb_swell = ids.next();
-    patterns.push(Pattern {
-        id: pat_pad_verb_swell,
-        name: "Cathedral Halo Swell".into(),
-        kind: PatternKind::Values {
+    let node_pad_verb_swell = nl.named(
+        ids.next(),
+        "Cathedral Halo Swell",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 512,
             mode: ValueMode::Ramp,
@@ -1455,163 +1477,90 @@ fn build_glass_cathedral() -> Result<Project> {
                 },
             ],
         },
-    });
+    );
 
-    let part_pad = ids.next();
-    let part_glass = ids.next();
-    let part_rain = ids.next();
-    let part_chime = ids.next();
-    let part_bass = ids.next();
-    let part_thump = ids.next();
-    let part_click = ids.next();
-
-    let parts = vec![
-        Part {
-            id: part_pad,
-            name: "Cathedral Pad".into(),
-            pattern: pat_chords,
-            instrument: inst_pad,
-            transpose: 0,
-            velocity_scale: 0.72,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_glass,
-            name: "Glass 5/11".into(),
-            pattern: pat_glass_every,
-            instrument: inst_glass,
-            transpose: 0,
-            velocity_scale: 0.80,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_rain,
-            name: "Triplet Rain".into(),
-            pattern: pat_arp_triplets,
-            instrument: inst_glass,
-            transpose: 12,
-            velocity_scale: 0.52,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_chime,
-            name: "Mini Chimes".into(),
-            pattern: pat_chime_mini,
-            instrument: inst_chime,
-            transpose: 0,
-            velocity_scale: 0.72,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_bass,
-            name: "Cello Drone".into(),
-            pattern: pat_bass_fold,
-            instrument: inst_bass,
-            transpose: 0,
-            velocity_scale: 0.84,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_thump,
-            name: "IDM Pulse".into(),
-            pattern: pat_thump,
-            instrument: inst_thump,
-            transpose: 0,
-            velocity_scale: 0.82,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_click,
-            name: "Micro Dust".into(),
-            pattern: pat_click_chance,
-            instrument: inst_click,
-            transpose: 0,
-            velocity_scale: 0.72,
-            parameter_links: Vec::new(),
-        },
-    ];
-
-    let place = |part: Id, start_bar: u32, bars: u32| Placement {
-        id: ids.next(),
-        part,
-        start_step: start_bar * 16,
-        length_steps: bars * 16,
-        phase: PhaseMode::Song,
-        offset_steps: 0,
-        exceptions: Vec::new(),
+    let place = |node: Id, start_bar: u32, bars: u32| {
+        Placement::new(ids.next(), node, (start_bar * 16) as i32, bars * 16)
     };
-    let lp = |part: Id| LanePart {
-        part,
-        phase: PhaseMode::Song,
-        offset_steps: 0,
+    let voice_dyn = |dynamics: f32| VoiceSlots {
+        transpose: None,
+        dynamics: Some(dynamics),
+        feel: None,
     };
 
     let lanes = vec![
         Lane {
             id: ids.next(),
             name: "Pad".into(),
-            parts: vec![lp(part_pad)],
+            instrument: inst_pad,
+            voice: voice_dyn(0.72),
+            launch: vec![Launchable::new(node_chords)],
             // Ends after bar 31 so bar 32 lets the final Am7 chord dissolve naturally into the 5.8s Vault reverb tail.
-            placements: vec![place(part_pad, 0, 31)],
+            placements: vec![place(node_chords, 0, 31)],
         },
         Lane {
             id: ids.next(),
             name: "Glass".into(),
-            parts: vec![lp(part_glass), lp(part_rain)],
-            placements: vec![place(part_glass, 4, 12), place(part_rain, 16, 12)],
+            instrument: inst_glass,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_glass_phasing),
+                Launchable::new(node_triplet_rain),
+            ],
+            placements: vec![
+                place(node_glass_phasing, 4, 12),
+                place(node_triplet_rain, 16, 12),
+            ],
         },
         Lane {
             id: ids.next(),
             name: "Chimes".into(),
-            parts: vec![lp(part_chime)],
-            placements: vec![place(part_chime, 8, 20)],
+            instrument: inst_chime,
+            voice: voice_dyn(0.72),
+            launch: vec![Launchable::new(node_chime_bells)],
+            placements: vec![place(node_chime_bells, 8, 20)],
         },
         Lane {
             id: ids.next(),
             name: "Cello".into(),
-            parts: vec![lp(part_bass)],
-            placements: vec![place(part_bass, 4, 26)],
+            instrument: inst_bass,
+            voice: voice_dyn(0.84),
+            launch: vec![Launchable::new(node_cello_drone)],
+            placements: vec![place(node_cello_drone, 4, 26)],
         },
         Lane {
             id: ids.next(),
             name: "Pulse".into(),
-            parts: vec![lp(part_thump)],
-            placements: vec![place(part_thump, 12, 16)],
+            instrument: inst_thump,
+            voice: voice_dyn(0.82),
+            launch: vec![Launchable::new(node_idm_pulse)],
+            placements: vec![place(node_idm_pulse, 12, 16)],
         },
         Lane {
             id: ids.next(),
             name: "Dust".into(),
-            parts: vec![lp(part_click)],
-            placements: vec![place(part_click, 12, 16)],
+            instrument: inst_click,
+            voice: voice_dyn(0.72),
+            launch: vec![Launchable::new(node_micro_dust)],
+            placements: vec![place(node_micro_dust, 12, 16)],
         },
     ];
 
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Nave".into(),
-            start_step: 0,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Refraction".into(),
-            start_step: 128,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Resonance".into(),
-            start_step: 256,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Stillness".into(),
-            start_step: 384,
-            length_steps: 128,
-        },
+    // Each section with the step it is placed at.
+    let placed: Vec<(Section, u32)> = vec![
+        (Section::new(ids.next(), "Nave", 128), 0),
+        (Section::new(ids.next(), "Refraction", 128), 128),
+        (Section::new(ids.next(), "Resonance", 128), 256),
+        (Section::new(ids.next(), "Stillness", 128), 384),
     ];
+    let instances: Vec<SectionInstance> = placed
+        .iter()
+        .enumerate()
+        .map(|(index, (section, start_step))| {
+            SectionInstance::new(index as u64 + 1, section.id, *start_step)
+        })
+        .collect();
+    let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
     // 4 Playable Ambient Project Macros (M1..M4).
     // Static macros (M2..M4) rest at 0.50 with symmetric bounds around the calibrated studio mix.
@@ -1773,26 +1722,26 @@ fn build_glass_cathedral() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "Vault Bloom".into(),
-            target: ModulationTarget::Macro { index: 0 },
-            pattern: pat_vault_bloom,
+            target: ParamAddress::Macro { index: 0 },
+            node: node_vault_bloom,
         },
         Modulation {
             id: ids.next(),
             name: "Glass Tap Swell".into(),
-            target: ModulationTarget::Send {
+            target: ParamAddress::Send {
                 channel: ChannelRef::Channel(ch_glass),
                 target: ch_delay,
             },
-            pattern: pat_tap_swell,
+            node: node_tap_swell,
         },
         Modulation {
             id: ids.next(),
             name: "Pad Vault Swell".into(),
-            target: ModulationTarget::Send {
+            target: ParamAddress::Send {
                 channel: ChannelRef::Channel(ch_pad),
                 target: ch_reverb,
             },
-            pattern: pat_pad_verb_swell,
+            node: node_pad_verb_swell,
         },
     ];
 
@@ -1800,14 +1749,17 @@ fn build_glass_cathedral() -> Result<Project> {
         version: VERSION,
         title: "Glass Cathedral".into(),
         bpm: 108.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: 50, // D3 (D Dorian)
         scale: vec![0, 2, 3, 5, 7, 9, 10],
         bars: 32,
-        patterns,
+        harmony: None,
+        feel: None,
+        nodes: nl.0,
         instruments,
-        parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks: Vec::new(),
         modulations,
@@ -1827,13 +1779,15 @@ fn main() -> Result<()> {
     let mut json = Vec::new();
     write_document_json(&mut json, &project, &LiveFlags::default())?;
     std::fs::write(&out_path, &json)?;
+    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Wrote {} ({} bytes · {} patterns · {} parts · {} instruments · {} macros · {} modulations)",
+        "Wrote {} ({} bytes · {} nodes ({} named) · {} instruments · {} lanes · {} macros · {} modulations)",
         out_path.display(),
         json.len(),
-        project.patterns.len(),
-        project.parts.len(),
+        project.nodes.len(),
+        named_nodes,
         project.instruments.len(),
+        project.lanes.len(),
         project.macros.len(),
         project.modulations.len()
     );
@@ -1861,9 +1815,10 @@ fn main() -> Result<()> {
             rep.output.full_scale_samples
         );
         let total_steps = (project.bars * 16).max(1) as usize;
-        for sec in &project.sections {
-            let start = (sec.start_step as usize * pcm.len()) / total_steps;
-            let end = (((sec.start_step + sec.length_steps) as usize * pcm.len()) / total_steps)
+        for (instance, sec) in project.form() {
+            let start = (instance.start_step as usize * pcm.len()) / total_steps;
+            let end = (((instance.start_step + sec.length_steps) as usize * pcm.len())
+                / total_steps)
                 .min(pcm.len());
             let mut s_peak = 0.0_f64;
             let mut s_sq = 0.0_f64;

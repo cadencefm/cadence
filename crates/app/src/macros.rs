@@ -1,4 +1,4 @@
-//! Assignable Project Macros (`M1..M8`) actions, Ex commands (`:macro ...`),
+//! Assignable Project Macros (`M1..M8`) actions,
 //! keyboard controls inside the Macros deck (`gk`), and target formatting helpers.
 use super::*;
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
@@ -27,13 +27,58 @@ impl App {
             .project()
             .macro_control(index)
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
-        let label = format!("M{} {name} → {:.0}%", usize::from(index) + 1, value * 100.0);
+        // The written value of a macro that a curve drives is not what is heard: say so.
+        let slot = usize::from(index) + 1;
+        let label = match self.driven_now(ParamAddress::Macro { index }) {
+            Some(driven) => format!(
+                "M{slot} {name} written as {:.0}% · {} plays over it (e rides it live)",
+                value * 100.0,
+                driven.curve,
+            ),
+            None => format!("M{slot} {name} → {:.0}%", value * 100.0),
+        };
         self.commit_coalesced(
             vec![Edit::SetMacroValue { index, value }],
             label,
             document::CoalesceKey::Macro(index),
             coalesce,
         )
+    }
+
+    /// Set a macro by hand, from its dial, its value field or a knob: a macro that a
+    /// curve/section drives (or already has a live value) is ridden with a live value,
+    /// and any other has its value edited.
+    pub(crate) fn set_macro_by_hand(
+        &mut self,
+        index: u8,
+        value: f32,
+        coalesce: bool,
+    ) -> Result<Outcome> {
+        let target = ParamAddress::Macro { index };
+        if !self.doc.project().is_driven(target) && self.live.live_value(target).is_none() {
+            return self.commit_macro_value(index, value, coalesce);
+        }
+        let name = self
+            .doc
+            .project()
+            .macro_control(index)
+            .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
+        self.ride(
+            target,
+            &format!("M{} {name}", usize::from(index) + 1),
+            value,
+        )
+    }
+
+    /// Where Project Macro `index` is now: where it is live or driven to if active/driven,
+    /// otherwise its written value.
+    pub(crate) fn macro_position(&self, index: u8) -> f32 {
+        let target = ParamAddress::Macro { index };
+        self.live
+            .live_value(target)
+            .or_else(|| self.driven_now(target).map(|driven| driven.value))
+            .or_else(|| self.doc.project().macro_control(index).map(|m| m.value))
+            .unwrap_or(0.0)
     }
 
     pub(super) fn apply_rename_macro(&mut self, index: u8, name: String) -> Result<Outcome> {
@@ -67,7 +112,12 @@ impl App {
         );
         let binding = MacroBinding::new(target, min, max);
         binding.validate()?;
-        self.doc.project().validate_macro_target(target)?;
+        ensure!(
+            !matches!(target, ParamAddress::Macro { .. }),
+            "Macro {} cannot bind to another Macro",
+            usize::from(index) + 1
+        );
+        self.doc.project().validate_address(target)?;
 
         let mut macro_control = self
             .doc
@@ -154,15 +204,33 @@ impl App {
             self.status = format!("Macro {} is already empty", usize::from(index) + 1);
             return Ok(Outcome::default());
         }
-        let mut edits: Vec<Edit> = self
-            .doc
-            .project()
+        let project = self.doc.project();
+        let target = ParamAddress::Macro { index };
+        let mut edits: Vec<Edit> = project
             .modulations
             .iter()
-            .filter(|m| m.target == ModulationTarget::Macro { index })
+            .filter(|m| m.target == target)
             .map(|m| Edit::RemoveModulation { id: m.id })
             .collect();
         let removed_mods = edits.len();
+        for section in &project.sections {
+            if section.values.iter().any(|(addr, _)| *addr == target) {
+                edits.push(Edit::SetSectionValue {
+                    section: section.id,
+                    address: target,
+                    value: None,
+                });
+            }
+        }
+        for instance in &project.instances {
+            if instance.values.iter().any(|(addr, _)| *addr == target) {
+                edits.push(Edit::SetInstanceValue {
+                    instance: instance.id,
+                    address: target,
+                    value: None,
+                });
+            }
+        }
         edits.push(Edit::RemoveMacro { index });
         let label = if removed_mods > 0 {
             format!(
@@ -183,97 +251,6 @@ impl App {
             .macros
             .iter()
             .any(|m| m.bindings.iter().any(|b| b.target == address))
-    }
-
-    pub(super) fn parse_macro_slot(raw: &str) -> Result<u8> {
-        let trimmed = raw.trim().trim_start_matches(['m', 'M']);
-        let one_based = trimmed
-            .parse::<u8>()
-            .with_context(|| format!("Macro slot '{raw}' must be 1..={MAX_PROJECT_MACROS}"))?;
-        ensure!(
-            (1..=MAX_PROJECT_MACROS as u8).contains(&one_based),
-            "Macro slot must be 1..={MAX_PROJECT_MACROS}"
-        );
-        Ok(one_based - 1)
-    }
-
-    /// `:macro ...` Ex command handler.
-    pub(super) fn execute_macro_command(&mut self, args: &[String]) -> Result<Outcome> {
-        if args.is_empty() {
-            self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
-            self.status =
-                "Project Macros (M1–M8) · 1–8/hl select · a bind · r rename · e mod · Alt+h/l ,/. adjust · M learn · R rec"
-                    .into();
-            return Ok(Outcome::default());
-        }
-        let index = Self::parse_macro_slot(&args[0])?;
-        ensure!(
-            args.len() >= 2,
-            "Usage: :macro 1..8 <VALUE> | name <NAME> | bind <rack|zone|module|cable|effect|channel|send> ... | unbind <INDEX|all> | clear"
-        );
-        match args[1].to_ascii_lowercase().as_str() {
-            "name" | "rename" => {
-                ensure!(args.len() >= 3, "Usage: :macro 1..8 name <NAME>");
-                let name = args[2..].join(" ");
-                self.view_state.macro_cursor = usize::from(index);
-                self.apply(Action::RenameMacro { index, name })
-            }
-            "clear" | "delete" | "remove" => {
-                ensure!(args.len() == 2, "Usage: :macro 1..8 clear");
-                self.view_state.macro_cursor = usize::from(index);
-                self.apply(Action::ClearMacro { index })
-            }
-            "unbind" => {
-                ensure!(args.len() == 3, "Usage: :macro 1..8 unbind <1..N|all>");
-                let binding = if args[2].eq_ignore_ascii_case("all") {
-                    None
-                } else {
-                    let b = args[2]
-                        .parse::<usize>()
-                        .context("Binding index must be a positive integer or 'all'")?
-                        .checked_sub(1)
-                        .context("Binding indices start at 1")?;
-                    Some(b)
-                };
-                self.view_state.macro_cursor = usize::from(index);
-                self.apply(Action::UnbindMacro { index, binding })
-            }
-            "bind" => {
-                let (target, min, max) = if args.len() == 5 {
-                    let target = self
-                        .parse_dotted_zone_param(&args[2], true)
-                        .context("Usage: :macro 1..8 bind <rack|zone|module|cable|effect|channel|send> <TARGET> <PARAM> <MIN> <MAX> | :macro 1..8 bind <KIT.ZONE.PARAM> <MIN> <MAX>")?;
-                    let min = param_ops::parse_normalized(&args[3])?;
-                    let max = param_ops::parse_normalized(&args[4])?;
-                    (target, min, max)
-                } else {
-                    ensure!(
-                        args.len() == 7,
-                        "Usage: :macro 1..8 bind <rack|zone|module|cable|effect|channel|send> <TARGET> <PARAM> <MIN> <MAX> | :macro 1..8 bind <KIT.ZONE.PARAM> <MIN> <MAX>"
-                    );
-                    let min = param_ops::parse_normalized(&args[5])?;
-                    let max = param_ops::parse_normalized(&args[6])?;
-                    let target = self.parse_param_address(&args[2], &args[3], &args[4])?;
-                    (target, min, max)
-                };
-                self.view_state.macro_cursor = usize::from(index);
-                self.apply(Action::BindMacro {
-                    index,
-                    target,
-                    min,
-                    max,
-                })
-            }
-            value_raw => {
-                ensure!(
-                    args.len() == 2,
-                    "Usage: :macro 1..8 <0.0..=1.0 | 0%..=100%>"
-                );
-                let value = parse_amount(value_raw)?;
-                self.view_state.macro_cursor = usize::from(index);
-                self.apply(Action::SetMacro { index, value })
-            }
-        }
     }
 
     /// Clamp `self.view_state.macro_binding_cursor` cleanly to the selected macro's bindings.
@@ -321,87 +298,73 @@ impl App {
         self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
     }
 
-    /// `NORMAL`-mode keyboard controls when the Project Macros Deck (`gk`) has focus.
-    /// Strict invariant: `h/j/k/l` ONLY navigate slots & dial/binding rows — never mutate!
-    pub(crate) fn handle_macros_deck_key(
-        &mut self,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
+    pub(crate) fn select_macro_slot(&mut self, slot: usize) {
+        self.view_state.macro_cursor = slot.min(MAX_PROJECT_MACROS - 1);
+        self.view_state.macro_binding_cursor = None;
+        self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
+    }
+
+    pub(crate) fn step_macro_slot(&mut self, delta: isize) {
+        self.clamp_macro_binding_cursor();
+        let next = if delta < 0 {
+            self.view_state
+                .macro_cursor
+                .saturating_sub(delta.unsigned_abs())
+        } else {
+            (self.view_state.macro_cursor + delta as usize).min(MAX_PROJECT_MACROS - 1)
+        };
+        self.select_macro_slot(next);
+    }
+
+    pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
         let slot = self.view_state.macro_cursor as u8;
-
-        match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
-                self.view_state.macro_cursor = self.view_state.macro_cursor.saturating_sub(count);
-                self.view_state.macro_binding_cursor = None;
-                self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                self.view_state.macro_cursor =
-                    (self.view_state.macro_cursor + count).min(MAX_PROJECT_MACROS - 1);
-                self.view_state.macro_binding_cursor = None;
-                self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.step_macro_vertical(count.min(isize::MAX as usize) as isize, false);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.step_macro_vertical(-(count.min(isize::MAX as usize) as isize), false);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char(c @ '1'..='8') => {
-                self.view_state.macro_cursor = (c as u8 - b'1') as usize;
-                self.view_state.macro_binding_cursor = None;
-                self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('a') => Some(self.open_macro_bind_picker(slot)),
-            KeyCode::Char('r') => Some(self.begin_workflow(WorkflowKind::RenameMacro(slot))),
-            KeyCode::Char('e') => Some(self.open_focused_links_menu()),
-            KeyCode::Enter => {
-                if let Some(b_idx) = self.view_state.macro_binding_cursor {
-                    Some(self.jump_to_macro_binding_target(slot, b_idx))
-                } else {
-                    Some(self.begin_macro_value_input(slot, String::new()))
-                }
-            }
-            KeyCode::Char('v') => self
-                .view_state
-                .macro_binding_cursor
-                .map(|b_idx| self.invert_macro_binding(slot, b_idx)),
-            KeyCode::Char('x') => {
-                if let Some(b_idx) = self.view_state.macro_binding_cursor {
-                    let res = self.apply(Action::UnbindMacro {
-                        index: slot,
-                        binding: Some(b_idx),
-                    });
-                    self.clamp_macro_binding_cursor();
-                    return Some(res);
-                }
-                if let Some(mac) = self.doc.project().macro_control(slot) {
-                    if !mac.bindings.is_empty() {
-                        Some(self.apply(Action::UnbindMacro {
-                            index: slot,
-                            binding: None,
-                        }))
-                    } else {
-                        Some(self.apply(Action::ClearMacro { index: slot }))
-                    }
-                } else {
-                    self.status = format!("M{} is already empty", usize::from(slot) + 1);
-                    Some(Ok(Outcome::default()))
-                }
-            }
-            KeyCode::Char('X') => Some(self.apply(Action::ClearMacro { index: slot })),
-            _ => None,
+        if let Some(b_idx) = self.view_state.macro_binding_cursor {
+            self.jump_to_macro_binding_target(slot, b_idx)
+        } else {
+            self.begin_macro_value_input(slot, String::new())
         }
     }
 
-    fn jump_to_macro_binding_target(&mut self, index: u8, binding_idx: usize) -> Result<Outcome> {
+    pub(crate) fn invert_macro_focused(&mut self) -> Option<Result<Outcome>> {
+        self.clamp_macro_binding_cursor();
+        let slot = self.view_state.macro_cursor as u8;
+        self.view_state
+            .macro_binding_cursor
+            .map(|b_idx| self.invert_macro_binding(slot, b_idx))
+    }
+
+    pub(crate) fn delete_or_clear_macro_focused(&mut self) -> Result<Outcome> {
+        self.clamp_macro_binding_cursor();
+        let slot = self.view_state.macro_cursor as u8;
+        if let Some(b_idx) = self.view_state.macro_binding_cursor {
+            let res = self.apply(Action::UnbindMacro {
+                index: slot,
+                binding: Some(b_idx),
+            });
+            self.clamp_macro_binding_cursor();
+            return res;
+        }
+        if let Some(mac) = self.doc.project().macro_control(slot) {
+            if !mac.bindings.is_empty() {
+                self.apply(Action::UnbindMacro {
+                    index: slot,
+                    binding: None,
+                })
+            } else {
+                self.apply(Action::ClearMacro { index: slot })
+            }
+        } else {
+            self.status = format!("M{} is already empty", usize::from(slot) + 1);
+            Ok(Outcome::default())
+        }
+    }
+
+    pub(crate) fn jump_to_macro_binding_target(
+        &mut self,
+        index: u8,
+        binding_idx: usize,
+    ) -> Result<Outcome> {
         let Some(target) = self
             .doc
             .project()
@@ -415,7 +378,11 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn invert_macro_binding(&mut self, index: u8, binding_idx: usize) -> Result<Outcome> {
+    pub(crate) fn invert_macro_binding(
+        &mut self,
+        index: u8,
+        binding_idx: usize,
+    ) -> Result<Outcome> {
         let mut mac = self
             .doc
             .project()
@@ -437,7 +404,7 @@ impl App {
         self.commit(vec![Edit::PutMacro { macro_control: mac }], label)
     }
 
-    /// Direct-manipulate the focused Macro dial (`±2%` fine, `±10%` coarse) or binding range (`min`/`max`).
+    /// Direct-manipulate the focused Macro dial (`±1%` fine, `±5%` coarse via SPOT) or binding range (`min`/`max`).
     pub(crate) fn nudge_macro_focused(
         &mut self,
         direction: i8,
@@ -448,25 +415,24 @@ impl App {
         let slot = self.view_state.macro_cursor as u8;
         match self.view_state.macro_binding_cursor {
             None => {
-                let current = self
-                    .doc
-                    .project()
-                    .macro_control(slot)
-                    .map_or(0.0, |m| m.value);
-                let step = if coarse { 0.10 } else { 0.02 };
-                let next = (((current + f32::from(direction) * step) * 100.0).round() / 100.0)
-                    .clamp(0.0, 1.0);
+                let current = self.macro_position(slot);
+                let next = self.param_native_nudge_normalized(
+                    ParamAddress::Macro { index: slot },
+                    current,
+                    i32::from(direction),
+                    coarse,
+                );
                 self.apply_macro_nudge(slot, next, coalesce)
             }
             Some(b_idx) => {
-                // Fine (`Alt+h/l` / `,/.`) adjusts `min`; coarse (`Alt+H/L` / `</>`) adjusts `max`.
+                // Fine (`h`/`l` in `Mode::Edit`) adjusts `min`; coarse (`H`/`L`) adjusts `max`.
                 let delta = f32::from(direction) * 0.02;
                 self.nudge_macro_binding_bound(slot, b_idx, coarse, delta, coalesce)
             }
         }
     }
 
-    /// Reorder the focused Macro binding row (`Alt+j/k`).
+    /// Reorder the focused Macro binding row (`J`/`K` in `Mode::Edit`).
     pub(crate) fn reorder_macro_binding(&mut self, delta: isize) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
         let Some(b_idx) = self.view_state.macro_binding_cursor else {
@@ -495,14 +461,20 @@ impl App {
         Ok(out)
     }
 
-    /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`Alt+Backspace`).
+    /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`Backspace` in `Mode::Edit`).
     pub(crate) fn reset_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
         let slot = self.view_state.macro_cursor as u8;
         match self.view_state.macro_binding_cursor {
             None => {
+                let name = format!("M{}", usize::from(slot) + 1);
+                if let Some(released) =
+                    self.release_live_value(ParamAddress::Macro { index: slot }, &name)?
+                {
+                    return Ok(released);
+                }
                 if self.doc.project().macro_control(slot).is_none() {
-                    self.status = format!("M{} is already at 0%", usize::from(slot) + 1);
+                    self.status = format!("{name} is already at 0%");
                     return Ok(Outcome::default());
                 }
                 self.apply_macro_nudge(slot, 0.0, false)
@@ -574,7 +546,7 @@ impl App {
 
     fn apply_macro_nudge(&mut self, index: u8, next: f32, repeat: bool) -> Result<Outcome> {
         let rounded = (next * 1000.0).round() / 1000.0;
-        self.commit_macro_value(index, rounded, repeat)
+        self.set_macro_by_hand(index, rounded, repeat)
     }
 
     pub(crate) fn macro_slot_status(&self, index: u8) -> String {
@@ -592,17 +564,30 @@ impl App {
                     );
                 }
             }
+            // What is heard: a live value, the curve's value now, or the written value.
+            let target = ParamAddress::Macro { index };
+            let position = match self.driven_now(target) {
+                Some(driven) if driven.live => format!(
+                    "live {:.0}% over {} · e + Bksp releases",
+                    driven.value * 100.0,
+                    driven.curve
+                ),
+                Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
+                None => match self.live.live_value(target) {
+                    Some(v) => format!("live {:.0}% · e + Bksp releases", v * 100.0),
+                    None => format!("{:.0}%", mac.value * 100.0),
+                },
+            };
             format!(
-                "M{} {} · {:.0}% · {} binding{}",
+                "M{} {} · {position} · {} binding{}",
                 usize::from(index) + 1,
                 mac.name,
-                mac.value * 100.0,
                 mac.bindings.len(),
                 if mac.bindings.len() == 1 { "" } else { "s" }
             )
         } else {
             format!(
-                "M{} (unassigned) · a bind · r rename · e mod · Alt+h/l ,/. adjust · Enter exact",
+                "M{} (unassigned) · e edit · & mod · a bind · r rename · Enter exact",
                 usize::from(index) + 1
             )
         }

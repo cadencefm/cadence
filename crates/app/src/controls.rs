@@ -1,5 +1,7 @@
-//! Instrument, channel and effect control descriptors and edits.
+//! Instrument, channel, effect, lane, and placement control descriptors and edits.
 use super::*;
+use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub enum ControlTarget {
@@ -12,29 +14,51 @@ pub enum ControlTarget {
     Bypass(Id),
     FilterEnvSource(Id),
     Instrument(Id),
-    Pattern(Id),
+    Node(Id),
+    Lane(Id),
     Macro(u8),
     ModulationLink {
         id: Id,
-        pattern: Id,
+        node: Id,
     },
-    PartParamLink {
-        part: Id,
-        index: usize,
-        pattern: Id,
+    /// A per-note `TransformOp::Control` chain stage targeting an instrument.
+    ControlStage {
+        stage: Id,
+        curve: Id,
     },
     MacroBinding {
         index: u8,
         binding: usize,
     },
     Placement(Id),
+    PlacementScope(Id),
+    SectionTimeSignature(Id),
+    PlacementContext(Id),
+    PlacementVoice {
+        placement: Id,
+        slot: VoiceSlotParam,
+    },
     PlacementStart(Id),
     PlacementLength(Id),
     PlacementPhase(Id),
     PlacementOffset(Id),
-    Part(Id),
-    PartTranspose(Id),
-    PartVelocity(Id),
+    SectionValue {
+        section: Id,
+        address: ParamAddress,
+    },
+    InstanceValue {
+        instance: Id,
+        address: ParamAddress,
+    },
+    /// The song harmony a lane or placement follows.
+    SongHarmony(Id),
+    /// The song feel a lane or placement plays with.
+    SongFeel,
+    /// One node in a placement or lane's chain, and its immediate wrap site.
+    Chain {
+        node: Id,
+        site: crate::ChainSite,
+    },
     Output(Id),
     ChannelOutput(Id),
     Duck(Id),
@@ -125,7 +149,7 @@ impl App {
             }
         }
         for m in &project.modulations {
-            if let ModulationTarget::Send { channel, target } = m.target {
+            if let ParamAddress::Send { channel, target } = m.target {
                 if channel == ch_ref
                     && !out.iter().any(|&(t, _)| t == target)
                     && self
@@ -229,10 +253,10 @@ impl App {
         match self.view_state.mixer_slot {
             MixerSlot::Fader => {
                 let db = self.strip(ch).map_or_else(
-                    || "0.0".into(),
+                    || "0.0 dB".into(),
                     |s| cadence_core::dsp::format_gain_db(s.gain),
                 );
-                format!("{name} · Fader {db} dB")
+                format!("{name} · Fader {db}")
             }
             MixerSlot::Pan => {
                 let pan = self
@@ -337,21 +361,21 @@ impl App {
             .map(|d| d.id)
     }
 
-    /// All project patterns eligible as a Filter rhythmic envelope trigger source,
-    /// matching `Project::validate()` and `:param source` (all non-Degree patterns,
-    /// including `period > 64` whose compiled envelope clamps cleanly to 64 steps).
-    pub(crate) fn filter_env_pattern_candidates(&self) -> Vec<Id> {
-        self.doc
-            .project()
-            .patterns
+    /// All project nodes eligible as a Filter rhythmic envelope trigger source,
+    /// matching `Project::validate()` and `Action::SetFilterEnvSource` (all non-Degree nodes).
+    pub(crate) fn filter_env_node_candidates(&self) -> Vec<Id> {
+        let project = self.doc.project();
+        let counts = project.pointer_counts();
+        project
+            .nodes
             .iter()
-            .filter(|pat| {
-                self.doc
-                    .project()
-                    .pattern_type(pat.id)
-                    .is_ok_and(|pt| !matches!(pt, PatternType::Values(ValueUnit::Degrees)))
+            .filter(|n| n.is_named() || counts.get(&n.id).copied().unwrap_or(0) >= 2)
+            .filter(|node| {
+                project
+                    .node_type(node.id)
+                    .is_ok_and(|nt| !matches!(nt, NodeType::Values(ValueUnit::Degrees)))
             })
-            .map(|pat| pat.id)
+            .map(|node| node.id)
             .collect()
     }
 
@@ -360,34 +384,9 @@ impl App {
         device: Id,
         next: Option<Id>,
     ) -> Result<Outcome> {
-        let edit = self.effect_edit(device, |d| match &mut d.kind {
-            cadence_core::mixer::EffectKind::Filter(fp) => {
-                fp.env_pattern_id = next;
-                Ok(())
-            }
-            _ => bail!("Only Filter effects support a rhythmic envelope source"),
-        })?;
-        let label = match next {
-            None => {
-                let count = self.assets.filter_grooves.len();
-                if count == 0 {
-                    "Env Source → Groove Bank (empty · neutral pulse)".into()
-                } else {
-                    format!(
-                        "Env Source → Groove Bank ({count} groove{})",
-                        if count == 1 { "" } else { "s" }
-                    )
-                }
-            }
-            Some(pid) => format!(
-                "Env Source → Pattern: {}",
-                self.pattern(pid).map_or("?", |p| p.name.as_str())
-            ),
-        };
-        let out = self.apply(Action::Edit { edit })?;
-        self.status = label;
-        Ok(out)
+        self.apply(Action::SetFilterEnvSource { device, node: next })
     }
+
     pub fn effect(&self, id: Id) -> Option<(ChannelRef, &EffectDevice)> {
         self.doc
             .project()
@@ -432,9 +431,232 @@ impl App {
             kind: (next.kind != prev.kind).then_some(next.kind),
         })
     }
+
+    /// Resolve the representative `(outer_site, root_node)` chain for a `Detail::Lane(lane_id)`.
+    pub(crate) fn lane_representative_chain(&self, lane_id: Id) -> Option<(ChainSite, Id)> {
+        if let Some(pid) = self
+            .selected_placement
+            .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == lane_id))
+        {
+            if let Some((_, pl)) = self.placement(pid) {
+                return Some((ChainSite::Placement(pid), pl.node));
+            }
+        }
+        let lane = self.lane(lane_id)?;
+        if let Some(entry) = lane.launch.first() {
+            return Some((
+                ChainSite::Launch {
+                    lane: lane_id,
+                    slot: 0,
+                },
+                entry.node,
+            ));
+        }
+        if let Some(pl) = lane.placements.first() {
+            return Some((ChainSite::Placement(pl.id), pl.node));
+        }
+        for item in self.doc.project().sheet_items() {
+            if item.lane() == lane_id {
+                if let Some(pl) = item.as_play() {
+                    return Some((ChainSite::Placement(pl.id), pl.node));
+                }
+            }
+        }
+        None
+    }
+
+    /// Outer chain site for the currently focused object deck (`Detail::Placement` or `Detail::Lane`).
+    pub(crate) fn outer_chain_site_for_detail(&self) -> Option<ChainSite> {
+        match self.detail {
+            Detail::Placement(id) => self.placement(id).map(|_| ChainSite::Placement(id)),
+            Detail::Lane(id) => self.lane_representative_chain(id).map(|(site, _)| site),
+            _ => None,
+        }
+    }
+
+    /// Collect all `TransformOp::Control` stages reachable from lanes naming `instrument_id`.
+    pub(crate) fn instrument_control_stages(
+        &self,
+        instrument_id: Id,
+    ) -> Vec<(Id, String, Id, bool)> {
+        let project = self.doc.project();
+        let mut lane_ids: Vec<Id> = project
+            .lanes
+            .iter()
+            .filter(|l| l.instrument == instrument_id)
+            .map(|l| l.id)
+            .collect();
+        if lane_ids.is_empty() {
+            return Vec::new();
+        }
+        lane_ids.sort_unstable();
+        let mut pending: Vec<Id> = Vec::new();
+        for lane in &project.lanes {
+            if lane.instrument == instrument_id {
+                pending.extend(lane.placements.iter().map(|p| p.node));
+                pending.extend(lane.launch.iter().map(|l| l.node));
+            }
+        }
+        for item in project.sheet_items() {
+            if lane_ids.binary_search(&item.lane()).is_ok() {
+                if let Some(pl) = item.as_play() {
+                    pending.push(pl.node);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(node_id) = pending.pop() {
+            if !seen.insert(node_id) {
+                continue;
+            }
+            let Some(node) = project.node(node_id) else {
+                continue;
+            };
+            match &node.body {
+                NodeBody::Apply {
+                    op,
+                    bypassed,
+                    main,
+                    side,
+                } => {
+                    if let TransformOp::Control { target } = op {
+                        if let Some(&curve) = side.first() {
+                            out.push((node.id, target.clone(), curve, *bypassed));
+                        }
+                    }
+                    pending.push(*main);
+                    if matches!(
+                        op,
+                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                    ) {
+                        pending.extend_from_slice(side);
+                    }
+                }
+                NodeBody::Variation { base, .. } => pending.push(*base),
+                _ => {}
+            }
+        }
+        out.sort_by_key(|(id, _, _, _)| *id);
+        out
+    }
+
+    fn push_chain_controls(
+        &self,
+        result: &mut Vec<Control>,
+        root_node: Id,
+        outer_site: ChainSite,
+        instrument_id: Id,
+    ) {
+        let project = self.doc.project();
+        let counts = project.pointer_counts();
+        let rack = self.instrument(instrument_id).map(|i| &i.rack);
+        let chain = project.chain(root_node);
+        let mut resolved_targets: Vec<InstrumentParam> = Vec::new();
+        for (index, &stage_id) in chain.iter().enumerate() {
+            let Some(link) = project.node(stage_id) else {
+                continue;
+            };
+            let pointers = counts.get(&stage_id).copied().unwrap_or(0);
+            let mut display = match &link.body {
+                NodeBody::Apply {
+                    op: TransformOp::Control { target },
+                    side,
+                    ..
+                } => {
+                    let curve = side
+                        .first()
+                        .and_then(|&cid| project.node(cid))
+                        .map(Node::display_name);
+                    match (link.name.is_some(), curve) {
+                        (true, Some(curve)) => format!("Control {target} ← {curve}"),
+                        (false, Some(curve)) => format!("← {curve}"),
+                        _ => link.body.summary(),
+                    }
+                }
+                NodeBody::Apply {
+                    op: TransformOp::Every { interval },
+                    side,
+                    ..
+                } => {
+                    let alt = side
+                        .first()
+                        .and_then(|&aid| project.node(aid))
+                        .map(Node::display_name);
+                    match (link.name.is_some(), alt) {
+                        (true, Some(alt)) => format!("Every {interval} · alt {alt}"),
+                        (false, Some(alt)) => format!("alt {alt}"),
+                        _ => link.body.summary(),
+                    }
+                }
+                _ => link.body.summary(),
+            };
+            if link.body.is_bypassed() {
+                display.push_str(" · bypassed");
+            }
+            if pointers >= 2 {
+                display.push_str(&format!(" · {pointers} pointers"));
+            }
+            if let NodeBody::Apply {
+                op: TransformOp::Control { target },
+                bypassed: false,
+                ..
+            } = &link.body
+            {
+                if let Some(rack) = rack {
+                    match resolve_control_for_rack(target, rack) {
+                        Ok(param) => {
+                            if resolved_targets.contains(&param) {
+                                display.push_str(" · ⚠ duplicate");
+                            } else {
+                                resolved_targets.push(param);
+                                if resolved_targets.len() > cadence_core::material::MAX_LINKS {
+                                    display.push_str(" · ⚠ limit");
+                                }
+                            }
+                        }
+                        Err(ControlResolveError::NotFound) => {
+                            display.push_str(" · ⚠ unresolved");
+                        }
+                        Err(ControlResolveError::Ambiguous(_)) => {
+                            display.push_str(" · ⚠ ambiguous");
+                        }
+                    }
+                }
+            }
+            let site = chain
+                .get(index + 1)
+                .map_or(outer_site, |&reader| ChainSite::Node(reader));
+            let controlled = link.body.primary_node_param().is_some_and(|param| {
+                self.param_is_controlled(ParamAddress::Node {
+                    node: stage_id,
+                    param,
+                })
+            });
+            let normalized = link.body.primary_node_param().and_then(|param| {
+                self.read_param_normalized(ParamAddress::Node {
+                    node: stage_id,
+                    param,
+                })
+            });
+            result.push(Control {
+                group: "CHAIN",
+                label: link.display_name(),
+                display,
+                normalized,
+                target: ControlTarget::Chain {
+                    node: stage_id,
+                    site,
+                },
+                controlled,
+            });
+        }
+    }
+
     pub fn control_descriptors(&self) -> Vec<Control> {
         self.control_descriptors_for(self.detail)
     }
+
     /// The controls an object deck shows for its target.
     pub fn control_descriptors_for(&self, detail: Detail) -> Vec<Control> {
         let text = |group: &'static str, label: &str, display: String, target| Control {
@@ -643,52 +865,49 @@ impl App {
                             }
                         }
                     }
-                    for modulation in self.doc.project().modulations.iter().filter(|m| {
-                        matches!(m.target, ModulationTarget::Instrument { instrument, .. } if instrument == id)
-                    }) {
-                        let param_lbl = match modulation.target {
-                            ModulationTarget::Instrument { parameter, .. } => {
-                                self.format_instrument_param_short(id, parameter)
-                            }
-                            _ => String::new(),
-                        };
+                    for modulation in
+                        self.doc.project().modulations.iter().filter(|m| {
+                            m.target.as_instrument().is_some_and(|(inst, _)| inst == id)
+                        })
+                    {
+                        let param_lbl = modulation
+                            .target
+                            .as_instrument()
+                            .map(|(_, ip)| self.format_instrument_param_short(id, ip))
+                            .unwrap_or_default();
                         result.push(text(
                             "LINKS",
                             &format!("Mod · {} · {param_lbl}", modulation.name),
-                            self.pattern(modulation.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
+                            self.node(modulation.node)
+                                .map_or_else(|| "Missing".into(), Node::display_name),
                             ControlTarget::ModulationLink {
                                 id: modulation.id,
-                                pattern: modulation.pattern,
+                                node: modulation.node,
                             },
                         ));
                     }
-                    for part in self
-                        .doc
-                        .project()
-                        .parts
-                        .iter()
-                        .filter(|b| b.instrument == id)
+                    for (stage_id, target_name, curve_id, bypassed) in
+                        self.instrument_control_stages(id)
                     {
-                        for (idx, link) in part.parameter_links.iter().enumerate() {
-                            result.push(text(
-                                "LINKS",
-                                &format!(
-                                    "{} · {}",
-                                    part.name,
-                                    self.format_instrument_param_short(id, link.target)
-                                ),
-                                self.pattern(link.pattern)
-                                    .map_or("Missing", |p| p.name.as_str())
-                                    .into(),
-                                ControlTarget::PartParamLink {
-                                    part: part.id,
-                                    index: idx,
-                                    pattern: link.pattern,
-                                },
-                            ));
-                        }
+                        let warn = match resolve_control_for_rack(&target_name, rack) {
+                            Ok(_) => "",
+                            Err(ControlResolveError::NotFound) => " ⚠",
+                            Err(ControlResolveError::Ambiguous(_)) => " ⚠?",
+                        };
+                        let label = format!(
+                            "Control · {target_name}{warn}{}",
+                            if bypassed { " (bypassed)" } else { "" }
+                        );
+                        result.push(text(
+                            "LINKS",
+                            &label,
+                            self.node(curve_id)
+                                .map_or_else(|| "Missing".into(), Node::display_name),
+                            ControlTarget::ControlStage {
+                                stage: stage_id,
+                                curve: curve_id,
+                            },
+                        ));
                     }
                     result.push(text(
                         "ROUTING",
@@ -703,8 +922,8 @@ impl App {
                 if let Some((owner, device)) = self.effect(id) {
                     let is_filter =
                         matches!(device.kind, cadence_core::mixer::EffectKind::Filter(_));
-                    let custom_pat_id = match device.kind {
-                        cadence_core::mixer::EffectKind::Filter(p) => p.env_pattern_id,
+                    let custom_node_id = match device.kind {
+                        cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
                         _ => None,
                     };
                     for p in device.parameter_descriptors() {
@@ -715,10 +934,10 @@ impl App {
                                 | EffectParam::EnvDecay
                         );
                         if is_filter && p.param == EffectParam::EnvPattern {
-                            let src_display = match custom_pat_id {
-                                Some(pid) => self.pattern(pid).map_or_else(
-                                    || format!("Pattern #{pid}"),
-                                    |pat| format!("Pat: {}", pat.name),
+                            let src_display = match custom_node_id {
+                                Some(nid) => self.node(nid).map_or_else(
+                                    || format!("Node #{nid}"),
+                                    |node| format!("Node: {}", node.display_name()),
                                 ),
                                 None => "Groove Bank".into(),
                             };
@@ -739,7 +958,7 @@ impl App {
                         let label = p.param.label();
                         let formatted = self.format_effect_param_native(p.param, p.native_value);
                         let display =
-                            if p.param == EffectParam::EnvPattern && custom_pat_id.is_some() {
+                            if p.param == EffectParam::EnvPattern && custom_node_id.is_some() {
                                 format!("{formatted} (bank)")
                             } else {
                                 formatted
@@ -768,22 +987,21 @@ impl App {
                         .into(),
                         ControlTarget::Bypass(id),
                     ));
-                    for modulation in self.doc.project().modulations.iter().filter(|m| {
-                        matches!(m.target, ModulationTarget::Effect { device, .. } if device == id)
-                    }) {
+                    for modulation in self.doc.project().modulations.iter().filter(
+                        |m| matches!(m.target, ParamAddress::Effect { device, .. } if device == id),
+                    ) {
                         let param_label = match modulation.target {
-                            ModulationTarget::Effect { parameter, .. } => parameter.label(),
+                            ParamAddress::Effect { param, .. } => param.label(),
                             _ => modulation.name.as_str(),
                         };
                         result.push(text(
                             "LINKS",
                             &format!("Mod · {} · {param_label}", modulation.name),
-                            self.pattern(modulation.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
+                            self.node(modulation.node)
+                                .map_or_else(|| "Missing".into(), Node::display_name),
                             ControlTarget::ModulationLink {
                                 id: modulation.id,
-                                pattern: modulation.pattern,
+                                node: modulation.node,
                             },
                         ));
                     }
@@ -922,15 +1140,17 @@ impl App {
                     for m in self.doc.project().modulations.iter().filter(|m| {
                         matches!(
                             m.target,
-                            ModulationTarget::ChannelGain { channel: c }
-                                | ModulationTarget::ChannelPan { channel: c }
-                                | ModulationTarget::Send { channel: c, .. }
+                            ParamAddress::Channel { channel: c, .. }
+                                | ParamAddress::Send { channel: c, .. }
                                 if c == channel
                         )
                     }) {
                         let label = match m.target {
-                            ModulationTarget::ChannelPan { .. } => "Pan shape".to_string(),
-                            ModulationTarget::Send { target, .. } => {
+                            ParamAddress::Channel {
+                                param: ChannelParam::Pan,
+                                ..
+                            } => "Pan shape".to_string(),
+                            ParamAddress::Send { target, .. } => {
                                 format!("Send → {}", self.channel_name(ChannelRef::Channel(target)))
                             }
                             _ => "Level shape".to_string(),
@@ -938,12 +1158,11 @@ impl App {
                         result.push(text(
                             "MODULATION",
                             &label,
-                            self.pattern(m.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
+                            self.node(m.node)
+                                .map_or_else(|| "Missing".into(), Node::display_name),
                             ControlTarget::ModulationLink {
                                 id: m.id,
-                                pattern: m.pattern,
+                                node: m.node,
                             },
                         ));
                     }
@@ -982,8 +1201,8 @@ impl App {
                         .filter(|d| d.target == channel)
                     {
                         let src_name = self
-                            .part(d.source_part)
-                            .map_or("Missing", |p| p.name.as_str());
+                            .lane(d.source_lane)
+                            .map_or("Missing", |l| l.name.as_str());
                         result.push(text(
                             "DUCK",
                             &format!("{} ← {src_name}", d.name),
@@ -1011,264 +1230,409 @@ impl App {
                     }
                 }
             }
-            Detail::Part(id) => {
-                if let Some(b) = self.part(id) {
+            Detail::Lane(id) => {
+                if let Some(lane) = self.lane(id) {
                     result.push(text(
-                        "PART",
-                        "Pattern",
-                        self.pattern(b.pattern)
-                            .map_or("Missing", |p| p.name.as_str())
-                            .into(),
-                        ControlTarget::Pattern(b.pattern),
-                    ));
-                    result.push(text(
-                        "PART",
+                        "LANE",
                         "Instrument",
-                        self.instrument(b.instrument)
+                        self.instrument(lane.instrument)
                             .map_or("Missing", |i| i.name.as_str())
                             .into(),
-                        ControlTarget::Instrument(b.instrument),
+                        ControlTarget::Instrument(lane.instrument),
                     ));
-                    result.push(text(
-                        "PERFORMANCE",
-                        "Transpose",
-                        format!("{:+}st", b.transpose),
-                        ControlTarget::PartTranspose(id),
-                    ));
-                    result.push(text(
-                        "PERFORMANCE",
-                        "Velocity",
-                        format!("{:.0}%", b.velocity_scale * 100.0),
-                        ControlTarget::PartVelocity(id),
-                    ));
-                    for (idx, link) in b.parameter_links.iter().enumerate() {
+                    for &slot in VoiceSlotParam::ALL {
+                        let addr = ParamAddress::Lane { lane: id, slot };
+                        let display = match lane.voice.get_slot(slot) {
+                            Some(v) => slot.format_native(v),
+                            None => match slot {
+                                VoiceSlotParam::Transpose => "+0 st".into(),
+                                VoiceSlotParam::Dynamics => "100%".into(),
+                                VoiceSlotParam::Feel => "Inherited".into(),
+                            },
+                        };
+                        let normalized = self.read_param_normalized(addr);
+                        result.push(Control {
+                            group: "VOICE",
+                            label: slot.label().into(),
+                            display,
+                            normalized,
+                            target: ControlTarget::Param(addr),
+                            controlled: self.param_is_controlled(addr),
+                        });
+                    }
+                    for (idx, entry) in lane.launch.iter().enumerate() {
+                        let node_name = self
+                            .node(entry.node)
+                            .map_or_else(|| "Missing".into(), Node::display_name);
+                        result.push(text(
+                            "LAUNCH",
+                            &format!("Slot {}", idx + 1),
+                            format!("{node_name} ({})", entry.phase.label()),
+                            ControlTarget::Node(entry.node),
+                        ));
+                    }
+                    let project = self.doc.project();
+                    if let Some((outer_site, root_node)) = self.lane_representative_chain(id) {
+                        let inherits = project.inheritance(root_node);
+                        if let Some(harmony) = project
+                            .harmony
+                            .filter(|_| inherits.harmony && project.plays_degree_notes(root_node))
+                        {
+                            result.push(text(
+                                "FROM THE SONG",
+                                "Harmony",
+                                project
+                                    .node(harmony)
+                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                ControlTarget::SongHarmony(harmony),
+                            ));
+                        }
+                        if lane.voice.feel.is_none() {
+                            if let Some(feel) = project.feel.filter(|_| inherits.feel) {
+                                result.push(text(
+                                    "FROM THE SONG",
+                                    "Feel",
+                                    format!("swing {:.0}%", feel * 100.0),
+                                    ControlTarget::SongFeel,
+                                ));
+                            }
+                        }
+                        self.push_chain_controls(
+                            &mut result,
+                            root_node,
+                            outer_site,
+                            lane.instrument,
+                        );
+                    }
+                    for m in project.modulations.iter().filter(
+                        |m| matches!(m.target, ParamAddress::Lane { lane: l, .. } if l == id),
+                    ) {
+                        let slot_lbl = match m.target {
+                            ParamAddress::Lane { slot, .. } => slot.label(),
+                            _ => m.name.as_str(),
+                        };
                         result.push(text(
                             "LINKS",
-                            &format!(
-                                "Per-note {}",
-                                self.format_instrument_param_short(b.instrument, link.target)
-                            ),
-                            self.pattern(link.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
-                            ControlTarget::PartParamLink {
-                                part: b.id,
-                                index: idx,
-                                pattern: link.pattern,
+                            &format!("Mod · {} · {slot_lbl}", m.name),
+                            self.node(m.node)
+                                .map_or_else(|| "Missing".into(), Node::display_name),
+                            ControlTarget::ModulationLink {
+                                id: m.id,
+                                node: m.node,
                             },
                         ));
+                    }
+                    let mut lane_macros: Vec<&cadence_core::macros::MacroControl> =
+                        project.macros.iter().collect();
+                    lane_macros.sort_by_key(|m| m.index);
+                    for mac in lane_macros {
+                        for (b_idx, binding) in mac.bindings.iter().enumerate() {
+                            if let ParamAddress::Lane { lane: l, slot } = binding.target {
+                                if l == id {
+                                    result.push(self.macro_binding_link_control(
+                                        mac,
+                                        b_idx,
+                                        binding,
+                                        slot.label(),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
             }
             Detail::Placement(id) => {
-                if let Some((_, p)) = self.placement(id) {
-                    if let Some(b) = self.part(p.part) {
+                if let Some(block) = self.block(id) {
+                    let project = self.doc.project();
+                    if let Some(lane) = self.lane(block.lane) {
                         result.push(text(
                             "LINKS",
-                            "Part",
-                            b.name.clone(),
-                            ControlTarget::Part(b.id),
+                            "Lane",
+                            lane.name.clone(),
+                            ControlTarget::Lane(lane.id),
                         ));
-                        result.push(text(
-                            "LINKS",
-                            "Pattern",
-                            self.pattern(b.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
-                            ControlTarget::Pattern(b.pattern),
-                        ));
+                        if let BlockKind::Play { placement: p, .. } = &block.kind {
+                            result.push(text(
+                                "LINKS",
+                                "Node",
+                                self.node(p.node)
+                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                ControlTarget::Node(p.node),
+                            ));
+                        }
                         result.push(text(
                             "LINKS",
                             "Instrument",
-                            self.instrument(b.instrument)
+                            self.instrument(lane.instrument)
                                 .map_or("Missing", |i| i.name.as_str())
                                 .into(),
-                            ControlTarget::Instrument(b.instrument),
+                            ControlTarget::Instrument(lane.instrument),
                         ));
+                    }
+                    if let Some(placed) = self.placed_section_of(block.home) {
+                        let scope_label = match block.home {
+                            Home::Instance(_) => format!("this {} (‡)", placed.name),
+                            Home::Section(_) => format!("every {} (§)", placed.name),
+                            Home::Song => String::new(),
+                        };
+                        result.push(text(
+                            "SECTION",
+                            "Scope",
+                            scope_label,
+                            ControlTarget::PlacementScope(id),
+                        ));
+                        for &slot in ConductorSlotParam::ALL {
+                            let addr = ParamAddress::Section {
+                                section: placed.section,
+                                slot,
+                            };
+                            let display = project
+                                .section(placed.section)
+                                .and_then(|s| s.conductor.get_slot(slot))
+                                .map_or_else(|| "Inherited".into(), |v| slot.format_native(v));
+                            let normalized = self.read_param_normalized(addr);
+                            result.push(Control {
+                                group: "SECTION",
+                                label: format!("{} {}", placed.name, slot.label()),
+                                display,
+                                normalized,
+                                target: ControlTarget::Param(addr),
+                                controlled: self.param_is_controlled(addr),
+                            });
+                        }
+                        let meter_display = project
+                            .section(placed.section)
+                            .and_then(|s| s.conductor.time_signature)
+                            .map_or_else(|| "Inherited".into(), |ts| ts.label());
+                        result.push(text(
+                            "SECTION",
+                            &format!("{} Meter", placed.name),
+                            meter_display,
+                            ControlTarget::SectionTimeSignature(placed.section),
+                        ));
+                        if let Some(sec) = project.section(placed.section) {
+                            for &(addr, val) in &sec.values {
+                                result.push(text(
+                                    "SECTION",
+                                    &format!("Pin · {}", self.param_label(addr)),
+                                    self.format_param(addr, val),
+                                    ControlTarget::SectionValue {
+                                        section: sec.id,
+                                        address: addr,
+                                    },
+                                ));
+                            }
+                        }
+                        if let Some(inst) = project.instance(placed.instance) {
+                            for &(addr, val) in &inst.values {
+                                result.push(text(
+                                    "SECTION",
+                                    &format!("Instance pin · {}", self.param_label(addr)),
+                                    self.format_param(addr, val),
+                                    ControlTarget::InstanceValue {
+                                        instance: inst.id,
+                                        address: addr,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    if let BlockKind::Play { placement: p, .. } = &block.kind {
+                        result.push(text(
+                            "CONTEXT",
+                            "Context",
+                            self.format_context_mode(p.context),
+                            ControlTarget::PlacementContext(id),
+                        ));
+                        let inherits = project.inheritance(p.node);
+                        if let Some(harmony) = project
+                            .harmony
+                            .filter(|_| inherits.harmony && project.plays_degree_notes(p.node))
+                        {
+                            result.push(text(
+                                "CONTEXT",
+                                "Song harmony",
+                                project
+                                    .node(harmony)
+                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                ControlTarget::SongHarmony(harmony),
+                            ));
+                        }
+                        let lane_feel = self.lane(block.lane).and_then(|l| l.voice.feel);
+                        if p.voice.feel.is_none() && lane_feel.is_none() {
+                            if let Some(feel) = project.feel.filter(|_| inherits.feel) {
+                                result.push(text(
+                                    "CONTEXT",
+                                    "Song feel",
+                                    format!("swing {:.0}%", feel * 100.0),
+                                    ControlTarget::SongFeel,
+                                ));
+                            }
+                        }
+                        for &slot in VoiceSlotParam::ALL {
+                            let display = match p.voice.get_slot(slot) {
+                                Some(v) => slot.format_native(v),
+                                None => match slot {
+                                    VoiceSlotParam::Transpose => "+0 st".into(),
+                                    VoiceSlotParam::Dynamics => "100%".into(),
+                                    VoiceSlotParam::Feel => "Inherited".into(),
+                                },
+                            };
+                            let normalized = p.voice.get_slot(slot).map(|v| slot.normalize(v));
+                            result.push(Control {
+                                group: "VOICE",
+                                label: slot.label().into(),
+                                display,
+                                normalized,
+                                target: ControlTarget::PlacementVoice {
+                                    placement: id,
+                                    slot,
+                                },
+                                controlled: false,
+                            });
+                        }
                     }
                     result.push(text(
                         "TIMING",
                         "Starts",
-                        format!(
-                            "bar {} · step {}",
-                            p.start_step / 16 + 1,
-                            p.start_step % 16 + 1
-                        ),
+                        self.format_placement_starts(block.start_step(), block.home),
                         ControlTarget::PlacementStart(id),
                     ));
                     result.push(text(
                         "TIMING",
                         "Length",
-                        format!("{} steps", p.length_steps),
+                        format!("{} steps", block.length_steps()),
                         ControlTarget::PlacementLength(id),
                     ));
-                    result.push(text(
-                        "TIMING",
-                        "Phase",
-                        match p.phase {
-                            PhaseMode::Song => "Song",
-                            PhaseMode::Restart => "Restart",
+                    if let BlockKind::Play {
+                        placement: p,
+                        phase,
+                        offset_steps,
+                    } = &block.kind
+                    {
+                        result.push(text(
+                            "TIMING",
+                            "Phase",
+                            phase.label().into(),
+                            ControlTarget::PlacementPhase(id),
+                        ));
+                        let displayed_offset = if *phase == PhaseMode::Section {
+                            project
+                                .strictly_periodic_period(p.node)
+                                .filter(|&period| i64::from(*offset_steps).abs() >= period as i64)
+                                .map_or(*offset_steps, |period| {
+                                    i64::from(*offset_steps).rem_euclid(period as i64) as i32
+                                })
+                        } else {
+                            *offset_steps
+                        };
+                        result.push(text(
+                            "TIMING",
+                            "Offset",
+                            format!("{displayed_offset:+} steps"),
+                            ControlTarget::PlacementOffset(id),
+                        ));
+                        result.push(text(
+                            "TIMING",
+                            "Exceptions",
+                            p.exceptions.len().to_string(),
+                            ControlTarget::Placement(id),
+                        ));
+                        if let Some(lane) = self.lane(block.lane) {
+                            self.push_chain_controls(
+                                &mut result,
+                                p.node,
+                                ChainSite::Placement(id),
+                                lane.instrument,
+                            );
                         }
-                        .into(),
-                        ControlTarget::PlacementPhase(id),
-                    ));
-                    result.push(text(
-                        "TIMING",
-                        "Offset",
-                        format!("{:+} steps", p.offset_steps),
-                        ControlTarget::PlacementOffset(id),
-                    ));
-                    result.push(text(
-                        "TIMING",
-                        "Exceptions",
-                        p.exceptions.len().to_string(),
-                        ControlTarget::Placement(id),
-                    ));
+                    }
                 }
             }
             Detail::None => {}
         }
         result
     }
-    pub(super) fn set_parameter_text(&mut self, name: &str, value: &str) -> Result<Outcome> {
-        if let Some(address) = self.parse_dotted_zone_param(name, false) {
-            let native = self.parse_param_native(address, value)?;
-            return self.apply(Action::SetParam {
-                address,
-                value: native,
-            });
-        }
-        if self.sample_deck_focused() && cadence_core::rack::RackParam::parse(name).is_none() {
-            if let Some((inst_id, zone_id, mod_id)) = self.focused_sample_target() {
-                if let Some(param) = cadence_core::rack::ModuleParam::parse_for_kind(
-                    name,
-                    cadence_core::rack::ModuleKindTag::Sampler,
-                ) {
-                    let address = ParamAddress::from_instrument(
-                        inst_id,
-                        InstrumentParam::Module {
-                            zone: zone_id,
-                            module: mod_id,
-                            param,
-                        },
-                    );
-                    let native = self.parse_param_native(address, value)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
+
+    pub(crate) fn format_context_mode(&self, context: ContextMode) -> String {
+        match context {
+            ContextMode::Follow => "Follow (by time)".into(),
+            ContextMode::Own => "Own (section)".into(),
+            ContextMode::Instance(inst_id) => {
+                let project = self.doc.project();
+                match project
+                    .instance(inst_id)
+                    .and_then(|i| Some((i, project.section(i.section)?)))
+                {
+                    Some((inst, sec)) => {
+                        let bar = project
+                            .bar_map()
+                            .bar_at_step(u64::from(inst.start_step))
+                            .bar
+                            + 1;
+                        format!("Instance · {} (B{bar})", sec.name)
+                    }
+                    None => format!("Instance #{inst_id} (missing → Follow)"),
                 }
             }
-        }
-        let target_detail = if self.deck_active() {
-            self.detail
-        } else if self.sample_deck_focused() {
-            self.focused_sample_target()
-                .map(|(inst_id, _, _)| Detail::Instrument(inst_id))
-                .context("Open the instrument, sample, effect or channel deck before entering its parameter")?
-        } else if self.mixer_canvas_focused() {
-            Detail::Channel(self.selected_channel)
-        } else {
-            bail!(
-                "Open the instrument, sample, effect or channel deck before entering its parameter"
-            );
-        };
-        match target_detail {
-            Detail::Instrument(id) => {
-                let instrument = self.instrument(id).context("Instrument missing")?;
-                let parsed = InstrumentParam::parse_for_rack(name, &instrument.rack, false)
-                    .context(
-                        "Unknown Rack parameter (use pin label, MODULE.PARAM, ZONE.MODULE.PARAM, cN, or rack gain|pan|tune|cutoff|resonance)",
-                    )?;
-                let address = ParamAddress::from_instrument(id, parsed);
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            Detail::Effect(id) => {
-                if matches!(name, "source" | "env_source" | "trigger") {
-                    let trimmed = value.trim();
-                    let lower = trimmed.to_ascii_lowercase();
-                    let next_pat = if matches!(lower.as_str(), "factory" | "bank" | "none" | "off")
-                    {
-                        None
-                    } else if let Ok(pid) = trimmed.parse::<u64>() {
-                        ensure!(self.pattern(pid).is_some(), "Pattern #{pid} not found");
-                        Some(pid)
-                    } else if let Some(pat) = self
-                        .doc
-                        .project()
-                        .patterns
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(trimmed))
-                        .or_else(|| {
-                            self.doc
-                                .project()
-                                .patterns
-                                .iter()
-                                .find(|p| p.name.to_ascii_lowercase().contains(&lower))
-                        })
-                    {
-                        Some(pat.id)
-                    } else {
-                        bail!("Source expects 'factory' or a project pattern name/id");
-                    };
-                    return self.set_filter_env_source(id, next_pat);
-                }
-                let (_, dev) = self.effect(id).context("Effect missing")?;
-                let param = dev.parse_param(name).context("Unknown effect parameter")?;
-                let address = ParamAddress::Effect { device: id, param };
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            Detail::Channel(channel) => {
-                let lower = name.trim().to_ascii_lowercase();
-                if let Some(target_raw) = lower.strip_prefix("send:") {
-                    let target = self.channel_id(target_raw)?;
-                    let address = ParamAddress::Send { channel, target };
-                    let native = self.parse_param_native(address, value)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
-                }
-                if lower == "send" {
-                    let mut parts = value.split_whitespace();
-                    let target_raw = parts
-                        .next()
-                        .context("Usage: :param send <RETURN> <AMOUNT>")?;
-                    let amount_raw = parts
-                        .next()
-                        .context("Usage: :param send <RETURN> <AMOUNT>")?;
-                    ensure!(
-                        parts.next().is_none(),
-                        "Usage: :param send <RETURN> <AMOUNT>"
-                    );
-                    let target = self.channel_id(target_raw)?;
-                    let address = ParamAddress::Send { channel, target };
-                    let native = self.parse_param_native(address, amount_raw)?;
-                    return self.apply(Action::SetParam {
-                        address,
-                        value: native,
-                    });
-                }
-                let param = param_ops::parse_channel_param(name)
-                    .context("Channel parameters: gain|level|trim, pan, send:<RETURN>")?;
-                let address = ParamAddress::Channel { channel, param };
-                let native = self.parse_param_native(address, value)?;
-                self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })
-            }
-            _ => bail!("Open an instrument, effect, or channel before entering its parameter"),
         }
     }
+
+    pub(crate) fn context_mode_candidates(&self, home: Home) -> Vec<ContextMode> {
+        let mut out = Vec::new();
+        out.push(ContextMode::Follow);
+        if home != Home::Song {
+            out.push(ContextMode::Own);
+        }
+        let mut instances: Vec<&SectionInstance> = self.doc.project().instances.iter().collect();
+        instances.sort_by_key(|i| i.start_step);
+        for inst in instances {
+            out.push(ContextMode::Instance(inst.id));
+        }
+        out
+    }
+
+    pub(crate) fn format_placement_starts(&self, start_step: i32, home: Home) -> String {
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
+        let song_pos = if start_step < 0 {
+            let steps = -start_step;
+            format!(
+                "{steps} step{} before bar 1",
+                if steps == 1 { "" } else { "s" }
+            )
+        } else {
+            let span = bar_map.bar_at_step(start_step as u64);
+            let step_in_bar = (start_step as u64 - span.start_step) + 1;
+            format!("bar {} · step {step_in_bar}", span.bar + 1)
+        };
+        let Some(placed) = self.placed_section_of(home) else {
+            return song_pos;
+        };
+        let local = i64::from(start_step) - i64::from(placed.start_step);
+        if local < 0 {
+            let steps = -local;
+            let suffix = if steps == 1 { "" } else { "s" };
+            format!("{song_pos} (-{steps} step{suffix} before {})", placed.name)
+        } else {
+            let sec_spb = project
+                .section(placed.section)
+                .and_then(|s| s.conductor.time_signature)
+                .unwrap_or(project.time_signature)
+                .steps_per_bar() as i64;
+            let sec_bar = local / sec_spb + 1;
+            let sec_step = local % sec_spb + 1;
+            if sec_step == 1 {
+                format!("{song_pos} ({} bar {sec_bar})", placed.name)
+            } else {
+                format!(
+                    "{song_pos} ({} bar {sec_bar} · step {sec_step})",
+                    placed.name
+                )
+            }
+        }
+    }
+
     fn macro_binding_link_control(
         &self,
         mac: &cadence_core::macros::MacroControl,
@@ -1330,34 +1694,110 @@ impl App {
             return Ok(Outcome::default());
         };
         match control.target {
-            ControlTarget::PartTranspose(id) | ControlTarget::PartVelocity(id) => {
-                let mut part = self.part(id).context("Part missing")?.clone();
-                let (key, label) = if matches!(control.target, ControlTarget::PartTranspose(_)) {
-                    part.transpose = (part.transpose
-                        + i16::from(direction) * if coarse { 12 } else { 1 })
-                    .clamp(-96, 96);
-                    (
-                        document::CoalesceKey::PartTranspose(id),
-                        format!("{} transpose → {:+}st", part.name, part.transpose),
-                    )
-                } else {
-                    let step_pct = if coarse { 5.0 } else { 1.0 };
-                    part.velocity_scale = (((part.velocity_scale * 100.0).round()
-                        + f32::from(direction) * step_pct)
-                        / 100.0)
-                        .clamp(0.0, 1.0);
-                    (
-                        document::CoalesceKey::PartVelocity(id),
-                        format!(
-                            "{} velocity → {:.0}%",
-                            part.name,
-                            part.velocity_scale * 100.0
-                        ),
-                    )
-                };
-                self.commit_coalesced(vec![Edit::PutPart { part }], label, key, coalesce)
-            }
             ControlTarget::Param(address) => self.nudge_param(address, direction, coarse, coalesce),
+            ControlTarget::Chain { node, .. } => {
+                self.nudge_node_parameter(node, direction, coarse, coalesce)
+            }
+            ControlTarget::ControlStage { stage, .. } => {
+                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
+                self.apply(Action::SetNodeBypass {
+                    node: stage,
+                    bypassed: !bypassed,
+                })
+            }
+            ControlTarget::PlacementContext(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let pl = block.as_play().context("Silence block has no context")?;
+                let candidates = self.context_mode_candidates(block.home);
+                let pos = candidates
+                    .iter()
+                    .position(|&c| c == pl.context)
+                    .unwrap_or(0) as isize;
+                let step = if direction >= 0 { 1 } else { -1 };
+                let next = candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
+                self.apply(Action::UpdatePlacement {
+                    placement: id,
+                    node: None,
+                    start_step: None,
+                    length_steps: None,
+                    phase: None,
+                    offset_steps: None,
+                    context: Some(next),
+                    voice: None,
+                })
+            }
+            ControlTarget::PlacementVoice { placement, slot } => {
+                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
+                let lane_id = lane.id;
+                let cur = pl.voice.get_slot(slot).unwrap_or(match slot {
+                    VoiceSlotParam::Transpose => 0.0,
+                    VoiceSlotParam::Dynamics => 1.0,
+                    VoiceSlotParam::Feel => self.doc.project().feel.unwrap_or(0.0),
+                });
+                let next = slot.nudge_native(cur, direction, coarse);
+                pl.voice.set_slot(slot, Some(next))?;
+                let label = format!("Placement {} → {}", slot.label(), slot.format_native(next));
+                self.commit_coalesced(
+                    vec![self.put_placement(lane_id, pl)?],
+                    label,
+                    document::CoalesceKey::PlacementVoice { placement, slot },
+                    coalesce,
+                )
+            }
+            ControlTarget::SectionValue { section, address } => {
+                let cur = self
+                    .doc
+                    .project()
+                    .section(section)
+                    .and_then(|s| {
+                        s.values
+                            .iter()
+                            .find(|(a, _)| *a == address)
+                            .map(|(_, v)| *v)
+                    })
+                    .or_else(|| self.read_param_native(address))
+                    .unwrap_or(0.0);
+                let norm0 = self.normalized_for_native(address, cur).unwrap_or(0.0);
+                let norm1 = self.param_native_nudge_normalized(
+                    address,
+                    norm0,
+                    i32::from(direction),
+                    coarse,
+                );
+                let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
+                self.apply(Action::SetSectionValue {
+                    section,
+                    address,
+                    value: Some(native),
+                })
+            }
+            ControlTarget::InstanceValue { instance, address } => {
+                let cur = self
+                    .doc
+                    .project()
+                    .instance(instance)
+                    .and_then(|i| {
+                        i.values
+                            .iter()
+                            .find(|(a, _)| *a == address)
+                            .map(|(_, v)| *v)
+                    })
+                    .or_else(|| self.read_param_native(address))
+                    .unwrap_or(0.0);
+                let norm0 = self.normalized_for_native(address, cur).unwrap_or(0.0);
+                let norm1 = self.param_native_nudge_normalized(
+                    address,
+                    norm0,
+                    i32::from(direction),
+                    coarse,
+                );
+                let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
+                self.apply(Action::SetInstanceValue {
+                    instance,
+                    address,
+                    value: Some(native),
+                })
+            }
             ControlTarget::Mute(channel) => self.apply(Action::SetChannelMuted {
                 channel,
                 muted: !self.doc.flags().channel_muted(channel),
@@ -1374,11 +1814,16 @@ impl App {
             }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
-                    cadence_core::mixer::EffectKind::Filter(p) => p.env_pattern_id,
+                    cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
                     _ => return Ok(Outcome::default()),
                 };
                 let mut candidates: Vec<Option<Id>> = vec![None];
-                candidates.extend(self.filter_env_pattern_candidates().into_iter().map(Some));
+                candidates.extend(self.filter_env_node_candidates().into_iter().map(Some));
+                if let Some(cur) = current {
+                    if !candidates.contains(&Some(cur)) {
+                        candidates.push(Some(cur));
+                    }
+                }
                 let pos = candidates.iter().position(|&c| c == current).unwrap_or(0) as isize;
                 let step = if direction >= 0 { 1 } else { -1 };
                 let next_idx = (pos + step).rem_euclid(candidates.len() as isize) as usize;
@@ -1388,50 +1833,75 @@ impl App {
             ControlTarget::Zone { instrument, field } => {
                 self.nudge_zone_control(instrument, field, direction, coarse, coalesce)
             }
+            ControlTarget::PlacementScope(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home {
+                    Home::Section(_) => self.apply(Action::OwnSectionBlock {
+                        placement: Some(id),
+                    }),
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Song => Ok(Outcome::default()),
+                }
+            }
+            ControlTarget::SectionTimeSignature(section_id) => {
+                let cur = self
+                    .doc
+                    .project()
+                    .section(section_id)
+                    .context("Section missing")?
+                    .conductor
+                    .time_signature;
+                let mut choices: Vec<Option<cadence_core::music::TimeSignature>> = vec![None];
+                choices.extend(
+                    cadence_core::music::TimeSignature::PRESETS
+                        .iter()
+                        .copied()
+                        .map(Some),
+                );
+                let idx = choices.iter().position(|&c| c == cur).unwrap_or(0) as isize;
+                let step = if coarse { 3 } else { 1 } * isize::from(direction.signum());
+                let next = (idx + step).rem_euclid(choices.len() as isize) as usize;
+                self.apply(Action::SetSectionTimeSignature {
+                    section: section_id,
+                    time_signature: choices[next],
+                })
+            }
             ControlTarget::PlacementStart(id) => {
-                let shift = i64::from(direction) * if coarse { 16 } else { 4 };
+                let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 self.reshape_placement(id, shift, 0, coalesce)
             }
             ControlTarget::PlacementLength(id) => {
-                let resize = i64::from(direction) * if coarse { 16 } else { 4 };
+                let resize = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 self.reshape_placement(id, 0, resize, coalesce)
             }
             ControlTarget::PlacementPhase(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.phase = match updated.phase {
-                    PhaseMode::Song => PhaseMode::Restart,
-                    PhaseMode::Restart => PhaseMode::Song,
-                };
-                let label = format!(
-                    "Placement phase → {}",
-                    match updated.phase {
-                        PhaseMode::Song => "Song",
-                        PhaseMode::Restart => "Restart",
-                    }
-                );
+                let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no phase")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
+                let phases = block.home.phases();
+                let at = phases.iter().position(|phase| *phase == cur_phase);
+                let next = phases[at.map_or(0, |at| {
+                    (at as i64 + i64::from(direction)).rem_euclid(phases.len() as i64) as usize
+                })];
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    label,
+                    vec![self.put_placement_clock(id, next, cur_offset)?],
+                    format!("Placement phase → {}", next.label()),
                 )
             }
             ControlTarget::PlacementOffset(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                let step = i32::from(direction) * if coarse { 16 } else { 1 };
-                updated.offset_steps = (updated.offset_steps + step).clamp(-1_048_576, 1_048_576);
-                let label = format!("Placement offset → {:+} steps", updated.offset_steps);
+                let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no offset")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
+                let step = i32::from(direction)
+                    * if coarse {
+                        self.placement_nudge_stride(id, true) as i32
+                    } else {
+                        1
+                    };
+                let offset = (cur_offset + step).clamp(-1_048_576, 1_048_576);
                 self.commit_coalesced(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    label,
+                    vec![self.put_placement_clock(id, cur_phase, offset)?],
+                    format!("Placement offset → {offset:+} steps"),
                     document::CoalesceKey::PlacementOffset(id),
                     coalesce,
                 )
@@ -1593,49 +2063,93 @@ impl App {
         )
     }
 
-    /// Reset the currently focused object-deck control to its default value (`Alt+Backspace`).
+    /// Reset the currently focused object-deck control to its default value (`Backspace` in `Mode::Edit`).
     pub(super) fn reset_focused_control(&mut self) -> Result<Outcome> {
         let Some(control) = self.control_descriptors().get(self.control_cursor).cloned() else {
             return Ok(Outcome::default());
         };
         match control.target {
             ControlTarget::Param(address) => self.reset_param_default(address),
-            ControlTarget::PartTranspose(id) => {
-                let mut part = self.part(id).context("Part missing")?.clone();
-                part.transpose = 0;
-                let label = format!("Reset {} transpose → 0st", part.name);
-                self.commit(vec![Edit::PutPart { part }], label)
+            ControlTarget::Chain { node, .. } => {
+                if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
+                    return self.reset_param_default(ParamAddress::Node { node, param });
+                }
+                Ok(Outcome::default())
             }
-            ControlTarget::PartVelocity(id) => {
-                let mut part = self.part(id).context("Part missing")?.clone();
-                part.velocity_scale = 1.0;
-                let label = format!("Reset {} velocity → 100%", part.name);
-                self.commit(vec![Edit::PutPart { part }], label)
+            ControlTarget::ControlStage { stage, .. } => self.apply(Action::SetNodeBypass {
+                node: stage,
+                bypassed: false,
+            }),
+            ControlTarget::PlacementContext(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let default_ctx = if block.home == Home::Song {
+                    ContextMode::Follow
+                } else {
+                    ContextMode::Own
+                };
+                self.apply(Action::UpdatePlacement {
+                    placement: id,
+                    node: None,
+                    start_step: None,
+                    length_steps: None,
+                    phase: None,
+                    offset_steps: None,
+                    context: Some(default_ctx),
+                    voice: None,
+                })
+            }
+            ControlTarget::PlacementVoice { placement, slot } => {
+                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
+                let lane_id = lane.id;
+                if pl.voice.get_slot(slot).is_some() {
+                    pl.voice.set_slot(slot, None)?;
+                    let label = format!("Reset placement {} → default", slot.label());
+                    return self.commit(vec![self.put_placement(lane_id, pl)?], label);
+                }
+                Ok(Outcome::default())
+            }
+            ControlTarget::SectionValue { section, address } => {
+                self.apply(Action::SetSectionValue {
+                    section,
+                    address,
+                    value: None,
+                })
+            }
+            ControlTarget::InstanceValue { instance, address } => {
+                self.apply(Action::SetInstanceValue {
+                    instance,
+                    address,
+                    value: None,
+                })
+            }
+            ControlTarget::PlacementScope(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home {
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Section(_) | Home::Song => Ok(Outcome::default()),
+                }
+            }
+            ControlTarget::SectionTimeSignature(section_id) => {
+                self.apply(Action::SetSectionTimeSignature {
+                    section: section_id,
+                    time_signature: None,
+                })
             }
             ControlTarget::PlacementOffset(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.offset_steps = 0;
+                let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no offset")?;
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
+                    vec![self.put_placement_clock(id, cur_phase, 0)?],
                     "Reset placement offset → 0 steps".into(),
                 )
             }
             ControlTarget::PlacementPhase(id) => {
-                let (lane, pl) = self.placement(id).context("Placement missing")?;
-                let lane_id = lane.id;
-                let mut updated = pl.clone();
-                updated.phase = PhaseMode::Song;
+                let block = self.block(id).context("Placement missing")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
+                let phase = block.home.phases()[0];
                 self.commit(
-                    vec![Edit::PutPlacement {
-                        lane: lane_id,
-                        placement: updated,
-                    }],
-                    "Reset placement phase → Song".into(),
+                    vec![self.put_placement_clock(id, phase, cur_offset)?],
+                    format!("Reset placement phase → {}", phase.label()),
                 )
             }
             ControlTarget::Mute(channel) => self.apply(Action::SetChannelMuted {

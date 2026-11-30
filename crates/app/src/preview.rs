@@ -1,7 +1,6 @@
 //! Pattern audition (solo when stopped, layered on the launch boundary when
 //! playing), cueing, single-note audition, and unified transport observation.
 use super::*;
-use cadence_core::live::position_label;
 use cadence_core::timeline::Segment;
 
 impl App {
@@ -96,16 +95,29 @@ impl App {
         serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select an instrument, press B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
     }
 
-    pub fn inspect(&self, pattern: Option<Id>) -> serde_json::Value {
-        let id = pattern.or(self.selected_pattern);
-        let material = id.and_then(|id| self.pattern(id));
+    pub fn inspect(&self, node: Option<Id>) -> serde_json::Value {
+        let id = node.or(self.selected_node);
+        let material = id.and_then(|id| self.node(id));
         let preview = id.map(|id| {
             self.doc
                 .project()
-                .preview(id, self.cursor as i64, 16)
+                .preview_node(id, self.cursor as i64, 16)
                 .map_err(|e| e.to_string())
         });
-        serde_json::json!({"pattern":material,"period":id.and_then(|id|self.doc.project().pattern_period(id).ok()),"dependencies":id.and_then(|id|self.doc.project().dependencies(id).ok()),"consumers":id.map(|id|self.consumers(id)),"preview":preview,"placement":self.selected_placement.and_then(|id|self.placement(id).map(|(_,p)|p)),"part":self.selected_part_object(),"instrument":self.selected_instrument_object(),"scope":self.scope,"modulations":self.doc.project().modulations,"ducks":self.doc.project().ducks,"required_instrument_ids":self.doc.compiled().required_instrument_ids})
+        serde_json::json!({
+            "node": material,
+            "period": id.and_then(|id| self.doc.project().node_period(id).ok()),
+            "dependencies": id.and_then(|id| self.doc.project().dependencies(id).ok()),
+            "consumers": id.map(|id| self.consumers(id)),
+            "preview": preview,
+            "placement": self.selected_placement.and_then(|id| self.placement(id).map(|(_, p)| p)),
+            "lane": self.selected_lane.and_then(|id| self.lane(id)),
+            "instrument": self.selected_instrument_object(),
+            "scope": self.scope,
+            "modulations": self.doc.project().modulations,
+            "ducks": self.doc.project().ducks,
+            "required_instrument_ids": self.doc.compiled().required_instrument_ids,
+        })
     }
 
     /// Cue song step `step` (preserving active overrides and ringing voices/tails).
@@ -152,12 +164,10 @@ impl App {
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
         out.transport.push(TransportIntent::Play { playing });
+        let pos = self.doc.project().bar_map().format_pos(step as u64);
         self.status = format!(
-            "{} song at {:03}.{}.{} · Arrange cursor unchanged",
+            "{} song at {pos} · Arrange cursor unchanged",
             if playing { "Playing" } else { "Cued" },
-            step / 16 + 1,
-            step % 16 / 4 + 1,
-            step % 4 + 1
         );
         Ok(out)
     }
@@ -194,30 +204,30 @@ impl App {
         Ok(())
     }
 
-    /// Audition a note pattern in context using the active instrument.
-    pub(super) fn start_audition(&mut self, pattern: Id, length: Option<usize>) -> Result<Outcome> {
+    /// Audition a note node in context using the active instrument.
+    pub(super) fn start_audition(&mut self, node: Id, length: Option<usize>) -> Result<Outcome> {
         let instrument = self
             .active_instrument()
             .filter(|id| self.instrument(*id).is_some())
             .unwrap_or(AUDITION_INSTRUMENT_ID);
-        self.start_audition_on(pattern, instrument, length)
+        self.start_audition_on(node, instrument, length)
     }
 
-    /// Audition a note pattern through an explicit `instrument` ID:
+    /// Audition a note node through an explicit `instrument` ID:
     /// - Stopped: plays alone from step 0 with transport parked, restoring on stop.
     /// - Playing: joins over the live mix on the launch boundary without
     ///   disturbing any other instrument, take, or override.
     pub(super) fn start_audition_on(
         &mut self,
-        pattern: Id,
+        node: Id,
         instrument: Id,
         length: Option<usize>,
     ) -> Result<Outcome> {
         ensure!(
-            self.doc.project().pattern_type(pattern)? == PatternType::Notes,
+            self.doc.project().node_type(node)? == NodeType::Notes,
             "Rhythm/value sources need a note-producing derivation to audition"
         );
-        let period = self.pattern_period(pattern);
+        let period = self.node_period(node);
         let length = length.unwrap_or(period.min(material::MAX_LITERAL_STEPS));
         ensure!(
             (1..=material::MAX_LITERAL_STEPS).contains(&length),
@@ -233,7 +243,7 @@ impl App {
                 ));
             }
             self.live.audition = Some(Audition {
-                pattern,
+                node,
                 instrument,
                 anchor: 0,
                 length,
@@ -256,7 +266,7 @@ impl App {
                 .live
                 .boundary(self.doc.project(), self.doc.project().timing.launch)?;
             self.live.audition = Some(Audition {
-                pattern,
+                node,
                 instrument,
                 anchor,
                 length,
@@ -265,7 +275,7 @@ impl App {
             self.refresh_audio()?;
             self.status = format!(
                 "AUDITION (LIVE) · {length} steps · joins at {} · a / Esc stops",
-                position_label(anchor)
+                self.transport_step_position_label(anchor)
             );
             Ok(Outcome {
                 changed: true,
@@ -305,22 +315,22 @@ impl App {
     }
 
     /// Re-validate an active audition after a document edit or undo/redo; stop
-    /// cleanly if its pattern or sample disappeared.
+    /// cleanly if its node or sample disappeared.
     pub(super) fn validate_active_audition(&mut self, out: &mut Outcome) -> Result<()> {
         let Some(aud) = self.live.audition else {
             return Ok(());
         };
-        let pattern_ok = self
+        let node_ok = self
             .doc
             .project()
-            .pattern_type(aud.pattern)
-            .is_ok_and(|t| t == PatternType::Notes);
+            .node_type(aud.node)
+            .is_ok_and(|t| t == NodeType::Notes);
         let instrument_ok = if self.instrument(aud.instrument).is_some() {
             self.instrument_samples_ready(aud.instrument).is_ok()
         } else {
             aud.instrument == AUDITION_INSTRUMENT_ID
         };
-        if !pattern_ok || !instrument_ok {
+        if !node_ok || !instrument_ok {
             let stopped = self.stop_audition()?;
             out.changed |= stopped.changed;
             out.transport.extend(stopped.transport);
@@ -331,25 +341,58 @@ impl App {
     }
 
     pub(super) fn audition_current(&mut self) -> Result<Outcome> {
-        let step = self.current_note()?;
-        if !step.active {
+        let events = self.current_notes()?;
+        if events.is_empty() {
             return Ok(Outcome::default());
         }
-        let midi = self
-            .doc
-            .project()
-            .pitch_midi(step.degree, step.accidental, 0);
+        let voices = crate::editing::step_voices_sorted(self.doc.project(), &events);
+        let Some(voice) = voices.get(self.note_voice).or_else(|| voices.first()) else {
+            return Ok(Outcome::default());
+        };
+        let (midi, velocity) = (voice.midi, voice.velocity);
         if let Some(id) = self.selected_instrument {
             self.instrument_samples_ready(id)?;
             Ok(Outcome {
-                audition_instrument: Some((id, midi, step.velocity)),
+                audition_instrument: Some((id, midi, velocity)),
                 ..Outcome::default()
             })
         } else {
             Ok(Outcome {
-                rack_audition: Some((self.preview_patch.clone(), midi, step.velocity)),
+                rack_audition: Some((self.preview_patch.clone(), midi, velocity)),
                 ..Outcome::default()
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Boundary;
+
+    #[test]
+    fn live_audition_status_reports_song_bar_position_after_cue() {
+        let mut project = Project::demo();
+        project.bars = 32;
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 0;
+        let node = project.lanes[0].placements[0].node;
+        let instrument = project.lanes[0].instrument;
+        let mut app = App::new_in_memory(project, "audition-song-bar.json".into()).unwrap();
+
+        // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is still in bar 1.
+        app.apply(Action::CueSong {
+            step: 16 * 16,
+            play: true,
+        })
+        .unwrap();
+        app.advance(4);
+
+        app.start_audition_on(node, instrument, None).unwrap();
+        assert!(
+            app.status.contains("joins at 018.1.1"),
+            "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
+            app.status
+        );
     }
 }

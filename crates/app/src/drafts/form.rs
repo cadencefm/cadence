@@ -1,6 +1,9 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
+use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, PatternKind, STEPS_PER_BAR};
+use cadence_core::material::{BarMap, Id, Key, NodeBody, SWING_AMOUNT};
+use cadence_core::music::TimeSignature;
+use cadence_core::params::ConductorSlotParam;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DraftField {
@@ -9,7 +12,6 @@ pub enum DraftField {
     Period,
     Interpolation,
     ValueUnit,
-    MiniCode,
     Pulses,
     Rotation,
     Seed,
@@ -21,10 +23,13 @@ pub enum DraftField {
     Rhythm,
     Source,
     AltSource,
-    ExtraParts,
+    ExtraNodes,
     VelocitySource,
     GateSource,
+    ControlSource,
+    ControlTarget,
     Semitones,
+    VelocityScale,
     DegreeOffset,
     Velocity,
     Gate,
@@ -45,21 +50,23 @@ pub enum DraftField {
     Sample,
     SampleFolder,
     Channel,
-    Pattern,
-    PatternLength,
+    Node,
+    NodeLength,
     Instrument,
-    Part,
-    PartTranspose,
-    PartVelocity,
+    VoiceTranspose,
+    VoiceDynamics,
     Lane,
     Start,
     Duration,
+    SectionKey,
+    SectionHarmony,
+    SectionTempo,
+    SectionFeel,
+    SectionTimeSignature,
     Phase,
     Offset,
-    PatternName,
     InstrumentName,
     ChannelName,
-    PartName,
     LaneName,
     ChannelKind,
     ChannelOutput,
@@ -73,33 +80,32 @@ pub enum DraftField {
     DuckTarget,
     DuckDepth,
     DuckRecovery,
-    ModPattern,
+    ModNode,
     ModTarget,
     ModParam,
     PresetCategory,
     BounceAction,
     BounceScope,
-    BouncePart,
-    BouncePattern,
+    BounceLane,
+    BounceNode,
     BounceRange,
     BounceTarget,
     BounceZoneInstrument,
     BounceZone,
     BounceZoneMidi,
-    BounceCreatePart,
+    BounceCreateLane,
     RecordAction,
     RecordMode,
     RecordBars,
 }
 
 impl DraftField {
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 90] = [
         Self::Kind,
         Self::Name,
         Self::Period,
         Self::Interpolation,
         Self::ValueUnit,
-        Self::MiniCode,
         Self::Pulses,
         Self::Rotation,
         Self::Seed,
@@ -111,10 +117,13 @@ impl DraftField {
         Self::Rhythm,
         Self::Source,
         Self::AltSource,
-        Self::ExtraParts,
+        Self::ExtraNodes,
         Self::VelocitySource,
         Self::GateSource,
+        Self::ControlSource,
+        Self::ControlTarget,
         Self::Semitones,
+        Self::VelocityScale,
         Self::DegreeOffset,
         Self::Velocity,
         Self::Gate,
@@ -135,21 +144,23 @@ impl DraftField {
         Self::Sample,
         Self::SampleFolder,
         Self::Channel,
-        Self::Pattern,
-        Self::PatternLength,
+        Self::Node,
+        Self::NodeLength,
         Self::Instrument,
-        Self::Part,
-        Self::PartTranspose,
-        Self::PartVelocity,
+        Self::VoiceTranspose,
+        Self::VoiceDynamics,
         Self::Lane,
         Self::Start,
         Self::Duration,
+        Self::SectionKey,
+        Self::SectionHarmony,
+        Self::SectionTempo,
+        Self::SectionFeel,
+        Self::SectionTimeSignature,
         Self::Phase,
         Self::Offset,
-        Self::PatternName,
         Self::InstrumentName,
         Self::ChannelName,
-        Self::PartName,
         Self::LaneName,
         Self::ChannelKind,
         Self::ChannelOutput,
@@ -163,20 +174,20 @@ impl DraftField {
         Self::DuckTarget,
         Self::DuckDepth,
         Self::DuckRecovery,
-        Self::ModPattern,
+        Self::ModNode,
         Self::ModTarget,
         Self::ModParam,
         Self::PresetCategory,
         Self::BounceAction,
         Self::BounceScope,
-        Self::BouncePart,
-        Self::BouncePattern,
+        Self::BounceLane,
+        Self::BounceNode,
         Self::BounceRange,
         Self::BounceTarget,
         Self::BounceZoneInstrument,
         Self::BounceZone,
         Self::BounceZoneMidi,
-        Self::BounceCreatePart,
+        Self::BounceCreateLane,
         Self::RecordAction,
         Self::RecordMode,
         Self::RecordBars,
@@ -189,7 +200,6 @@ impl DraftField {
             Self::Period => "Period / steps",
             Self::Interpolation => "Interpolation",
             Self::ValueUnit => "Value unit",
-            Self::MiniCode => "Mini-notation",
             Self::Pulses => "Pulses",
             Self::Rotation => "Rotation",
             Self::Seed => "Seed",
@@ -197,14 +207,17 @@ impl DraftField {
             Self::Maximum => "Maximum",
             Self::Operation => "Operation",
             Self::Notes => "Notes source",
-            Self::Degrees => "Degree source",
+            Self::Degrees => "Degree curve",
             Self::Rhythm => "Trigger source",
-            Self::Source => "Source pattern",
+            Self::Source => "Source node",
             Self::AltSource => "Second / alt source",
-            Self::ExtraParts => "Additional parts",
+            Self::ExtraNodes => "Additional nodes",
             Self::VelocitySource => "Velocity curve",
             Self::GateSource => "Gate curve",
+            Self::ControlSource => "Control curve",
+            Self::ControlTarget => "Control target",
             Self::Semitones => "Semitones",
+            Self::VelocityScale => "Velocity scale",
             Self::DegreeOffset => "Degree offset",
             Self::Velocity => "Velocity",
             Self::Gate => "Gate / steps",
@@ -225,21 +238,23 @@ impl DraftField {
             Self::Sample => "Sample",
             Self::SampleFolder => "Sample folder",
             Self::Channel => "Audio destination",
-            Self::Pattern => "Note material",
-            Self::PatternLength => "Note length / steps",
+            Self::Node => "Note material",
+            Self::NodeLength => "Note length / steps",
             Self::Instrument => "Instrument",
-            Self::Part => "Part",
-            Self::PartTranspose => "Transpose / semitones",
-            Self::PartVelocity => "Velocity scale",
+            Self::VoiceTranspose => "Transpose / semitones",
+            Self::VoiceDynamics => "Dynamics / velocity",
             Self::Lane => "Lane",
             Self::Start => "Start / bar or step",
             Self::Duration => "Duration / bars or steps",
+            Self::SectionKey => "Key (blank=Song)",
+            Self::SectionHarmony => "Harmony",
+            Self::SectionTempo => "Tempo (blank=Song)",
+            Self::SectionFeel => "Feel / swing (blank=Song)",
+            Self::SectionTimeSignature => "Meter (blank=Song)",
             Self::Phase => "Clock phase",
             Self::Offset => "Offset / steps",
-            Self::PatternName => "New pattern name",
             Self::InstrumentName => "New instrument name",
             Self::ChannelName => "New Audio channel",
-            Self::PartName => "New part name",
             Self::LaneName => "New lane name",
             Self::ChannelKind => "Channel type",
             Self::ChannelOutput => "Output bus",
@@ -249,24 +264,24 @@ impl DraftField {
             Self::SendSource => "Source channel",
             Self::SendTarget => "Return channel",
             Self::SendAmount => "Send level",
-            Self::DuckSource => "Sidechain part",
+            Self::DuckSource => "Sidechain lane",
             Self::DuckTarget => "Target channel",
             Self::DuckDepth => "Duck depth",
             Self::DuckRecovery => "Recovery / ms",
-            Self::ModPattern => "Value source",
-            Self::ModTarget => "Target node",
+            Self::ModNode => "Value curve",
+            Self::ModTarget => "Target",
             Self::ModParam => "Target parameter",
             Self::PresetCategory => "Preset category",
             Self::BounceAction => "Action",
             Self::BounceScope => "Bounce scope",
-            Self::BouncePart => "Source part",
-            Self::BouncePattern => "Source pattern",
+            Self::BounceLane => "Source lane",
+            Self::BounceNode => "Source node",
             Self::BounceRange => "Bar range (A..B)",
             Self::BounceTarget => "Bounce target",
             Self::BounceZoneInstrument => "Target Rack",
             Self::BounceZone => "Target zone",
             Self::BounceZoneMidi => "Zone MIDI note",
-            Self::BounceCreatePart => "Trigger part (--part)",
+            Self::BounceCreateLane => "Arrange lane",
             Self::RecordAction => "Action",
             Self::RecordMode => "Timing mode",
             Self::RecordBars => "Length (bars, blank=open)",
@@ -281,9 +296,10 @@ impl DraftField {
                 | Self::Rhythm
                 | Self::Source
                 | Self::AltSource
-                | Self::ExtraParts
+                | Self::ExtraNodes
                 | Self::VelocitySource
                 | Self::GateSource
+                | Self::ControlSource
         )
     }
 
@@ -338,11 +354,20 @@ pub struct DraftView {
     pub hints: Vec<(&'static str, &'static str)>,
 }
 
+/// Placeholder ID used inside `DraftSubmission::body.side` for inline side-input nodes
+/// that `commit_authoring` materializes atomically before inserting the parent node.
+pub(crate) const INLINE_SIDE_PLACEHOLDER_ID: Id = 0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DraftSubmission {
     pub target: Option<Id>,
-    pub name: String,
-    pub kind: PatternKind,
+    /// Where the new transform goes when the form adds one to a chain.
+    pub wrap: Option<ChainSite>,
+    /// `None` creates/keeps an inline unnamed node; `Some` names it in the Bank.
+    pub name: Option<String>,
+    pub body: NodeBody,
+    /// Inline unnamed side-input nodes `(side_index, NodeBody)` created atomically with `body`.
+    pub inline_sides: Vec<(usize, NodeBody)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -355,15 +380,15 @@ pub enum DraftOutcome {
 pub(super) fn is_picker(field: DraftField) -> bool {
     matches!(
         field,
-        DraftField::Pattern
+        DraftField::Node
             | DraftField::Instrument
             | DraftField::Channel
-            | DraftField::Part
             | DraftField::Lane
             | DraftField::InstrumentKind
             | DraftField::Preset
             | DraftField::Sample
             | DraftField::KitSource
+            | DraftField::SectionHarmony
             | DraftField::Phase
             | DraftField::ChannelKind
             | DraftField::ChannelOutput
@@ -373,18 +398,18 @@ pub(super) fn is_picker(field: DraftField) -> bool {
             | DraftField::SendTarget
             | DraftField::DuckSource
             | DraftField::DuckTarget
-            | DraftField::ModPattern
+            | DraftField::ModNode
             | DraftField::ModTarget
             | DraftField::ModParam
             | DraftField::PresetCategory
             | DraftField::BounceAction
             | DraftField::BounceScope
-            | DraftField::BouncePart
-            | DraftField::BouncePattern
+            | DraftField::BounceLane
+            | DraftField::BounceNode
             | DraftField::BounceTarget
             | DraftField::BounceZoneInstrument
             | DraftField::BounceZone
-            | DraftField::BounceCreatePart
+            | DraftField::BounceCreateLane
             | DraftField::RecordAction
             | DraftField::RecordMode
     )
@@ -394,10 +419,8 @@ pub(super) fn is_name(field: DraftField) -> bool {
     matches!(
         field,
         DraftField::Name
-            | DraftField::PatternName
             | DraftField::InstrumentName
             | DraftField::ChannelName
-            | DraftField::PartName
             | DraftField::LaneName
     )
 }
@@ -438,6 +461,26 @@ pub(super) fn unique_name<'a>(
     crate::unique_name(base, names, Some(limit))
 }
 
+/// Parse an integer field and hold it to `bounds`, one of the parameter bounds in
+/// `cadence_core::material`.
+pub(super) fn bounded<T>(text: &str, bounds: &std::ops::RangeInclusive<T>, label: &str) -> Result<T>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+{
+    let value = text
+        .trim()
+        .parse::<T>()
+        .ok()
+        .with_context(|| format!("{label} must be an integer"))?;
+    ensure!(
+        bounds.contains(&value),
+        "{label} must be {}..{}",
+        bounds.start(),
+        bounds.end()
+    );
+    Ok(value)
+}
+
 pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> Result<i16> {
     let value = text
         .trim()
@@ -450,8 +493,113 @@ pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> R
     Ok(value)
 }
 
-pub(super) fn parse_normalized(text: &str) -> Result<f32> {
-    crate::param_ops::parse_normalized(text)
+/// Parse a percentage or unit-decimal scalar held within `bounds` (e.g. `0.0..=2.0` accepts
+/// `80`, `80%`, `0.8`, `150`, `150%`, `1.5`, `200%`).
+pub(super) fn parse_percent_in(
+    raw: &str,
+    bounds: &std::ops::RangeInclusive<f32>,
+    label: &str,
+) -> Result<f32> {
+    let lo_pct = (*bounds.start() * 100.0).round();
+    let hi_pct = (*bounds.end() * 100.0).round();
+    let msg = format!("{label} must be {lo_pct:.0}%..{hi_pct:.0}% (e.g. 80, 80%, or 0.8)");
+    let trimmed = raw.trim();
+    let value = if let Some(percent) = trimmed.strip_suffix('%') {
+        let pct = percent.trim().parse::<f32>().with_context(|| msg.clone())?;
+        ensure!(pct.is_finite(), "{msg}");
+        pct / 100.0
+    } else {
+        let num = trimmed.parse::<f32>().with_context(|| msg.clone())?;
+        ensure!(num.is_finite(), "{msg}");
+        if trimmed.contains('.') && bounds.contains(&num) {
+            num
+        } else {
+            num / 100.0
+        }
+    };
+    ensure!(value.is_finite() && bounds.contains(&value), "{msg}");
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+/// Parse a section key override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `"F major"` / `"D3 dorian"`).
+pub(super) fn parse_section_key(
+    raw: &str,
+    default_scale: &[i8],
+    custom_scale: Option<&[i8]>,
+) -> Result<Option<Key>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("song")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(None);
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let root_tok = parts.next().unwrap_or("");
+    let root_midi = cadence_core::music::parse_root_midi(root_tok).context(
+        "Key expects a note and optional scale (e.g. F major, D minor, Bb3 dorian) or blank for Song",
+    )?;
+    let scale = match parts.next().map(str::trim).filter(|s| !s.is_empty()) {
+        None => default_scale.to_vec(),
+        Some(rest) if rest.eq_ignore_ascii_case("custom") => custom_scale
+            .map(<[i8]>::to_vec)
+            .context("Enter a named scale (e.g. major, minor, dorian, harmonic minor)")?,
+        Some(rest) => cadence_core::music::named_scale(rest).with_context(|| {
+            format!(
+                "Unknown scale '{rest}'; try major, minor, dorian, phrygian, lydian, mixolydian, harmonic minor, pentatonic, blues, chromatic"
+            )
+        })?,
+    };
+    Ok(Some(Key { root_midi, scale }))
+}
+
+/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `TEMPO_BPM`).
+pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("song")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(None);
+    }
+    let bpm = ConductorSlotParam::Tempo.parse_native(trimmed)?;
+    Ok(Some(f64::from(bpm)))
+}
+
+/// Parse a section feel/swing override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, `"straight"` -> `Some(0.0)`, or `0%..45%`).
+pub(super) fn parse_section_feel(raw: &str) -> Result<Option<f32>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("song")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("straight") {
+        return Ok(Some(0.0));
+    }
+    let amount = crate::param_ops::parse_percent(trimmed)?;
+    ensure!(
+        SWING_AMOUNT.contains(&amount),
+        "Section feel must be 0%..45% (or 'straight', or blank for Song)"
+    );
+    Ok(Some(amount))
+}
+
+/// Parse a section meter override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `N/D`).
+pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSignature>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("song")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(None);
+    }
+    Ok(Some(TimeSignature::parse(trimmed)?))
 }
 
 pub(super) fn parse_midi_note(text: &str) -> Result<u8> {
@@ -481,39 +629,89 @@ fn parse_units(text: &str) -> Result<(u32, bool)> {
     Ok((value, steps))
 }
 
-pub fn parse_position(text: &str) -> Result<u32> {
+pub fn parse_position_in(text: &str, bar_map: &BarMap) -> Result<u32> {
     let (value, steps) = parse_units(text)?;
     if steps {
         Ok(value - 1)
     } else {
-        (value - 1)
-            .checked_mul(STEPS_PER_BAR as u32)
-            .context("Start position overflow")
+        let step = bar_map.bar_start((value - 1) as usize);
+        u32::try_from(step).context("Start position overflow")
     }
 }
 
-pub fn parse_duration(text: &str) -> Result<u32> {
+/// Parsed placement start: either a 1-based song bar/step (`"2"`, `"2b"`, `"17s"`) or a
+/// signed negative pickup offset before the owning section's start (`"-4s"`, `"-2"`, `"-1b"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacementPosition {
+    Absolute(u32),
+    Pickup(i32),
+}
+
+/// Parse a placement start position, allowing signed negative pickup offsets (`-4s`, `-2`, `-1b`)
+/// alongside standard 1-based song bars/steps (`2`, `2b`, `17s`).
+pub(crate) fn parse_placement_position_in(
+    text: &str,
+    bar_map: &BarMap,
+    meter: TimeSignature,
+) -> Result<PlacementPosition> {
+    const FMT_ERR: &str =
+        "Use whole bars (4 or 4b), sixteenth steps (5s), or a negative pickup (-4s, -2, -1b)";
+    let trimmed = text.trim();
+    if let Some(neg) = trimmed.strip_prefix('-') {
+        let neg = neg.trim();
+        let (digits, bars) = if let Some(t) = neg.strip_suffix(['b', 'B']) {
+            (t.trim(), true)
+        } else if let Some(t) = neg.strip_suffix(['s', 'S']) {
+            (t.trim(), false)
+        } else {
+            (neg, false)
+        };
+        ensure!(!digits.starts_with('+'), "{FMT_ERR}");
+        let count_u32: u32 = digits.parse().context(FMT_ERR)?;
+        ensure!(
+            count_u32 > 0,
+            "Pickup offset must be at least 1 step before start (e.g. -4s or -1b)"
+        );
+        let count = i32::try_from(count_u32).context("Pickup offset overflow")?;
+        let steps = if bars {
+            count
+                .checked_mul(meter.steps_per_bar() as i32)
+                .context("Pickup offset overflow")?
+        } else {
+            count
+        };
+        let signed = steps.checked_neg().context("Pickup offset overflow")?;
+        return Ok(PlacementPosition::Pickup(signed));
+    }
+    Ok(PlacementPosition::Absolute(parse_position_in(
+        trimmed, bar_map,
+    )?))
+}
+
+pub fn parse_duration_in(text: &str, meter: TimeSignature) -> Result<u32> {
     let (value, steps) = parse_units(text)?;
     if steps {
         Ok(value)
     } else {
         value
-            .checked_mul(STEPS_PER_BAR as u32)
+            .checked_mul(meter.steps_per_bar() as u32)
             .context("Duration overflow")
     }
 }
 
-pub(super) fn format_start(step: u32) -> String {
-    if step.is_multiple_of(16) {
-        (step / 16 + 1).to_string()
+pub(super) fn format_start_in(step: u32, bar_map: &BarMap) -> String {
+    let span = bar_map.bar_at_step(u64::from(step));
+    if u64::from(step) == span.start_step {
+        (span.bar + 1).to_string()
     } else {
         format!("{}s", step + 1)
     }
 }
 
-pub(super) fn format_duration(length: u32) -> String {
-    if length.is_multiple_of(16) {
-        (length / 16).to_string()
+pub(super) fn format_duration_in(length: u32, meter: TimeSignature) -> String {
+    let spb = meter.steps_per_bar() as u32;
+    if length.is_multiple_of(spb) {
+        (length / spb).to_string()
     } else {
         format!("{length}s")
     }

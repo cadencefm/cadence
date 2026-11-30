@@ -1,12 +1,15 @@
 //! Semantic Relationship / Patchbay Graph deck view (`gG`).
 //!
-//! Organizes the live project signal web into 5 left-to-right columns:
-//! `SOURCES` → `DERIVED` → `PARTS` → `INSTRUMENTS` → `MIXER / FX`,
+//! Organizes the live project signal web into 5 left-to-right columns (6 when macros exist):
+//! `SOURCES` → `DERIVED` → `LANES` → `[MACROS]` → `INSTRUMENTS` → `MIXER / FX`,
 //! computing upstream + downstream signal path highlighting for the selected node
-//! and mapping `Enter` directly to the corresponding Pattern, Part, Instrument, or Mixer deck.
+//! and mapping `Enter` directly to the corresponding Pattern, Lane, Instrument, or Mixer deck.
+use super::composition::{
+    is_visible_node, lane_nodes, visible_upstream_inputs, walk_inline_input, CompositionEdgeKind,
+};
 use crate::{kind_label, Action, App, Outcome};
-use anyhow::{Context, Result};
-use cadence_core::material::{Edit, Id, ModulationTarget};
+use anyhow::Result;
+use cadence_core::material::{Edit, Id, Node, NodeBody, Project};
 use cadence_core::mixer::{ChannelKind, ChannelRef, EffectKind};
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
@@ -14,8 +17,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GraphTarget {
-    Pattern(Id),
-    Part(Id),
+    Node(Id),
+    Lane(Id),
     Macro(u8),
     Instrument(Id),
     Channel(ChannelRef),
@@ -28,25 +31,24 @@ pub(crate) enum GraphCable {
     Send { source: Id, target: Id, amount: f32 },
     Modulation(Id),
     Duck(Id),
-    FilterEnv { device: Id, pattern: Id },
-    ParamLink { part: Id, index: usize, pattern: Id },
+    FilterEnv { device: Id, node: Id },
     BusRoute { channel: Id, output: ChannelRef },
     MacroBinding { index: u8, binding: usize },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GraphEdgeKind {
-    /// Pattern algebra / source dependency (`Pattern -> Derived Pattern` or `Pattern -> Part`).
+    /// Node algebra / source dependency (`Node -> Derived Node` or `Node -> Lane`).
     Pattern,
-    /// Audio/musical flow (`Part -> Instrument`, `Instrument -> Channel`).
+    /// Audio/musical flow (`Lane -> Instrument`, `Instrument -> Channel`, channel -> insert).
     Signal,
-    /// Bus routing / sends (`Channel -> Group/Master`).
+    /// Bus routing / sends (`Channel -> Group/Master` or `Channel -> Return`).
     Routing,
-    /// Continuous or per-note modulation (`Value Pattern -> Part/Macro/Instrument/Channel`).
+    /// Continuous or per-note modulation (`Values Node -> Node/Lane/Macro/Instrument/Channel/Effect`).
     Modulation,
-    /// Project Macro fan-out routing (`Macro -> Instrument/Effect-Channel/Channel`).
+    /// Project Macro fan-out routing (`Macro -> Instrument/Effect/Channel/Node/Lane`).
     Macro,
-    /// Sidechain ducking (`Source Part -> Target Channel`).
+    /// Sidechain ducking (`Source Lane -> Target Channel`).
     Sidechain,
 }
 
@@ -60,7 +62,7 @@ pub struct GraphNode {
     pub detail: String,
     pub color_index: usize,
     /// Linear unclamped 32-bit float peak for audio nodes (`Instrument`/`Channel`/`Master`),
-    /// or normalized `0.0..=1.0` activity ratio for non-audio nodes (`Part`/`Macro`/`Effect`).
+    /// or normalized `0.0..=1.0` activity ratio for non-audio nodes (`Lane`/`Macro`/`Effect`).
     pub activity: f32,
     /// Informational 32-bit float headroom flag (`> 0 dBFS` on an internal bus or pre-limiter Master).
     pub hot: bool,
@@ -100,27 +102,108 @@ pub struct GraphDeckView {
     pub selected_cables: String,
 }
 
+/// Everything upstream of `selected` and everything downstream of it, with `selected`
+/// itself, over directed `(from, to)` edges. The Graph deck lights this path.
+pub(super) fn connected_path<T: Copy + Eq + std::hash::Hash>(
+    selected: T,
+    edges: &[(T, T)],
+) -> HashSet<T> {
+    let mut path = HashSet::from([selected]);
+    let mut queue = VecDeque::from([selected]);
+    while let Some(current) = queue.pop_front() {
+        for &(from, to) in edges {
+            if to == current && path.insert(from) {
+                queue.push_back(from);
+            }
+        }
+    }
+    let mut queue = VecDeque::from([selected]);
+    let mut seen_down = HashSet::from([selected]);
+    while let Some(current) = queue.pop_front() {
+        for &(from, to) in edges {
+            if from == current && seen_down.insert(to) {
+                path.insert(to);
+                queue.push_back(to);
+            }
+        }
+    }
+    path
+}
+
 fn effect_tag(kind: &EffectKind) -> &'static str {
     kind.short_tag()
+}
+
+/// Resolve the Signal Graph destination node for a unified `ParamAddress`.
+fn param_graph_target(project: &Project, address: ParamAddress) -> Option<GraphTarget> {
+    match address {
+        ParamAddress::Rack { instrument, .. }
+        | ParamAddress::Zone { instrument, .. }
+        | ParamAddress::Module { instrument, .. }
+        | ParamAddress::Cable { instrument, .. } => Some(GraphTarget::Instrument(instrument)),
+        ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
+            Some(GraphTarget::Channel(channel))
+        }
+        ParamAddress::Effect { device, .. } => {
+            project.device(device).map(|_| GraphTarget::Effect(device))
+        }
+        ParamAddress::Macro { index } => project
+            .macro_control(index)
+            .map(|_| GraphTarget::Macro(index)),
+        ParamAddress::Node { node, .. } => project.node(node).map(|_| GraphTarget::Node(node)),
+        ParamAddress::Lane { lane, .. } => project.lane(lane).map(|_| GraphTarget::Lane(lane)),
+        ParamAddress::Song { .. } | ParamAddress::Section { .. } => None,
+    }
+}
+
+/// Check whether `target` touches the destination of `address` (including Return buses on Send).
+fn target_matches_param_dst(target: GraphTarget, address: ParamAddress) -> bool {
+    match (target, address) {
+        (
+            GraphTarget::Instrument(id),
+            ParamAddress::Rack { instrument, .. }
+            | ParamAddress::Zone { instrument, .. }
+            | ParamAddress::Module { instrument, .. }
+            | ParamAddress::Cable { instrument, .. },
+        ) => id == instrument,
+        (GraphTarget::Effect(id), ParamAddress::Effect { device, .. }) => id == device,
+        (GraphTarget::Channel(ch), ParamAddress::Channel { channel, .. }) => ch == channel,
+        (
+            GraphTarget::Channel(ch),
+            ParamAddress::Send {
+                channel,
+                target: ret_id,
+            },
+        ) => ch == channel || ch == ChannelRef::Channel(ret_id),
+        (GraphTarget::Macro(idx), ParamAddress::Macro { index }) => idx == index,
+        (GraphTarget::Node(id), ParamAddress::Node { node, .. }) => id == node,
+        (GraphTarget::Lane(id), ParamAddress::Lane { lane, .. }) => id == lane,
+        _ => false,
+    }
 }
 
 impl App {
     /// Return the ordered columns of `GraphTarget`s (5 columns normally, 6 with `MACROS` when configured).
     pub(crate) fn graph_target_columns(&self) -> Vec<Vec<GraphTarget>> {
         let project = self.project();
+        let pointers = project.pointer_counts();
         let mut sources = Vec::new();
         let mut derived = Vec::new();
-        for p in &project.patterns {
-            if p.kind.sources().is_empty() {
-                sources.push(GraphTarget::Pattern(p.id));
+        for node in &project.nodes {
+            if !is_visible_node(project, &pointers, node.id) {
+                continue;
+            }
+            let (visible_inputs, _) = visible_upstream_inputs(project, &pointers, node.id);
+            if visible_inputs.is_empty() && node.body.sources().is_empty() {
+                sources.push(GraphTarget::Node(node.id));
             } else {
-                derived.push(GraphTarget::Pattern(p.id));
+                derived.push(GraphTarget::Node(node.id));
             }
         }
-        let parts = project
-            .parts
+        let lanes = project
+            .lanes
             .iter()
-            .map(|p| GraphTarget::Part(p.id))
+            .map(|l| GraphTarget::Lane(l.id))
             .collect();
         let instruments = project
             .instruments
@@ -139,14 +222,14 @@ impl App {
             mixer.push(GraphTarget::Effect(dev.id));
         }
         if project.macros.is_empty() {
-            vec![sources, derived, parts, instruments, mixer]
+            vec![sources, derived, lanes, instruments, mixer]
         } else {
             let macros = project
                 .macros
                 .iter()
                 .map(|m| GraphTarget::Macro(m.index))
                 .collect();
-            vec![sources, derived, parts, macros, instruments, mixer]
+            vec![sources, derived, lanes, macros, instruments, mixer]
         }
     }
 
@@ -162,14 +245,16 @@ impl App {
 
     pub(super) fn build_graph_view(&self, snapshot: &AudioSnapshot) -> GraphDeckView {
         let project = self.project();
+        let sheets = project.sheets();
+        let pointers = project.pointer_counts();
         let raw_cols = self.graph_target_columns();
         let titles: Vec<&'static str> = if project.macros.is_empty() {
-            vec!["SOURCES", "DERIVED", "PARTS", "INSTRUMENTS", "MIXER / FX"]
+            vec!["SOURCES", "DERIVED", "LANES", "INSTRUMENTS", "MIXER / FX"]
         } else {
             vec![
                 "SOURCES",
                 "DERIVED",
-                "PARTS",
+                "LANES",
                 "MACROS",
                 "INSTRUMENTS",
                 "MIXER / FX",
@@ -196,9 +281,9 @@ impl App {
         for (c, targets) in raw_cols.iter().enumerate() {
             for (r, &t) in targets.iter().enumerate() {
                 let color_index = match t {
-                    GraphTarget::Pattern(id)
-                    | GraphTarget::Part(id)
-                    | GraphTarget::Instrument(id) => id as usize,
+                    GraphTarget::Node(id) | GraphTarget::Lane(id) | GraphTarget::Instrument(id) => {
+                        id as usize
+                    }
                     GraphTarget::Macro(idx) => usize::from(idx),
                     GraphTarget::Channel(ChannelRef::Channel(id)) => id as usize,
                     GraphTarget::Channel(ChannelRef::Master) => 0,
@@ -211,40 +296,63 @@ impl App {
             }
         }
 
-        // Collect all directed edges (from -> to, kind).
+        // Collect all directed edges (from -> to, kind), deduplicated cleanly.
         let mut raw_edges: Vec<(GraphTarget, GraphTarget, GraphEdgeKind)> = Vec::new();
-        for p in &project.patterns {
-            let dst = GraphTarget::Pattern(p.id);
-            for src_id in p.kind.sources() {
-                raw_edges.push((GraphTarget::Pattern(src_id), dst, GraphEdgeKind::Pattern));
+        let mut seen_edges: HashSet<(GraphTarget, GraphTarget, GraphEdgeKind)> = HashSet::new();
+        let mut push_edge = |from: GraphTarget, to: GraphTarget, kind: GraphEdgeKind| {
+            if from != to && seen_edges.insert((from, to, kind)) {
+                raw_edges.push((from, to, kind));
+            }
+        };
+
+        // 1. Visible Node -> Visible Node (collapsing inline unnamed single-consumer chains).
+        for node in &project.nodes {
+            if !is_visible_node(project, &pointers, node.id) {
+                continue;
+            }
+            let dst = GraphTarget::Node(node.id);
+            let (inputs, _) = visible_upstream_inputs(project, &pointers, node.id);
+            for (src_id, edge_kind) in inputs {
+                let kind = if edge_kind == CompositionEdgeKind::Control {
+                    GraphEdgeKind::Modulation
+                } else {
+                    GraphEdgeKind::Pattern
+                };
+                push_edge(GraphTarget::Node(src_id), dst, kind);
             }
         }
-        for part in &project.parts {
-            let dst = GraphTarget::Part(part.id);
-            raw_edges.push((
-                GraphTarget::Pattern(part.pattern),
-                dst,
-                GraphEdgeKind::Pattern,
-            ));
-            for link in &part.parameter_links {
-                raw_edges.push((
-                    GraphTarget::Pattern(link.pattern),
-                    dst,
-                    GraphEdgeKind::Modulation,
-                ));
+
+        // 2. Visible Node -> Lane -> Instrument.
+        for lane in &project.lanes {
+            let dst = GraphTarget::Lane(lane.id);
+            for node_id in lane_nodes(project, &sheets, lane) {
+                let walk = walk_inline_input(project, &pointers, node_id);
+                if let Some(src_id) = walk.main_visible {
+                    push_edge(GraphTarget::Node(src_id), dst, GraphEdgeKind::Pattern);
+                }
+                for (side_id, is_ctrl) in walk.side_visible {
+                    let kind = if is_ctrl {
+                        GraphEdgeKind::Modulation
+                    } else {
+                        GraphEdgeKind::Pattern
+                    };
+                    push_edge(GraphTarget::Node(side_id), dst, kind);
+                }
             }
-            raw_edges.push((
+            push_edge(
                 dst,
-                GraphTarget::Instrument(part.instrument),
+                GraphTarget::Instrument(lane.instrument),
                 GraphEdgeKind::Signal,
-            ));
+            );
         }
+
+        // 3. Instrument -> Channel -> Inserts -> Output / Sends.
         for inst in &project.instruments {
-            raw_edges.push((
+            push_edge(
                 GraphTarget::Instrument(inst.id),
                 GraphTarget::Channel(ChannelRef::Channel(inst.channel)),
                 GraphEdgeKind::Signal,
-            ));
+            );
         }
         let mut routed_sends: HashSet<(ChannelRef, Id)> = HashSet::new();
         for ch in &project.mixer.channels {
@@ -252,147 +360,98 @@ impl App {
             let mut chain_tail = GraphTarget::Channel(src_ref);
             for dev in &ch.inserts {
                 let dev_node = GraphTarget::Effect(dev.id);
-                raw_edges.push((chain_tail, dev_node, GraphEdgeKind::Signal));
+                push_edge(chain_tail, dev_node, GraphEdgeKind::Signal);
                 if let EffectKind::Filter(fp) = dev.kind {
-                    if let Some(pat_id) = fp.env_pattern_id {
-                        raw_edges.push((
-                            GraphTarget::Pattern(pat_id),
-                            dev_node,
-                            GraphEdgeKind::Modulation,
-                        ));
+                    if let Some(node_id) = fp.env_node_id {
+                        let walk = walk_inline_input(project, &pointers, node_id);
+                        if let Some(vis) = walk.main_visible {
+                            push_edge(GraphTarget::Node(vis), dev_node, GraphEdgeKind::Modulation);
+                        }
                     }
                 }
                 chain_tail = dev_node;
             }
             let dst = GraphTarget::Channel(ch.output);
-            raw_edges.push((chain_tail, dst, GraphEdgeKind::Routing));
+            push_edge(chain_tail, dst, GraphEdgeKind::Routing);
             for send in &ch.sends {
                 if routed_sends.insert((src_ref, send.target)) {
-                    raw_edges.push((
+                    push_edge(
                         chain_tail,
                         GraphTarget::Channel(ChannelRef::Channel(send.target)),
                         GraphEdgeKind::Routing,
-                    ));
+                    );
                 }
             }
         }
         let mut master_tail = GraphTarget::Channel(ChannelRef::Master);
         for dev in &project.mixer.master.inserts {
             let dev_node = GraphTarget::Effect(dev.id);
-            raw_edges.push((master_tail, dev_node, GraphEdgeKind::Signal));
+            push_edge(master_tail, dev_node, GraphEdgeKind::Signal);
             if let EffectKind::Filter(fp) = dev.kind {
-                if let Some(pat_id) = fp.env_pattern_id {
-                    raw_edges.push((
-                        GraphTarget::Pattern(pat_id),
-                        dev_node,
-                        GraphEdgeKind::Modulation,
-                    ));
+                if let Some(node_id) = fp.env_node_id {
+                    let walk = walk_inline_input(project, &pointers, node_id);
+                    if let Some(vis) = walk.main_visible {
+                        push_edge(GraphTarget::Node(vis), dev_node, GraphEdgeKind::Modulation);
+                    }
                 }
             }
             master_tail = dev_node;
         }
+
+        // 4. Modulations (`Values Node -> ParamAddress target`).
         for m in &project.modulations {
-            let src = GraphTarget::Pattern(m.pattern);
-            let dst = match m.target {
-                ModulationTarget::Instrument { instrument, .. } => {
-                    GraphTarget::Instrument(instrument)
-                }
-                ModulationTarget::ChannelGain { channel }
-                | ModulationTarget::ChannelPan { channel } => GraphTarget::Channel(channel),
-                ModulationTarget::Send { channel, target } => {
-                    if routed_sends.insert((channel, target)) {
-                        let send_origin = match channel {
-                            ChannelRef::Channel(cid) => project
-                                .channel(cid)
-                                .and_then(|c| c.inserts.last())
-                                .map_or(GraphTarget::Channel(channel), |d| {
-                                    GraphTarget::Effect(d.id)
-                                }),
-                            ChannelRef::Master => GraphTarget::Channel(channel),
-                        };
-                        raw_edges.push((
-                            send_origin,
-                            GraphTarget::Channel(ChannelRef::Channel(target)),
-                            GraphEdgeKind::Routing,
-                        ));
-                    }
-                    GraphTarget::Channel(channel)
-                }
-                ModulationTarget::Effect { device, .. } => {
-                    if project.device(device).is_some() {
-                        GraphTarget::Effect(device)
-                    } else {
-                        continue;
-                    }
-                }
-                ModulationTarget::Macro { index } => {
-                    if project.macro_control(index).is_some() {
-                        GraphTarget::Macro(index)
-                    } else {
-                        continue;
-                    }
-                }
-            };
-            raw_edges.push((src, dst, GraphEdgeKind::Modulation));
-        }
-        for mac in &project.macros {
-            let src = GraphTarget::Macro(mac.index);
-            let mut seen_dsts = HashSet::new();
-            for binding in &mac.bindings {
-                let dst = match binding.target {
-                    ParamAddress::Rack { instrument, .. }
-                    | ParamAddress::Zone { instrument, .. }
-                    | ParamAddress::Module { instrument, .. }
-                    | ParamAddress::Cable { instrument, .. } => GraphTarget::Instrument(instrument),
-                    ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
-                        GraphTarget::Channel(channel)
-                    }
-                    ParamAddress::Effect { device, .. } => {
-                        if project.device(device).is_some() {
-                            GraphTarget::Effect(device)
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-                if seen_dsts.insert(dst) {
-                    raw_edges.push((src, dst, GraphEdgeKind::Macro));
+            if let ParamAddress::Send { channel, target } = m.target {
+                if routed_sends.insert((channel, target)) {
+                    let send_origin = match channel {
+                        ChannelRef::Channel(cid) => project
+                            .channel(cid)
+                            .and_then(|c| c.inserts.last())
+                            .map_or(GraphTarget::Channel(channel), |d| GraphTarget::Effect(d.id)),
+                        ChannelRef::Master => GraphTarget::Channel(channel),
+                    };
+                    push_edge(
+                        send_origin,
+                        GraphTarget::Channel(ChannelRef::Channel(target)),
+                        GraphEdgeKind::Routing,
+                    );
                 }
             }
-        }
-        for d in &project.ducks {
-            raw_edges.push((
-                GraphTarget::Part(d.source_part),
-                GraphTarget::Channel(d.target),
-                GraphEdgeKind::Sidechain,
-            ));
+            let Some(dst) = param_graph_target(project, m.target) else {
+                continue;
+            };
+            let walk = walk_inline_input(project, &pointers, m.node);
+            if let Some(vis) = walk.main_visible {
+                push_edge(GraphTarget::Node(vis), dst, GraphEdgeKind::Modulation);
+            }
+            for (side_vis, _) in walk.side_visible {
+                push_edge(GraphTarget::Node(side_vis), dst, GraphEdgeKind::Modulation);
+            }
         }
 
-        // Compute transitive upstream + downstream signal path for the selected node!
-        let mut path_nodes: HashSet<GraphTarget> = HashSet::new();
-        if let Some(sel) = selected_target {
-            path_nodes.insert(sel);
-            // Upstream BFS
-            let mut q = VecDeque::from([sel]);
-            while let Some(cur) = q.pop_front() {
-                for &(a, b, _) in &raw_edges {
-                    if b == cur && path_nodes.insert(a) {
-                        q.push_back(a);
-                    }
-                }
-            }
-            // Downstream BFS
-            let mut q = VecDeque::from([sel]);
-            let mut seen_down = HashSet::from([sel]);
-            while let Some(cur) = q.pop_front() {
-                for &(a, b, _) in &raw_edges {
-                    if a == cur && seen_down.insert(b) {
-                        path_nodes.insert(b);
-                        q.push_back(b);
-                    }
+        // 5. Macros (`Macro -> ParamAddress target`).
+        for mac in &project.macros {
+            let src = GraphTarget::Macro(mac.index);
+            for binding in &mac.bindings {
+                if let Some(dst) = param_graph_target(project, binding.target) {
+                    push_edge(src, dst, GraphEdgeKind::Macro);
                 }
             }
         }
+
+        // 6. Sidechain Ducks (`Source Lane -> Target Channel`).
+        for d in &project.ducks {
+            push_edge(
+                GraphTarget::Lane(d.source_lane),
+                GraphTarget::Channel(d.target),
+                GraphEdgeKind::Sidechain,
+            );
+        }
+
+        // The selected node's transitive upstream and downstream signal path.
+        let path_nodes: HashSet<GraphTarget> = selected_target.map_or_else(HashSet::new, |sel| {
+            let pairs: Vec<_> = raw_edges.iter().map(|&(a, b, _)| (a, b)).collect();
+            connected_path(sel, &pairs)
+        });
 
         // Build final edge structs.
         let mut edges = Vec::with_capacity(raw_edges.len());
@@ -432,12 +491,29 @@ impl App {
                     is_effect,
                     is_bypassed,
                 ) = match target {
-                    GraphTarget::Pattern(id) => {
-                        let p = project.pattern(id);
-                        let name = p.map_or_else(|| format!("Pat {id}"), |x| x.name.clone());
-                        let badge = p.map_or("", |x| kind_label(&x.kind)).to_string();
-                        let period = self.pattern_period(id);
-                        let detail = format!("{period} steps");
+                    GraphTarget::Node(id) => {
+                        let node = project.node(id);
+                        let name = node.map_or_else(|| format!("Node {id}"), Node::display_name);
+                        let bypassed = node.is_some_and(|n| {
+                            matches!(
+                                &n.body,
+                                NodeBody::Apply {
+                                    op,
+                                    bypassed: true,
+                                    ..
+                                } if op.can_bypass()
+                            )
+                        });
+                        let mut badge = node.map_or("", |n| kind_label(&n.body)).to_string();
+                        if bypassed {
+                            badge.push_str(" · BYP");
+                        }
+                        let period = self.node_period(id);
+                        let detail = if bypassed {
+                            format!("{period} steps · bypassed")
+                        } else {
+                            format!("{period} steps")
+                        };
                         (
                             name,
                             badge,
@@ -448,21 +524,25 @@ impl App {
                             false,
                             false,
                             false,
-                            false,
+                            bypassed,
                         )
                     }
-                    GraphTarget::Part(id) => {
-                        let part = project.part(id);
-                        let name = part.map_or_else(|| format!("Part {id}"), |x| x.name.clone());
-                        let active = project.lanes.iter().any(|l| {
-                            self.live
-                                .lane_state(l.id)
-                                .is_some_and(|s| s.part.part == id)
-                        });
-                        let badge = if active { "LIVE" } else { "PART" }.to_string();
-                        let detail = part
-                            .and_then(|pt| project.pattern(pt.pattern))
-                            .map_or_else(String::new, |pat| pat.name.clone());
+                    GraphTarget::Lane(id) => {
+                        let lane = project.lane(id);
+                        let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
+                        let muted = self.flags().lane_muted(id);
+                        let active = self.live.lane_state(id).is_some();
+                        let badge = if muted {
+                            "MUTED"
+                        } else if active {
+                            "LIVE"
+                        } else {
+                            "LANE"
+                        }
+                        .to_string();
+                        let detail = lane
+                            .and_then(|l| project.instrument(l.instrument))
+                            .map_or_else(String::new, |inst| inst.name.clone());
                         (
                             name,
                             badge,
@@ -473,7 +553,7 @@ impl App {
                             false,
                             false,
                             false,
-                            false,
+                            muted,
                         )
                     }
                     GraphTarget::Macro(index) => {
@@ -485,11 +565,13 @@ impl App {
                         let live = self.live_macro_modulation(index, snapshot);
                         let eff = live
                             .as_ref()
-                            .map_or_else(|| mac.map_or(0.0, |m| m.value), |(v, _)| *v);
-                        let badge = if live.is_some() {
-                            format!("M{}·MOD", usize::from(index) + 1)
-                        } else {
-                            format!("M{}", usize::from(index) + 1)
+                            .map_or_else(|| mac.map_or(0.0, |m| m.value), |driven| driven.value);
+                        let badge = match &live {
+                            Some(driven) if driven.live => {
+                                format!("M{}·LIVE", usize::from(index) + 1)
+                            }
+                            Some(_) => format!("M{}·MOD", usize::from(index) + 1),
+                            None => format!("M{}", usize::from(index) + 1),
                         };
                         let binds = mac.map_or(0, |m| m.bindings.len());
                         let detail = format!("{:.0}% · {binds}t", eff * 100.0);
@@ -789,47 +871,30 @@ impl App {
                 }
             }
         }
-        // 2. Modulations touching this node (source pattern OR target node).
+        // 2. Modulations touching this node (source node OR destination target).
         for m in &project.modulations {
-            let pat_hit = matches!(target, GraphTarget::Pattern(pid) if m.pattern == pid);
-            let dst_hit = match (target, m.target) {
-                (GraphTarget::Instrument(id), ModulationTarget::Instrument { instrument, .. }) => {
-                    id == instrument
-                }
-                (GraphTarget::Effect(id), ModulationTarget::Effect { device, .. }) => id == device,
-                (
-                    GraphTarget::Channel(ch),
-                    ModulationTarget::ChannelGain { channel }
-                    | ModulationTarget::ChannelPan { channel },
-                ) => ch == channel,
-                (
-                    GraphTarget::Channel(ch),
-                    ModulationTarget::Send {
-                        channel,
-                        target: ret_id,
-                    },
-                ) => ch == channel || ch == ChannelRef::Channel(ret_id),
-                (GraphTarget::Macro(idx), ModulationTarget::Macro { index }) => idx == index,
-                _ => false,
-            };
-            if pat_hit || dst_hit {
-                let pat_name = project.pattern(m.pattern).map_or("?", |p| p.name.as_str());
+            let src_hit = matches!(target, GraphTarget::Node(nid) if m.node == nid);
+            let dst_hit = target_matches_param_dst(target, m.target);
+            if src_hit || dst_hit {
+                let node_name = project
+                    .node(m.node)
+                    .map_or_else(|| "?".into(), Node::display_name);
                 out.push((
                     GraphCable::Modulation(m.id),
                     format!("MOD {}", m.name),
-                    format!("from {pat_name}"),
+                    format!("from {node_name}"),
                 ));
             }
         }
-        // 3. Sidechain Ducks touching this Part or Channel.
+        // 3. Sidechain Ducks touching this Lane or Channel.
         for d in &project.ducks {
             let hit = match target {
-                GraphTarget::Part(pid) => d.source_part == pid,
+                GraphTarget::Lane(lid) => d.source_lane == lid,
                 GraphTarget::Channel(ch) => d.target == ch,
                 _ => false,
             };
             if hit {
-                let src_name = project.part(d.source_part).map_or("?", |p| p.name.as_str());
+                let src_name = project.lane(d.source_lane).map_or("?", |l| l.name.as_str());
                 let dst_name = self.channel_name(d.target);
                 out.push((
                     GraphCable::Duck(d.id),
@@ -838,29 +903,31 @@ impl App {
                 ));
             }
         }
-        // 4. Filter envelope pattern link (`FilterPatch.env_pattern_id`).
+        // 4. Filter envelope trigger link (`FilterPatch.env_node_id`).
         let push_filter_env = |out: &mut Vec<(GraphCable, String, String)>,
                                dev_id: Id,
                                dev_name: &str,
-                               pat_id: Id| {
-            let pat_name = project.pattern(pat_id).map_or("?", |p| p.name.as_str());
+                               node_id: Id| {
+            let node_name = project
+                .node(node_id)
+                .map_or_else(|| "?".into(), Node::display_name);
             out.push((
                 GraphCable::FilterEnv {
                     device: dev_id,
-                    pattern: pat_id,
+                    node: node_id,
                 },
                 format!("FILTER ENV {dev_name}"),
-                format!("from {pat_name}"),
+                format!("from {node_name}"),
             ));
         };
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
                 if let EffectKind::Filter(fp) = dev.kind {
-                    if let Some(pat_id) = fp.env_pattern_id {
+                    if let Some(node_id) = fp.env_node_id {
                         if matches!(target, GraphTarget::Effect(id) if id == dev.id)
-                            || matches!(target, GraphTarget::Pattern(id) if id == pat_id)
+                            || matches!(target, GraphTarget::Node(id) if id == node_id)
                         {
-                            push_filter_env(&mut out, dev.id, &dev.name, pat_id);
+                            push_filter_env(&mut out, dev.id, &dev.name, node_id);
                         }
                     }
                 }
@@ -868,38 +935,16 @@ impl App {
         }
         for dev in &project.mixer.master.inserts {
             if let EffectKind::Filter(fp) = dev.kind {
-                if let Some(pat_id) = fp.env_pattern_id {
+                if let Some(node_id) = fp.env_node_id {
                     if matches!(target, GraphTarget::Effect(id) if id == dev.id)
-                        || matches!(target, GraphTarget::Pattern(id) if id == pat_id)
+                        || matches!(target, GraphTarget::Node(id) if id == node_id)
                     {
-                        push_filter_env(&mut out, dev.id, &dev.name, pat_id);
+                        push_filter_env(&mut out, dev.id, &dev.name, node_id);
                     }
                 }
             }
         }
-        // 5. Part parameter_links (`Pattern -> Part`).
-        for part in &project.parts {
-            for (idx, link) in part.parameter_links.iter().enumerate() {
-                if matches!(target, GraphTarget::Part(id) if id == part.id)
-                    || matches!(target, GraphTarget::Pattern(id) if id == link.pattern)
-                {
-                    let pat_name = project
-                        .pattern(link.pattern)
-                        .map_or("?", |p| p.name.as_str());
-                    let p_label = self.format_instrument_param_short(part.instrument, link.target);
-                    out.push((
-                        GraphCable::ParamLink {
-                            part: part.id,
-                            index: idx,
-                            pattern: link.pattern,
-                        },
-                        format!("LINK {} ← {pat_name}", part.name),
-                        p_label,
-                    ));
-                }
-            }
-        }
-        // 6. Non-Master Group bus output route (editable via bus picker / resettable to Master).
+        // 5. Non-Master Group bus output route (editable via bus picker / resettable to Master).
         if let GraphTarget::Channel(ChannelRef::Channel(cid)) = target {
             if let Some(ch) = project.channel(cid) {
                 if ch.kind != ChannelKind::Return && ch.output != ChannelRef::Master {
@@ -914,33 +959,13 @@ impl App {
                 }
             }
         }
-        // 7. Project Macro bindings touching this Macro node or destination node.
+        // 6. Project Macro bindings touching this Macro node or destination node.
         let mut macros: Vec<_> = project.macros.iter().collect();
         macros.sort_by_key(|m| m.index);
         for mac in macros {
             for (b_idx, binding) in mac.bindings.iter().enumerate() {
                 let macro_hit = matches!(target, GraphTarget::Macro(idx) if idx == mac.index);
-                let dst_hit = match (target, binding.target) {
-                    (
-                        GraphTarget::Instrument(id),
-                        ParamAddress::Rack { instrument, .. }
-                        | ParamAddress::Zone { instrument, .. }
-                        | ParamAddress::Module { instrument, .. }
-                        | ParamAddress::Cable { instrument, .. },
-                    ) => id == instrument,
-                    (GraphTarget::Effect(id), ParamAddress::Effect { device, .. }) => id == device,
-                    (GraphTarget::Channel(ch), ParamAddress::Channel { channel, .. }) => {
-                        ch == channel
-                    }
-                    (
-                        GraphTarget::Channel(ch),
-                        ParamAddress::Send {
-                            channel,
-                            target: ret_id,
-                        },
-                    ) => ch == channel || ch == ChannelRef::Channel(ret_id),
-                    _ => false,
-                };
+                let dst_hit = target_matches_param_dst(target, binding.target);
                 if macro_hit || dst_hit {
                     let (_, target_name) = self.format_macro_target(binding.target);
                     let arrow = if binding.is_inverted() { "↓" } else { "→" };
@@ -1007,24 +1032,13 @@ impl App {
             GraphCable::FilterEnv { device, .. } => {
                 let edit = self.effect_edit(device, |d| {
                     if let EffectKind::Filter(fp) = &mut d.kind {
-                        fp.env_pattern_id = None;
+                        fp.env_node_id = None;
                     }
                     Ok(())
                 })?;
                 self.commit(
                     vec![edit],
-                    "Unlinked filter envelope pattern · u restores".into(),
-                )
-            }
-            GraphCable::ParamLink { part, index, .. } => {
-                let mut item = self.part(part).context("Part missing")?.clone();
-                if index < item.parameter_links.len() {
-                    item.parameter_links.remove(index);
-                }
-                let name = item.name.clone();
-                self.commit(
-                    vec![Edit::PutPart { part: item }],
-                    format!("Unlinked parameter link on '{name}' · u restores"),
+                    "Unlinked filter envelope trigger node · u restores".into(),
                 )
             }
             GraphCable::BusRoute { channel, .. } => self.apply(Action::SetChannelOutput {
@@ -1053,7 +1067,6 @@ impl App {
         let mut send_removals: HashMap<Id, HashSet<Id>> = HashMap::new();
         let mut bus_resets: HashSet<Id> = HashSet::new();
         let mut filter_env_devs: HashSet<Id> = HashSet::new();
-        let mut part_link_removals: HashMap<Id, Vec<usize>> = HashMap::new();
         let mut macro_binding_removals: HashMap<u8, Vec<usize>> = HashMap::new();
 
         for (cable, _, _) in &cables {
@@ -1069,7 +1082,7 @@ impl App {
                     for m in &self.project().modulations {
                         if matches!(
                             m.target,
-                            ModulationTarget::Send {
+                            ParamAddress::Send {
                                 channel: ChannelRef::Channel(ch),
                                 target: ret,
                             } if ch == source && ret == target
@@ -1083,9 +1096,6 @@ impl App {
                 }
                 GraphCable::FilterEnv { device, .. } => {
                     filter_env_devs.insert(device);
-                }
-                GraphCable::ParamLink { part, index, .. } => {
-                    part_link_removals.entry(part).or_default().push(index);
                 }
                 GraphCable::MacroBinding { index, binding } => {
                     macro_binding_removals
@@ -1124,22 +1134,10 @@ impl App {
         for dev_id in filter_env_devs {
             edits.push(self.effect_edit(dev_id, |d| {
                 if let EffectKind::Filter(fp) = &mut d.kind {
-                    fp.env_pattern_id = None;
+                    fp.env_node_id = None;
                 }
                 Ok(())
             })?);
-        }
-        for (part_id, mut indices) in part_link_removals {
-            if let Some(mut part) = self.part(part_id).cloned() {
-                indices.sort_unstable();
-                indices.dedup();
-                for idx in indices.into_iter().rev() {
-                    if idx < part.parameter_links.len() {
-                        part.parameter_links.remove(idx);
-                    }
-                }
-                edits.push(Edit::PutPart { part });
-            }
         }
         for (index, mut bindings) in macro_binding_removals {
             if let Some(mut mac) = self.project().macro_control(index).cloned() {
@@ -1239,5 +1237,14 @@ mod tests {
         assert!((master_node.activity - 1.5).abs() < 1e-5);
         assert!(master_node.hot);
         assert!(master_node.clipped);
+
+        // Demo project's Kick breath duck wires Lane 3 -> Channel 4 as Sidechain.
+        let has_duck = view.edges.iter().any(|e| {
+            view.columns[e.from_col].nodes[e.from_row].target == GraphTarget::Lane(3)
+                && view.columns[e.to_col].nodes[e.to_row].target
+                    == GraphTarget::Channel(ChannelRef::Channel(4))
+                && e.kind == GraphEdgeKind::Sidechain
+        });
+        assert!(has_duck, "demo duck must wire Lane 3 -> Channel 4");
     }
 }

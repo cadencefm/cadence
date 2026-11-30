@@ -1,4 +1,4 @@
-//! Instrument `Zones` tab: scrollable horizontal Zone pill strip (`h`/`l` zone, `Alt+j`/`k`
+//! Instrument `Zones` tab: scrollable horizontal Zone pill strip (`h`/`l` zone, `e` + `J`/`K`
 //! reorder), 2D Key × Velocity zone map with integrated chromatic piano strip + live dry
 //! oscilloscope, and zone/voice/rack controls below.
 use super::panel::pill_scroll_window;

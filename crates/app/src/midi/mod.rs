@@ -368,7 +368,9 @@ impl App {
                     midi: note,
                     velocity: f32::from(velocity) / 127.0,
                     sustain: true,
-                    part_id: None,
+                    lane_id: self
+                        .selected_lane
+                        .filter(|&id| self.lane(id).is_some_and(|l| l.instrument == instrument)),
                 });
                 let mut action = format!("Play {}", note_name(note));
                 if self.midi.record {

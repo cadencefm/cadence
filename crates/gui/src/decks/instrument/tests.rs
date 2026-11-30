@@ -891,3 +891,76 @@ fn patchbay_live_activity_emits_node_shimmer_and_cable_glow() {
         "live active highlighted cable must emit outer energy halo stroke (active={active_curves}, silent={silent_curves})"
     );
 }
+
+#[test]
+fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform() {
+    let theme = Theme::cadence_dark();
+    let area = Rect::new(0.0, 0.0, 960.0, 520.0);
+
+    let make_view = |wave: Vec<f32>| {
+        base_rack_view(
+            RackTab::Panel,
+            ModuleVisualView::PinnedOverview {
+                pin_count: 2,
+                osc_label: Some("303 Saw".into()),
+                osc_curve: sample_wave(),
+                filter_label: Some("Diode 303".into()),
+                filter_curve: vec![0.0, -3.0, -12.0, -24.0],
+                filter_cutoff_norm: 0.45,
+                filter_mod_cutoff_norm: Some(0.62),
+                env_label: Some("Amp Env".into()),
+                env_curve: vec![(0.0, 0.0), (0.05, 1.0), (0.5, 0.8), (1.0, 0.0)],
+                live_waveform: wave,
+            },
+        )
+    };
+
+    let active_view = make_view(sample_wave());
+    let flat_view = make_view(vec![0.0; 64]);
+
+    let mut dl_active = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_active,
+        area,
+        &active_view,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_active.current_clip(), dl_active.viewport);
+
+    let mut dl_flat = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_flat,
+        area,
+        &flat_view,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert_eq!(dl_flat.current_clip(), dl_flat.viewport);
+
+    // The 4th card in PinnedOverview (`x >= area.w * 0.72`) is DRY SCOPE: verify its curve
+    // vertices span a substantially wider vertical extent with live audio than with flat 0.0.
+    let scope_y_span = |dl: &DisplayList| -> f32 {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for v in &dl.base.curve_vertices {
+            if v.pos[0] >= area.w * 0.72 {
+                min_y = min_y.min(v.pos[1]);
+                max_y = max_y.max(v.pos[1]);
+            }
+        }
+        if min_y.is_finite() {
+            max_y - min_y
+        } else {
+            0.0
+        }
+    };
+    let active_span = scope_y_span(&dl_active);
+    let flat_span = scope_y_span(&dl_flat);
+    assert!(
+        active_span > flat_span + 15.0,
+        "non-zero live_waveform in PINS Quick DRY SCOPE must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
+    );
+}

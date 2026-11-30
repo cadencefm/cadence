@@ -190,7 +190,7 @@ pub(super) fn draw_roll(
         let ox1 = geom.step_to_x(ov.end_step as f64).min(body.right());
         let avail = ox1 - ox0 - 8.0;
         if avail >= 48.0 {
-            let lbl = format!("▶ LIVE · {}", ov.part_name);
+            let lbl = format!("▶ LIVE · {}", ov.node_name);
             let font_sz = theme.font.small - 1.0;
             let max_c = ((avail - 10.0) / theme.char_width(font_sz)) as usize;
             let text = trim_label(&lbl, max_c);

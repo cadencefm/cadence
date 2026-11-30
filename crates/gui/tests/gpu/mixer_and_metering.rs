@@ -1,17 +1,15 @@
 use crate::common::{
-    build_snapshot, frame_diff_ratio, load_demo_project, render_checked,
+    build_showcase_project, build_snapshot, frame_diff_ratio, render_checked,
     reset_inserts_and_channel_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
-use cadence_app::{Action, App, MixerSlot};
+use cadence_app::{Action, App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
-    ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
+    ChannelKind, ChannelParam, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::runtime::{AudioHealth, AudioSnapshot, ChannelMeter};
 use cadence_gui::theme::Theme;
 
@@ -20,7 +18,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, demo_path) = load_demo_project();
+        let (mut project, demo_path) = build_showcase_project();
         reset_inserts_and_channel_gain_automation(&mut project);
 
         let mut next_id = project.max_id() + 1;
@@ -186,7 +184,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut app = App::new_with_library(project, demo_path, lib).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
-        app.press_keys("gmzz").unwrap();
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.set_zoomed(true);
         let px_zoom_hot = render_checked(
             gpu,
             "mixer-01-zoomed-hot-dark.png",
@@ -194,7 +193,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.25,
         );
-        app.press_keys("zz").unwrap();
+        app.set_zoomed(false);
         let px_clip = render_checked(
             gpu,
             "mixer-02-master-clip-dark.png",
@@ -233,7 +232,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_scr_dark, px_scr_light);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
-        app.press_keys("gago").unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(Action::SetMonitor { visible: false }).unwrap();
         app.config.show_arrange_lane_meters = true;
         let snap_compact = AudioSnapshot {
             health: AudioHealth {
@@ -306,10 +306,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             let pan_mod = next;
             next += 1;
             let target_pan = [0.14, 0.86, 0.28, 0.74][idx];
-            auto_proj.patterns.push(Pattern {
-                id: pan_pat,
-                name: format!("Auto Pan {}", idx + 1),
-                kind: PatternKind::Values {
+            auto_proj.nodes.push(Node::named(
+                pan_pat,
+                format!("Auto Pan {}", idx + 1),
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -328,14 +328,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         },
                     ],
                 },
-            });
+            ));
             auto_proj.modulations.push(Modulation {
                 id: pan_mod,
                 name: format!("Ch{} Pan", idx + 1),
-                target: ModulationTarget::ChannelPan {
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Pan,
                 },
-                pattern: pan_pat,
+                node: pan_pat,
             });
         }
         for (idx, ch_id) in ch_ids.iter().copied().take(2).enumerate() {
@@ -343,10 +344,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             next += 1;
             let g_mod = next;
             next += 1;
-            auto_proj.patterns.push(Pattern {
-                id: g_pat,
-                name: format!("Auto Ride {}", idx + 1),
-                kind: PatternKind::Values {
+            auto_proj.nodes.push(Node::named(
+                g_pat,
+                format!("Auto Ride {}", idx + 1),
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -365,24 +366,29 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         },
                     ],
                 },
-            });
+            ));
             auto_proj.modulations.push(Modulation {
                 id: g_mod,
                 name: format!("Ch{} Gain", idx + 1),
-                target: ModulationTarget::ChannelGain {
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Gain,
                 },
-                pattern: g_pat,
+                node: g_pat,
             });
         }
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();
         let audio_id = auto_app.project().mixer.channels[0].id;
         auto_app
-            .execute_command(&format!("fx add filter {audio_id}"))
+            .apply(Action::AddEffect {
+                channel: ChannelRef::Channel(audio_id),
+                kind: "filter".into(),
+            })
             .unwrap();
         let auto_snap = build_snapshot(auto_app.project(), 12);
 
-        auto_app.press_keys("gmzz").unwrap();
+        auto_app.open_deck(DeckKind::Mixer).unwrap();
+        auto_app.set_zoomed(true);
         auto_app.selected_channel = ChannelRef::Channel(ch_ids[0]);
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
@@ -409,7 +415,16 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
 
-        auto_app.press_keys("j<m-L>").unwrap();
+        auto_app.set_mixer_slot(MixerSlot::Pan);
+        auto_app
+            .apply(Action::SetParam {
+                address: ParamAddress::Channel {
+                    channel: ChannelRef::Channel(ch_ids[0]),
+                    param: ChannelParam::Pan,
+                },
+                value: 0.475,
+            })
+            .unwrap();
         let fv_pan = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_pan.decks.iter().any(|d| matches!(
             &d.view,
@@ -419,7 +434,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert!(frame_diff_ratio(&px_fader, &px_pan) > 0.002);
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
-        auto_app.press_keys("j").unwrap();
+        auto_app.set_mixer_slot(MixerSlot::Insert(0));
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
             &d.view,

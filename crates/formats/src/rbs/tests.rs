@@ -1,7 +1,7 @@
 use super::parse_iff::parse_single_trak;
 use super::parse_smf::map_1x_cc;
 use super::*;
-use cadence_core::material::PatternKind;
+use cadence_core::material::{Item, NodeBody, TransformOp, VERSION};
 use cadence_core::mixer::EffectKind;
 
 fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
@@ -196,6 +196,7 @@ fn build_synthetic_rbs_42() -> Vec<u8> {
 fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
     let bytes = build_synthetic_rbs_42();
     let (project, summary) = import_rbs_bytes(&bytes, "fallback").unwrap();
+    assert_eq!(project.version, VERSION);
     assert_eq!(project.title, "Acid Test 1998");
     assert!((project.bpm - 136.0).abs() < 1e-6);
     assert_eq!(project.bars, 4);
@@ -203,11 +204,18 @@ fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
     assert_eq!(summary.version.minor, 2);
     assert_eq!(project.instruments.len(), 4);
     assert_eq!(project.lanes.len(), 4);
-    // Shuffle should have wrapped 303A A1 in a derived Swing pattern!
-    assert!(project
-        .patterns
-        .iter()
-        .any(|p| matches!(p.kind, PatternKind::Swing { .. })));
+    for (lane, inst) in project.lanes.iter().zip(&project.instruments) {
+        assert_eq!(lane.instrument, inst.id);
+    }
+    // Shuffle should have wrapped 303A A1 in a derived Swing node!
+    assert!(project.nodes.iter().any(|n| matches!(
+        n.body,
+        NodeBody::Apply {
+            op: TransformOp::Swing { .. },
+            ..
+        }
+    )));
+    project.validate().unwrap();
     // Cutoff automation & native rhythmic PCF Filter patch!
     assert!(project
         .modulations
@@ -428,11 +436,9 @@ fn v1x_808_tom_tune_cc_matches_official_rebirth_1x_loader() {
 
 #[test]
 fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_delay() {
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit,
-    };
-    use cadence_core::mixer::{Channel, ChannelKind, ChannelRef};
-    use cadence_core::params::ValueMode;
+    use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
+    use cadence_core::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef};
+    use cadence_core::params::{ParamAddress, ValueMode};
 
     // 1. Title sanitization strips control bytes / escapes cleanly.
     assert_eq!(
@@ -457,7 +463,7 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
     assert!((calibration::rbs_delay_steps(32, 1) - 32.0).abs() < 1e-4);
     assert!((calibration::rbs_delay_steps(24, 0) - 32.0).abs() < 1e-4);
 
-    // 4. detect_musical_sections accounts for ChannelGain fade-to-0 silence lanes!
+    // 4. detect_musical_sections accounts for ChannelParam::Gain fade-to-0 silence lanes!
     let mut song = RbsSong::default();
     song.mixer.channels[0].enabled = true;
     song.mixer.channels[1].enabled = true;
@@ -466,10 +472,10 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
     let mut ch2 = Channel::new(2, ChannelKind::Audio, "TB-303 #2");
     ch2.strip.gain = 0.85;
     let channels = vec![ch1, ch2];
-    let patterns = vec![Pattern {
-        id: 11,
-        name: "FadeToZero".into(),
-        kind: PatternKind::Values {
+    let nodes = vec![Node::named(
+        11,
+        "FadeToZero",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 128,
             mode: ValueMode::Hold,
@@ -484,14 +490,15 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
                 },
             ],
         },
-    }];
+    )];
     let modulations = vec![Modulation {
         id: 50,
         name: "Lead Gain".into(),
-        target: ModulationTarget::ChannelGain {
+        target: ParamAddress::Channel {
             channel: ChannelRef::Channel(1),
+            param: ChannelParam::Gain,
         },
-        pattern: 11,
+        node: 11,
     }];
     let bar_states: [Vec<Option<(usize, u8)>>; 4] = [
         vec![Some((0, 0)); 8],
@@ -500,32 +507,33 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
         vec![None; 8],
     ];
     let pat_non_empty: [Vec<bool>; 4] = [vec![true], vec![true], vec![false], vec![false]];
+    let mut lanes = Vec::new();
     let mut next_id = 100u64;
     let mut fresh = || {
         let id = next_id;
         next_id += 1;
         id
     };
-    let sections = song.detect_musical_sections(
+    let (sections, instances) = song.detect_musical_sections(
         8,
         2,
         &bar_states,
         &pat_non_empty,
         &channels,
         &modulations,
-        &patterns,
+        &nodes,
+        &mut lanes,
         &mut fresh,
     );
     assert!(
-        sections.len() >= 2 && sections.iter().any(|s| s.start_step == 64),
-        "ChannelGain fade-to-0 at bar 4 (step 64) must create a section boundary at step 64: {sections:?}"
+        sections.len() >= 2 && instances.iter().any(|i| i.start_step == 64),
+        "Channel Gain fade-to-0 at bar 4 (step 64) must create a section boundary at step 64: {sections:?} {instances:?}"
     );
 }
 
 #[test]
 fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values() {
-    use cadence_core::material::ModulationTarget;
-    use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
+    use cadence_core::params::{InstrumentParam, ParamAddress, RackParam, ZoneParam};
     use cadence_core::presets::{InstrumentPreset, PresetCatalog};
     use cadence_core::rack::{
         drum_midi, InPort, ModuleKind, ModuleParam, NoiseModule, PatchCable, RackModule, RackPatch,
@@ -929,9 +937,9 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 assert!(
                     !proj.modulations.iter().any(|m| {
                         m.target
-                            == ModulationTarget::Instrument {
+                            == ParamAddress::Rack {
                                 instrument: inst.id,
-                                parameter: InstrumentParam::Rack { param: rp },
+                                param: rp,
                             }
                     }),
                     "must not emit kit-wide {rp:?} on {} (use_synth={use_synth})",
@@ -952,9 +960,10 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 .iter()
                 .find(|m| {
                     m.target
-                        == ModulationTarget::Instrument {
+                        == ParamAddress::Zone {
                             instrument: inst_id,
-                            parameter: InstrumentParam::Zone { zone, param },
+                            zone,
+                            param,
                         }
                 })
                 .unwrap_or_else(|| {
@@ -970,9 +979,11 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 .find(|m| {
                     matches!(
                         m.target,
-                        ModulationTarget::Instrument {
+                        ParamAddress::Module {
                             instrument,
-                            parameter: InstrumentParam::Module { zone: z, param: p, .. },
+                            zone: z,
+                            param: p,
+                            ..
                         } if instrument == inst_id && z == zone && p == param
                     )
                 })
@@ -999,8 +1010,8 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
 
         // Verify calibrated BD Gain values drop from bar 0 (115) -> bar 2 (45).
         let bd808_gain = find_zone_mod(inst808.id, z808_bd, ZoneParam::Gain);
-        let g0 = proj.value_at(bd808_gain.pattern, 0.0).unwrap();
-        let g32 = proj.value_at(bd808_gain.pattern, 32.0).unwrap();
+        let g0 = proj.value_at(bd808_gain.node, 0.0).unwrap();
+        let g32 = proj.value_at(bd808_gain.node, 32.0).unwrap();
         let bd808_trim = controls::TR808_ZONE_CONTROLS
             .iter()
             .find_map(|s| match s.kind {
@@ -1028,15 +1039,15 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         let ch909_gain = find_zone_mod(inst909.id, z909_ch, ZoneParam::Gain);
         let oh909_gain = find_zone_mod(inst909.id, z909_oh, ZoneParam::Gain);
         assert!(
-            proj.value_at(oh909_gain.pattern, 0.0).unwrap()
-                > proj.value_at(ch909_gain.pattern, 0.0).unwrap()
+            proj.value_at(oh909_gain.node, 0.0).unwrap()
+                > proj.value_at(ch909_gain.node, 0.0).unwrap()
         );
 
         if use_synth {
             // Synth zones target Filter/Env/Vco/Noise ModuleParams.
             let bd808_cut = find_mod_param(inst808.id, z808_bd, ModuleParam::Cutoff);
-            let c0 = proj.value_at(bd808_cut.pattern, 0.0).unwrap();
-            let c32 = proj.value_at(bd808_cut.pattern, 32.0).unwrap();
+            let c0 = proj.value_at(bd808_cut.node, 0.0).unwrap();
+            let c32 = proj.value_at(bd808_cut.node, 32.0).unwrap();
             assert!(
                 (c0 - ModuleParam::Cutoff.normalize(calibration::rbs_808_bd_cutoff_hz(25, false)))
                     .abs()
@@ -1069,8 +1080,8 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         } else {
             // Sampled zones splice Filter / OneShot Env -> Vca on demand and target Sampler.CoarseTune.
             let bd808_cut = find_mod_param(inst808.id, z808_bd, ModuleParam::Cutoff);
-            let c0 = proj.value_at(bd808_cut.pattern, 0.0).unwrap();
-            let c32 = proj.value_at(bd808_cut.pattern, 32.0).unwrap();
+            let c0 = proj.value_at(bd808_cut.node, 0.0).unwrap();
+            let c32 = proj.value_at(bd808_cut.node, 32.0).unwrap();
             assert!(c32 > c0 + 0.3);
 
             find_mod_param(inst808.id, z808_bd, ModuleParam::Decay);
@@ -1351,8 +1362,7 @@ fn mixer_track_0_preserves_master_level_and_v42_channel_enables_and_1x_master_cc
 #[test]
 fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
     use cadence_core::dsp::{acid_accent_amount, ACID_ACCENT_THRESHOLD};
-    use cadence_core::material::ModulationTarget;
-    use cadence_core::params::{InstrumentParam, ValueMode};
+    use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
     use cadence_core::rack::ModuleParam;
 
     // TB-303 normal velocity sits cleanly below AcidLowPass accent threshold; accent hits 1.0.
@@ -1438,13 +1448,11 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         .iter()
         .find(|m| {
             m.target
-                == ModulationTarget::Instrument {
+                == ParamAddress::Module {
                     instrument: modern.instruments[0].id,
-                    parameter: InstrumentParam::Module {
-                        zone: mod_targets.zone_id,
-                        module: mod_targets.filter_env_id,
-                        param: ModuleParam::Decay,
-                    },
+                    zone: mod_targets.zone_id,
+                    module: mod_targets.filter_env_id,
+                    param: ModuleParam::Decay,
                 }
         })
         .expect("303A Decay modulation");
@@ -1453,32 +1461,30 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         .iter()
         .find(|m| {
             m.target
-                == ModulationTarget::Instrument {
+                == ParamAddress::Module {
                     instrument: vintage.instruments[0].id,
-                    parameter: InstrumentParam::Module {
-                        zone: vin_targets.zone_id,
-                        module: vin_targets.filter_env_id,
-                        param: ModuleParam::Decay,
-                    },
+                    zone: vin_targets.zone_id,
+                    module: vin_targets.filter_env_id,
+                    param: ModuleParam::Decay,
                 }
         })
         .expect("Vintage 303A Decay modulation");
     assert_eq!(
-        modern.value_mode(decay_mod.pattern).unwrap(),
+        modern.value_mode(decay_mod.node).unwrap(),
         ValueMode::Ramp,
         "TB-303 Decay automation must use ValueMode::Ramp"
     );
-    let PatternKind::Values {
+    let NodeBody::Values {
         points: mod_pts, ..
-    } = &modern.pattern(decay_mod.pattern).unwrap().kind
+    } = &modern.node(decay_mod.node).unwrap().body
     else {
-        panic!("expected Values pattern");
+        panic!("expected Values node");
     };
-    let PatternKind::Values {
+    let NodeBody::Values {
         points: vin_pts, ..
-    } = &vintage.pattern(vintage_decay_mod.pattern).unwrap().kind
+    } = &vintage.node(vintage_decay_mod.node).unwrap().body
     else {
-        panic!("expected Values pattern");
+        panic!("expected Values node");
     };
     assert!(
         vin_pts.last().unwrap().value < mod_pts.last().unwrap().value,
@@ -1608,4 +1614,728 @@ fn drum_accent_calibration_bpm_flam_and_delay_triplet_math() {
     assert!((calibration::rbs_delay_steps(3, 0) - 4.0).abs() < 1e-4);
     assert!((calibration::rbs_delay_steps(12, 0) - 16.0).abs() < 1e-4);
     assert!((calibration::rbs_delay_steps(3, 1) - 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn fixed_midi_drum_notes_stay_immune_to_key_changes_and_emit_substep_flams() {
+    use cadence_core::music::Pitch;
+    use cadence_core::rack::drum_midi;
+    use std::collections::HashSet;
+
+    // Build a song with:
+    // - TB-303 A melodic bassline (degree-pitched, MUST follow song key changes)
+    // - TR-808 dense 9-voice simultaneous hit on step 0 + dynamic LT->LC switch at bar 1
+    // - TR-909 dense 8-voice step with accented SD flam + unaccented BD flam + shuffle ON
+    let build_song = |bpm_millis: u32, flam_interval: u8, shuffle: u8| -> RbsSong {
+        let mut song = RbsSong {
+            song_mode: true,
+            loop_on: true,
+            loop_start_bar: 0,
+            loop_end_bar: 2,
+            bpm_millis,
+            shuffle,
+            ..RbsSong::default()
+        };
+        // 303A: C2 on step 0, G2 on step 4.
+        song.tb303[0].patterns[0].steps[0] = Tb303Step {
+            note: 0,
+            rest: false,
+            ..Default::default()
+        };
+        song.tb303[0].patterns[0].steps[4] = Tb303Step {
+            note: 7,
+            rest: false,
+            ..Default::default()
+        };
+
+        // 808: all 5 selectors primary initially; 9 simultaneous voices on step 0.
+        for idx in [11, 14, 17, 19, 21] {
+            song.tr808.params[idx] = 1;
+        }
+        song.tr808.patterns[0].steps[0][1..=9].fill(1);
+        song.tr808.patterns[0].steps[8][3] = 1; // LT/LC
+
+        // 909: Global Accent=127, configurable flam interval, shuffle ON when requested.
+        song.tr909.params[2] = 127;
+        song.tr909.params[29] = flam_interval;
+        song.tr909.patterns[0].shuffle = shuffle > 0;
+        // Step 0 (accented): 8 simultaneous voices including SD flam (col 2 = 3).
+        song.tr909.patterns[0].steps[0][0] = 1; // global accent ON
+        song.tr909.patterns[0].steps[0][1..=8].fill(1);
+        song.tr909.patterns[0].steps[0][2] = 3;
+        // Step 1 (odd step, unaccented): SD flam (tests Swing + flam sub-step offset!).
+        song.tr909.patterns[0].steps[1][2] = 3;
+
+        song.tracks[1] = vec![
+            TrackEvent {
+                pos: 0,
+                ctrl: 0,
+                value: 1,
+            },
+            TrackEvent {
+                pos: 0,
+                ctrl: 1,
+                value: 0,
+            },
+        ];
+        song.tracks[2] = vec![TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 0,
+        }];
+        song.tracks[3] = vec![
+            TrackEvent {
+                pos: 0,
+                ctrl: 0,
+                value: 1,
+            },
+            TrackEvent {
+                pos: 0,
+                ctrl: 1,
+                value: 0,
+            },
+            TrackEvent {
+                pos: 0,
+                ctrl: 11,
+                value: 1, // bar 0: LT
+            },
+            TrackEvent {
+                pos: 32,
+                ctrl: 11,
+                value: 0, // bar 1: LC alt voice
+            },
+        ];
+        song.tracks[4] = vec![
+            TrackEvent {
+                pos: 0,
+                ctrl: 0,
+                value: 1,
+            },
+            TrackEvent {
+                pos: 0,
+                ctrl: 1,
+                value: 0,
+            },
+        ];
+        song
+    };
+
+    let mut proj_90 = build_song(90_000, 64, 0)
+        .to_cadence_project("Drums90")
+        .unwrap();
+    let proj_180 = build_song(180_000, 64, 0)
+        .to_cadence_project("Drums180")
+        .unwrap();
+    let proj_tight = build_song(120_000, 16, 0)
+        .to_cadence_project("DrumsTight")
+        .unwrap();
+    let proj_wide = build_song(120_000, 115, 0)
+        .to_cadence_project("DrumsWide")
+        .unwrap();
+    let proj_swung = build_song(120_000, 64, 96)
+        .to_cadence_project("DrumsSwung")
+        .unwrap();
+
+    // 1. Zero Stack wrappers anywhere: dense 9-voice 808 and 8-voice + flam 909 fit in flat Notes!
+    assert_eq!(proj_90.version, VERSION);
+    assert!(!proj_90.nodes.iter().any(|n| matches!(
+        n.body,
+        NodeBody::Apply {
+            op: TransformOp::Stack,
+            ..
+        }
+    )));
+
+    // 2. Every drum NoteEvent on TR-808 & TR-909 uses fixed Pitch::Midi (never Pitch::Degree)!
+    for lane_idx in [2usize, 3usize] {
+        let drum_node_ids: Vec<u64> = proj_90.lane_nodes(&proj_90.lanes[lane_idx]).collect();
+        assert!(!drum_node_ids.is_empty());
+        for nid in drum_node_ids {
+            let mut cur = nid;
+            loop {
+                match &proj_90.node(cur).unwrap().body {
+                    NodeBody::Notes { events, .. } => {
+                        assert!(!events.is_empty());
+                        for ev in events {
+                            assert!(
+                                matches!(ev.pitch, Pitch::Midi(_)),
+                                "drum node {nid} must emit fixed Pitch::Midi, got {:?}",
+                                ev.pitch
+                            );
+                        }
+                        break;
+                    }
+                    NodeBody::Apply { main, .. } => cur = *main,
+                    other => panic!("unexpected drum node body {other:?}"),
+                }
+            }
+        }
+    }
+
+    // 3. Compile in default key (C2 chromatic), then transpose song key to F#3 minor pentatonic!
+    let score_before = proj_90.compile().unwrap();
+    proj_90.root_midi = 54; // F#3
+    proj_90.scale = vec![0, 3, 5, 7, 10]; // Minor pentatonic
+    proj_90.validate().unwrap();
+    let score_after = proj_90.compile().unwrap();
+
+    let events_for =
+        |score: &cadence_core::score::ScoreWindow, inst: u8| -> Vec<(usize, u8, f32)> {
+            (0..score.arrangement_steps())
+                .flat_map(|step| {
+                    score
+                        .step_events(step as u64)
+                        .iter()
+                        .filter(move |ev| ev.inst_idx == inst)
+                        .map(move |ev| (step, ev.midi, ev.offset))
+                })
+                .collect()
+        };
+
+    // Drum kits (inst 2 = TR-808, inst 3 = TR-909) are 100% immune to song key & scale changes!
+    assert_eq!(events_for(&score_before, 2), events_for(&score_after, 2));
+    assert_eq!(events_for(&score_before, 3), events_for(&score_after, 3));
+    // Melodic TB-303 A (inst 0) DOES follow the new song key!
+    assert_ne!(events_for(&score_before, 0), events_for(&score_after, 0));
+
+    // 4. All 9 simultaneous 808 hits on step 0, dynamic LT->LC on bar 1, and all 8 909 hits survive!
+    let midis_at = |score: &cadence_core::score::ScoreWindow, inst: u8, step: u64| -> HashSet<u8> {
+        score
+            .step_events(step)
+            .iter()
+            .filter(|e| e.inst_idx == inst)
+            .map(|e| e.midi)
+            .collect()
+    };
+    let hit_808 = midis_at(&score_before, 2, 0);
+    for expected in [
+        drum_midi::BD,
+        drum_midi::SD,
+        drum_midi::LT,
+        drum_midi::MT,
+        drum_midi::HT,
+        drum_midi::RS,
+        drum_midi::CP,
+        drum_midi::CB_OR_CR,
+        drum_midi::CY_OR_RD,
+    ] {
+        assert!(hit_808.contains(&expected), "missing 808 MIDI {expected}");
+    }
+    assert!(midis_at(&score_before, 2, 8).contains(&drum_midi::LT));
+    assert!(midis_at(&score_before, 2, 24).contains(&drum_midi::LC));
+
+    let hit_909 = midis_at(&score_before, 3, 0);
+    for expected in [
+        drum_midi::BD,
+        drum_midi::SD,
+        drum_midi::LT,
+        drum_midi::MT,
+        drum_midi::HT,
+        drum_midi::RS,
+        drum_midi::CP,
+        drum_midi::CH,
+    ] {
+        assert!(hit_909.contains(&expected), "missing 909 MIDI {expected}");
+    }
+
+    // 5. Sub-step TR-909 flams: grace hit at offset 0.0 + delayed main hit at BPM-calibrated offset,
+    //    louder main hit than grace hit, ~2x step fraction at 180 BPM vs 90 BPM, wider interval shifts
+    //    further, and Swing shifts BOTH grace and delayed hits cleanly on odd steps!
+    let sd_hits = |score: &cadence_core::score::ScoreWindow, step: u64| -> Vec<(f32, f32)> {
+        let mut v: Vec<(f32, f32)> = score
+            .step_events(step)
+            .iter()
+            .filter(|e| e.inst_idx == 3 && e.midi == drum_midi::SD)
+            .map(|e| (e.offset, e.velocity))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    let s90_step0 = sd_hits(&score_before, 0);
+    assert_eq!(s90_step0.len(), 2, "expected grace + delayed flam hits");
+    assert!(s90_step0[0].0.abs() < 1e-6);
+    assert!(s90_step0[1].0 > 0.05);
+    assert!(
+        s90_step0[1].1 > s90_step0[0].1 + 0.05 && (s90_step0[1].1 - 1.0).abs() < 1e-5,
+        "accented flam main hit must exceed grace hit: {s90_step0:?}"
+    );
+
+    let score_180 = proj_180.compile().unwrap();
+    let o90 = s90_step0[1].0;
+    let o180 = sd_hits(&score_180, 0)[1].0;
+    assert!(
+        ((o180 / o90) - 2.0).abs() < 0.05,
+        "180 BPM flam offset ({o180}) should be ~2x 90 BPM ({o90})"
+    );
+
+    let score_tight = proj_tight.compile().unwrap();
+    let score_wide = proj_wide.compile().unwrap();
+    assert!(sd_hits(&score_wide, 0)[1].0 > sd_hits(&score_tight, 0)[1].0 + 0.12);
+
+    let score_swung = proj_swung.compile().unwrap();
+    let swung_step1 = sd_hits(&score_swung, 1);
+    assert_eq!(swung_step1.len(), 2);
+    let expected_swing = 96.0 / 127.0 * 0.36;
+    let expected_flam = calibration::rbs_909_flam_offset(64, 120.0);
+    assert!((swung_step1[0].0 - expected_swing).abs() < 1e-4);
+    assert!((swung_step1[1].0 - (expected_swing + expected_flam)).abs() < 1e-4);
+}
+
+#[test]
+fn reusable_sections_deduplicate_repeated_spans_with_relative_play_and_silence_items() {
+    use cadence_core::rack::drum_midi;
+
+    // Scenario A: 16-bar A-B-A-B form:
+    //   Bars 0..4:  303A only
+    //   Bars 4..8:  303A + 808
+    //   Bars 8..12: 303A only   (identical to bars 0..4!)
+    //   Bars 12..16: 303A + 808 (identical to bars 4..8!)
+    let mut abab = RbsSong {
+        song_mode: true,
+        loop_on: true,
+        loop_start_bar: 0,
+        loop_end_bar: 16,
+        ..RbsSong::default()
+    };
+    abab.tb303[0].patterns[0].steps[0] = Tb303Step {
+        note: 0,
+        rest: false,
+        ..Default::default()
+    };
+    abab.tr808.patterns[0].steps[0][1] = 1; // BD
+    abab.tracks[1] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 1,
+            value: 0,
+        },
+    ];
+    abab.tracks[2] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+    abab.tracks[3] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 4 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 8 * 32,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 12 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+    ];
+    abab.tracks[4] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+
+    let proj_abab = abab.to_cadence_project("ABAB").unwrap();
+    assert_eq!(proj_abab.version, VERSION);
+    proj_abab.validate().unwrap();
+    assert_eq!(
+        proj_abab.sections.len(),
+        2,
+        "identical A and B spans must deduplicate to 2 Section definitions: {:?}",
+        proj_abab
+            .sections
+            .iter()
+            .map(|s| (&s.name, s.length_steps, s.items.len()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(proj_abab.instances.len(), 4);
+    let form_abab = proj_abab.form();
+    assert_eq!(form_abab[0].1.id, form_abab[2].1.id);
+    assert_eq!(form_abab[1].1.id, form_abab[3].1.id);
+    assert_ne!(form_abab[0].1.id, form_abab[1].1.id);
+    // 303A runs continuously on the Song sheet; 808 is placed via relative Item::Play in Drop!
+    assert_eq!(proj_abab.lanes[0].placements.len(), 1);
+    assert!(proj_abab.lanes[2].placements.is_empty());
+    let drop_sec = form_abab[1].1;
+    assert_eq!(drop_sec.items.len(), 1);
+    assert!(matches!(
+        &drop_sec.items[0],
+        Item::Play { lane, placement }
+            if *lane == proj_abab.lanes[2].id
+                && placement.start_step == 0
+                && placement.length_steps == 64
+    ));
+    let score_abab = proj_abab.compile().unwrap();
+    for bar in 0..16 {
+        let step = (bar * 16) as u64;
+        assert!(score_abab.event_for(0, step).is_some(), "303A bar {bar}");
+        let has_808 = score_abab
+            .step_events(step)
+            .iter()
+            .any(|e| e.inst_idx == 2 && e.midi == drum_midi::BD);
+        assert_eq!(has_808, (4..8).contains(&bar) || (12..16).contains(&bar));
+    }
+
+    // Scenario B: Dominant Song-sheet bed + Section Item::Silence + repeated Drop with Item::Play!
+    //   Bars 0..4  (Intro): 303A + 808
+    //   Bars 4..8  (Drop):  303A + 808 + 909
+    //   Bars 8..12 (Break): 303A only (808 drops out via Item::Silence!)
+    //   Bars 12..16 (Drop): 303A + 808 + 909 (reuses Drop section!)
+    let mut bed = abab;
+    bed.tr909.patterns[0].steps[4][2] = 1; // SD
+    bed.tracks[3] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 8 * 32,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 12 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+    ];
+    bed.tracks[4] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 4 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 8 * 32,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 12 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+    ];
+
+    let proj_bed = bed.to_cadence_project("BedAndSilence").unwrap();
+    proj_bed.validate().unwrap();
+    assert_eq!(
+        proj_bed.sections.len(),
+        3,
+        "expected Intro, Drop (reused 2x), and Break: {:?}",
+        proj_bed
+            .sections
+            .iter()
+            .map(|s| (&s.name, s.items.len()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(proj_bed.instances.len(), 4);
+    let form_bed = proj_bed.form();
+    assert_eq!(
+        form_bed[1].1.id, form_bed[3].1.id,
+        "repeated Drop spans must share one Section definition"
+    );
+    // 808 is a dominant Song bed (3 of 4 spans), silenced by Item::Silence inside Break!
+    assert_eq!(proj_bed.lanes[2].placements.len(), 1);
+    let break_sec = form_bed[2].1;
+    assert!(
+        break_sec.items.iter().any(|item| matches!(
+            item,
+            Item::Silence {
+                lane,
+                start_step: 0,
+                length_steps: 64,
+                ..
+            } if *lane == proj_bed.lanes[2].id
+        )),
+        "Break section must silence the Song-bed 808 lane via Item::Silence: {:?}",
+        break_sec.items
+    );
+    // Drop carries 909 via relative Item::Play.
+    assert!(form_bed[1].1.items.iter().any(|item| matches!(
+        item,
+        Item::Play { lane, placement }
+            if *lane == proj_bed.lanes[3].id
+                && placement.start_step == 0
+                && placement.length_steps == 64
+    )));
+
+    let score_bed = proj_bed.compile().unwrap();
+    for bar in 0..16 {
+        let s0 = (bar * 16) as u64;
+        let has_808 = score_bed
+            .step_events(s0)
+            .iter()
+            .any(|e| e.inst_idx == 2 && e.midi == drum_midi::BD);
+        let has_909 = score_bed
+            .step_events(s0 + 4)
+            .iter()
+            .any(|e| e.inst_idx == 3 && e.midi == drum_midi::SD);
+        assert_eq!(has_808, !(8..12).contains(&bar), "808 bar {bar}");
+        assert_eq!(
+            has_909,
+            (4..8).contains(&bar) || (12..16).contains(&bar),
+            "909 bar {bar}"
+        );
+    }
+
+    // Scenario C: Odd-length 12-step TB-303 pattern sliced across a section boundary keeps
+    // exact polyrhythmic step continuity (step 64 plays pattern step 64 % 12 == 4, not 0!).
+    let mut poly = RbsSong {
+        song_mode: true,
+        loop_on: true,
+        loop_start_bar: 0,
+        loop_end_bar: 12,
+        ..RbsSong::default()
+    };
+    poly.tb303[0].patterns[0].length = 12;
+    for (s, step) in poly.tb303[0].patterns[0].steps[..12].iter_mut().enumerate() {
+        *step = Tb303Step {
+            note: s as u8,
+            rest: false,
+            ..Default::default()
+        };
+    }
+    poly.tr808.patterns[0].steps[0][1] = 1;
+    // 303A plays bars 0..8 (stops at bar 8 -> SectionOwned lane sliced at bar 4!),
+    // 808 plays bars 4..12 -> creates spans 0..4, 4..8, 8..12!
+    poly.tracks[1] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 1,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 8 * 32,
+            ctrl: 0,
+            value: 0,
+        },
+    ];
+    poly.tracks[2] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+    poly.tracks[3] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 4 * 32,
+            ctrl: 0,
+            value: 1,
+        },
+    ];
+    poly.tracks[4] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+    let proj_poly = poly.to_cadence_project("PolySections").unwrap();
+    proj_poly.validate().unwrap();
+    assert_eq!(proj_poly.sections.len(), 3);
+    assert!(proj_poly.lanes[0].placements.is_empty());
+    let score_poly = proj_poly.compile().unwrap();
+    for step in 0..128u64 {
+        let expected_midi = drum_midi::BD + (step % 12) as u8;
+        assert_eq!(
+            score_poly.event_for(0, step).unwrap().midi,
+            expected_midi,
+            "12-step polyrhythmic phase must remain continuous across section boundary at step {step}"
+        );
+    }
+    assert!(score_poly.event_for(0, 128).is_none());
+}
+
+#[test]
+fn tb303_transposition_sharing_launch_uniqueness_and_swung_slide_boundary() {
+    use std::collections::HashSet;
+
+    let mut song = RbsSong {
+        song_mode: true,
+        loop_on: true,
+        loop_start_bar: 0,
+        loop_end_bar: 4,
+        shuffle: 100,
+        ..RbsSong::default()
+    };
+
+    // Pat 0 (shuffled): step 0 = C2, step 15 = C2 + slide
+    song.tb303[0].patterns[0].shuffle = true;
+    song.tb303[0].patterns[0].steps[0] = Tb303Step {
+        note: 0,
+        rest: false,
+        ..Default::default()
+    };
+    song.tb303[0].patterns[0].steps[15] = Tb303Step {
+        note: 0,
+        slide: true,
+        rest: false,
+        ..Default::default()
+    };
+    // Pat 1 (shuffled): exact +5 st transposition of Pat 0!
+    song.tb303[0].patterns[1].shuffle = true;
+    song.tb303[0].patterns[1].steps[0] = Tb303Step {
+        note: 5,
+        rest: false,
+        ..Default::default()
+    };
+    song.tb303[0].patterns[1].steps[15] = Tb303Step {
+        note: 5,
+        slide: true,
+        rest: false,
+        ..Default::default()
+    };
+    // Pat 2 (unshuffled): exact -5 st transposition of Pat 0 (C2 -> G1, note 7 down)!
+    song.tb303[0].patterns[2].shuffle = false;
+    song.tb303[0].patterns[2].steps[0] = Tb303Step {
+        note: 7,
+        down: true,
+        rest: false,
+        ..Default::default()
+    };
+    song.tb303[0].patterns[2].steps[15] = Tb303Step {
+        note: 7,
+        down: true,
+        slide: true,
+        rest: false,
+        ..Default::default()
+    };
+    // Pat 3 (shuffled): exact duplicate of Pat 0 (must share Node ID & never duplicate lane.launch!)
+    song.tb303[0].patterns[3] = song.tb303[0].patterns[0].clone();
+    // 303B Pat 0: exact duplicate of 303A Pat 0 (cross-device sharing!)
+    song.tb303[1].patterns[0] = song.tb303[0].patterns[0].clone();
+
+    // Bar 0: Pat 0 (slides into Pat 1 note -> 1.52, swung)
+    // Bar 1: Pat 1 (+5 st transposed, slides into disabled bar 2 -> 1.05, swung, exact MIDI 41!)
+    // Bar 2: disabled (Stop)
+    // Bar 3: Pat 2 (-5 st unswung, loops into Pat 0 note -> 1.52, offset 0.0!)
+    song.tracks[1] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 1,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 32,
+            ctrl: 1,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 64,
+            ctrl: 0,
+            value: 0,
+        },
+        TrackEvent {
+            pos: 96,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 96,
+            ctrl: 1,
+            value: 2,
+        },
+    ];
+    song.tracks[2] = vec![
+        TrackEvent {
+            pos: 0,
+            ctrl: 0,
+            value: 1,
+        },
+        TrackEvent {
+            pos: 0,
+            ctrl: 1,
+            value: 0,
+        },
+    ];
+    song.tracks[3] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+    song.tracks[4] = vec![TrackEvent {
+        pos: 0,
+        ctrl: 0,
+        value: 0,
+    }];
+
+    let proj = song.to_cadence_project("TransSlide").unwrap();
+    proj.validate().unwrap();
+
+    // Exactly ONE literal Notes node across all 5 303A/303B patterns!
+    let literal_notes_count = proj
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .count();
+    assert_eq!(literal_notes_count, 1);
+
+    // Transposed patterns share via TransformOp::Transpose (+5 and -5).
+    let transposes: HashSet<i16> = proj
+        .nodes
+        .iter()
+        .filter_map(|n| match n.body {
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones },
+                ..
+            } => Some(semitones),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(transposes, HashSet::from([5, -5]));
+
+    // Every lane.launch list contains strictly unique Node IDs.
+    for lane in &proj.lanes {
+        let unique: HashSet<u64> = lane.launch.iter().map(|l| l.node).collect();
+        assert_eq!(unique.len(), lane.launch.len());
+    }
+
+    let score = proj.compile().unwrap();
+    let e15 = score.event_for(0, 15).unwrap();
+    let e31 = score.event_for(0, 31).unwrap();
+    let e63 = score.event_for(0, 63).unwrap();
+    // Bar 0 step 15 -> note: gate 1.52, swung offset > 0.15, MIDI 36.
+    assert_eq!(e15.midi, 36);
+    assert!((e15.gate - 1.52).abs() < 1e-4 && e15.offset > 0.15);
+    // Bar 1 step 31 (+5 st) -> stop: gate 1.05, exact swung offset matching e15, exact MIDI 41!
+    assert_eq!(e31.midi, 41);
+    assert!(
+        (e31.gate - 1.05).abs() < 1e-4 && (e31.offset - e15.offset).abs() < 1e-5,
+        "swung transposed slide boundary must preserve swing offset and gate 1.05: {e31:?}"
+    );
+    // Bar 3 step 63 (-5 st, unswung) -> wraps to Bar 0 note: gate 1.52, offset 0.0, MIDI 31!
+    assert_eq!(e63.midi, 31);
+    assert!((e63.gate - 1.52).abs() < 1e-4 && e63.offset.abs() < 1e-6);
 }

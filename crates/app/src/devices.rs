@@ -1,5 +1,5 @@
 //! Unified Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI` tabs), hardware audio interface
-//! configuration, recovery actions, edge-triggered audio health alerts, and `:audio` / `:panic`.
+//! configuration, recovery actions, edge-triggered audio health alerts, and audio panic/restart.
 use crate::*;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioDeviceInfo, AudioHealth, AudioInputMode, AudioInventory,
@@ -288,11 +288,11 @@ impl App {
         self.devices.tab = self.devices.tab.cycle(delta);
         self.status = match self.devices.tab {
             DevicesTab::Audio => {
-                "Devices · Audio · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/run · r rescan"
+                "Devices · Audio · H/L tab · j/k row · w/b group · e edit · Enter pick/run · r rescan"
                     .into()
             }
             DevicesTab::Midi => {
-                "Devices · MIDI · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/learn · a add · r rescan"
+                "Devices · MIDI · H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
                     .into()
             }
         };
@@ -465,7 +465,7 @@ impl App {
         })
     }
 
-    /// Tier 3 (`Alt+h`/`l`) & Tier 4 (`,`/`.`) value cycling for the focused `Devices · Audio` row.
+    /// `Mode::Edit` (`h`/`l`) value cycling for the focused `Devices · Audio` row.
     pub(crate) fn adjust_audio_deck_row(&mut self, dir: isize) -> Result<Outcome> {
         let total = AudioDeckRow::ALL.len();
         self.devices.cursor = self.devices.cursor.min(total - 1);
@@ -547,7 +547,7 @@ impl App {
         }
     }
 
-    /// Universal reset (`Alt+Backspace`) for the focused `Devices · Audio` row.
+    /// Universal reset (`Backspace` in `Mode::Edit`) for the focused `Devices · Audio` row.
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
         let total = AudioDeckRow::ALL.len();
         self.devices.cursor = self.devices.cursor.min(total - 1);
@@ -599,83 +599,23 @@ impl App {
         }
     }
 
-    /// Top-level keyboard dispatch for the unified Devices deck (`Audio | MIDI`).
-    pub(crate) fn handle_devices_deck_key(
-        &mut self,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
-        match key.code {
-            KeyCode::Char('H') => {
-                self.step_devices_tab(-1);
-                return Some(Ok(Outcome::default()));
-            }
-            KeyCode::Char('L') => {
-                self.step_devices_tab(1);
-                return Some(Ok(Outcome::default()));
-            }
-            _ => {}
-        }
-        match self.devices.tab {
-            DevicesTab::Audio => self.handle_audio_deck_key(key, count),
-            DevicesTab::Midi => self.handle_midi_deck_key(key, count),
-        }
-    }
-
-    /// Keyboard handling when `Devices · Audio` tab has focus.
-    fn handle_audio_deck_key(&mut self, key: KeyEvent, count: usize) -> Option<Result<Outcome>> {
+    pub(crate) fn step_audio_deck_cursor(&mut self, delta: isize) {
         let total = AudioDeckRow::ALL.len();
         self.devices.cursor = self.devices.cursor.min(total - 1);
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.devices.cursor = (self.devices.cursor + count).min(total - 1);
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.devices.cursor = self.devices.cursor.saturating_sub(count);
-                Some(Ok(Outcome::default()))
-            }
-            // Bare h/l strictly no-op on 1-axis vertical inspector deck.
-            KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => {
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('w') => {
-                if let Some(next) =
-                    crate::jump_group_index(&AudioDeckRow::GROUPS, self.devices.cursor, true)
-                {
-                    self.devices.cursor = next;
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('b') => {
-                if let Some(next) =
-                    crate::jump_group_index(&AudioDeckRow::GROUPS, self.devices.cursor, false)
-                {
-                    self.devices.cursor = next;
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Enter => Some(self.activate_audio_deck_row()),
-            KeyCode::Char('r') => Some(self.apply(Action::RescanAudio)),
-            // Do NOT shadow global `t`, `i`, `S`, `R`, `Backspace`, etc.
-            _ => None,
-        }
+        self.devices.cursor = if delta < 0 {
+            self.devices.cursor.saturating_sub(delta.unsigned_abs())
+        } else {
+            (self.devices.cursor + delta as usize).min(total - 1)
+        };
     }
 
-    /// `:audio [deck|open|restart|rescan|panic]` command handler.
-    pub(crate) fn execute_audio_command(&mut self, args: &[String]) -> Result<Outcome> {
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            None | Some("deck" | "open") => {
-                self.open_devices_deck(DevicesTab::Audio);
-                self.status =
-                    "Devices · Audio · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/run · r rescan"
-                        .into();
-                Ok(Outcome::default())
-            }
-            Some("restart") => self.apply(Action::RestartAudio),
-            Some("rescan") => self.apply(Action::RescanAudio),
-            Some("panic" | "silence") => self.apply(Action::AudioPanic),
-            Some(other) => bail!("Unknown :audio subcommand '{other}' · try restart|rescan|panic"),
+    pub(crate) fn jump_audio_deck_group(&mut self, forward: bool) {
+        let total = AudioDeckRow::ALL.len();
+        self.devices.cursor = self.devices.cursor.min(total - 1);
+        if let Some(next) =
+            crate::jump_group_index(&AudioDeckRow::GROUPS, self.devices.cursor, forward)
+        {
+            self.devices.cursor = next;
         }
     }
 }

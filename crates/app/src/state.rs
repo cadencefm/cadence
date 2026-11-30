@@ -1,6 +1,6 @@
 //! Cohesive state sub-structs and exclusive modal payload enum owned by [`App`].
 use crate::{
-    arrangement, browser, file_hub, groove_browser, midi, mini_editor, overrides, palette, picker,
+    arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
     preset_browser, song_props, value_editor, ArrangeView, BankMode, Draft, MixerSlot, Navigation,
     RackTab, SettingsDirKind, WorkflowDraft,
 };
@@ -12,7 +12,7 @@ use cadence_core::mixer::ChannelRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,7 +63,6 @@ pub(crate) enum ActiveModal {
     PresetBrowser(Box<preset_browser::PresetBrowserState>),
     GrooveBrowser(Box<groove_browser::GrooveBrowserState>),
     SongProperties(song_props::SongPropertiesState),
-    MiniEditor(Box<mini_editor::MiniEditorState>),
     Palette(Box<palette::PaletteState>),
     Search {
         origin: Option<Navigation>,
@@ -353,24 +352,6 @@ impl ActiveModal {
         }
     }
 
-    pub(crate) fn mini_editor(&self) -> Option<&mini_editor::MiniEditorState> {
-        match self {
-            Self::MiniEditor(me) => Some(me),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_mini_editor(&mut self) -> Option<Box<mini_editor::MiniEditorState>> {
-        if matches!(self, Self::MiniEditor(_)) {
-            match std::mem::take(self) {
-                Self::MiniEditor(me) => Some(me),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn palette(&self) -> Option<&palette::PaletteState> {
         match self {
             Self::Palette(p) => Some(p),
@@ -537,6 +518,7 @@ impl AssetCatalogs {
 pub struct SettingsUiState {
     pub cursor: usize,
     pub(crate) editing: Option<(SettingsDirKind, String)>,
+    pub(crate) editing_values: bool,
     pub config_dirty: bool,
     pub(crate) persist_on_change: bool,
 }
@@ -544,6 +526,7 @@ pub struct SettingsUiState {
 impl SettingsUiState {
     pub(crate) fn clear_editing(&mut self) {
         self.editing = None;
+        self.editing_values = false;
     }
 }
 
@@ -661,7 +644,7 @@ pub struct RackUiState {
 /// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
 pub struct ArrangeUiState {
     pub view: ArrangeView,
-    /// Optional explicit page stride override; when `None`, paging uses `arrange_visible_bars() * 16`.
+    /// Optional explicit page stride override; when `None`, paging uses `arrange_page_steps()`.
     pub page_steps: Option<usize>,
     /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
     pub zoom: f32,
@@ -673,6 +656,8 @@ pub struct ArrangeUiState {
     pub pitch_anchor: Option<u8>,
     pub(crate) pitch_lane: Option<Id>,
     pub(crate) source_cursor: usize,
+    /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
+    pub folded_instruments: BTreeSet<Id>,
     pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
 }
 
@@ -688,6 +673,7 @@ impl ArrangeUiState {
             pitch_anchor: None,
             pitch_lane: selected_lane,
             source_cursor: 0,
+            folded_instruments: BTreeSet::new(),
             inspection_cache: RefCell::new(None),
         }
     }
@@ -712,10 +698,15 @@ pub struct ViewState {
     pub mixer_detail_channel: Cell<Option<ChannelRef>>,
     pub bank_mode: BankMode,
     pub bank_lane_idx: usize,
-    pub bank_part_idx: usize,
-    /// Selected column (`0..5`) and row in the Relationship Graph deck (`gG`).
+    pub bank_launch_idx: usize,
+    /// Which graph the Graph deck (`gG`) shows; `v` switches.
+    pub graph_mode: crate::GraphMode,
+    /// Selected column (`0..5`) and row in the Signal Graph.
     pub graph_col: usize,
     pub graph_row: usize,
+    /// Selected column and row in the Composition Graph.
+    pub composition_col: usize,
+    pub composition_row: usize,
     /// Selected macro slot (`0..8`) in the Project Macros Deck (`gk`).
     pub macro_cursor: usize,
     /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
@@ -740,9 +731,12 @@ impl Default for ViewState {
             mixer_detail_channel: Cell::new(None),
             bank_mode: BankMode::Material,
             bank_lane_idx: 0,
-            bank_part_idx: 0,
+            bank_launch_idx: 0,
+            graph_mode: crate::GraphMode::Signal,
             graph_col: 0,
             graph_row: 0,
+            composition_col: 0,
+            composition_row: 0,
             macro_cursor: 0,
             macro_binding_cursor: None,
             zoomed: false,

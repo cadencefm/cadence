@@ -1,2 +1,2 @@
-{"label": "Set the lift part to restart on launch", "keys": ":lane Lift add \"Lift / Noise\" restart<Enter>"}
-{"label": "Song edits made while playing land on the launch boundary", "keys": ":quantize edits launch<Enter>"}
+{"label": "Set the lift node to restart on launch", "action": {"op": "add_launchable", "lane": 8, "entry": {"node": 19, "phase": "restart"}}}
+{"label": "Song edits made while playing land on the launch boundary", "action": {"op": "set_timing", "edits": "launch"}}

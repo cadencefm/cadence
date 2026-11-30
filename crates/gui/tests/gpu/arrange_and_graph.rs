@@ -1,10 +1,20 @@
 use crate::common::{
-    build_snapshot, load_demo_project, render_checked, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    build_showcase_project, build_snapshot, channel_id_named, degree_events, instrument_id_named,
+    instrument_param_addr, lane_id_named, node_id_named, render_checked, section_id_named,
+    with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
-use cadence_app::view::{DeckView, GraphTarget};
-use cadence_app::{Action, App, ArrangeView};
-use cadence_core::material::{Boundary, LanePart, Part, Pattern, PatternKind, Placement, Project};
-use cadence_core::mixer::{ChannelKind, ChannelRef};
+use cadence_app::view::{CompositionEdgeKind, DeckView, GraphTarget};
+use cadence_app::workflow::SoundChoice;
+use cadence_app::{Action, App, ArrangeView, ChainSite, DeckKind, GraphMode, PlacedSound};
+use cadence_core::material::{
+    Boundary, ConductorSlots, Edit, InstrumentInstance, Item, Key, Lane, Launchable, Node,
+    NodeBody, PhaseMode, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint,
+    ValueUnit, VoiceSlots,
+};
+use cadence_core::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef};
+use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
+use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::rack::{RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_gui::theme::Theme;
 
@@ -14,14 +24,18 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         let dark = Theme::cadence_dark();
         let neon = Theme::midnight_neon();
         let light = Theme::studio_light();
-        let (project, demo_path) = load_demo_project();
+        let (project, demo_path) = build_showcase_project();
         let snap = build_snapshot(&project, 324);
 
         // 1. Zoomed-out Evaluated Overview (25% -> 50% + live override)
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut app = App::new_with_library(project.clone(), demo_path.clone(), lib)
-            .expect("init Afterglow app");
-        app.press_keys("vozz").unwrap();
+            .expect("init showcase app");
+        app.apply(Action::SetArrangeView {
+            view: ArrangeView::Overview,
+        })
+        .unwrap();
+        app.set_zoomed(true);
         app.arrange_ui.zoom = 0.25;
         let px_over_25 = render_checked(
             gpu,
@@ -34,10 +48,10 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         app.arrange_ui.zoom = 0.5;
         app.observe_transport(128, 129, true, false);
         if let Some(lane0) = app.project().lanes.first().cloned() {
-            if let Some(&lp) = lane0.parts.last() {
+            if let Some(&entry) = lane0.launch.last() {
                 let _ = app.apply(Action::Launch {
                     lane: lane0.id,
-                    part: lp,
+                    entry,
                     at: Some(Boundary::Now),
                 });
                 app.observe_transport(324, 325, true, false);
@@ -52,56 +66,96 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
         assert_ne!(px_over_25, px_over_50);
 
-        // 2. Evaluated Lane Roll (`vr`) with fractional sub-step `:mini` + Swing + live override
+        // 2. Evaluated Lane Roll (`vr`) with fractional sub-step sparse notes + Swing + live override
         let mut roll_project = project.clone();
-        let (base_pat, mini_pat, live_pat) = (950, 951, 952);
-        roll_project.patterns.push(Pattern {
-            id: base_pat,
-            name: "Sparkle Mini".into(),
-            kind: PatternKind::Mini {
-                code: "c4 [e4 g4] [b4 d5 c5] g4 [a4 c5 e5 g5] f4 [e4 g4 b4] d4".into(),
-                steps: 8,
+        let base_id = roll_project.max_id() + 1;
+        let (base_node, swung_node, live_node, place_id) =
+            (base_id, base_id + 1, base_id + 2, base_id + 3);
+        roll_project.nodes.push(Node::named(
+            base_node,
+            "Sparkle Sparse",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.90).with_gate(0.75),
+                    NoteEvent::midi(1, 64).with_velocity(0.82).with_gate(0.45),
+                    NoteEvent::midi(1, 67)
+                        .with_offset(0.5)
+                        .with_velocity(0.78)
+                        .with_gate(0.45),
+                    NoteEvent::midi(2, 71)
+                        .with_velocity(0.88)
+                        .with_gate(0.9)
+                        .with_retrigger(3),
+                    NoteEvent::midi(3, 67).with_velocity(0.80).with_gate(0.75),
+                    NoteEvent::midi(4, 69).with_velocity(0.85).with_gate(0.4),
+                    NoteEvent::midi(4, 72)
+                        .with_offset(0.33)
+                        .with_velocity(0.82)
+                        .with_gate(0.4),
+                    NoteEvent::midi(4, 76)
+                        .with_offset(0.66)
+                        .with_velocity(0.86)
+                        .with_gate(0.4),
+                    NoteEvent::midi(6, 64).with_velocity(0.78).with_gate(0.75),
+                ],
             },
-        });
-        roll_project.patterns.push(Pattern {
-            id: mini_pat,
-            name: "Sparkle Swung".into(),
-            kind: PatternKind::Swing {
-                source: base_pat,
-                amount: 0.30,
+        ));
+        roll_project.nodes.push(Node::named(
+            swung_node,
+            "Sparkle Swung",
+            NodeBody::Apply {
+                op: TransformOp::Swing { amount: 0.30 },
+                bypassed: false,
+                main: base_node,
+                side: Vec::new(),
             },
-        });
-        roll_project.patterns.push(Pattern {
-            id: live_pat,
-            name: "Live Arp".into(),
-            kind: PatternKind::Mini {
-                code: "[c5 e5 g5] [b4 d5 f5] [a4 c5 e5] [g4 b4 d5]".into(),
-                steps: 4,
+        ));
+        roll_project.nodes.push(Node::named(
+            live_node,
+            "Live Arp",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::midi(0, 72).with_velocity(0.9).with_gate(0.4),
+                    NoteEvent::midi(0, 76)
+                        .with_offset(0.33)
+                        .with_velocity(0.85)
+                        .with_gate(0.4),
+                    NoteEvent::midi(0, 79)
+                        .with_offset(0.66)
+                        .with_velocity(0.88)
+                        .with_gate(0.4),
+                    NoteEvent::midi(1, 71).with_velocity(0.84).with_gate(0.5),
+                    NoteEvent::midi(2, 69).with_velocity(0.86).with_gate(0.5),
+                    NoteEvent::midi(3, 67).with_velocity(0.82).with_gate(0.5),
+                ],
             },
-        });
-        let inst_id = roll_project.instruments[0].id;
-        roll_project
-            .parts
-            .push(Part::new(960, "Sparkle", mini_pat, inst_id));
-        roll_project
-            .parts
-            .push(Part::new(961, "Live Arp", live_pat, inst_id));
+        ));
         let lane_id = roll_project.lanes[0].id;
-        roll_project.lanes[0].parts.push(LanePart::new(960));
-        roll_project.lanes[0].parts.push(LanePart::new(961));
-        roll_project.lanes[0].placements = vec![Placement::new(970, 960, 0, 128)];
+        roll_project.lanes[0]
+            .launch
+            .push(Launchable::new(swung_node));
+        roll_project.lanes[0]
+            .launch
+            .push(Launchable::new(live_node));
+        roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut roll_app = App::new_with_library(roll_project, demo_path.clone(), lib).unwrap();
         roll_app.selected_lane = Some(lane_id);
-        roll_app.arrange_ui.view = ArrangeView::Roll;
+        roll_app
+            .apply(Action::SetArrangeView {
+                view: ArrangeView::Roll,
+            })
+            .unwrap();
         roll_app.arrange_ui.zoom = 4.0;
-        roll_app.press_keys("zz").unwrap();
+        roll_app.set_zoomed(true);
         roll_app.observe_transport(32, 33, true, false);
         roll_app
             .apply(Action::Launch {
                 lane: lane_id,
-                part: LanePart::new(961),
+                entry: Launchable::new(live_node),
                 at: Some(Boundary::Now),
             })
             .unwrap();
@@ -120,13 +174,11 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        // 3. Arrange user cursor scrolloff (split vs playhead overlap) across Dark, Neon, Light
+        // 3. Arrange user cursor scrolloff + Section Conductor badges + lane voice hints across Dark, Neon, Light
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut cur_app = App::new_with_library(project.clone(), demo_path.clone(), lib).unwrap();
-        cur_app.press_keys("ga").unwrap();
-        for _ in 0..14 {
-            cur_app.press_keys("l").unwrap();
-        }
+        cur_app.open_deck(DeckKind::Arrange).unwrap();
+        cur_app.set_arrange_cursor(None, 14 * 16);
         let snap_split = AudioSnapshot {
             playing: true,
             absolute_step: 150,
@@ -145,6 +197,17 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .expect("Arrange deck");
         assert_eq!(arr_split.cursor_step, 14 * 16);
         assert_eq!(arr_split.page_start_step, 3 * 16);
+        assert!(
+            arr_split
+                .sections
+                .iter()
+                .any(|s| s.context.as_deref().is_some_and(|c| c.contains("128 BPM"))),
+            "Chorus band must carry Conductor tempo/key/feel/harmony/values badges"
+        );
+        assert!(
+            arr_split.lanes.iter().any(|l| l.voice_hint.is_some()),
+            "Arrange lanes with non-default VoiceSlots must expose voice_hint"
+        );
 
         let px_dark = render_checked(
             gpu,
@@ -184,45 +247,49 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
         assert_ne!(px_dark, px_overlap);
 
-        // 4. Signal Graph: dual-edge offscreen back-panel wires (`▲`/`▼`)
+        // 4. Signal Graph: dual-edge offscreen back-panel wires (`▲`/`▼`) across LANES column
         let mut graph_project = project;
         let base_src_id = graph_project
-            .patterns
+            .nodes
             .iter()
-            .find(|p| matches!(p.kind, PatternKind::Notes { .. } | PatternKind::Mini { .. }))
-            .expect("note pattern")
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .expect("notes node")
             .id;
         let inst0_id = graph_project.instruments[0].id;
+        let mut next = graph_project.max_id() + 1;
         for i in 0..16u64 {
-            let src_id = 800 + i * 2;
-            let drv_id = 801 + i * 2;
-            graph_project.patterns.push(Pattern {
-                id: src_id,
-                name: format!("Layer Src {:02}", i + 1),
-                kind: PatternKind::Mini {
-                    code: "c4 e4 g4 b4".into(),
-                    steps: 4,
+            let src_id = next;
+            let drv_id = next + 1;
+            let lane_id = next + 2;
+            let pl_id = next + 3;
+            next += 4;
+            graph_project.nodes.push(Node::named(
+                src_id,
+                format!("Layer Src {:02}", i + 1),
+                NodeBody::Notes {
+                    length_steps: 4,
+                    events: degree_events(&[Some(0), Some(2), Some(4), Some(6)]),
                 },
-            });
-            graph_project.patterns.push(Pattern {
-                id: drv_id,
-                name: format!("Layer Drv {:02}", i + 1),
-                kind: PatternKind::Transpose {
-                    source: if i % 2 == 0 { base_src_id } else { src_id },
-                    semitones: 12,
-                },
-            });
-            graph_project.parts.push(Part::new(
-                860 + i,
-                format!("Layer Part {:02}", i + 1),
-                drv_id,
-                inst0_id,
             ));
+            graph_project.nodes.push(Node::named(
+                drv_id,
+                format!("Layer Drv {:02}", i + 1),
+                NodeBody::Apply {
+                    op: TransformOp::Transpose { semitones: 12 },
+                    bypassed: i == 2,
+                    main: if i % 2 == 0 { base_src_id } else { src_id },
+                    side: Vec::new(),
+                },
+            ));
+            let mut lane = Lane::new(lane_id, format!("Layer {:02}", i + 1), inst0_id);
+            lane.placements.push(Placement::new(pl_id, drv_id, 0, 64));
+            graph_project.lanes.push(lane);
         }
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
         let mut graph_app = App::new_with_library(graph_project, demo_path, lib).unwrap();
-        graph_app.press_keys("gGzz").unwrap();
-        let (inst_col, parts_col, parts_count) = {
+        graph_app.open_deck(DeckKind::Graph).unwrap();
+        graph_app.set_zoomed(true);
+        let (inst_col, lanes_col, lanes_count) = {
             let fv_init = graph_app.frame_view(&snap, STATUS);
             let gv = fv_init
                 .decks
@@ -237,12 +304,12 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 .iter()
                 .position(|c| c.title == "INSTRUMENTS")
                 .expect("INSTRUMENTS column");
-            let parts_col = gv
+            let lanes_col = gv
                 .columns
                 .iter()
-                .position(|c| c.title == "PARTS")
-                .expect("PARTS column");
-            (inst_col, parts_col, gv.columns[parts_col].nodes.len())
+                .position(|c| c.title == "LANES")
+                .expect("LANES column");
+            (inst_col, lanes_col, gv.columns[lanes_col].nodes.len())
         };
         graph_app.view_state.graph_col = inst_col;
         graph_app.view_state.graph_row = 0;
@@ -253,8 +320,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             &dark,
             0.20,
         );
-        graph_app.view_state.graph_col = parts_col;
-        graph_app.view_state.graph_row = parts_count / 2;
+        graph_app.view_state.graph_col = lanes_col;
+        graph_app.view_state.graph_row = lanes_count / 2;
         let px_graph_mid = render_checked(
             gpu,
             "graph-02-mid-scroll-both-edges.png",
@@ -307,21 +374,47 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 bypassed: true,
             })
             .unwrap();
-        let src_part = fx_app.project().parts[0].name.clone();
-        let dst_ch = fx_app.project().mixer.channels[0].name.clone();
+        let src_lane = fx_app.project().lanes[0].id;
         fx_app
-            .execute_command(&format!("duck LeadPump {src_part} {dst_ch} 0.65 140"))
+            .apply(Action::AddDuck {
+                name: "LeadPump".into(),
+                source_lane: src_lane,
+                target: ChannelRef::Channel(lead_ch),
+                depth: 0.65,
+                recovery_ms: 140.0,
+            })
             .unwrap();
-        fx_app.execute_command("macro 1 name Sweep").unwrap();
         fx_app
-            .execute_command("macro 1 bind instrument Saw cutoff 0.15 0.90")
+            .apply(Action::RenameMacro {
+                index: 0,
+                name: "Sweep".into(),
+            })
             .unwrap();
+        let saw_cutoff = instrument_param_addr(&fx_app, "Saw", "cutoff");
         fx_app
-            .execute_command("macro 1 bind channel Lead pan 0.90 0.10")
+            .apply(Action::BindMacro {
+                index: 0,
+                target: saw_cutoff,
+                min: 0.15,
+                max: 0.90,
+            })
+            .unwrap();
+        let lead_pan = ParamAddress::Channel {
+            channel: ChannelRef::Channel(channel_id_named(&fx_app, "Lead")),
+            param: ChannelParam::Pan,
+        };
+        fx_app
+            .apply(Action::BindMacro {
+                index: 0,
+                target: lead_pan,
+                min: 0.90,
+                max: 0.10,
+            })
             .unwrap();
 
         let fx_snap = build_snapshot(fx_app.project(), 8);
-        fx_app.press_keys("gGzz").unwrap();
+        fx_app.open_deck(DeckKind::Graph).unwrap();
+        fx_app.set_zoomed(true);
         let (ch_pos, macro_col) = {
             let probe = fx_app.frame_view(&fx_snap, STATUS);
             let g = probe
@@ -367,5 +460,1254 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
         assert_ne!(px_fx_cables, px_macro_cables);
+    });
+}
+
+#[test]
+fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let mut app =
+            App::new_in_memory(Project::empty(), "shared_instrument.json".into()).unwrap();
+        // Three lanes interleave through one synth; Bass has a sound of its own.
+        app.apply(Action::PlacedLane {
+            name: "Acid".into(),
+            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+            length_steps: 8,
+            events: degree_events(&[Some(0), None, None, None, Some(4), None, None, None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Bass".into(),
+            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+            length_steps: 8,
+            events: degree_events(&[Some(0), None, None, Some(0), None, None, Some(4), None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots {
+                transpose: Some(-12),
+                dynamics: Some(0.9),
+                feel: None,
+            },
+        })
+        .unwrap();
+        let acid_sound = instrument_id_named(&app, "Acid sound");
+        app.apply(Action::PlacedLane {
+            name: "Answer".into(),
+            sound: PlacedSound::Instrument(acid_sound),
+            length_steps: 8,
+            events: degree_events(&[None, None, Some(7), None, None, None, Some(2), None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Ghost".into(),
+            sound: PlacedSound::Instrument(acid_sound),
+            length_steps: 8,
+            events: degree_events(&[None, Some(9), None, None, None, None, None, Some(9)]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        let snap = build_snapshot(app.project(), 4);
+        app.open_deck(DeckKind::Arrange).unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let lanes: Vec<_> = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck")
+            .lanes
+            .iter()
+            .map(|l| {
+                (
+                    l.name.as_str(),
+                    l.shares_instrument_above,
+                    l.shares_instrument_below,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lanes,
+            [
+                ("Acid", false, true),
+                ("Answer", true, true),
+                ("Ghost", true, false),
+                ("Bass", false, false),
+            ],
+            "the lanes on one synth sit together and Bass stays outside the bracket"
+        );
+        render_checked(
+            gpu,
+            "arrange-08-shared-instrument-dark.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+        render_checked(
+            gpu,
+            "arrange-09-shared-instrument-light.png",
+            &frame,
+            &light,
+            0.10,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_path() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+
+        // 1. Composition Graph: named transforms on stages, a bypassed named stage, folded
+        //    unnamed 1-pointer inline chain pills on Answer lane, and dashed side/control wires.
+        let mut app = App::new_in_memory(Project::empty(), "composition.json".into()).unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("Harmony".into()),
+            body: NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 32,
+                mode: ValueMode::Hold,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    ValuePoint {
+                        step: 16,
+                        value: 3.0,
+                    },
+                ],
+            },
+        })
+        .unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("FilterLfo".into()),
+            body: NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Ramp,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.25,
+                    },
+                    ValuePoint {
+                        step: 8,
+                        value: 0.85,
+                    },
+                ],
+            },
+        })
+        .unwrap();
+        let harmony_id = node_id_named(&app, "Harmony");
+        let lfo_id = node_id_named(&app, "FilterLfo");
+
+        app.apply(Action::PlacedLane {
+            name: "Lead".into(),
+            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+            length_steps: 8,
+            events: degree_events(&[Some(0), None, Some(2), None, Some(4), None, Some(2), None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Bass".into(),
+            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+            length_steps: 8,
+            events: degree_events(&[Some(0), None, None, None, Some(0), None, None, None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Acid".into(),
+            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+            length_steps: 8,
+            events: degree_events(&[Some(0), None, None, Some(0), None, None, Some(4), None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+        let acid_sound = instrument_id_named(&app, "Acid sound");
+        app.apply(Action::PlacedLane {
+            name: "Answer".into(),
+            sound: PlacedSound::Instrument(acid_sound),
+            length_steps: 8,
+            events: degree_events(&[None, None, Some(7), None, None, None, Some(2), None]),
+            start_step: 0,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
+        })
+        .unwrap();
+
+        let lead_pl = app.lane(lane_id_named(&app, "Lead")).unwrap().placements[0].id;
+        let bass_pl = app.lane(lane_id_named(&app, "Bass")).unwrap().placements[0].id;
+        let answer_pl = app.lane(lane_id_named(&app, "Answer")).unwrap().placements[0].id;
+
+        // Named multi-stage Lead chain: Follow -> Swing (occupying STAGE 1 & STAGE 2).
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(lead_pl),
+            transform: TransformOp::Follow,
+            side: vec![harmony_id],
+            name: Some("Lead Follow".into()),
+        })
+        .unwrap();
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(lead_pl),
+            transform: TransformOp::Swing { amount: 0.18 },
+            side: Vec::new(),
+            name: Some("Lead Swing".into()),
+        })
+        .unwrap();
+        // Named Bass Follow + named bypassed Transpose stage on Bass (STAGE 1 -> STAGE 2).
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(bass_pl),
+            transform: TransformOp::Follow,
+            side: vec![harmony_id],
+            name: Some("Bass Follow".into()),
+        })
+        .unwrap();
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(bass_pl),
+            transform: TransformOp::Transpose { semitones: -12 },
+            side: Vec::new(),
+            name: Some("Bass Sub".into()),
+        })
+        .unwrap();
+        let bass_sub_id = node_id_named(&app, "Bass Sub");
+        app.apply(Action::SetNodeBypass {
+            node: bass_sub_id,
+            bypassed: true,
+        })
+        .unwrap();
+        // Unnamed 1-pointer inline chain on Answer lane: Chance 60% |> Control cutoff
+        // (folds into inline_chain pills on Answer's lane card while preserving dashed Control wire).
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(answer_pl),
+            transform: TransformOp::Chance {
+                probability: 0.60,
+                seed: 1,
+            },
+            side: Vec::new(),
+            name: None,
+        })
+        .unwrap();
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(answer_pl),
+            transform: TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            side: vec![lfo_id],
+            name: None,
+        })
+        .unwrap();
+
+        let snap = build_snapshot(app.project(), 4);
+        app.open_deck(DeckKind::Graph).unwrap();
+        app.set_graph_mode(GraphMode::Composition);
+        app.set_zoomed(true);
+
+        let view = |app: &mut App| {
+            let frame = app.frame_view(&snap, STATUS);
+            frame
+                .decks
+                .iter()
+                .find_map(|d| match &d.view {
+                    DeckView::Composition(view) => Some(view.clone()),
+                    _ => None,
+                })
+                .expect("the Graph deck shows the Composition Graph")
+        };
+        let graph = view(&mut app);
+        let titles: Vec<_> = graph.columns.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "INSTRUMENTS"]
+        );
+        let names = |col: usize| -> Vec<String> {
+            graph.columns[col]
+                .nodes
+                .iter()
+                .map(|n| n.name.clone())
+                .collect()
+        };
+        assert_eq!(names(3), ["Lead", "Bass", "Acid", "Answer"]);
+        assert_eq!(names(4), ["Lead sound", "Bass sound", "Acid sound"]);
+        let answer_card = graph.columns[3]
+            .nodes
+            .iter()
+            .find(|n| n.name == "Answer")
+            .expect("Answer lane card");
+        assert!(
+            answer_card
+                .inline_chain
+                .iter()
+                .any(|s| s.contains("Chance") && s.contains("Control cutoff")),
+            "unnamed 1-pointer transforms must fold inline onto Answer lane: {:?}",
+            answer_card.inline_chain
+        );
+        let bass_sub_card = graph.columns[2]
+            .nodes
+            .iter()
+            .find(|n| n.name == "Bass Sub")
+            .expect("Bass Sub bypassed card");
+        assert!(bass_sub_card.bypassed);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.kind == CompositionEdgeKind::Control),
+            "inline Control transform must preserve dashed Control edge"
+        );
+
+        // Select Harmony: Lead & Bass paths light up, Acid & Answer stay dim.
+        let harmony = graph.columns[0]
+            .nodes
+            .iter()
+            .position(|n| n.name == "Harmony")
+            .unwrap();
+        app.view_state.composition_col = 0;
+        app.view_state.composition_row = harmony;
+        let lit = view(&mut app);
+        let in_path = |col: usize, name: &str| {
+            lit.columns[col]
+                .nodes
+                .iter()
+                .find(|n| n.name == name)
+                .is_some_and(|n| n.in_path)
+        };
+        assert!(in_path(3, "Lead") && in_path(3, "Bass"));
+        assert!(!in_path(3, "Acid") && !in_path(3, "Answer"));
+        assert!(lit.selected_summary.starts_with("Harmony"));
+        let px_lit = render_checked(
+            gpu,
+            "graph-05-composition-harmony-path.png",
+            &app.frame_view(&snap, STATUS),
+            &dark,
+            0.10,
+        );
+        render_checked(
+            gpu,
+            "graph-06-composition-light.png",
+            &app.frame_view(&snap, STATUS),
+            &light,
+            0.10,
+        );
+
+        // Selecting Lead Swing and updating its parameter changes its card in place.
+        let swing_row = lit.columns[2]
+            .nodes
+            .iter()
+            .position(|n| n.name == "Lead Swing")
+            .expect("Lead Swing in STAGE 2");
+        app.view_state.composition_col = 2;
+        app.view_state.composition_row = swing_row;
+        let before = view(&mut app);
+        assert!(before.columns[2].nodes[swing_row].detail.contains("18%"));
+        let swing_id = node_id_named(&app, "Lead Swing");
+        let mut swing_node = app.node(swing_id).unwrap().clone();
+        if let NodeBody::Apply {
+            op: TransformOp::Swing { ref mut amount },
+            ..
+        } = swing_node.body
+        {
+            *amount = 0.19;
+        }
+        app.apply(Action::Edit {
+            edit: Edit::PutNode { node: swing_node },
+        })
+        .unwrap();
+        assert!(view(&mut app).columns[2].nodes[swing_row]
+            .detail
+            .contains("19%"));
+        let px_moved = render_checked(
+            gpu,
+            "graph-07-composition-transform-selected.png",
+            &app.frame_view(&snap, STATUS),
+            &dark,
+            0.10,
+        );
+        assert!(crate::common::frame_diff_ratio(&px_lit, &px_moved) > 0.001);
+
+        // 2. Full synthetic showcase song in Composition Graph.
+        let (project, demo_path) = build_showcase_project();
+        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
+        let mut song = App::new_with_library(project.clone(), demo_path, lib).unwrap();
+        song.open_deck(DeckKind::Graph).unwrap();
+        song.set_graph_mode(GraphMode::Composition);
+        song.set_zoomed(true);
+        let song_snap = build_snapshot(&project, 324);
+        render_checked(
+            gpu,
+            "graph-08-composition-showcase.png",
+            &song.frame_view(&song_snap, STATUS),
+            &dark,
+            0.20,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let mut app = App::new_in_memory(Project::demo(), "instances.json".into()).unwrap();
+        let seed_id = section_id_named(&app, "Seed");
+        let motion_id = section_id_named(&app, "Motion");
+        app.apply(Action::ResizeSection {
+            section: motion_id,
+            length_steps: 4 * 16,
+        })
+        .unwrap();
+        app.apply(Action::PlaceSection {
+            section: seed_id,
+            start_step: 8 * 16,
+        })
+        .unwrap();
+        app.apply(Action::PlaceSection {
+            section: motion_id,
+            start_step: 12 * 16,
+        })
+        .unwrap();
+        app.apply(Action::SetSectionKey {
+            section: motion_id,
+            key: Some(Key {
+                root_midi: parse_root_midi("F4").unwrap(),
+                scale: named_scale("major").unwrap(),
+            }),
+        })
+        .unwrap();
+        app.apply(Action::SetSectionTempo {
+            section: motion_id,
+            bpm: Some(144.0),
+        })
+        .unwrap();
+        app.apply(Action::SetSectionFeel {
+            section: motion_id,
+            amount: Some(0.0),
+        })
+        .unwrap();
+        let saw_cutoff = instrument_param_addr(&app, "Saw", "cutoff");
+        app.apply(Action::SetSectionValue {
+            section: motion_id,
+            address: saw_cutoff,
+            value: Some(3600.0),
+        })
+        .unwrap();
+
+        let snap = build_snapshot(app.project(), 9 * 16 + 2);
+        app.open_deck(DeckKind::Arrange).unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange
+                .sections
+                .iter()
+                .map(|band| (band.name.as_str(), band.start_step / 16 + 1))
+                .collect::<Vec<_>>(),
+            [("Seed", 1), ("Motion", 5), ("Seed", 9), ("Motion", 13)]
+        );
+        let motion_ctx = arrange.sections[1]
+            .context
+            .as_deref()
+            .expect("Motion conductor context");
+        assert!(motion_ctx.contains("F4 Major"));
+        assert!(motion_ctx.contains("144 BPM"));
+        assert!(motion_ctx.contains("straight"));
+        assert!(motion_ctx.contains("1 value"));
+
+        let bank = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Bank(view) => Some(view),
+                _ => None,
+            })
+            .expect("Bank deck");
+        assert_eq!(
+            bank.sections
+                .iter()
+                .map(|section| (section.name.as_str(), section.placed))
+                .collect::<Vec<_>>(),
+            [("Seed", 2), ("Motion", 2)]
+        );
+        render_checked(gpu, "arrange-09-section-instances.png", &frame, &dark, 0.10);
+
+        // Capture sections and override one block on the second Seed (`§` vs `‡`).
+        app.apply(Action::CaptureSection {
+            section: seed_id,
+            at_step: Some(0),
+        })
+        .unwrap();
+        app.apply(Action::CaptureSection {
+            section: motion_id,
+            at_step: Some(4 * 16),
+        })
+        .unwrap();
+        app.set_arrange_cursor(None, 8 * 16);
+        app.apply(Action::OwnSectionBlock { placement: None })
+            .unwrap();
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange.lanes[0]
+                .placements
+                .iter()
+                .map(|block| (
+                    block.start_step / 16 + 1,
+                    block.section.is_some(),
+                    block.own
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, false),
+                (5, true, false),
+                (9, true, true),
+                (13, true, false)
+            ]
+        );
+        render_checked(
+            gpu,
+            "arrange-10-instance-own-block.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let mut project = Project::empty();
+        project.title = "Shared Ground".into();
+        project.bars = 32;
+        project.bpm = 124.0;
+        project.feel = Some(0.16);
+        project.root_midi = parse_root_midi("D4").unwrap();
+        project.scale = named_scale("minor").unwrap();
+
+        let mut next = 1u64;
+        let mut alloc = || {
+            let id = next;
+            next += 1;
+            id
+        };
+
+        // Channels & instruments: 1 shared Kit (for Kick/Hats/Clap) + Bass, Pad, Lead.
+        let kit_ch = alloc();
+        let bass_ch = alloc();
+        let pad_ch = alloc();
+        let lead_ch = alloc();
+        for (id, name) in [
+            (kit_ch, "Kit"),
+            (bass_ch, "Bass"),
+            (pad_ch, "Pad"),
+            (lead_ch, "Lead"),
+        ] {
+            project
+                .mixer
+                .channels
+                .push(Channel::new(id, ChannelKind::Audio, name));
+        }
+        let kit_inst = alloc();
+        let bass_inst = alloc();
+        let pad_inst = alloc();
+        let lead_inst = alloc();
+        let mut kit_rack = RackPatch::default_synth();
+        kit_rack.kit_name = "909 Kit".into();
+        project.instruments.push(InstrumentInstance {
+            id: kit_inst,
+            name: "909 Kit".into(),
+            rack: kit_rack,
+            channel: kit_ch,
+        });
+        project.instruments.push(InstrumentInstance {
+            id: bass_inst,
+            name: "Sub Bass".into(),
+            rack: RackPatch::default_synth(),
+            channel: bass_ch,
+        });
+        project.instruments.push(InstrumentInstance {
+            id: pad_inst,
+            name: "Warm Pad".into(),
+            rack: RackPatch::default_synth(),
+            channel: pad_ch,
+        });
+        project.instruments.push(InstrumentInstance {
+            id: lead_inst,
+            name: "Pulse Lead".into(),
+            rack: RackPatch::default_synth(),
+            channel: lead_ch,
+        });
+
+        // Harmonies (song `Ground` + Chorus `Lift`) and musical source nodes.
+        let ground_harm = alloc();
+        let lift_harm = alloc();
+        let kick_node = alloc();
+        let hats_node = alloc();
+        let clap_node = alloc();
+        let bass_node = alloc();
+        let pad_node = alloc();
+        let lead_node = alloc();
+        let answer_node = alloc();
+        let lead_alt = alloc();
+
+        project.nodes.extend([
+            Node::named(
+                ground_harm,
+                "Ground",
+                NodeBody::Values {
+                    unit: ValueUnit::Degrees,
+                    period: 64,
+                    mode: ValueMode::Hold,
+                    points: vec![
+                        ValuePoint {
+                            step: 0,
+                            value: 0.0,
+                        },
+                        ValuePoint {
+                            step: 32,
+                            value: -2.0,
+                        },
+                    ],
+                },
+            ),
+            Node::named(
+                lift_harm,
+                "Lift",
+                NodeBody::Values {
+                    unit: ValueUnit::Degrees,
+                    period: 64,
+                    mode: ValueMode::Hold,
+                    points: vec![
+                        ValuePoint {
+                            step: 0,
+                            value: 0.0,
+                        },
+                        ValuePoint {
+                            step: 32,
+                            value: 3.0,
+                        },
+                    ],
+                },
+            ),
+            Node::named(
+                kick_node,
+                "Kick 4x4",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: (0..16)
+                        .step_by(4)
+                        .map(|s| NoteEvent::midi(s, 36).with_velocity(0.95))
+                        .collect(),
+                },
+            ),
+            Node::named(
+                hats_node,
+                "Hats 8th",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: (0..16)
+                        .step_by(2)
+                        .map(|s| NoteEvent::midi(s, 42).with_velocity(0.65))
+                        .collect(),
+                },
+            ),
+            Node::named(
+                clap_node,
+                "Clap Backbeat",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: vec![
+                        NoteEvent::midi(4, 39).with_velocity(0.88),
+                        NoteEvent::midi(12, 39).with_velocity(0.88),
+                    ],
+                },
+            ),
+            Node::named(
+                bass_node,
+                "Bass Root",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: degree_events(&[
+                        Some(0),
+                        None,
+                        None,
+                        None,
+                        Some(0),
+                        None,
+                        Some(4),
+                        None,
+                    ]),
+                },
+            ),
+            Node::named(
+                pad_node,
+                "Pad Chords",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: degree_events(&[Some(0), None, None, None, None, None, None, None]),
+                },
+            ),
+            Node::named(
+                lead_node,
+                "Motif",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: degree_events(&[
+                        Some(0),
+                        None,
+                        Some(2),
+                        None,
+                        Some(4),
+                        None,
+                        Some(7),
+                        None,
+                    ]),
+                },
+            ),
+            Node::named(
+                answer_node,
+                "Answer",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: degree_events(&[
+                        Some(4),
+                        None,
+                        Some(2),
+                        None,
+                        Some(1),
+                        None,
+                        Some(0),
+                        None,
+                    ]),
+                },
+            ),
+            Node::named(
+                lead_alt,
+                "Motif Answer",
+                NodeBody::Apply {
+                    op: TransformOp::Every { interval: 4 },
+                    bypassed: false,
+                    main: lead_node,
+                    side: vec![answer_node],
+                },
+            ),
+        ]);
+        project.harmony = Some(ground_harm);
+
+        // Lanes: Kick, Hats, Clap share kit_inst (with Kick carrying a local feel override).
+        let kick_lane = alloc();
+        let hats_lane = alloc();
+        let clap_lane = alloc();
+        let bass_lane = alloc();
+        let pad_lane = alloc();
+        let lead_lane = alloc();
+        let mut l_kick = Lane::new(kick_lane, "Kick", kit_inst);
+        l_kick.voice.feel = Some(0.18);
+        let l_hats = Lane::new(hats_lane, "Hats", kit_inst);
+        let l_clap = Lane::new(clap_lane, "Clap", kit_inst);
+        let mut l_bass = Lane::new(bass_lane, "Bass", bass_inst);
+        l_bass
+            .placements
+            .push(Placement::new(alloc(), bass_node, 0, 32 * 16));
+        let mut l_pad = Lane::new(pad_lane, "Pad", pad_inst);
+        l_pad.voice.dynamics = Some(0.80);
+        l_pad
+            .placements
+            .push(Placement::new(alloc(), pad_node, 0, 32 * 16));
+        let mut l_lead = Lane::new(lead_lane, "Lead", lead_inst);
+        l_lead
+            .placements
+            .push(Placement::new(alloc(), lead_alt, 0, 32 * 16));
+        project.lanes = vec![l_kick, l_hats, l_clap, l_bass, l_pad, l_lead];
+
+        // Sections: Verse (bars 1 & 17) and Chorus (bars 9 & 25, Conductor key/harmony/tempo/feel).
+        let verse_id = alloc();
+        let chorus_id = alloc();
+        let mut verse = Section::new(verse_id, "Verse", 8 * 16);
+        verse.items.push(Item::Play {
+            lane: kick_lane,
+            placement: Placement::new(alloc(), kick_node, 0, 8 * 16),
+        });
+        verse.items.push(Item::Play {
+            lane: hats_lane,
+            placement: Placement::new(alloc(), hats_node, 0, 8 * 16),
+        });
+        let mut chorus = Section::new(chorus_id, "Chorus", 8 * 16);
+        chorus.conductor = ConductorSlots {
+            key: Some(Key {
+                root_midi: parse_root_midi("F4").unwrap(),
+                scale: named_scale("major").unwrap(),
+            }),
+            harmony: Some(lift_harm),
+            tempo: Some(128.0),
+            feel: Some(0.0),
+            time_signature: None,
+        };
+        chorus.items.push(Item::Play {
+            lane: kick_lane,
+            placement: Placement::new(alloc(), kick_node, 0, 8 * 16),
+        });
+        chorus.items.push(Item::Play {
+            lane: clap_lane,
+            placement: Placement::new(alloc(), clap_node, 0, 8 * 16),
+        });
+        project.sections = vec![verse, chorus];
+        project.instances = vec![
+            SectionInstance::new(alloc(), verse_id, 0),
+            SectionInstance::new(alloc(), chorus_id, 8 * 16),
+            SectionInstance::new(alloc(), verse_id, 16 * 16),
+            SectionInstance::new(alloc(), chorus_id, 24 * 16),
+        ];
+        project
+            .validate()
+            .expect("synthetic Shared Ground validates");
+
+        let mut app = App::new_in_memory(project.clone(), "shared_ground.json".into()).unwrap();
+        let snap = build_snapshot(&project, 8 * 16 + 4);
+        app.observe_transport(8 * 16 + 4, 8 * 16 + 5, true, false);
+
+        // Arrange: bracketed kit lanes, Chorus Conductor badges, linked Verse blocks, voice hints.
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.set_zoomed(true);
+        app.zoom_view(-1);
+        let frame = app.frame_view(&snap, STATUS);
+        let arrange = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(view) => Some(view),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        let bracketed: Vec<_> = arrange
+            .lanes
+            .iter()
+            .filter(|l| l.shares_instrument_above || l.shares_instrument_below)
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(bracketed, ["Kick", "Hats", "Clap"]);
+        assert_eq!(
+            arrange.lanes[0]
+                .placements
+                .iter()
+                .map(|block| (block.start_step / 16 + 1, block.selected, block.linked))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, false),
+                (9, false, false),
+                (17, false, true),
+                (25, false, false)
+            ]
+        );
+        assert_eq!(
+            arrange.sections[1].context.as_deref(),
+            Some("F4 Major · follows Lift · 128 BPM · straight")
+        );
+        assert_eq!(arrange.lanes[0].voice_hint.as_deref(), Some("swing 18%"));
+        assert_eq!(frame.chrome.root_note, "F4");
+        render_checked(
+            gpu,
+            "arrange-11-shared-ground-conductor.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+
+        // Composition Graph: song & chorus harmonies reach pitched lanes, 3 lanes meet at the Kit.
+        app.set_zoomed(false);
+        app.open_deck(DeckKind::Graph).unwrap();
+        app.set_graph_mode(GraphMode::Composition);
+        app.set_zoomed(true);
+        let frame = app.frame_view(&snap, STATUS);
+        let graph = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Composition(view) => Some(view),
+                _ => None,
+            })
+            .expect("Composition Graph");
+        let kit = graph
+            .columns
+            .last()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.badge == "KIT")
+            .expect("the kit");
+        assert_eq!(kit.detail, "3 lanes");
+        let side_edges = graph
+            .edges
+            .iter()
+            .filter(|e| e.kind == CompositionEdgeKind::Side)
+            .count();
+        assert!(
+            side_edges >= 7,
+            "song & chorus harmonies + Answer side wire should emit >= 7 Side edges, got {side_edges}"
+        );
+        render_checked(
+            gpu,
+            "graph-09-shared-ground-composition.png",
+            &frame,
+            &dark,
+            0.10,
+        );
+    });
+}
+
+#[test]
+fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
+    with_gpu(1024, 580, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let mut app =
+            App::new_in_memory(Project::empty(), std::path::PathBuf::from("scroll.json")).unwrap();
+        app.apply(Action::SetKey {
+            root_midi: parse_root_midi("D4").unwrap(),
+            scale: named_scale("harmonic_minor").unwrap(),
+        })
+        .unwrap();
+        for name in [
+            "Kick Groove",
+            "Hats Shuffle",
+            "Clap Accent",
+            "Sub Bassline",
+            "Warm Pad",
+            "Arp Lead",
+        ] {
+            app.apply(Action::PlacedLane {
+                name: name.into(),
+                sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+                length_steps: 8,
+                events: degree_events(&[
+                    Some(0),
+                    None,
+                    Some(2),
+                    None,
+                    Some(4),
+                    None,
+                    Some(7),
+                    None,
+                ]),
+                start_step: 0,
+                duration_steps: Some(64),
+                phase: PhaseMode::Song,
+                voice: VoiceSlots::default(),
+            })
+            .unwrap();
+        }
+        // Build a 6-crumb trail ending on the Arp Lead pattern deck while Arrange stays pinned above.
+        let node_ids: Vec<u64> = app.project().nodes.iter().map(|n| n.id).collect();
+        for id in node_ids {
+            app.apply(Action::SelectNode { node: id }).unwrap();
+        }
+        let mid_lane = app.project().lanes[3].id;
+        app.apply(Action::SelectLane { lane: mid_lane }).unwrap();
+        let last_node = app.project().nodes.last().unwrap().id;
+        app.apply(Action::SelectNode { node: last_node }).unwrap();
+
+        let snap = build_snapshot(app.project(), 8);
+        let frame = app.frame_view(&snap, STATUS);
+        assert!(
+            frame.chrome.trail.len() >= 4,
+            "expected multi-crumb trail, got {:?}",
+            frame.chrome.trail
+        );
+        let px_dark = render_checked(gpu, "arrange-scroll-trail-dark.png", &frame, &dark, 0.15);
+        let px_light = render_checked(gpu, "arrange-scroll-trail-light.png", &frame, &light, 0.15);
+        assert_ne!(px_dark, px_light);
+    });
+}
+
+#[test]
+fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
+    use cadence_app::view::{OverlayView, PatternContentView, UiModeKind};
+    use cadence_app::SongPropRow;
+    use cadence_core::music::TimeSignature;
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let neon = Theme::midnight_neon();
+        let light = Theme::studio_light();
+        let meter_4_4 = TimeSignature::new(4, 4).unwrap();
+        let meter_7_8 = TimeSignature::new(7, 8).unwrap();
+        let meter_6_8 = TimeSignature::new(6, 8).unwrap();
+
+        let mut project = Project::empty();
+        project.title = "Mixed Meter Showcase".into();
+        project.bpm = 124.0;
+        project.time_signature = meter_4_4;
+        project.bars = 6;
+        project.root_midi = 60;
+        project
+            .mixer
+            .channels
+            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+        project
+            .mixer
+            .channels
+            .push(Channel::new(2, ChannelKind::Audio, "Bass"));
+        project.instruments.push(InstrumentInstance {
+            id: 1,
+            name: "Lead".into(),
+            rack: RackPatch::from_template(RackTemplate::Synth),
+            channel: 1,
+        });
+        project.instruments.push(InstrumentInstance {
+            id: 2,
+            name: "Bass".into(),
+            rack: RackPatch::from_template(RackTemplate::Synth),
+            channel: 2,
+        });
+        project.nodes.push(Node::named(
+            1,
+            "IntroLead",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.9).with_gate(0.75),
+                    NoteEvent::midi(4, 64).with_velocity(0.84).with_gate(0.75),
+                    NoteEvent::midi(8, 67).with_velocity(0.88).with_gate(0.75),
+                    NoteEvent::midi(12, 72).with_velocity(0.86).with_gate(0.75),
+                ],
+            },
+        ));
+        // 7/8 pattern (14 steps/bar, 2-step beats) with fractional triplet & half-step sub-steps.
+        project.nodes.push(Node::named(
+            2,
+            "Bridge7",
+            NodeBody::Notes {
+                length_steps: 14,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.32),
+                    NoteEvent::midi(0, 64)
+                        .with_offset(1.0 / 3.0)
+                        .with_velocity(0.74)
+                        .with_gate(0.32),
+                    NoteEvent::midi(0, 67)
+                        .with_offset(2.0 / 3.0)
+                        .with_velocity(0.84)
+                        .with_gate(0.32),
+                    NoteEvent::midi(2, 65).with_velocity(0.80).with_gate(0.75),
+                    NoteEvent::midi(4, 69).with_velocity(0.88).with_gate(0.45),
+                    NoteEvent::midi(4, 72)
+                        .with_offset(0.5)
+                        .with_velocity(0.76)
+                        .with_gate(0.45),
+                    NoteEvent::midi(6, 71).with_velocity(0.82).with_gate(0.75),
+                    NoteEvent::midi(8, 67).with_velocity(0.86).with_gate(0.75),
+                    NoteEvent::midi(10, 64).with_velocity(0.78).with_gate(0.75),
+                    NoteEvent::midi(12, 74).with_velocity(0.90).with_gate(0.75),
+                ],
+            },
+        ));
+        // 6/8 compound pattern (12 steps/bar, 6-step dotted-quarter beats).
+        project.nodes.push(Node::named(
+            3,
+            "Waltz6",
+            NodeBody::Notes {
+                length_steps: 12,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.85),
+                    NoteEvent::midi(2, 64).with_velocity(0.74).with_gate(0.60),
+                    NoteEvent::midi(4, 67).with_velocity(0.78).with_gate(0.60),
+                    NoteEvent::midi(6, 72).with_velocity(0.90).with_gate(0.85),
+                    NoteEvent::midi(8, 67).with_velocity(0.76).with_gate(0.60),
+                    NoteEvent::midi(10, 64).with_velocity(0.74).with_gate(0.60),
+                ],
+            },
+        ));
+        project.nodes.push(Node::named(
+            4,
+            "RootBass",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![
+                    NoteEvent::midi(0, 48).with_velocity(0.9).with_gate(1.5),
+                    NoteEvent::midi(4, 53).with_velocity(0.85).with_gate(1.5),
+                ],
+            },
+        ));
+        project.lanes = vec![Lane::new(1, "Lead", 1), Lane::new(2, "Bass", 2)];
+        let mut sec_intro = Section::new(100, "Intro", 32);
+        sec_intro.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(101, 1, 0, 32),
+        });
+        sec_intro.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(102, 4, 0, 32),
+        });
+        let mut sec_bridge = Section::new(200, "Bridge", 28);
+        sec_bridge.conductor = ConductorSlots {
+            time_signature: Some(meter_7_8),
+            ..ConductorSlots::default()
+        };
+        sec_bridge.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(201, 2, 0, 28),
+        });
+        sec_bridge.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(202, 4, 0, 28),
+        });
+        let mut sec_waltz = Section::new(300, "Waltz", 24);
+        sec_waltz.conductor = ConductorSlots {
+            time_signature: Some(meter_6_8),
+            ..ConductorSlots::default()
+        };
+        sec_waltz.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(301, 3, 0, 24),
+        });
+        sec_waltz.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(302, 4, 0, 24),
+        });
+        project.sections = vec![sec_intro, sec_bridge, sec_waltz];
+        project.instances = vec![
+            SectionInstance::new(1000, 100, 0),
+            SectionInstance::new(2000, 200, 32),
+            SectionInstance::new(3000, 300, 60),
+        ];
+
+        let mut app = App::new_in_memory(
+            project.clone(),
+            std::path::PathBuf::from("mixed_meter.json"),
+        )
+        .expect("mixed meter app");
+        app.set_zoomed(true);
+
+        // Playhead inside 7/8 Bridge section (step 34 -> bar 3, beat 2, step 1 -> "7/8").
+        let snap_bridge = build_snapshot(app.project(), 34);
+        let fv_arr = app.frame_view(&snap_bridge, STATUS);
+        assert_eq!(fv_arr.chrome.time_signature, "7/8");
+        let arrange = fv_arr
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(v) => Some(v),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange
+                .bars
+                .iter()
+                .map(|b| b.length_steps)
+                .collect::<Vec<_>>(),
+            vec![16, 16, 14, 14, 12, 12]
+        );
+        assert_eq!(
+            arrange
+                .bars
+                .iter()
+                .map(|b| b.meter_change.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("4/4"), None, Some("7/8"), None, Some("6/8"), None]
+        );
+        let px_arr_neon =
+            render_checked(gpu, "mixed-meter-01-arrange-neon.png", &fv_arr, &neon, 0.15);
+        let px_arr_light = render_checked(
+            gpu,
+            "mixed-meter-02-arrange-light.png",
+            &fv_arr,
+            &light,
+            0.15,
+        );
+        assert_ne!(px_arr_neon, px_arr_light);
+
+        // Open Bridge7 pattern in Mode::Edit focused on the 2nd sub-step triplet pill (offset 1/3).
+        app.apply(Action::SelectNode { node: 2 }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.note_voice = 1;
+        app.set_edit_mode(true).unwrap();
+        let fv_pat = app.frame_view(&snap_bridge, STATUS);
+        assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Edit);
+        let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
+            DeckView::Pattern(pv) => {
+                pv.steps_per_bar == 14
+                    && pv.steps_per_beat == 2
+                    && matches!(
+                        &pv.content,
+                        PatternContentView::Notes { sub_notes, .. }
+                            if sub_notes.iter().filter(|n| n.focused_voice).count() == 1
+                    )
+            }
+            _ => false,
+        });
+        assert!(pat_ok, "7/8 Pattern deck must project 14-step bar, 2-step beats, and one focused sub-step pill");
+        let px_pat_neon = render_checked(
+            gpu,
+            "mixed-meter-03-pattern-substep-7-8-neon.png",
+            &fv_pat,
+            &neon,
+            0.15,
+        );
+        let px_pat_light = render_checked(
+            gpu,
+            "mixed-meter-04-pattern-substep-7-8-light.png",
+            &fv_pat,
+            &light,
+            0.15,
+        );
+        assert_ne!(px_pat_neon, px_pat_light);
+
+        // Also render Song Properties overlay highlighting the Time Signature row.
+        app.set_edit_mode(false).unwrap();
+        app.open_song_properties_view(SongPropRow::TimeSignature, false);
+        let fv_props = app.frame_view(&snap_bridge, STATUS);
+        assert!(matches!(
+            fv_props.overlay,
+            Some(OverlayView::SongProperties(_))
+        ));
+        render_checked(
+            gpu,
+            "mixed-meter-05-song-props-meter-neon.png",
+            &fv_props,
+            &neon,
+            0.15,
+        );
     });
 }

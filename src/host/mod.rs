@@ -5,6 +5,7 @@ pub mod ctl;
 #[cfg(feature = "gui")]
 mod gui;
 mod kit_render;
+pub mod mcp;
 pub mod protocol;
 pub mod recording;
 mod script;
@@ -15,14 +16,15 @@ pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };
 pub use protocol::{
-    execute_host_request, execute_host_request_bytes, process_requests, HostRequest,
-    HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
+    execute_host_request, execute_host_request_bytes, process_requests, CapturedScreenshot,
+    HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
+    ScreenshotCapture, ScreenshotRequest,
 };
 pub use recording::HostRecorder;
-pub use script::replay_key_script;
+pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
 use anyhow::{anyhow, Context, Result};
-use cadence_app::{parse_key_sequence, App, FileDialogRequest, Outcome, RecordingHostCommand};
+use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
@@ -393,7 +395,7 @@ fn sync_audio_runtime(
             note.midi,
             note.velocity,
             note.sustain,
-            note.part_id,
+            note.lane_id,
         );
     }
     for note in &out.live_notes_off {
@@ -516,10 +518,16 @@ pub fn apply_outcome(app: &mut App, audio: Option<&mut AudioRuntime>, out: &Outc
     apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks)
 }
 
-pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()> {
+pub(crate) fn settle_browser_with_hooks(
+    app: &mut App,
+    mut audio: Option<&mut AudioRuntime>,
+    hooks: &mut dyn OutcomeHooks,
+    include_preview: bool,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        app.poll_browser_updates()?;
+        let outcome = app.poll_browser_updates()?;
+        apply_outcome_with_hooks(app, audio.as_deref_mut(), &outcome, hooks)?;
         let pending = if include_preview {
             app.browser_busy()
         } else {
@@ -536,13 +544,22 @@ pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()>
     }
 }
 
-pub(crate) fn replay_view_keys(app: &mut App, script: &str) -> Result<()> {
-    for key in parse_key_sequence(script) {
+pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()> {
+    settle_browser_with_hooks(app, None, &mut HeadlessOutcomeHooks, include_preview)
+}
+
+pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool> {
+    for &key in keys.decoded() {
         settle_browser(app, false)?;
-        app.handle_script_key(key)?;
+        let outcome = app.dispatch_decoded_key(key)?;
+        apply_outcome(app, None, &outcome)?;
         settle_browser(app, false)?;
+        if outcome.quit {
+            return Ok(true);
+        }
     }
-    settle_browser(app, true)
+    settle_browser(app, true)?;
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -550,10 +567,10 @@ mod tests {
     use super::*;
     use cadence_app::{Action, ExportMode, ExportRequest};
     use cadence_core::material::{
-        Edit, InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
+        Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project,
     };
     use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::Step;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 
@@ -582,23 +599,19 @@ mod tests {
             channel: 1,
             rack,
         });
-        let mut steps = vec![Step::default(); 16];
-        for i in (0..16).step_by(4) {
-            steps[i] = Step {
-                active: true,
-                degree: 1,
-                velocity: 0.9,
-                gate: 1.0,
-                ..Step::default()
-            };
-        }
-        proj.patterns.push(Pattern {
-            id: 1,
-            name: "Beat".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        proj.parts.push(Part::new(1, "BeatPart", 1, 1));
-        let mut lane = Lane::new(1, "Hits");
+        let events: Vec<NoteEvent> = (0..16)
+            .step_by(4)
+            .map(|i| NoteEvent::degree(i, 1).with_velocity(0.9).with_gate(1.0))
+            .collect();
+        proj.nodes.push(Node::named(
+            1,
+            "Beat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(1, "Hits", 1);
         lane.placements.push(Placement::new(1, 1, 0, 32));
         proj.lanes.push(lane);
 
@@ -614,10 +627,6 @@ mod tests {
         app.advance(16);
         app.apply(Action::Edit {
             edit: Edit::RemoveLane { id: 1 },
-        })
-        .unwrap();
-        app.apply(Action::Edit {
-            edit: Edit::RemovePart { id: 1 },
         })
         .unwrap();
         app.apply(Action::Edit {

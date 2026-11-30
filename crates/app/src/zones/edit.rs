@@ -1,8 +1,7 @@
-//! Interactive Rack zone nudging, inline editing, and `:zone` command parser.
+//! Interactive Rack zone nudging and inline editing.
 use super::{format_midi_note, ZoneControl};
 use crate::*;
 use cadence_core::music::parse_root_midi;
-use cadence_core::params::{InstrumentParam, ParamAddress};
 use cadence_core::rack::{module_sample_key, ModuleKind, MAX_CHOKE_GROUPS};
 
 fn parse_midi_token(raw: &str) -> Result<u8> {
@@ -18,7 +17,7 @@ fn parse_midi_token(raw: &str) -> Result<u8> {
 }
 
 fn parse_velocity_token(raw: &str) -> Result<f32> {
-    param_ops::parse_normalized(raw)
+    param_ops::parse_percent(raw)
 }
 
 fn parse_choke_token(raw: &str) -> Result<Option<u8>> {
@@ -182,7 +181,7 @@ impl App {
         self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
     }
 
-    /// Nudge a focused Rack structural zone control via `Alt+h`/`l` or `,`/`.` (`Alt+H`/`L` or `<`/`>`).
+    /// Nudge a focused Rack structural zone control in `Mode::Edit` (`h`/`l` fine, `H`/`L` coarse).
     pub(crate) fn nudge_zone_control(
         &mut self,
         id: Id,
@@ -272,272 +271,6 @@ impl App {
             },
             coalesce,
         )
-    }
-
-    /// Execute `:zone ...` Ex commands for Rack zone editing.
-    pub(crate) fn zone_command(&mut self, args: &[String]) -> Result<Outcome> {
-        ensure!(
-            !args.is_empty(),
-            "Usage: :zone next|prev|select|add|dup|del|sample|preset|import|name|range|vel|choke|set ..."
-        );
-        match args[0].to_ascii_lowercase().as_str() {
-            "next" => {
-                ensure!(args.len() == 1, "Usage: :zone next");
-                self.apply(Action::ZoneStep {
-                    instrument: None,
-                    delta: 1,
-                })
-            }
-            "prev" | "previous" => {
-                ensure!(args.len() == 1, "Usage: :zone prev");
-                self.apply(Action::ZoneStep {
-                    instrument: None,
-                    delta: -1,
-                })
-            }
-            "select" | "sel" => {
-                ensure!(args.len() >= 2, "Usage: :zone select ID|N|NAME");
-                self.apply(Action::ZoneSelect {
-                    instrument: None,
-                    zone: args[1..].join(" "),
-                })
-            }
-            "add" => {
-                // :zone add [NAME] [MIDI] [synth|sample PATH]
-                let rest = &args[1..];
-                let mut name: Option<String> = None;
-                let mut midi: Option<u8> = None;
-                let mut sample_path: Option<String> = None;
-                let mut i = 0usize;
-                while i < rest.len() {
-                    let tok = rest[i].as_str();
-                    if tok.eq_ignore_ascii_case("synth") {
-                        sample_path = None;
-                        i += 1;
-                    } else if tok.eq_ignore_ascii_case("sample") {
-                        ensure!(
-                            i + 1 < rest.len(),
-                            "Usage: :zone add [NAME] [MIDI] [synth|sample PATH]"
-                        );
-                        sample_path = Some(rest[i + 1..].join(" "));
-                        break;
-                    } else if name.is_none() && midi.is_none() {
-                        if rest.len() == 1 && parse_midi_token(tok).is_ok() {
-                            midi = Some(parse_midi_token(tok)?);
-                        } else {
-                            name = Some(tok.to_string());
-                        }
-                        i += 1;
-                    } else if midi.is_none() {
-                        midi = Some(parse_midi_token(tok)?);
-                        i += 1;
-                    } else {
-                        bail!("Usage: :zone add [NAME] [MIDI] [synth|sample PATH]");
-                    }
-                }
-                self.apply(Action::ZoneAdd {
-                    instrument: None,
-                    name,
-                    midi,
-                    sample_path,
-                })
-            }
-            "dup" | "duplicate" => {
-                let name = if args.len() > 1 {
-                    Some(args[1..].join(" "))
-                } else {
-                    None
-                };
-                self.apply(Action::ZoneDuplicate {
-                    instrument: None,
-                    name,
-                })
-            }
-            "del" | "delete" | "remove" => {
-                ensure!(args.len() == 1, "Usage: :zone del");
-                self.apply(Action::ZoneRemove { instrument: None })
-            }
-            "sample" => {
-                ensure!(args.len() >= 2, "Usage: :zone sample PATH");
-                self.apply(Action::ZoneSetSample {
-                    instrument: None,
-                    path: args[1..].join(" "),
-                })
-            }
-            "preset" => {
-                ensure!(args.len() >= 2, "Usage: :zone preset NAME|PATH");
-                self.apply(Action::ZoneLoadPreset {
-                    instrument: None,
-                    preset: args[1..].join(" "),
-                })
-            }
-            "import" => {
-                ensure!(args.len() >= 2, "Usage: :zone import DIR");
-                self.apply(Action::ZoneImportFolder {
-                    instrument: None,
-                    folder: args[1..].join(" "),
-                })
-            }
-            "name" | "rename" => {
-                ensure!(args.len() >= 2, "Usage: :zone name NAME");
-                self.apply(Action::ZoneRename {
-                    instrument: None,
-                    name: args[1..].join(" "),
-                })
-            }
-            "range" => {
-                ensure!(
-                    (3..=4).contains(&args.len()),
-                    "Usage: :zone range LOW HIGH [ROOT]"
-                );
-                let low_midi = parse_midi_token(&args[1])?;
-                let high_midi = parse_midi_token(&args[2])?;
-                let root_midi = args.get(3).map(|s| parse_midi_token(s)).transpose()?;
-                self.apply(Action::ZoneSetRange {
-                    instrument: None,
-                    low_midi,
-                    high_midi,
-                    root_midi,
-                })
-            }
-            "vel" | "velocity" => {
-                ensure!(args.len() == 3, "Usage: :zone vel LOW HIGH");
-                let low_vel = parse_velocity_token(&args[1])?;
-                let high_vel = parse_velocity_token(&args[2])?;
-                self.apply(Action::ZoneSetVelocity {
-                    instrument: None,
-                    low_vel,
-                    high_vel,
-                })
-            }
-            "choke" => {
-                ensure!(args.len() == 2, "Usage: :zone choke none|1..8");
-                let choke_group = parse_choke_token(&args[1])?;
-                self.apply(Action::ZoneSetChoke {
-                    instrument: None,
-                    choke_group,
-                })
-            }
-            "set" => {
-                ensure!(args.len() >= 3, "Usage: :zone set FIELD VALUE");
-                self.zone_set_field(&args[1], &args[2..].join(" "))
-            }
-            other => bail!(
-                "Unknown :zone subcommand '{other}' · use next|prev|select|add|dup|del|sample|preset|import|name|range|vel|choke|set"
-            ),
-        }
-    }
-
-    pub(crate) fn zone_set_field(&mut self, field_name: &str, value: &str) -> Result<Outcome> {
-        let key = field_name
-            .trim()
-            .to_ascii_lowercase()
-            .replace([' ', '-'], "_");
-        match key.as_str() {
-            "name" => {
-                return self.apply(Action::ZoneRename {
-                    instrument: None,
-                    name: value.to_string(),
-                });
-            }
-            "sample" | "sample_path" | "path" => {
-                return self.apply(Action::ZoneSetSample {
-                    instrument: None,
-                    path: value.to_string(),
-                });
-            }
-            "choke" | "choke_group" => {
-                return self.apply(Action::ZoneSetChoke {
-                    instrument: None,
-                    choke_group: parse_choke_token(value)?,
-                });
-            }
-            _ => {}
-        }
-
-        let id = self.resolve_rack_instrument_id(None)?;
-        let (idx, zone_id, rack_clone) = {
-            let rack = &self.instrument(id).context("Instrument missing")?.rack;
-            ensure!(!rack.zones.is_empty(), "Rack has no zones");
-            let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-            (idx, rack.zones[idx].id, rack.clone())
-        };
-
-        // Route continuous/automatable zone/module/cable parameters through the unified ParamAddress path!
-        if !matches!(
-            key.as_str(),
-            "low_midi"
-                | "low"
-                | "midi_low"
-                | "high_midi"
-                | "high"
-                | "midi_high"
-                | "root_midi"
-                | "root"
-                | "midi_root"
-                | "low_vel"
-                | "vel_low"
-                | "high_vel"
-                | "vel_high"
-        ) {
-            let scoped = format!("z{zone_id}.{}", field_name.trim());
-            if let Some(ip) = InstrumentParam::parse_for_rack(&scoped, &rack_clone, false) {
-                let address = ParamAddress::from_instrument(id, ip);
-                let native = self.parse_param_native(address, value)?;
-                return self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                });
-            }
-        }
-
-        let mut rack = rack_clone;
-        let zone = &mut rack.zones[idx];
-        let label = match key.as_str() {
-            "low_midi" | "low" | "midi_low" => {
-                let midi = parse_midi_token(value)?;
-                zone.set_low_midi(midi);
-                format!(
-                    "Zone {} MIDI Low → {}",
-                    zone.name,
-                    format_midi_note(zone.low_midi)
-                )
-            }
-            "high_midi" | "high" | "midi_high" => {
-                let midi = parse_midi_token(value)?;
-                zone.set_high_midi(midi);
-                format!(
-                    "Zone {} MIDI High → {}",
-                    zone.name,
-                    format_midi_note(zone.high_midi)
-                )
-            }
-            "root_midi" | "root" | "midi_root" => {
-                let midi = parse_midi_token(value)?;
-                zone.set_root_midi(midi);
-                format!(
-                    "Zone {} Root MIDI → {}",
-                    zone.name,
-                    format_midi_note(zone.root_midi)
-                )
-            }
-            "low_vel" | "vel_low" => {
-                let v = parse_velocity_token(value)?;
-                zone.set_low_vel(v);
-                format!("Zone {} Vel Low → {:.0}%", zone.name, zone.low_vel * 100.0)
-            }
-            "high_vel" | "vel_high" => {
-                let v = parse_velocity_token(value)?;
-                zone.set_high_vel(v);
-                format!(
-                    "Zone {} Vel High → {:.0}%",
-                    zone.name,
-                    zone.high_vel * 100.0
-                )
-            }
-            _ => bail!("Unknown zone field '{field_name}'"),
-        };
-        self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
     }
 
     /// Audition the currently focused Rack zone at its root MIDI note.

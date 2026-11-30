@@ -19,22 +19,22 @@ use super::controls::{
 };
 use super::model::RbsSong;
 use super::patterns::{
-    drum_pattern_has_accent, drum_pattern_non_empty, drum_pattern_to_steps,
-    tb303_pattern_non_empty, tb303_pattern_to_steps, tb303_step_to_cadence, tr909_flam_mini_codes,
-    PatternCatalog, Tb303NextStep,
+    drum_pattern_has_accent, drum_pattern_non_empty, drum_pattern_to_notes,
+    tb303_pattern_non_empty, tb303_pattern_to_notes, tb303_step_to_event, NodeCatalog,
+    Tb303NextStep,
 };
-use super::sanitize_title;
+use super::{clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR};
 use anyhow::{Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::material::{
-    Exception, InstrumentInstance, Lane, LanePart, MixerGraph, Part, Pattern, PhaseMode, Placement,
-    Project, MAX_GLOBAL_MODULATIONS, MAX_LANE_PARTS, MAX_PATTERNS, MAX_PLACEMENTS, STEPS_PER_BAR,
+    InstrumentInstance, Lane, Launchable, MixerGraph, Node, PhaseMode, Placement, Project,
+    MAX_GLOBAL_MODULATIONS, MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, CompressorPatch, DelayMode,
     DelayPatch, DriveMode, DrivePatch, EffectDevice, EffectKind, FilterPatch, MasterChannel,
 };
-use cadence_core::music::{EndRule, Step};
+use cadence_core::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::drum_midi;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Quantizes a varying discrete device parameter (drum Global Accent or 909 Flam Interval)
 /// for Song-Mode segment variant keying:
 /// - Preserves exact `u8` values whenever `<= 8` distinct values appear across the song.
-/// - Snaps denser continuous knob sweeps into `<= 9` clean buckets so `MAX_PATTERNS` never blows up.
+/// - Snaps denser continuous knob sweeps into `<= 9` clean buckets so `MAX_NODES` never blows up.
 struct DiscreteVariantQuantizer {
     exact: bool,
     preserve_zero: bool,
@@ -91,16 +91,15 @@ struct ResolvedSegment {
 }
 
 struct DevicePatternBuild {
-    steps: Vec<Step>,
-    overflow: Option<Vec<Step>>,
+    length_steps: u32,
+    events: Vec<NoteEvent>,
     shuffle: bool,
-    flam_minis: Vec<String>,
 }
 
 #[inline]
 fn pattern_time_at(phase: PhaseMode, start_step: u32, offset_steps: i32, song_step: u32) -> i64 {
     i64::from(match phase {
-        PhaseMode::Song => song_step,
+        PhaseMode::Song | PhaseMode::Section => song_step,
         PhaseMode::Restart => song_step.saturating_sub(start_step),
     }) + i64::from(offset_steps)
 }
@@ -123,31 +122,31 @@ impl RbsSong {
         match dev {
             0 | 1 => {
                 let pat = &self.tb303[dev].patterns[state.p_idx];
+                let (length_steps, events) = tb303_pattern_to_notes(pat);
                 DevicePatternBuild {
-                    steps: tb303_pattern_to_steps(pat),
-                    overflow: None,
+                    length_steps,
+                    events,
                     shuffle: pat.shuffle,
-                    flam_minis: Vec::new(),
                 }
             }
             2 => {
                 let pat = &self.tr808.patterns[state.p_idx];
-                let decoded = drum_pattern_to_steps(pat, false, state.sel_mask, state.accent);
+                let (length_steps, events) =
+                    drum_pattern_to_notes(pat, false, state.sel_mask, state.accent, 0, song_bpm);
                 DevicePatternBuild {
-                    steps: decoded.primary,
-                    overflow: decoded.overflow,
+                    length_steps,
+                    events,
                     shuffle: pat.shuffle,
-                    flam_minis: Vec::new(),
                 }
             }
             _ => {
                 let pat = &self.tr909.patterns[state.p_idx];
-                let decoded = drum_pattern_to_steps(pat, true, 0, state.accent);
+                let (length_steps, events) =
+                    drum_pattern_to_notes(pat, true, 0, state.accent, state.flam_iv, song_bpm);
                 DevicePatternBuild {
-                    steps: decoded.primary,
-                    overflow: decoded.overflow,
+                    length_steps,
+                    events,
                     shuffle: pat.shuffle,
-                    flam_minis: tr909_flam_mini_codes(pat, state.flam_iv, state.accent, song_bpm),
                 }
             }
         }
@@ -182,7 +181,7 @@ impl RbsSong {
         // Determine song length & BPM.
         let bars = self.song_bars();
         let total_steps = (bars * STEPS_PER_BAR) as u32;
-        let song_bpm = (f64::from(self.bpm_millis) / 1000.0).clamp(20.0, 300.0);
+        let song_bpm = clamp_bpm(f64::from(self.bpm_millis) / 1000.0);
 
         // Gather effective t=0 state for all devices & mixer.
         let mut init_303 = [self.tb303[0].params, self.tb303[1].params];
@@ -548,7 +547,7 @@ impl RbsSong {
                 flt.kind = EffectKind::Filter(FilterPatch {
                     drive: 0.12,
                     mix: if active_at_0 { 1.0 } else { 0.0 },
-                    env_pattern_id: None,
+                    env_node_id: None,
                     ..FilterPatch::default()
                 });
                 // Apply all 6 PCF knobs from the authoritative declarative control table.
@@ -624,13 +623,14 @@ impl RbsSong {
             });
         }
 
-        // Build Patterns, Parts, Lanes, and Event-Driven Sub-Bar Coalesced Placements.
-        let mut patterns: Vec<Pattern> = Vec::new();
-        let mut parts: Vec<Part> = Vec::new();
+        // Build Nodes, Lanes, and Event-Driven Sub-Bar Coalesced Placements.
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut used_names: HashSet<String> = HashSet::new();
         let mut lanes: Vec<Lane> = Vec::with_capacity(dev_count);
         let mut total_placements = 0usize;
-        let swing_amount = (f32::from(self.shuffle) / 127.0 * 0.36).clamp(0.0, 0.45);
-        let mut catalog = PatternCatalog::new(swing_amount, MAX_PATTERNS - MAX_GLOBAL_MODULATIONS);
+        let swing_amount = (f32::from(self.shuffle) / 127.0 * 0.36)
+            .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+        let mut catalog = NodeCatalog::new(swing_amount, MAX_NODES - MAX_GLOBAL_MODULATIONS);
 
         let prefixes = ["303A", "303B", "808", "909"];
         let init_enables = [
@@ -712,9 +712,9 @@ impl RbsSong {
         };
 
         // Shared Pass 1 & Pass 2 materializer for any `(dev, state)` pair.
-        let materialize_slot = |catalog: &mut PatternCatalog,
-                                patterns: &mut Vec<Pattern>,
-                                parts: &mut Vec<Part>,
+        let materialize_slot = |catalog: &mut NodeCatalog,
+                                nodes: &mut Vec<Node>,
+                                used_names: &mut HashSet<String>,
                                 lane: &mut Lane,
                                 fresh: &mut dyn FnMut() -> u64,
                                 dev: usize,
@@ -722,33 +722,33 @@ impl RbsSong {
                                 pat_name: String|
          -> Option<u64> {
             let built = self.build_device_pattern(dev, state, song_bpm);
-            let pid = catalog.materialize_part(
+            let nid = catalog.materialize_node(
                 dev < 2,
                 pat_name,
-                inst_ids[dev],
-                built.steps,
-                built.overflow,
+                built.length_steps,
+                built.events,
                 built.shuffle,
-                built.flam_minis,
-                patterns,
-                parts,
+                nodes,
+                used_names,
                 fresh,
             )?;
-            if lane.parts.len() < MAX_LANE_PARTS {
-                lane.parts.push(LanePart {
-                    part: pid,
+            if lane.launch.len() < MAX_LANE_LAUNCHABLES
+                && !lane.launch.iter().any(|entry| entry.node == nid)
+            {
+                lane.launch.push(Launchable {
+                    node: nid,
                     phase: PhaseMode::Restart,
                     offset_steps: 0,
                 });
             }
-            Some(pid)
+            Some(nid)
         };
 
         // Pass 1: Materialize Song-Mode (or Pattern-Mode) placed segments first so they own
-        // canonical base patterns, pattern budget priority, and leading `lane.parts` slots.
+        // canonical base nodes, node budget priority, and leading `lane.launch` slots.
         for dev in 0..dev_count {
-            let mut lane = Lane::new(fresh(), ch_names[dev]);
-            let mut state_part_map: HashMap<SegmentState, u64> = HashMap::new();
+            let mut lane = Lane::new(fresh(), ch_names[dev], inst_ids[dev]);
+            let mut state_node_map: HashMap<SegmentState, u64> = HashMap::new();
             let mut slot_variant_counts: HashMap<usize, usize> = HashMap::new();
 
             let dev_track = 1 + dev;
@@ -934,7 +934,7 @@ impl RbsSong {
                 });
             }
 
-            // Materialize Parts and emit coalesced Placements (with cross-segment TB-303 slide
+            // Materialize Nodes and emit coalesced Placements (with cross-segment TB-303 slide
             // lookahead whenever a segment ends on a slid note transitioning into a different
             // next step than single-pattern wrap assumed).
             for seg_idx in 0..resolved.len() {
@@ -946,7 +946,7 @@ impl RbsSong {
                     break;
                 }
 
-                let part_id = if let Some(&existing) = state_part_map.get(&state) {
+                let node_id = if let Some(&existing) = state_node_map.get(&state) {
                     existing
                 } else {
                     let slot_lbl = bank_slot_label(state.p_idx);
@@ -956,10 +956,10 @@ impl RbsSong {
                     } else {
                         format!("{} {slot_lbl} v{}", prefixes[dev], *seen + 1)
                     };
-                    let Some(pid) = materialize_slot(
+                    let Some(nid) = materialize_slot(
                         &mut catalog,
-                        &mut patterns,
-                        &mut parts,
+                        &mut nodes,
+                        &mut used_names,
                         &mut lane,
                         &mut fresh,
                         dev,
@@ -969,15 +969,19 @@ impl RbsSong {
                         continue;
                     };
                     *seen += 1;
-                    state_part_map.insert(state, pid);
+                    state_node_map.insert(state, nid);
                     placed_p_idxs[dev].insert(state.p_idx);
-                    pid
+                    nid
                 };
 
+                let seg_len = seg.end_step - seg.start_step;
+
                 // Check cross-bar / cross-segment TB-303 slide boundary on the final step of this
-                // placement.
-                let mut slide_boundary_fix: Option<(usize, Step, bool)> = None;
-                if dev < 2 && seg.end_step > seg.start_step {
+                // placement. Both swung and unswung boundary steps attach cleanly as a single
+                // `Placement.exceptions` `StepChange` (preserving exact swing micro-offset via
+                // `NoteEvent.offset` without splitting the placement or cloning the node).
+                let mut slide_boundary_fix: Option<NoteEvent> = None;
+                if dev < 2 && seg_len > 0 {
                     let pat = &self.tb303[dev].patterns[state.p_idx];
                     let pat_len = usize::from(pat.length.clamp(1, 16));
                     let last_song_step = seg.end_step - 1;
@@ -1036,113 +1040,27 @@ impl RbsSong {
                             let is_swung = pat.shuffle
                                 && swing_amount > 0.01
                                 && last_pat_time.rem_euclid(2) == 1;
-                            let adjusted = tb303_step_to_cadence(last_303, actual_next);
-                            slide_boundary_fix = Some((pat_step_idx, adjusted, is_swung));
-                        }
-                    }
-                }
-
-                let seg_len = seg.end_step - seg.start_step;
-                match slide_boundary_fix {
-                    Some((pat_step_idx, adjusted_step, true)) => {
-                        // Swung odd boundary step: `Placement.exceptions` emits offset 0.0, so use
-                        // a boundary-adjusted swung pattern variant for the final cycle to keep
-                        // BOTH exact swing micro-timing AND exact cross-bar slide gate!
-                        let pat = &self.tb303[dev].patterns[state.p_idx];
-                        let pat_len = u32::from(pat.length.clamp(1, 16));
-                        let mut adj_steps = tb303_pattern_to_steps(pat);
-                        adj_steps[pat_step_idx] = adjusted_step;
-                        let adj_name = format!(
-                            "{} {} SlideEnd",
-                            prefixes[dev],
-                            bank_slot_label(state.p_idx)
-                        );
-                        if let Some(adj_part_id) = catalog.materialize_part(
-                            true,
-                            adj_name,
-                            inst_ids[dev],
-                            adj_steps,
-                            None,
-                            pat.shuffle,
-                            Vec::new(),
-                            &mut patterns,
-                            &mut parts,
-                            &mut fresh,
-                        ) {
-                            if seg_len > pat_len && total_placements + 1 < MAX_PLACEMENTS {
-                                let split = seg.end_step - pat_len;
-                                let mut head = Placement::new(
-                                    fresh(),
-                                    part_id,
-                                    seg.start_step,
-                                    split - seg.start_step,
-                                );
-                                head.phase = seg.phase;
-                                head.offset_steps = seg.offset_steps;
-                                lane.placements.push(head);
-                                total_placements += 1;
-
-                                let mut tail = Placement::new(fresh(), adj_part_id, split, pat_len);
-                                tail.phase = seg.phase;
-                                tail.offset_steps = match seg.phase {
-                                    PhaseMode::Song => seg.offset_steps,
-                                    PhaseMode::Restart => {
-                                        let full_period = if pat_len.is_multiple_of(2) {
-                                            pat_len
-                                        } else {
-                                            pat_len * 2
-                                        };
-                                        ((seg.offset_steps as u32 + (split - seg.start_step))
-                                            % full_period)
-                                            as i32
-                                    }
-                                };
-                                lane.placements.push(tail);
-                                total_placements += 1;
-                            } else {
-                                let mut pl =
-                                    Placement::new(fresh(), adj_part_id, seg.start_step, seg_len);
-                                pl.phase = seg.phase;
-                                pl.offset_steps = seg.offset_steps;
-                                lane.placements.push(pl);
-                                total_placements += 1;
+                            if let Some(mut adjusted) =
+                                tb303_step_to_event(seg_len - 1, last_303, actual_next)
+                            {
+                                if is_swung {
+                                    adjusted.offset = swing_amount;
+                                }
+                                slide_boundary_fix = Some(adjusted);
                             }
-                            continue;
                         }
-                        // Fallback if pattern budget exhausted: emit canonical placement.
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
-                        pl.phase = seg.phase;
-                        pl.offset_steps = seg.offset_steps;
-                        lane.placements.push(pl);
-                        total_placements += 1;
-                    }
-                    Some((_, mut adjusted_step, false)) => {
-                        // Unswung boundary step: attach a single zero-overhead Placement Exception
-                        // (adjusting degree back into untransposed base-pattern space so
-                        // `Project::interpret` produces the exact pitch on transposed Parts!).
-                        let part_transpose = parts
-                            .iter()
-                            .find(|p| p.id == part_id)
-                            .map_or(0, |p| p.transpose);
-                        adjusted_step.degree -= part_transpose;
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
-                        pl.phase = seg.phase;
-                        pl.offset_steps = seg.offset_steps;
-                        pl.exceptions.push(Exception {
-                            step: seg_len - 1,
-                            value: adjusted_step,
-                        });
-                        lane.placements.push(pl);
-                        total_placements += 1;
-                    }
-                    None => {
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
-                        pl.phase = seg.phase;
-                        pl.offset_steps = seg.offset_steps;
-                        lane.placements.push(pl);
-                        total_placements += 1;
                     }
                 }
+
+                let mut pl = Placement::new(fresh(), node_id, seg.start_step as i32, seg_len);
+                pl.phase = seg.phase;
+                pl.offset_steps = seg.offset_steps;
+                if let Some(adjusted) = slide_boundary_fix {
+                    pl.exceptions
+                        .push(StepChange::events(seg_len - 1, vec![adjusted]));
+                }
+                lane.placements.push(pl);
+                total_placements += 1;
             }
 
             // Summarize dominant active state per bar for musical form section detection.
@@ -1172,8 +1090,8 @@ impl RbsSong {
         }
 
         // Pass 2: Populate remaining non-empty authored bank slots (`A1..D8`) into each lane's
-        // live launchpad (`lane.parts`, up to `MAX_LANE_PARTS = 32`) via the exact same shared
-        // materializer, without ever touching Song-Mode placements or rendered audio.
+        // live launchpad (`lane.launch`, up to `MAX_LANE_LAUNCHABLES = 32`) via the exact same
+        // shared materializer, without ever touching Song-Mode placements or rendered audio.
         for dev in 0..dev_count {
             let bank_len = match dev {
                 0 => self.tb303[0].patterns.len(),
@@ -1183,7 +1101,7 @@ impl RbsSong {
             }
             .min(32);
             for p_idx in 0..bank_len {
-                if lanes[dev].parts.len() >= MAX_LANE_PARTS {
+                if lanes[dev].launch.len() >= MAX_LANE_LAUNCHABLES {
                     break;
                 }
                 if placed_p_idxs[dev].contains(&p_idx) {
@@ -1193,8 +1111,8 @@ impl RbsSong {
                 let pat_name = format!("{} {}", prefixes[dev], bank_slot_label(p_idx));
                 let _ = materialize_slot(
                     &mut catalog,
-                    &mut patterns,
-                    &mut parts,
+                    &mut nodes,
+                    &mut used_names,
                     &mut lanes[dev],
                     &mut fresh,
                     dev,
@@ -1224,11 +1142,12 @@ impl RbsSong {
             &mut master,
             &mut channels,
             &mut instruments,
-            &mut patterns,
+            &mut nodes,
+            &mut used_names,
             &mut fresh,
         );
 
-        // Build musical navigation Sections from loop region + real arrangement transitions.
+        // Build reusable musical Sections & SectionInstances from loop region + real transitions.
         let pat_non_empty: [Vec<bool>; 4] = [
             self.tb303[0]
                 .patterns
@@ -1251,29 +1170,33 @@ impl RbsSong {
                 .map(drum_pattern_non_empty)
                 .collect(),
         ];
-        let sections = self.detect_musical_sections(
+        let (sections, instances) = self.detect_musical_sections(
             bars,
             dev_count,
             &all_bar_states,
             &pat_non_empty,
             &channels,
             &modulations,
-            &patterns,
+            &nodes,
+            &mut lanes,
             &mut fresh,
         );
 
         let project = Project {
-            version: cadence_core::material::VERSION,
+            version: VERSION,
             title: sanitize_title(&self.title, fallback_title),
             bpm: song_bpm,
+            time_signature: TimeSignature::COMMON,
             root_midi: drum_midi::BD, // C2 (36)
-            scale: (0..12).collect(), // Chromatic scale for exact 303 notes & drum pads
+            scale: (0..12).collect(), // Chromatic scale for exact 303 notes (drums use fixed MIDI)
             bars,
-            patterns,
+            harmony: None,
+            feel: None,
+            nodes,
             instruments,
-            parts,
             lanes,
             sections,
+            instances,
             mixer: MixerGraph { master, channels },
             ducks: Vec::new(),
             modulations,

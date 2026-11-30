@@ -1,40 +1,45 @@
 //! Reproducible builder for Cadence's flagship modern melodic EDM showcase: **"Afterglow"**.
 //!
 //! 64 bars · 128 BPM · F natural minor (~2:00 full journey).
-//! Demonstrates Cadence's complete production stack:
-//! - Retained pattern algebra (`Harmony` driving 6 melodic/bass layers via `AddDegrees`, `Mask`,
-//!   `Arp`, `RangeFold`, `Shape`, `Stack`, `Every`, `Concat`, `Ratchet`, `Swing`, `Chance`,
-//!   `Euclidean`, `SeededValues`, and inline `Mini` notation `"Bell Mini"`)
+//! Demonstrates Cadence's full production stack:
+//! - Retained node algebra (`Harmony` driving harmonic layers via `Follow`, `Mask`, `Arp`,
+//!   `RangeFold`, `Shape`, `Velocity`, `Control`, `Stack`, `Every`, `Concat`, `Ratchet`, `Swing`,
+//!   `Chance`, `Euclidean`, `SeededValues`, and sub-step/retrigger `NoteEvent` flourishes)
+//! - Reusable `Section` sheets (`Build ×2`, `Drop ×2`) over song-level `Chords` and `Arp` lanes,
+//!   with `Item::Silence` pre-drop breaths, `SectionInstance.values` (`ArpRate = 2` on Build 2 &
+//!   Climax), and `SectionInstance.overrides`
 //! - First-class MIT **`RackPatch`** (`EDM Kit` referencing relative `../../factory-samples/edm-kit/`
-//!   WAVs) with stereo zone layout, hi-hat choke group 1, and per-zone/module P-locks
+//!   WAVs) with stereo zone layout, hi-hat choke group 1, 7 folded kit lanes, and per-note
+//!   `TransformOp::Control` locks resolved via curated `panel_pins`
 //! - 6 playable & automated **Project Macros** (`M1 Filter Lift`, `M2 Drop Wash`, `M3 Kit Crisp`,
 //!   `M4 Bass Grit`, `M5 Space Air`, `M6 Gate Pump`) driving synths, sends, zones, and rhythmic `Filter`
 //! - Studio bus mixing & mastering (20 FX across 9 Audio channels, 2 Groups, 2 Returns & Master:
 //!   `Compressor`, `Drive`, `Eq`, rhythmic `Filter`, `Chorus`, `Delay(PingPong)`, `Reverb`, and
-//!   `Master Limiter` at `-0.6 dBFS` ceiling), plus dedicated `FX Sweep` riser/downlifter lane
-//!   and 5 sidechain `Duck` envelopes off the sculpted F1 Analog Kick.
+//!   `Master Limiter` at `-0.8 dBFS` ceiling), plus dedicated `FX Sweep` riser/downlifter lane
+//!   and 5 lane-triggered sidechain `Duck` envelopes off the sculpted F1 Analog Kick.
 //!
 //! Run from the repository root:
 //! ```bash
 //! cargo run --release --example build-demo -- --analyze
 //! ```
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, ArpMode, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
-    MixerGraph, Modulation, ModulationTarget, ParameterLink, Part, Pattern, PatternKind, PhaseMode,
-    Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    write_document_json, ArpMode, ConductorSlots, ContextMode, Id, InstrumentInstance, Item, Lane,
+    Launchable, LiveFlags, LiveTiming, MixerGraph, Modulation, Node, NodeBody, PhaseMode,
+    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+    VERSION,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch, CompressorPatch,
-    DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectParam,
-    EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
+    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch,
+    CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind,
+    EffectParam, EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{midi_to_degree, pitch_midi, ChordTone, EndRule, Step};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
+use cadence_core::params::{NodeParam, ParamAddress, ValueMode, VoiceSlotParam};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, NoiseModule,
@@ -49,7 +54,10 @@ use std::path::PathBuf;
 const ROOT_MIDI: u8 = 53; // F3 (F natural minor)
 const F_MINOR: [i8; 7] = [0, 2, 3, 5, 7, 8, 10];
 
-// Stable 1-based zone & module IDs inside `EDM Kit` Rack (used by Macros & P-locks).
+// Stable ID for `Live Hats` (`Chance`) so its deterministic per-step hash stays fixed.
+const LIVE_HATS_NODE_ID: Id = 78;
+
+// Stable 1-based zone & module IDs inside `EDM Kit` Rack (used by Macros & Controls).
 const ZONE_SD: u16 = 1;
 const ZONE_CH: u16 = 3;
 const ZONE_OH: u16 = 4;
@@ -80,66 +88,51 @@ impl IdGen {
         Self(std::cell::Cell::new(0))
     }
     fn next(&self) -> Id {
-        let next = self.0.get() + 1;
+        let mut next = self.0.get() + 1;
+        if next == LIVE_HATS_NODE_ID {
+            next += 1;
+        }
         self.0.set(next);
         next
     }
 }
 
-fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
-    Step {
-        active: true,
-        degree,
-        accidental: 0,
-        velocity,
-        gate,
-        ..Step::default()
-    }
+fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
-fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
-    let mut s = step_note(degrees[0], velocity, gate);
-    s.chord = degrees[1..]
-        .iter()
-        .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
-            velocity,
-            gate,
-        })
-        .collect();
-    s
-}
-
-fn drum_step(midi: u8, velocity: f32, gate: f32) -> Step {
-    let (degree, accidental) = midi_to_degree(ROOT_MIDI, &F_MINOR, midi, 0);
-    debug_assert_eq!(pitch_midi(ROOT_MIDI, &F_MINOR, degree, accidental, 0), midi);
-    Step {
-        active: true,
-        degree,
-        accidental,
-        velocity,
-        gate,
-        ..Step::default()
-    }
-}
-
-fn drum_chord(midis: &[u8], velocity: f32, gate: f32) -> Step {
-    let mut s = drum_step(midis[0], velocity, gate);
-    s.chord = midis[1..]
-        .iter()
-        .map(|&m| {
-            let (degree, accidental) = midi_to_degree(ROOT_MIDI, &F_MINOR, m, 0);
-            debug_assert_eq!(pitch_midi(ROOT_MIDI, &F_MINOR, degree, accidental, 0), m);
-            ChordTone {
-                degree,
-                accidental,
+fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
+    note_ev(step, degrees[0], velocity, gate).with_chord(
+        degrees[1..]
+            .iter()
+            .map(|&d| ChordTone {
+                pitch: Pitch::degree(d),
                 velocity,
                 gate,
-            }
-        })
-        .collect();
-    s
+            })
+            .collect(),
+    )
+}
+
+fn drum_ev(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::midi(step, midi)
+        .with_velocity(velocity)
+        .with_gate(gate)
+}
+
+fn drum_chord_ev(step: u32, midis: &[u8], velocity: f32, gate: f32) -> NoteEvent {
+    drum_ev(step, midis[0], velocity, gate).with_chord(
+        midis[1..]
+            .iter()
+            .map(|&m| ChordTone {
+                pitch: Pitch::Midi(m),
+                velocity,
+                gate,
+            })
+            .collect(),
+    )
 }
 
 fn rhythm_from_str(pattern: &str) -> Vec<bool> {
@@ -420,7 +413,18 @@ fn edm_kit_rack() -> RackPatch {
         tune_semitones: 0.0,
         cutoff_hz: 16_500.0,
         resonance: 0.04,
-        panel_pins: Vec::new(),
+        panel_pins: vec![
+            PanelPin::module(
+                ZONE_SD,
+                KIT_SAMPLER_MOD,
+                ModuleParam::CoarseTune,
+                "SD Pitch",
+            ),
+            PanelPin::module(ZONE_SD, KIT_FILTER_MOD, ModuleParam::Cutoff, "SD Cutoff"),
+            PanelPin::zone(ZONE_RS, ZoneParam::Pan, "RS Pan"),
+            PanelPin::module(ZONE_CH, KIT_FILTER_MOD, ModuleParam::Cutoff, "CH Cutoff"),
+            PanelPin::module(ZONE_OH, KIT_FILTER_MOD, ModuleParam::Cutoff, "OH Cutoff"),
+        ],
     }
 }
 
@@ -1533,7 +1537,7 @@ fn build_afterglow() -> Result<Project> {
                 drive: 0.06,
                 mix: 1.0,
                 env_pattern: 8,
-                env_pattern_id: Some(pat_gate_rhythm),
+                env_node_id: Some(pat_gate_rhythm),
                 env_amount: 0.0,
                 env_decay_ms: 165.0,
             }),
@@ -1955,710 +1959,680 @@ fn build_afterglow() -> Result<Project> {
         },
     ];
 
-    // ─── 3. Expressive Patterns (Small Musical Cells → Composed Algebra!) ───
-    let mut patterns = Vec::new();
+    // ─── 3. Expressive Nodes (Named Shared Cells + Unnamed Single-Consumer Chains) ───
+    struct NodeList(Vec<Node>);
+    impl NodeList {
+        fn named(&mut self, id: Id, name: &str, body: NodeBody) -> Id {
+            self.0.push(Node::named(id, name, body));
+            id
+        }
+        fn inline(&mut self, id: Id, body: NodeBody) -> Id {
+            self.0.push(Node::new(id, body));
+            id
+        }
+    }
+    let mut nl = NodeList(Vec::new());
+    let apply = |op: TransformOp, main: Id, side: Vec<Id>| NodeBody::Apply {
+        op,
+        bypassed: false,
+        main,
+        side,
+    };
 
-    // Rhythmic gate pattern bound to `Music Filter`'s step envelope (driven by `M6 Gate Pump`)
-    patterns.push(Pattern {
-        id: pat_gate_rhythm,
-        name: "Gate Pulse".into(),
-        kind: PatternKind::Rhythm {
+    // Rhythmic gate node bound to `Music Filter`'s step envelope (driven by `M6 Gate Pump`)
+    nl.named(
+        pat_gate_rhythm,
+        "Gate Pulse",
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x.x..x..x..x..x."),
         },
-    });
+    );
 
     // Master 4-bar harmonic progression: Fm (0) → Dbmaj7 (-2) → Abmaj7 (+2) → Eb (-1)
-    let pat_harmony = ids.next();
-    patterns.push(Pattern {
-        id: pat_harmony,
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    let node_harmony = nl.named(
+        ids.next(),
+        "Harmony",
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 64,
             mode: ValueMode::Hold,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.0,
-                },
-                ValuePoint {
-                    step: 16,
-                    value: -2.0,
-                },
-                ValuePoint {
-                    step: 32,
-                    value: 2.0,
-                },
-                ValuePoint {
-                    step: 48,
-                    value: -1.0,
-                },
-            ],
+            points: value_points(&[(0, 0.0), (16, -2.0), (32, 2.0), (48, -1.0)]),
         },
-    });
+    );
 
-    // Single 1-bar sustained chord cell (root + 3rd + 5th + octave in F minor)
-    let pat_chord_cell = ids.next();
-    let mut chord_pad_steps = vec![Step::default(); 16];
-    chord_pad_steps[0] = chord_step(&[1, 3, 5, 8], 0.70, 14.8);
-    patterns.push(Pattern {
-        id: pat_chord_cell,
-        name: "Chord Cell".into(),
-        kind: PatternKind::Notes {
-            steps: chord_pad_steps,
+    // Single 1-bar sustained chord cell → shared Pad Chords (`Follow(Chord Cell, Harmony)`)
+    let node_chord_cell = nl.named(
+        ids.next(),
+        "Chord Cell",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![chord_ev(0, &[1, 3, 5, 8], 0.70, 14.8)],
         },
-    });
+    );
+    let node_pad_chords = nl.named(
+        ids.next(),
+        "Pad Chords",
+        apply(TransformOp::Follow, node_chord_cell, vec![node_harmony]),
+    );
+    let node_lush_pad = nl.named(
+        ids.next(),
+        "Lush Pad",
+        apply(
+            TransformOp::Velocity { scale: 0.54 },
+            node_pad_chords,
+            vec![],
+        ),
+    );
 
-    // Derived 4-bar lush pad chords: AddDegrees(ChordCell, Harmony)
-    let pat_pad_chords = ids.next();
-    patterns.push(Pattern {
-        id: pat_pad_chords,
-        name: "Pad Chords".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_chord_cell,
-            values: pat_harmony,
+    // 1-bar pumping EDM Drop supersaw stabs: unnamed inline voicing + follow + rhythm → named Drop Stabs
+    let node_stab_cell = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16)
+                .map(|s| chord_ev(s, &[1, 3, 5, 8], 0.94, 2.9))
+                .collect(),
         },
-    });
-
-    // 1-bar pumping EDM Drop supersaw voicing (full lush gate between kicks!)
-    let pat_stab_cell = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_cell,
-        name: "Stab Voicing".into(),
-        kind: PatternKind::Notes {
-            steps: vec![chord_step(&[1, 3, 5, 8], 0.94, 2.9); 16],
-        },
-    });
-    let pat_all_chords = ids.next();
-    patterns.push(Pattern {
-        id: pat_all_chords,
-        name: "Chord Stream".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_stab_cell,
-            values: pat_harmony,
-        },
-    });
-
-    // Iconic modern EDM syncopated stab rhythm (3-3-4-2-4 groove!)
-    let pat_stab_rhythm = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_rhythm,
-        name: "Stab Rhythm".into(),
-        kind: PatternKind::Rhythm {
+    );
+    let node_stab_followed = nl.inline(
+        ids.next(),
+        apply(TransformOp::Follow, node_stab_cell, vec![node_harmony]),
+    );
+    let node_stab_rhythm = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x..x..x...x.x..."),
         },
-    });
-    let pat_drop_stabs = ids.next();
-    patterns.push(Pattern {
-        id: pat_drop_stabs,
-        name: "Drop Stabs".into(),
-        kind: PatternKind::Mask {
-            notes: pat_all_chords,
-            rhythm: pat_stab_rhythm,
-        },
-    });
+    );
+    let node_drop_stabs = nl.named(
+        ids.next(),
+        "Drop Stabs",
+        apply(
+            TransformOp::Mask,
+            node_stab_followed,
+            vec![node_stab_rhythm],
+        ),
+    );
 
-    // Sparkling Arp derived directly from Pad Chords (UpDown 16ths + Climax 32nds + Velocity Shape!)
-    let pat_arp_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_raw,
-        name: "Sparkle Arp".into(),
-        kind: PatternKind::Arp {
-            source: pat_pad_chords,
-            mode: ArpMode::UpDown,
-            rate: 1,
-        },
-    });
-    let pat_arp_vel = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_vel,
-        name: "Arp Accent".into(),
-        kind: PatternKind::Values {
+    // Sparkling Arp derived from Pad Chords (`rate = 1` default, pinned to `2` via SectionInstance.values on Build 2 & Climax!)
+    let node_sparkle_arp = nl.named(
+        ids.next(),
+        "Sparkle Arp",
+        apply(
+            TransformOp::Arp {
+                mode: ArpMode::UpDown,
+                rate: 1,
+            },
+            node_pad_chords,
+            vec![],
+        ),
+    );
+    let node_arp_accent = nl.named(
+        ids.next(),
+        "Arp Accent",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 8,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.96,
-                },
-                ValuePoint {
-                    step: 3,
-                    value: 0.56,
-                },
-                ValuePoint {
-                    step: 5,
-                    value: 0.88,
-                },
-                ValuePoint {
-                    step: 7,
-                    value: 0.62,
-                },
-            ],
+            points: value_points(&[(0, 0.96), (3, 0.56), (5, 0.88), (7, 0.62)]),
         },
-    });
-    let pat_arp_shaped = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_shaped,
-        name: "Arp Shimmer".into(),
-        kind: PatternKind::Shape {
-            source: pat_arp_raw,
-            velocity: pat_arp_vel,
-            gate: None,
-        },
-    });
-    let pat_arp_double = ids.next();
-    patterns.push(Pattern {
-        id: pat_arp_double,
-        name: "Arp 32nd".into(),
-        kind: PatternKind::Arp {
-            source: pat_pad_chords,
-            mode: ArpMode::UpDown,
-            rate: 2,
-        },
-    });
+    );
+    let node_arp_shaped_raw = nl.inline(
+        ids.next(),
+        apply(TransformOp::Shape, node_sparkle_arp, vec![node_arp_accent]),
+    );
+    let node_arp_shimmer = nl.named(
+        ids.next(),
+        "Arp Shimmer",
+        apply(
+            TransformOp::Velocity { scale: 0.80 },
+            node_arp_shaped_raw,
+            vec![],
+        ),
+    );
+    // Unshaped Arp lift sharing `Sparkle Arp` (reads `ArpRate = 2` pinned in Build 2 & Climax!)
+    let node_arp_lift = nl.named(
+        ids.next(),
+        "Arp 32nd Lift",
+        apply(
+            TransformOp::Velocity { scale: 0.86 },
+            node_sparkle_arp,
+            vec![],
+        ),
+    );
 
     // Catchy 4-bar vocal-anthem lead hook (Fm → Db → Ab → Eb)
     // Degrees (F3=1): C5=12, Db5=13, Eb5=14, F5=15, G5=16, Ab4=10, Bb4=11, G4=9
-    let pat_hook_main = ids.next();
-    let mut hook = vec![Step::default(); 64];
-    // Bar 1 (Fm)
-    hook[0] = step_note(12, 0.92, 2.6);
-    hook[3] = step_note(14, 0.88, 2.5);
-    hook[6] = step_note(15, 0.96, 3.2);
-    hook[10] = step_note(14, 0.82, 1.7);
-    hook[12] = step_note(12, 0.86, 1.8);
-    hook[14] = step_note(11, 0.80, 1.6);
-    // Bar 2 (Dbmaj7)
-    hook[16] = step_note(10, 0.90, 2.6);
-    hook[19] = step_note(12, 0.88, 2.5);
-    hook[22] = step_note(13, 0.92, 3.2);
-    hook[26] = step_note(12, 0.84, 1.7);
-    hook[28] = step_note(10, 0.82, 3.0);
-    // Bar 3 (Abmaj7 — euphoric high G5 peak!)
-    hook[32] = step_note(12, 0.92, 2.6);
-    hook[35] = step_note(14, 0.90, 2.5);
-    hook[38] = step_note(16, 1.00, 3.5);
-    hook[42] = step_note(15, 0.88, 1.7);
-    hook[44] = step_note(14, 0.86, 1.8);
-    hook[46] = step_note(12, 0.84, 1.6);
-    // Bar 4 (Ebadd9 — radiant lift back to C5!)
-    hook[48] = step_note(11, 0.90, 2.6);
-    hook[51] = step_note(14, 0.92, 2.5);
-    hook[54] = step_note(15, 0.96, 2.8);
-    hook[58] = step_note(14, 0.86, 1.7);
-    hook[60] = step_note(11, 0.82, 1.8);
-    hook[62] = step_note(9, 0.78, 1.6);
-    patterns.push(Pattern {
-        id: pat_hook_main,
-        name: "Afterglow Hook".into(),
-        kind: PatternKind::Notes { steps: hook },
-    });
+    let node_hook_main = nl.named(
+        ids.next(),
+        "Afterglow Hook",
+        NodeBody::Notes {
+            length_steps: 64,
+            events: vec![
+                // Bar 1 (Fm)
+                note_ev(0, 12, 0.92, 2.6),
+                note_ev(3, 14, 0.88, 2.5),
+                note_ev(6, 15, 0.96, 3.2),
+                note_ev(10, 14, 0.82, 1.7),
+                note_ev(12, 12, 0.86, 1.8),
+                note_ev(14, 11, 0.80, 1.6),
+                // Bar 2 (Dbmaj7)
+                note_ev(16, 10, 0.90, 2.6),
+                note_ev(19, 12, 0.88, 2.5),
+                note_ev(22, 13, 0.92, 3.2),
+                note_ev(26, 12, 0.84, 1.7),
+                note_ev(28, 10, 0.82, 3.0),
+                // Bar 3 (Abmaj7 — euphoric high G5 peak!)
+                note_ev(32, 12, 0.92, 2.6),
+                note_ev(35, 14, 0.90, 2.5),
+                note_ev(38, 16, 1.00, 3.5),
+                note_ev(42, 15, 0.88, 1.7),
+                note_ev(44, 14, 0.86, 1.8),
+                note_ev(46, 12, 0.84, 1.6),
+                // Bar 4 (Ebadd9 — radiant lift back to C5!)
+                note_ev(48, 11, 0.90, 2.6),
+                note_ev(51, 14, 0.92, 2.5),
+                note_ev(54, 15, 0.96, 2.8),
+                note_ev(58, 14, 0.86, 1.7),
+                note_ev(60, 11, 0.82, 1.8),
+                note_ev(62, 9, 0.78, 1.6),
+            ],
+        },
+    );
 
-    // Sparse Hook Tease (Mask first half of each bar for Section 2 anticipation!)
-    let pat_tease_mask = ids.next();
-    patterns.push(Pattern {
-        id: pat_tease_mask,
-        name: "Tease Mask".into(),
-        kind: PatternKind::Rhythm {
+    // Sparse Hook Tease (`Afterglow Hook |> Mask(Tease Mask) |> Velocity(60%)`)
+    let node_tease_mask = nl.named(
+        ids.next(),
+        "Tease Mask",
+        NodeBody::Rhythm {
             steps: rhythm_from_str("xxxxxxxx........"),
         },
-    });
-    let pat_hook_tease = ids.next();
-    patterns.push(Pattern {
-        id: pat_hook_tease,
-        name: "Hook Tease".into(),
-        kind: PatternKind::Mask {
-            notes: pat_hook_main,
-            rhythm: pat_tease_mask,
-        },
-    });
+    );
+    let node_hook_tease_raw = nl.inline(
+        ids.next(),
+        apply(TransformOp::Mask, node_hook_main, vec![node_tease_mask]),
+    );
+    let node_hook_tease = nl.named(
+        ids.next(),
+        "Hook Tease",
+        apply(
+            TransformOp::Velocity { scale: 0.60 },
+            node_hook_tease_raw,
+            vec![],
+        ),
+    );
 
-    // High-octave anthem Stack via Every(2, HookMain, Stack([HookMain, SoftOctave]))
-    // Upper octave shaped gently (0.42) so it adds silky shimmer without shrillness.
-    let pat_hook_high = ids.next();
-    patterns.push(Pattern {
-        id: pat_hook_high,
-        name: "Hook Octave".into(),
-        kind: PatternKind::Transpose {
-            source: pat_hook_main,
-            semitones: 12,
-        },
-    });
-    let pat_halo_level = ids.next();
-    patterns.push(Pattern {
-        id: pat_halo_level,
-        name: "Octave Halo".into(),
-        kind: PatternKind::Values {
-            unit: ValueUnit::Normalized,
-            period: 16,
-            mode: ValueMode::Hold,
-            points: vec![ValuePoint {
-                step: 0,
-                value: 0.42,
-            }],
-        },
-    });
-    let pat_hook_halo = ids.next();
-    patterns.push(Pattern {
-        id: pat_hook_halo,
-        name: "Hook Halo".into(),
-        kind: PatternKind::Shape {
-            source: pat_hook_high,
-            velocity: pat_halo_level,
-            gate: None,
-        },
-    });
-    let pat_hook_stack = ids.next();
-    patterns.push(Pattern {
-        id: pat_hook_stack,
-        name: "Hook Anthem".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_hook_main, pat_hook_halo],
-        },
-    });
-    let pat_hook_climax = ids.next();
-    patterns.push(Pattern {
-        id: pat_hook_climax,
-        name: "Hook Climax".into(),
-        kind: PatternKind::Every {
-            interval: 2,
-            base: pat_hook_main,
-            alt: pat_hook_stack,
-        },
-    });
+    // Climax anthem Stack: `Every(2, Afterglow Hook, Stack(Afterglow Hook, Hook |> +12st |> Velocity 42%))`
+    let node_hook_high = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Transpose { semitones: 12 },
+            node_hook_main,
+            vec![],
+        ),
+    );
+    let node_hook_halo = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Velocity { scale: 0.42 },
+            node_hook_high,
+            vec![],
+        ),
+    );
+    let node_hook_stack = nl.inline(
+        ids.next(),
+        apply(TransformOp::Stack, node_hook_main, vec![node_hook_halo]),
+    );
+    let node_hook_climax = nl.named(
+        ids.next(),
+        "Hook Climax",
+        apply(
+            TransformOp::Every { interval: 2 },
+            node_hook_main,
+            vec![node_hook_stack],
+        ),
+    );
 
-    // Inline Strudel Mini-Notation shimmering bell counter-melody (sub-step flourishes!)
-    let pat_bell_mini = ids.next();
-    patterns.push(Pattern {
-        id: pat_bell_mini,
-        name: "Bell Mini".into(),
-        kind: PatternKind::Mini {
-            code: "~ c5 ~ [eb5 f5] ~ ~ [g5 f5] eb5 ~ c5 ~ [bb4 c5] eb5*2 ~ [f5 g5] ~".into(),
-            steps: 16,
+    // Shimmering bell counter-melody with sub-step flourishes and step-12 retrigger (F natural minor)
+    let node_bell_shimmer = nl.named(
+        ids.next(),
+        "Bell Shimmer",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                note_ev(1, 12, 0.80, 0.85),
+                note_ev(3, 14, 0.80, 0.425),
+                note_ev(3, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(6, 16, 0.80, 0.425),
+                note_ev(6, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(7, 14, 0.80, 0.85),
+                note_ev(9, 12, 0.80, 0.85),
+                note_ev(11, 11, 0.80, 0.425),
+                note_ev(11, 12, 0.80, 0.425).with_offset(0.5),
+                note_ev(12, 14, 0.80, 0.85).with_retrigger(2),
+                note_ev(14, 15, 0.80, 0.425),
+                note_ev(14, 16, 0.80, 0.425).with_offset(0.5),
+            ],
         },
-    });
+    );
 
-    // Rolling Club Bass derived from Harmony → RangeFold(36..48) so pure sub hits 34.6..51.9 Hz!
-    let pat_bass_rhythm = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_rhythm,
-        name: "Bass Groove".into(),
-        kind: PatternKind::Rhythm {
+    // Rolling Club Bass derived from Harmony → RangeFold(36..48) → Shape(Bass Bounce)
+    let node_bass_rhythm = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("..xx..xx..xx.xxx"),
         },
-    });
-    let pat_bass_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_raw,
-        name: "Bass Degrees".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_harmony,
-            rhythm: pat_bass_rhythm,
-            degree_offset: 0,
-            velocity: 0.90,
-            gate: 0.80,
-        },
-    });
-    let pat_bass_folded = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_folded,
-        name: "Club Bass".into(),
-        kind: PatternKind::RangeFold {
-            source: pat_bass_raw,
-            low_midi: 36,
-            high_midi: 48,
-        },
-    });
-    let pat_bass_vel = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_vel,
-        name: "Bass Bounce".into(),
-        kind: PatternKind::Values {
+    );
+    let node_bass_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.90,
+                gate: 0.80,
+            },
+            node_harmony,
+            vec![node_bass_rhythm],
+        ),
+    );
+    let node_bass_folded = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 48,
+            },
+            node_bass_raw,
+            vec![],
+        ),
+    );
+    let node_bass_bounce = nl.named(
+        ids.next(),
+        "Bass Bounce",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.72,
-                },
-                ValuePoint {
-                    step: 2,
-                    value: 0.98,
-                },
-                ValuePoint {
-                    step: 3,
-                    value: 0.78,
-                },
-            ],
+            points: value_points(&[(0, 0.72), (2, 0.98), (3, 0.78)]),
         },
-    });
-    let pat_bass_shaped = ids.next();
-    patterns.push(Pattern {
-        id: pat_bass_shaped,
-        name: "Bass Driven".into(),
-        kind: PatternKind::Shape {
-            source: pat_bass_folded,
-            velocity: pat_bass_vel,
-            gate: None,
-        },
-    });
+    );
+    let node_rolling_bass = nl.named(
+        ids.next(),
+        "Rolling Bass",
+        apply(TransformOp::Shape, node_bass_folded, vec![node_bass_bounce]),
+    );
 
-    // Warm Intro/Breakdown gentle 1-bar breathing sub swell
-    let pat_sub_rhythm = ids.next();
-    patterns.push(Pattern {
-        id: pat_sub_rhythm,
-        name: "Sub Pulse".into(),
-        kind: PatternKind::Rhythm {
+    // Warm Intro/Breakdown gentle 1-bar breathing sub swell (`Velocity(44%)`)
+    let node_sub_rhythm = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x..............."),
         },
-    });
-    let pat_sub_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_sub_raw,
-        name: "Sub Raw".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_harmony,
-            rhythm: pat_sub_rhythm,
-            degree_offset: 0,
-            velocity: 0.56,
-            gate: 11.0,
-        },
-    });
-    let pat_sub_warm = ids.next();
-    patterns.push(Pattern {
-        id: pat_sub_warm,
-        name: "Warm Sub".into(),
-        kind: PatternKind::RangeFold {
-            source: pat_sub_raw,
-            low_midi: 36,
-            high_midi: 48,
-        },
-    });
+    );
+    let node_sub_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.56,
+                gate: 11.0,
+            },
+            node_harmony,
+            vec![node_sub_rhythm],
+        ),
+    );
+    let node_sub_folded = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 48,
+            },
+            node_sub_raw,
+            vec![],
+        ),
+    );
+    let node_warm_sub = nl.named(
+        ids.next(),
+        "Warm Sub",
+        apply(
+            TransformOp::Velocity { scale: 0.44 },
+            node_sub_folded,
+            vec![],
+        ),
+    );
 
     // Punchy 4-on-floor Club Kick + Build-up Kick (cuts cleanly 2 beats before Drops!)
-    let pat_kick_4 = ids.next();
-    let mut k4 = vec![Step::default(); 16];
-    for s in [0, 4, 8, 12] {
-        k4[s] = step_note(1, 0.98, 0.9);
-    }
-    patterns.push(Pattern {
-        id: pat_kick_4,
-        name: "Kick 4x4".into(),
-        kind: PatternKind::Notes { steps: k4 },
-    });
-
-    let pat_kick_half = ids.next();
-    let mut kh = vec![Step::default(); 16];
-    for s in [0, 4] {
-        kh[s] = step_note(1, 0.96, 0.9);
-    }
-    patterns.push(Pattern {
-        id: pat_kick_half,
-        name: "Kick Drop Cut".into(),
-        kind: PatternKind::Notes { steps: kh },
-    });
-
-    // Bar 3 of Build: driving 8th-note kick acceleration before the half-bar drop cut!
-    let pat_kick_8ths = ids.next();
-    let mut k8 = vec![Step::default(); 16];
-    for s in (0..16).step_by(2) {
-        let vel = if s % 4 == 0 { 0.96 } else { 0.82 };
-        k8[s] = step_note(1, vel, 0.85);
-    }
-    patterns.push(Pattern {
-        id: pat_kick_8ths,
-        name: "Kick 8ths Drive".into(),
-        kind: PatternKind::Notes { steps: k8 },
-    });
-
-    let pat_kick_build_4 = ids.next();
-    patterns.push(Pattern {
-        id: pat_kick_build_4,
-        name: "Kick Build".into(),
-        kind: PatternKind::Concat {
-            parts: vec![pat_kick_4, pat_kick_4, pat_kick_8ths, pat_kick_half],
+    let node_kick_4 = nl.named(
+        ids.next(),
+        "Kick 4x4",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [0, 4, 8, 12]
+                .into_iter()
+                .map(|s| drum_ev(s, drum_midi::BD, 0.98, 0.9))
+                .collect(),
         },
-    });
-
-    // ─── EDM Kit Rack Patterns (Layered Snare/Clap, Choked Hats, Crash, Ride, Toms, Rim) ───
-    // 1. Crisp 16th ghost Closed Hats (Swing 0.14 + Chance 0.88) + rock-solid Offbeat Open Hats (choked by CH!)
-    let pat_kit_ch_base = ids.next();
-    let mut ch_steps = vec![Step::default(); 16];
-    for (s, slot) in ch_steps.iter_mut().enumerate() {
-        if s % 4 != 2 {
-            let vel = match s % 4 {
-                0 => 0.42,
-                1 => 0.56,
-                _ => 0.68, // Step 3/7/11/15 chokes the offbeat OH cleanly!
-            };
-            *slot = drum_step(drum_midi::CH, vel, 0.45);
-        }
-    }
-    patterns.push(Pattern {
-        id: pat_kit_ch_base,
-        name: "Kit Closed Hats".into(),
-        kind: PatternKind::Notes { steps: ch_steps },
-    });
-    let pat_kit_ch_swung = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_ch_swung,
-        name: "Swung Hats".into(),
-        kind: PatternKind::Swing {
-            source: pat_kit_ch_base,
-            amount: 0.14,
+    );
+    let node_kick_half = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [0, 4]
+                .into_iter()
+                .map(|s| drum_ev(s, drum_midi::BD, 0.96, 0.9))
+                .collect(),
         },
-    });
-    let pat_kit_ch_live = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_ch_live,
-        name: "Live Hats".into(),
-        kind: PatternKind::Chance {
-            source: pat_kit_ch_swung,
-            probability: 0.90,
-            seed: 42,
+    );
+    let node_kick_8ths = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .step_by(2)
+                .map(|s| {
+                    let vel = if s % 4 == 0 { 0.96 } else { 0.82 };
+                    drum_ev(s, drum_midi::BD, vel, 0.85)
+                })
+                .collect(),
         },
-    });
+    );
+    let node_kick_build = nl.named(
+        ids.next(),
+        "Kick Build",
+        apply(
+            TransformOp::Concat,
+            node_kick_4,
+            vec![node_kick_4, node_kick_8ths, node_kick_half],
+        ),
+    );
 
-    // Driving offbeat EDM Open Hat + crisp choke on following 16th
-    let pat_kit_oh = ids.next();
-    let mut oh_steps = vec![Step::default(); 16];
-    for s in [2, 6, 10, 14] {
-        oh_steps[s] = drum_step(drum_midi::OH, 0.86, 1.1);
-        oh_steps[s + 1] = drum_step(drum_midi::CH, 0.46, 0.4);
-    }
-    patterns.push(Pattern {
-        id: pat_kit_oh,
-        name: "Offbeat Open Hat".into(),
-        kind: PatternKind::Notes { steps: oh_steps },
-    });
-
-    // Syncopated woody Rimshot bounce (with ZoneParam P-locks on Drop/Climax parts!)
-    let pat_kit_rim_raw = ids.next();
-    let mut rim_steps = vec![Step::default(); 16];
-    rim_steps[3] = drum_step(drum_midi::RS, 0.72, 0.5);
-    rim_steps[10] = drum_step(drum_midi::RS, 0.64, 0.5);
-    rim_steps[15] = drum_step(drum_midi::RS, 0.78, 0.5);
-    patterns.push(Pattern {
-        id: pat_kit_rim_raw,
-        name: "Rim Bounce".into(),
-        kind: PatternKind::Notes { steps: rim_steps },
-    });
-    let pat_kit_rim = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_rim,
-        name: "Swung Rim".into(),
-        kind: PatternKind::Swing {
-            source: pat_kit_rim_raw,
-            amount: 0.12,
+    // ─── EDM Kit Rack Nodes (7 Folded Kit Lanes Sharing `EDM Kit`) ───
+    // 1. Swung + Chance Closed Hats (`LIVE_HATS_NODE_ID = 78` preserves deterministic rolls)
+    let node_kit_ch_base = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .filter(|s| s % 4 != 2)
+                .map(|s| {
+                    let vel = match s % 4 {
+                        0 => 0.42,
+                        1 => 0.56,
+                        _ => 0.68,
+                    };
+                    drum_ev(s, drum_midi::CH, vel, 0.45)
+                })
+                .collect(),
         },
-    });
+    );
+    let node_kit_ch_swung = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Swing { amount: 0.14 },
+            node_kit_ch_base,
+            vec![],
+        ),
+    );
+    let node_live_hats = nl.named(
+        LIVE_HATS_NODE_ID,
+        "Live Hats",
+        apply(
+            TransformOp::Chance {
+                probability: 0.90,
+                seed: 42,
+            },
+            node_kit_ch_swung,
+            vec![],
+        ),
+    );
 
-    // Soft Backbeat Clap (Tease Lift & Outro)
-    let pat_kit_clap_soft = ids.next();
-    let mut clap_soft = vec![Step::default(); 16];
-    clap_soft[4] = drum_step(drum_midi::CP, 0.80, 0.9);
-    clap_soft[12] = drum_step(drum_midi::CP, 0.86, 0.9);
-    patterns.push(Pattern {
-        id: pat_kit_clap_soft,
-        name: "Backbeat Clap".into(),
-        kind: PatternKind::Notes { steps: clap_soft },
-    });
-
-    // Layered Drop Backbeat (Snare + Clap punch on 2 & 4 + subtle snare ghost)
-    let pat_kit_backbeat_drop = ids.next();
-    let mut drop_bb = vec![Step::default(); 16];
-    drop_bb[4] = drum_chord(&[drum_midi::SD, drum_midi::CP], 0.95, 1.0);
-    drop_bb[12] = drum_chord(&[drum_midi::SD, drum_midi::CP], 0.98, 1.0);
-    drop_bb[15] = drum_step(drum_midi::SD, 0.36, 0.5);
-    patterns.push(Pattern {
-        id: pat_kit_backbeat_drop,
-        name: "Drop Snare Clap".into(),
-        kind: PatternKind::Notes { steps: drop_bb },
-    });
-
-    // Every-4th-bar Stereo Tom Turnaround Fill (`HT R28 → LT L32 → Snare+Clap`)
-    let pat_kit_tom_fill = ids.next();
-    let mut tom_fill = vec![Step::default(); 16];
-    tom_fill[4] = drum_chord(&[drum_midi::SD, drum_midi::CP], 0.94, 1.0);
-    tom_fill[10] = drum_step(drum_midi::HT, 0.82, 0.7);
-    tom_fill[12] = drum_chord(&[drum_midi::SD, drum_midi::CP], 0.96, 1.0);
-    tom_fill[13] = drum_step(drum_midi::HT, 0.78, 0.6);
-    tom_fill[14] = drum_step(drum_midi::LT, 0.88, 0.8);
-    tom_fill[15] = drum_step(drum_midi::LT, 0.94, 0.9);
-    patterns.push(Pattern {
-        id: pat_kit_tom_fill,
-        name: "Tom Turnaround".into(),
-        kind: PatternKind::Notes { steps: tom_fill },
-    });
-    let pat_kit_drop_groove = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_drop_groove,
-        name: "Drop Kit Backbeat".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: pat_kit_backbeat_drop,
-            alt: pat_kit_tom_fill,
+    // 2. Driving offbeat Open Hat + crisp choke on following 16th
+    let mut oh_events = Vec::with_capacity(8);
+    for s in [2u32, 6, 10, 14] {
+        oh_events.push(drum_ev(s, drum_midi::OH, 0.86, 1.1));
+        oh_events.push(drum_ev(s + 1, drum_midi::CH, 0.46, 0.4));
+    }
+    let node_open_hat = nl.named(
+        ids.next(),
+        "Offbeat Open Hat",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: oh_events,
         },
-    });
+    );
 
-    // Shimmering 4-bar Crash Impact (downbeat of every 4-bar phrase!) + 1-bar Breakdown Crash
-    let pat_kit_crash_4bar = ids.next();
-    let mut cr4 = vec![Step::default(); 64];
-    cr4[0] = drum_step(drum_midi::CB_OR_CR, 0.94, 4.0);
-    patterns.push(Pattern {
-        id: pat_kit_crash_4bar,
-        name: "Drop Crash".into(),
-        kind: PatternKind::Notes { steps: cr4 },
-    });
-
-    let pat_kit_crash_once = ids.next();
-    let mut cr1 = vec![Step::default(); 16];
-    cr1[0] = drum_step(drum_midi::CB_OR_CR, 0.84, 4.0);
-    patterns.push(Pattern {
-        id: pat_kit_crash_once,
-        name: "Release Crash".into(),
-        kind: PatternKind::Notes { steps: cr1 },
-    });
-
-    // Silvery driving Climax Ride (8th-note push-pull!)
-    let pat_kit_ride = ids.next();
-    let mut ride_steps = vec![Step::default(); 16];
-    for s in (0..16).step_by(2) {
-        let vel = if s % 4 == 2 { 0.88 } else { 0.58 };
-        ride_steps[s] = drum_step(drum_midi::CY_OR_RD, vel, 1.2);
-    }
-    patterns.push(Pattern {
-        id: pat_kit_ride,
-        name: "Climax Ride".into(),
-        kind: PatternKind::Notes { steps: ride_steps },
-    });
-
-    // Festival 4-bar EDM Snare Build:
-    // Bar 1: Quarters (SD+CP) → Bar 2: 8ths Heavy → Bar 3: 16ths Heavy →
-    // Bar 4: Beat 1 16ths → Beat 2 32nd Ratchet → Beat 3 Vacuum Breath → Beat 4 Tom+Snare Drop Fill!
-    let pat_snare_quarters = ids.next();
-    let mut sn_q = vec![Step::default(); 16];
-    for (s, vel) in [(0, 0.82), (4, 0.84), (8, 0.88), (12, 0.90)] {
-        sn_q[s] = drum_chord(&[drum_midi::SD, drum_midi::CP], vel, 0.85);
-    }
-    patterns.push(Pattern {
-        id: pat_snare_quarters,
-        name: "Snare Quarters".into(),
-        kind: PatternKind::Notes { steps: sn_q },
-    });
-
-    let pat_snare_8_heavy = ids.next();
-    let mut sn8 = vec![Step::default(); 16];
-    for (s, vel) in [(0, 0.84), (4, 0.86), (8, 0.88), (12, 0.92)] {
-        sn8[s] = drum_chord(&[drum_midi::SD, drum_midi::CP], vel, 0.85);
-    }
-    for (s, vel) in [(2, 0.72), (6, 0.74), (10, 0.76), (14, 0.80)] {
-        sn8[s] = drum_step(drum_midi::SD, vel, 0.85);
-    }
-    patterns.push(Pattern {
-        id: pat_snare_8_heavy,
-        name: "Snare 8ths Heavy".into(),
-        kind: PatternKind::Notes { steps: sn8 },
-    });
-
-    let pat_snare_16_heavy = ids.next();
-    let mut sn16 = vec![drum_step(drum_midi::SD, 0.78, 0.85); 16];
-    for s in [0, 4, 8, 12] {
-        sn16[s] = drum_chord(&[drum_midi::SD, drum_midi::CP], 0.94, 0.85);
-    }
-    patterns.push(Pattern {
-        id: pat_snare_16_heavy,
-        name: "Snare 16ths Heavy".into(),
-        kind: PatternKind::Notes { steps: sn16 },
-    });
-
-    // Bar 4 beat 1: accelerating 16ths with SD+CP accent on beat 1.
-    let pat_build_q1_16ths = ids.next();
-    patterns.push(Pattern {
-        id: pat_build_q1_16ths,
-        name: "Build Q1 16ths".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                drum_chord(&[drum_midi::SD, drum_midi::CP], 0.96, 0.85),
-                drum_step(drum_midi::SD, 0.82, 0.85),
-                drum_step(drum_midi::SD, 0.86, 0.85),
-                drum_step(drum_midi::SD, 0.90, 0.85),
+    // 3. Syncopated woody Rimshot bounce + Drop per-note `RS Pan` Control lock
+    let node_rim_raw = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(3, drum_midi::RS, 0.72, 0.5),
+                drum_ev(10, drum_midi::RS, 0.64, 0.5),
+                drum_ev(15, drum_midi::RS, 0.78, 0.5),
             ],
         },
-    });
+    );
+    let node_swung_rim = nl.named(
+        ids.next(),
+        "Swung Rim",
+        apply(TransformOp::Swing { amount: 0.12 }, node_rim_raw, vec![]),
+    );
+    let node_rim_pan_motion = nl.named(
+        ids.next(),
+        "Rim Pan Motion",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: value_points(&[
+                (0, ZoneParam::Pan.normalize(-0.38)),
+                (8, ZoneParam::Pan.normalize(0.22)),
+                (14, ZoneParam::Pan.normalize(-0.24)),
+            ]),
+        },
+    );
+    let node_drop_rim = nl.named(
+        ids.next(),
+        "Drop Rim",
+        apply(
+            TransformOp::Control {
+                target: "RS Pan".into(),
+            },
+            node_swung_rim,
+            vec![node_rim_pan_motion],
+        ),
+    );
 
-    // Bar 4 beat 2: 4 steps ratcheted x2 (= blazing 32nd roll!).
-    let pat_roll_q2_base = ids.next();
-    patterns.push(Pattern {
-        id: pat_roll_q2_base,
-        name: "Roll Q2 Base".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                drum_step(drum_midi::SD, 0.90, 0.85),
-                drum_step(drum_midi::SD, 0.93, 0.85),
-                drum_step(drum_midi::SD, 0.96, 0.85),
-                drum_step(drum_midi::SD, 1.00, 0.85),
+    // 4. Soft Backbeat Clap (Tease Lift & Outro)
+    let node_backbeat_clap = nl.named(
+        ids.next(),
+        "Backbeat Clap",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(4, drum_midi::CP, 0.80, 0.9),
+                drum_ev(12, drum_midi::CP, 0.86, 0.9),
             ],
         },
-    });
-    let pat_snare_ratchet = ids.next();
-    patterns.push(Pattern {
-        id: pat_snare_ratchet,
-        name: "Snare 32nd Roll".into(),
-        kind: PatternKind::Ratchet {
-            source: pat_roll_q2_base,
-            count: 2,
-        },
-    });
+    );
 
-    // Bar 4 beat 3: dramatic 1-beat vacuum breath!
-    let pat_build_breath = ids.next();
-    patterns.push(Pattern {
-        id: pat_build_breath,
-        name: "Build Breath".into(),
-        kind: PatternKind::Notes {
-            steps: vec![Step::default(); 4],
-        },
-    });
-
-    // Bar 4 beat 4: explosive HT+SD → LT+SD → SD+CP launch fill into the Drop!
-    let pat_build_drop_fill = ids.next();
-    patterns.push(Pattern {
-        id: pat_build_drop_fill,
-        name: "Build Drop Fill".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                drum_chord(&[drum_midi::HT, drum_midi::SD], 0.92, 0.85),
-                Step::default(),
-                drum_chord(&[drum_midi::LT, drum_midi::SD], 0.96, 0.85),
-                drum_chord(&[drum_midi::SD, drum_midi::CP], 1.00, 0.85),
+    // 5. Layered Drop Backbeat (Snare + Clap punch on 2 & 4 + ghost) with Every(4) Stereo Tom Turnaround
+    let node_drop_backbeat = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_chord_ev(4, &[drum_midi::SD, drum_midi::CP], 0.95, 1.0),
+                drum_chord_ev(12, &[drum_midi::SD, drum_midi::CP], 0.98, 1.0),
+                drum_ev(15, drum_midi::SD, 0.36, 0.5),
             ],
         },
-    });
-
-    let pat_snare_concat = ids.next();
-    patterns.push(Pattern {
-        id: pat_snare_concat,
-        name: "Build Roll Raw".into(),
-        kind: PatternKind::Concat {
-            parts: vec![
-                pat_snare_quarters,
-                pat_snare_8_heavy,
-                pat_snare_16_heavy,
-                pat_build_q1_16ths,
-                pat_snare_ratchet,
-                pat_build_breath,
-                pat_build_drop_fill,
+    );
+    let node_tom_fill = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_chord_ev(4, &[drum_midi::SD, drum_midi::CP], 0.94, 1.0),
+                drum_ev(10, drum_midi::HT, 0.82, 0.7),
+                drum_chord_ev(12, &[drum_midi::SD, drum_midi::CP], 0.96, 1.0),
+                drum_ev(13, drum_midi::HT, 0.78, 0.6),
+                drum_ev(14, drum_midi::LT, 0.88, 0.8),
+                drum_ev(15, drum_midi::LT, 0.94, 0.9),
             ],
         },
-    });
-    let pat_crescendo = ids.next();
-    patterns.push(Pattern {
-        id: pat_crescendo,
-        name: "Crescendo".into(),
-        kind: PatternKind::Values {
+    );
+    let node_drop_kit_backbeat = nl.named(
+        ids.next(),
+        "Drop Kit Backbeat",
+        apply(
+            TransformOp::Every { interval: 4 },
+            node_drop_backbeat,
+            vec![node_tom_fill],
+        ),
+    );
+
+    // 6. Crash Impacts & Silvery Climax Ride
+    let node_drop_crash = nl.named(
+        ids.next(),
+        "Drop Crash",
+        NodeBody::Notes {
+            length_steps: 64,
+            events: vec![drum_ev(0, drum_midi::CB_OR_CR, 0.94, 4.0)],
+        },
+    );
+    let node_release_crash = nl.named(
+        ids.next(),
+        "Release Crash",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![drum_ev(0, drum_midi::CB_OR_CR, 0.84, 4.0)],
+        },
+    );
+    let node_climax_ride = nl.named(
+        ids.next(),
+        "Climax Ride",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .step_by(2)
+                .map(|s| {
+                    let vel = if s % 4 == 2 { 0.88 } else { 0.58 };
+                    drum_ev(s, drum_midi::CY_OR_RD, vel, 1.2)
+                })
+                .collect(),
+        },
+    );
+
+    // 7. Festival 4-bar EDM Snare Build with per-note `SD Pitch` (0 → +12 st) and `SD Cutoff` Controls!
+    let node_snare_quarters = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [(0, 0.82), (4, 0.84), (8, 0.88), (12, 0.90)]
+                .into_iter()
+                .map(|(s, vel)| drum_chord_ev(s, &[drum_midi::SD, drum_midi::CP], vel, 0.85))
+                .collect(),
+        },
+    );
+    let node_snare_8_heavy = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_chord_ev(0, &[drum_midi::SD, drum_midi::CP], 0.84, 0.85),
+                drum_ev(2, drum_midi::SD, 0.72, 0.85),
+                drum_chord_ev(4, &[drum_midi::SD, drum_midi::CP], 0.86, 0.85),
+                drum_ev(6, drum_midi::SD, 0.74, 0.85),
+                drum_chord_ev(8, &[drum_midi::SD, drum_midi::CP], 0.88, 0.85),
+                drum_ev(10, drum_midi::SD, 0.76, 0.85),
+                drum_chord_ev(12, &[drum_midi::SD, drum_midi::CP], 0.92, 0.85),
+                drum_ev(14, drum_midi::SD, 0.80, 0.85),
+            ],
+        },
+    );
+    let node_snare_16_heavy = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .map(|s| {
+                    if s % 4 == 0 {
+                        drum_chord_ev(s, &[drum_midi::SD, drum_midi::CP], 0.94, 0.85)
+                    } else {
+                        drum_ev(s, drum_midi::SD, 0.78, 0.85)
+                    }
+                })
+                .collect(),
+        },
+    );
+    let node_build_q1 = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                drum_chord_ev(0, &[drum_midi::SD, drum_midi::CP], 0.96, 0.85),
+                drum_ev(1, drum_midi::SD, 0.82, 0.85),
+                drum_ev(2, drum_midi::SD, 0.86, 0.85),
+                drum_ev(3, drum_midi::SD, 0.90, 0.85),
+            ],
+        },
+    );
+    let node_roll_q2_base = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                drum_ev(0, drum_midi::SD, 0.90, 0.85),
+                drum_ev(1, drum_midi::SD, 0.93, 0.85),
+                drum_ev(2, drum_midi::SD, 0.96, 0.85),
+                drum_ev(3, drum_midi::SD, 1.00, 0.85),
+            ],
+        },
+    );
+    let node_snare_ratchet = nl.inline(
+        ids.next(),
+        apply(TransformOp::Ratchet { count: 2 }, node_roll_q2_base, vec![]),
+    );
+    let node_build_breath = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 4,
+            events: Vec::new(),
+        },
+    );
+    let node_build_drop_fill = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                drum_chord_ev(0, &[drum_midi::HT, drum_midi::SD], 0.92, 0.85),
+                drum_chord_ev(2, &[drum_midi::LT, drum_midi::SD], 0.96, 0.85),
+                drum_chord_ev(3, &[drum_midi::SD, drum_midi::CP], 1.00, 0.85),
+            ],
+        },
+    );
+    let node_snare_concat = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Concat,
+            node_snare_quarters,
+            vec![
+                node_snare_8_heavy,
+                node_snare_16_heavy,
+                node_build_q1,
+                node_snare_ratchet,
+                node_build_breath,
+                node_build_drop_fill,
+            ],
+        ),
+    );
+    let node_crescendo = nl.named(
+        ids.next(),
+        "Crescendo",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 64,
             mode: ValueMode::Ramp,
@@ -2673,80 +2647,15 @@ fn build_afterglow() -> Result<Project> {
                 (63, 1.00),
             ]),
         },
-    });
-    let pat_snare_build = ids.next();
-    patterns.push(Pattern {
-        id: pat_snare_build,
-        name: "EDM Snare Build".into(),
-        kind: PatternKind::Shape {
-            source: pat_snare_concat,
-            velocity: pat_crescendo,
-            gate: None,
-        },
-    });
-
-    // Composed Stacked Rack Kit grooves!
-    let pat_kit_tease = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_tease,
-        name: "Kit Tease".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_kit_ch_live, pat_kit_oh, pat_kit_rim],
-        },
-    });
-    let pat_kit_tease_lift = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_tease_lift,
-        name: "Kit Tease Lift".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_kit_clap_soft, pat_kit_ch_live, pat_kit_oh, pat_kit_rim],
-        },
-    });
-    let pat_kit_drop1 = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_drop1,
-        name: "Kit Drop 1".into(),
-        kind: PatternKind::Stack {
-            parts: vec![
-                pat_kit_crash_4bar,
-                pat_kit_drop_groove,
-                pat_kit_ch_live,
-                pat_kit_oh,
-                pat_kit_rim,
-            ],
-        },
-    });
-    let pat_kit_climax = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_climax,
-        name: "Kit Climax".into(),
-        kind: PatternKind::Stack {
-            parts: vec![
-                pat_kit_crash_4bar,
-                pat_kit_drop_groove,
-                pat_kit_ch_live,
-                pat_kit_oh,
-                pat_kit_ride,
-                pat_kit_rim,
-            ],
-        },
-    });
-    let pat_kit_outro = ids.next();
-    patterns.push(Pattern {
-        id: pat_kit_outro,
-        name: "Kit Outro".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_kit_crash_4bar, pat_kit_clap_soft, pat_kit_ch_live],
-        },
-    });
-
-    // Per-zone / module P-lock curves for `EDM Kit`!
-    // 1. Snare Pitch Rise (`0 → +12 st` octave sweep, snapping cleanly to `0 st` on the breath & drop fill!)
-    let pat_sd_pitch_rise = ids.next();
-    patterns.push(Pattern {
-        id: pat_sd_pitch_rise,
-        name: "Snare Pitch Rise".into(),
-        kind: PatternKind::Values {
+    );
+    let node_snare_shaped = nl.inline(
+        ids.next(),
+        apply(TransformOp::Shape, node_snare_concat, vec![node_crescendo]),
+    );
+    let node_sd_pitch_rise = nl.named(
+        ids.next(),
+        "Snare Pitch Rise",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 64,
             mode: ValueMode::Ramp,
@@ -2759,218 +2668,185 @@ fn build_afterglow() -> Result<Project> {
                 (63, ModuleParam::CoarseTune.normalize(0.0)),
             ]),
         },
-    });
-    // 2. Snare Cutoff Lift (`4.2 kHz → 18.5 kHz`) across the 4-bar Build crescendo!
-    let pat_sd_cutoff_rise = ids.next();
-    patterns.push(Pattern {
-        id: pat_sd_cutoff_rise,
-        name: "Snare Filter Rise".into(),
-        kind: PatternKind::Values {
+    );
+    let node_sd_cutoff_rise = nl.named(
+        ids.next(),
+        "Snare Filter Rise",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 64,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ModuleParam::Cutoff.normalize(4_200.0),
-                },
-                ValuePoint {
-                    step: 48,
-                    value: ModuleParam::Cutoff.normalize(14_000.0),
-                },
-                ValuePoint {
-                    step: 55,
-                    value: ModuleParam::Cutoff.normalize(18_500.0),
-                },
-                ValuePoint {
-                    step: 63,
-                    value: ModuleParam::Cutoff.normalize(16_500.0),
-                },
-            ],
+            points: value_points(&[
+                (0, ModuleParam::Cutoff.normalize(4_200.0)),
+                (48, ModuleParam::Cutoff.normalize(14_000.0)),
+                (55, ModuleParam::Cutoff.normalize(18_500.0)),
+                (63, ModuleParam::Cutoff.normalize(16_500.0)),
+            ]),
         },
-    });
-    // 3. Rimshot Stereo Pan Motion (`L38 ↔ R22`) across each bar in Drop 1 & Climax!
-    let pat_rim_pan_motion = ids.next();
-    patterns.push(Pattern {
-        id: pat_rim_pan_motion,
-        name: "Rim Pan Motion".into(),
-        kind: PatternKind::Values {
-            unit: ValueUnit::Normalized,
-            period: 16,
-            mode: ValueMode::Hold,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ZoneParam::Pan.normalize(-0.38),
-                },
-                ValuePoint {
-                    step: 8,
-                    value: ZoneParam::Pan.normalize(0.22),
-                },
-                ValuePoint {
-                    step: 14,
-                    value: ZoneParam::Pan.normalize(-0.24),
-                },
-            ],
-        },
-    });
+    );
+    let node_snare_pitched = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Control {
+                target: "SD Pitch".into(),
+            },
+            node_snare_shaped,
+            vec![node_sd_pitch_rise],
+        ),
+    );
+    let node_snare_build = nl.named(
+        ids.next(),
+        "EDM Snare Build",
+        apply(
+            TransformOp::Control {
+                target: "SD Cutoff".into(),
+            },
+            node_snare_pitched,
+            vec![node_sd_cutoff_rise],
+        ),
+    );
 
-    // Afro-tech / Melodic-techno Euclidean(5, 16, 2) Percussion with Seeded pitch contour!
-    let pat_perc_euclid = ids.next();
-    patterns.push(Pattern {
-        id: pat_perc_euclid,
-        name: "Euclid 5/16".into(),
-        kind: PatternKind::Euclidean {
+    // Afro-tech / Melodic-techno Euclidean(5, 16, 2) Percussion with Seeded pitch contour
+    let node_perc_euclid = nl.inline(
+        ids.next(),
+        NodeBody::Euclidean {
             pulses: 5,
             steps: 16,
             rotation: 2,
         },
-    });
-    let pat_perc_pitch = ids.next();
-    patterns.push(Pattern {
-        id: pat_perc_pitch,
-        name: "Perc Pitch".into(),
-        kind: PatternKind::SeededValues {
+    );
+    let node_perc_pitch = nl.inline(
+        ids.next(),
+        NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             period: 16,
             seed: 707,
             min: 0.0,
             max: 7.0,
         },
-    });
-    let pat_perc_groove = ids.next();
-    patterns.push(Pattern {
-        id: pat_perc_groove,
-        name: "Euclid Perc".into(),
-        kind: PatternKind::NotesFromValues {
-            values: pat_perc_pitch,
-            rhythm: pat_perc_euclid,
-            degree_offset: 7,
-            velocity: 0.78,
-            gate: 0.65,
+    );
+    let node_perc_groove = nl.named(
+        ids.next(),
+        "Euclid Perc",
+        apply(
+            TransformOp::NotesFromValues {
+                degree_offset: 7,
+                velocity: 0.78,
+                gate: 0.65,
+            },
+            node_perc_pitch,
+            vec![node_perc_euclid],
+        ),
+    );
+
+    // FX Sweep notes: 8-bar sustained Build Riser + 4-bar Drop/Breakdown Downlifter Impact
+    let node_fx_riser = nl.named(
+        ids.next(),
+        "Build Riser",
+        NodeBody::Notes {
+            length_steps: 128,
+            events: vec![note_ev(0, 8, 0.90, 64.0), note_ev(64, 8, 0.92, 55.0)],
         },
-    });
-
-    // FX Sweep notes: 8-bar sustained Build Riser + 4-bar Drop/Breakdown Downlifter Impact!
-    let pat_fx_riser = ids.next();
-    let mut riser_steps = vec![Step::default(); 128];
-    riser_steps[0] = step_note(8, 0.90, 64.0);
-    riser_steps[64] = step_note(8, 0.92, 55.0);
-    patterns.push(Pattern {
-        id: pat_fx_riser,
-        name: "Build Riser".into(),
-        kind: PatternKind::Notes { steps: riser_steps },
-    });
-
-    let pat_fx_impact = ids.next();
-    let mut impact_steps = vec![Step::default(); 64];
-    impact_steps[0] = step_note(1, 0.96, 30.0);
-    patterns.push(Pattern {
-        id: pat_fx_impact,
-        name: "Drop Impact".into(),
-        kind: PatternKind::Notes {
-            steps: impact_steps,
+    );
+    let node_fx_impact = nl.named(
+        ids.next(),
+        "Drop Impact",
+        NodeBody::Notes {
+            length_steps: 64,
+            events: vec![note_ev(0, 1, 0.96, 30.0)],
         },
-    });
+    );
 
-    // ─── 4. 64-Bar Macro & FX Sweep Automation Curves (1024-Step Emotional Arcs!) ───
-    // M1 Filter Lift: drives Supersaw, Anthem Lead, and Glass Arp cutoffs together!
-    let pat_macro_filter_lift = ids.next();
-    patterns.push(Pattern {
-        id: pat_macro_filter_lift,
-        name: "Filter Lift Arc".into(),
-        kind: PatternKind::Values {
+    // ─── 4. 64-Bar Macro & FX Sweep Automation Curves (1024-Step Emotional Arcs) ───
+    let node_macro_filter_lift = nl.named(
+        ids.next(),
+        "Filter Lift Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, 0.18),    // Intro warm submerged
-                (112, 0.32),  //
-                (128, 0.28),  // Hook Tease controlled lift
-                (240, 0.40),  //
-                (256, 0.40),  // Build 1 start
-                (368, 0.90),  // Build 1 soaring sweep!
-                (376, 0.96),  // Pre-drop peak
-                (383, 0.88),  //
-                (384, 0.88),  // Drop 1 wide & lush!
-                (504, 0.94),  //
-                (512, 0.16),  // Breakdown intimate floating hush!
-                (624, 0.30),  //
-                (640, 0.36),  // Build 2 start
-                (752, 0.94),  // Build 2 huge sweep!
-                (760, 0.98),  //
-                (767, 0.96),  //
-                (768, 0.96),  // Climax full bloom (brighter & bigger than Drop 1!)
-                (888, 1.00),  //
-                (896, 0.56),  // Outro wind-down
-                (992, 0.22),  //
-                (1023, 0.12), // Sunset close
+                (0, 0.18),
+                (112, 0.32),
+                (128, 0.28),
+                (240, 0.40),
+                (256, 0.40),
+                (368, 0.90),
+                (376, 0.96),
+                (383, 0.88),
+                (384, 0.88),
+                (504, 0.94),
+                (512, 0.16),
+                (624, 0.30),
+                (640, 0.36),
+                (752, 0.94),
+                (760, 0.98),
+                (767, 0.96),
+                (768, 0.96),
+                (888, 1.00),
+                (896, 0.56),
+                (992, 0.22),
+                (1023, 0.12),
             ]),
         },
-    });
+    );
 
-    // M2 Drop Wash: swells Hall + Echo sends & delay feedback into pre-drop breaths, snaps tight on Drops!
-    let pat_macro_drop_wash = ids.next();
-    patterns.push(Pattern {
-        id: pat_macro_drop_wash,
-        name: "Drop Wash Arc".into(),
-        kind: PatternKind::Values {
+    let node_macro_drop_wash = nl.named(
+        ids.next(),
+        "Drop Wash Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
             points: value_points(&[
-                (0, 0.32),   // Intro atmospheric sheen
-                (120, 0.18), //
-                (128, 0.24), // Hook Tease airy pocket
-                (256, 0.20), // Build 1 start
-                (320, 0.48), //
-                (374, 0.94), // Huge wash into breath!
-                (382, 0.96), //
-                (384, 0.08), // Drop 1 RAZOR-CLEAN dry snap!
-                (504, 0.22), //
-                (512, 0.60), // Breakdown lush sky hall!
-                (636, 0.44), //
-                (640, 0.26), // Build 2 start
-                (720, 0.58), //
-                (758, 0.98), // Stadium wash peak!
-                (766, 1.00), //
-                (768, 0.08), // Climax impact snap!
-                (888, 0.22), //
-                (896, 0.44), // Outro dissolve
-                (960, 0.68), //
+                (0, 0.32),
+                (120, 0.18),
+                (128, 0.24),
+                (256, 0.20),
+                (320, 0.48),
+                (374, 0.94),
+                (382, 0.96),
+                (384, 0.08),
+                (504, 0.22),
+                (512, 0.60),
+                (636, 0.44),
+                (640, 0.26),
+                (720, 0.58),
+                (758, 0.98),
+                (766, 1.00),
+                (768, 0.08),
+                (888, 0.22),
+                (896, 0.44),
+                (960, 0.68),
                 (1023, 0.78),
             ]),
         },
-    });
+    );
 
-    // M6 Gate Pump: rhythmic Music Filter trance-gate pulse across Build 2, snaps open at bar 48.5!
-    let pat_macro_gate_pump = ids.next();
-    patterns.push(Pattern {
-        id: pat_macro_gate_pump,
-        name: "Gate Pump Arc".into(),
-        kind: PatternKind::Values {
+    let node_macro_gate_pump = nl.named(
+        ids.next(),
+        "Gate Pump Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
             points: value_points(&[
                 (0, 0.0),
                 (639, 0.0),
-                (640, 0.26), // Build 2 rhythmic filter gate wakes up!
-                (728, 0.62), // Hypnotic pumping pulse into Climax!
+                (640, 0.26),
+                (728, 0.62),
                 (756, 0.42),
-                (760, 0.0), // Opens cleanly for the pre-drop breath & fill!
-                (768, 0.0), // Wide open transparent Climax & Outro!
+                (760, 0.0),
+                (768, 0.0),
                 (1023, 0.0),
             ]),
         },
-    });
+    );
 
-    // FX Sweep 1024-step arcs: filter sweep, +/- pitch rise/fall, and smooth channel-gain envelope!
-    let pat_sweep_cutoff_arc = ids.next();
-    patterns.push(Pattern {
-        id: pat_sweep_cutoff_arc,
-        name: "Sweep Cutoff Arc".into(),
-        kind: PatternKind::Values {
+    let node_sweep_cutoff_arc = nl.named(
+        ids.next(),
+        "Sweep Cutoff Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
@@ -2999,13 +2875,12 @@ fn build_afterglow() -> Result<Project> {
                 (1023, 0.14),
             ]),
         },
-    });
+    );
 
-    let pat_sweep_pitch_arc = ids.next();
-    patterns.push(Pattern {
-        id: pat_sweep_pitch_arc,
-        name: "Sweep Pitch Arc".into(),
-        kind: PatternKind::Values {
+    let node_sweep_pitch_arc = nl.named(
+        ids.next(),
+        "Sweep Pitch Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
@@ -3013,10 +2888,10 @@ fn build_afterglow() -> Result<Project> {
                 (0, RackParam::Tune.normalize(0.0)),
                 (256, RackParam::Tune.normalize(0.0)),
                 (320, RackParam::Tune.normalize(5.76)),
-                (375, RackParam::Tune.normalize(24.0)), // +24 st (+2 oct) riser peak!
+                (375, RackParam::Tune.normalize(24.0)),
                 (383, RackParam::Tune.normalize(0.0)),
                 (384, RackParam::Tune.normalize(0.0)),
-                (416, RackParam::Tune.normalize(-12.0)), // -12 st (-1 oct) downlifter fall!
+                (416, RackParam::Tune.normalize(-12.0)),
                 (448, RackParam::Tune.normalize(-12.0)),
                 (511, RackParam::Tune.normalize(0.0)),
                 (512, RackParam::Tune.normalize(0.0)),
@@ -3030,13 +2905,12 @@ fn build_afterglow() -> Result<Project> {
                 (1023, RackParam::Tune.normalize(-12.0)),
             ]),
         },
-    });
+    );
 
-    let pat_sweep_gain_arc = ids.next();
-    patterns.push(Pattern {
-        id: pat_sweep_gain_arc,
-        name: "Sweep Gain Arc".into(),
-        kind: PatternKind::Values {
+    let node_sweep_gain_arc = nl.named(
+        ids.next(),
+        "Sweep Gain Arc",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 1024,
             mode: ValueMode::Ramp,
@@ -3075,485 +2949,596 @@ fn build_afterglow() -> Result<Project> {
                 (1023, 0.00),
             ]),
         },
-    });
+    );
 
-    // ─── 5. Musical Parts (Ready for both Arrangement & Live Launchpad Matrix!) ───
-    let part_hook_tease = ids.next();
-    let part_hook_main = ids.next();
-    let part_hook_climax = ids.next();
+    // ─── 5. Lanes (16 Lanes Folding to 9 Instruments: 7 Kit Lanes + 2 Kick Lanes) ───
+    let lane_lead = ids.next();
+    let lane_chords = ids.next();
+    let lane_arp = ids.next();
+    let lane_bell = ids.next();
+    let lane_bass = ids.next();
+    let lane_kick = ids.next();
+    let lane_build_kick = ids.next();
+    let lane_crash = ids.next();
+    let lane_snare = ids.next();
+    let lane_clap = ids.next();
+    let lane_hats = ids.next();
+    let lane_open_hat = ids.next();
+    let lane_ride = ids.next();
+    let lane_rim = ids.next();
+    let lane_perc = ids.next();
+    let lane_fx_sweep = ids.next();
 
-    let part_pad = ids.next();
-    let part_stabs = ids.next();
-
-    let part_arp_16 = ids.next();
-    let part_arp_32 = ids.next();
-
-    let part_bell = ids.next();
-
-    let part_sub = ids.next();
-    let part_bass_tease = ids.next();
-    let part_bass_drop = ids.next();
-
-    let part_kick_4 = ids.next();
-    let part_kick_build = ids.next();
-
-    let part_kit_tease = ids.next();
-    let part_kit_tease_lift = ids.next();
-    let part_kit_build = ids.next();
-    let part_kit_drop1 = ids.next();
-    let part_kit_crash = ids.next();
-    let part_kit_climax = ids.next();
-    let part_kit_outro = ids.next();
-
-    let part_perc = ids.next();
-
-    let part_fx_riser = ids.next();
-    let part_fx_impact = ids.next();
-
-    let parts = vec![
-        Part {
-            id: part_hook_tease,
-            name: "Hook Tease".into(),
-            pattern: pat_hook_tease,
-            instrument: inst_lead,
-            transpose: 0,
-            velocity_scale: 0.60,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_hook_main,
-            name: "Afterglow Lead".into(),
-            pattern: pat_hook_main,
-            instrument: inst_lead,
-            transpose: 0,
-            velocity_scale: 0.92,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_hook_climax,
-            name: "Climax Lead".into(),
-            pattern: pat_hook_climax,
-            instrument: inst_lead,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_pad,
-            name: "Lush Pad".into(),
-            pattern: pat_pad_chords,
-            instrument: inst_chords,
-            transpose: 0,
-            velocity_scale: 0.54,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_stabs,
-            name: "Drop Supersaw".into(),
-            pattern: pat_drop_stabs,
-            instrument: inst_chords,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_arp_16,
-            name: "Arp 16th".into(),
-            pattern: pat_arp_shaped,
-            instrument: inst_arp,
-            transpose: 12,
-            velocity_scale: 0.80,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_arp_32,
-            name: "Arp 32nd Lift".into(),
-            pattern: pat_arp_double,
-            instrument: inst_arp,
-            transpose: 12,
-            velocity_scale: 0.86,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_bell,
-            name: "Mini Shimmer".into(),
-            pattern: pat_bell_mini,
-            instrument: inst_bell,
-            transpose: 0,
-            velocity_scale: 0.92,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_sub,
-            name: "Warm Sub".into(),
-            pattern: pat_sub_warm,
-            instrument: inst_bass,
-            transpose: 0,
-            velocity_scale: 0.44,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_bass_tease,
-            name: "Tease Bass".into(),
-            pattern: pat_bass_shaped,
-            instrument: inst_bass,
-            transpose: 0,
-            velocity_scale: 0.72,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_bass_drop,
-            name: "Rolling Bass".into(),
-            pattern: pat_bass_shaped,
-            instrument: inst_bass,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kick_4,
-            name: "Club Kick".into(),
-            pattern: pat_kick_4,
-            instrument: inst_kick,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kick_build,
-            name: "Build Kick".into(),
-            pattern: pat_kick_build_4,
-            instrument: inst_kick,
-            transpose: 0,
-            velocity_scale: 0.94,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kit_tease,
-            name: "Kit Tease".into(),
-            pattern: pat_kit_tease,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.78,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kit_tease_lift,
-            name: "Kit Tease Lift".into(),
-            pattern: pat_kit_tease_lift,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.84,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kit_build,
-            name: "Kit Build".into(),
-            pattern: pat_snare_build,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.98,
-            // Per-zone module P-locks: SD pitches up 0→+12 st & opens filter during 32nd roll!
-            parameter_links: vec![
-                ParameterLink {
-                    target: InstrumentParam::Module {
-                        zone: ZONE_SD,
-                        module: KIT_SAMPLER_MOD,
-                        param: ModuleParam::CoarseTune,
-                    },
-                    pattern: pat_sd_pitch_rise,
-                },
-                ParameterLink {
-                    target: InstrumentParam::Module {
-                        zone: ZONE_SD,
-                        module: KIT_FILTER_MOD,
-                        param: ModuleParam::Cutoff,
-                    },
-                    pattern: pat_sd_cutoff_rise,
-                },
-            ],
-        },
-        Part {
-            id: part_kit_drop1,
-            name: "Kit Drop 1".into(),
-            pattern: pat_kit_drop1,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.98,
-            parameter_links: vec![ParameterLink {
-                target: InstrumentParam::Zone {
-                    zone: ZONE_RS,
-                    param: ZoneParam::Pan,
-                },
-                pattern: pat_rim_pan_motion,
-            }],
-        },
-        Part {
-            id: part_kit_crash,
-            name: "Kit Crash".into(),
-            pattern: pat_kit_crash_once,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.88,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_kit_climax,
-            name: "Kit Climax".into(),
-            pattern: pat_kit_climax,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: vec![ParameterLink {
-                target: InstrumentParam::Zone {
-                    zone: ZONE_RS,
-                    param: ZoneParam::Pan,
-                },
-                pattern: pat_rim_pan_motion,
-            }],
-        },
-        Part {
-            id: part_kit_outro,
-            name: "Kit Outro".into(),
-            pattern: pat_kit_outro,
-            instrument: inst_kit,
-            transpose: 0,
-            velocity_scale: 0.84,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_perc,
-            name: "Euclid Perc".into(),
-            pattern: pat_perc_groove,
-            instrument: inst_perc,
-            transpose: 0,
-            velocity_scale: 0.94,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_fx_riser,
-            name: "Build Riser".into(),
-            pattern: pat_fx_riser,
-            instrument: inst_fx_sweep,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_fx_impact,
-            name: "Drop Impact".into(),
-            pattern: pat_fx_impact,
-            instrument: inst_fx_sweep,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-    ];
-
-    // ─── 6. 64-Bar Arrangement (8 Iconic Sections × 8 Bars Each, 9 Lanes) ───
-    let place_steps = |part: Id, start_step: u32, length_steps: u32, phase: PhaseMode| Placement {
-        id: ids.next(),
-        part,
-        start_step,
-        length_steps,
-        phase,
-        offset_steps: 0,
-        exceptions: Vec::new(),
-    };
-    let place = |part: Id, start_bar: u32, bars: u32, phase: PhaseMode| {
-        place_steps(part, start_bar * 16, bars * 16, phase)
-    };
-
-    let lp = |part: Id| LanePart {
-        part,
-        phase: PhaseMode::Song,
-        offset_steps: 0,
-    };
-    let lp_restart = |part: Id| LanePart {
-        part,
+    let launch_restart = |node: Id| Launchable {
+        node,
         phase: PhaseMode::Restart,
         offset_steps: 0,
     };
 
+    // Chords & Arp run continuously on the Song sheet so sections only state overrides & breaths!
     let lanes = vec![
         Lane {
-            id: ids.next(),
+            id: lane_lead,
             name: "Lead".into(),
-            parts: vec![
-                lp(part_hook_tease),
-                lp(part_hook_main),
-                lp(part_hook_climax),
+            instrument: inst_lead,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_hook_tease),
+                Launchable::new(node_hook_main),
+                Launchable::new(node_hook_climax),
             ],
-            placements: vec![
-                place(part_hook_tease, 8, 8, PhaseMode::Song),
-                place_steps(part_hook_tease, 256, 120, PhaseMode::Song), // extends to bar 24.5 before breath & fill!
-                place(part_hook_main, 24, 8, PhaseMode::Song),           // Drop 1 full anthem!
-                place_steps(part_hook_tease, 640, 120, PhaseMode::Song), // Build 2 tease to bar 48.5!
-                place(part_hook_climax, 48, 8, PhaseMode::Song), // Climax Drop 2 stacked anthem!
-                place(part_hook_tease, 56, 4, PhaseMode::Song),  // Outro echo
-            ],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
+            id: lane_chords,
             name: "Chords".into(),
-            parts: vec![lp(part_pad), lp(part_stabs)],
-            placements: vec![
-                place_steps(part_pad, 0, 376, PhaseMode::Song), // Intro + Tease + Build 1 to bar 24.5
-                place(part_stabs, 24, 8, PhaseMode::Song),      // Drop 1 wide pumping supersaws!
-                place_steps(part_pad, 512, 248, PhaseMode::Song), // Breakdown + Build 2 to bar 48.5
-                place(part_stabs, 48, 8, PhaseMode::Song),      // Climax Drop 2 stabs!
-                place(part_pad, 56, 7, PhaseMode::Song), // Outro sunset pad (bar 64 = clean reverb tail!)
+            instrument: inst_chords,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_lush_pad),
+                Launchable::new(node_drop_stabs),
             ],
+            // Bars 1..63 (bar 64 = clean reverb tail); covered by Build Silence & Drop Stabs.
+            placements: vec![Placement::new(ids.next(), node_lush_pad, 0, 1008)],
         },
         Lane {
-            id: ids.next(),
+            id: lane_arp,
             name: "Arp".into(),
-            parts: vec![lp(part_arp_16), lp(part_arp_32)],
-            placements: vec![
-                place_steps(part_arp_16, 64, 312, PhaseMode::Song), // enters mid-Intro, cuts at bar 24.5 breath!
-                place(part_arp_16, 24, 16, PhaseMode::Song),        // Drop 1 + Breakdown
-                place_steps(part_arp_32, 640, 120, PhaseMode::Song), // Build 2 rising 32nd shimmer to bar 48.5!
-                place(part_arp_32, 48, 8, PhaseMode::Song),          // Climax 32nd euphoria!
-                place(part_arp_16, 56, 6, PhaseMode::Song), // Outro wind-down into delay tail!
+            instrument: inst_arp,
+            voice: VoiceSlots {
+                transpose: Some(12),
+                dynamics: None,
+                feel: None,
+            },
+            launch: vec![
+                Launchable::new(node_arp_shimmer),
+                Launchable::new(node_arp_lift),
             ],
+            // Bars 5..62; covered by Build Silence & Build 2 / Climax `ArpRate = 2` overrides.
+            placements: vec![Placement::new(ids.next(), node_arp_shimmer, 64, 928)],
         },
         Lane {
-            id: ids.next(),
+            id: lane_bell,
             name: "Bell".into(),
-            parts: vec![lp(part_bell)],
-            placements: vec![
-                place(part_bell, 32, 8, PhaseMode::Song), // Breakdown inline Mini sparkle
-                place(part_bell, 48, 8, PhaseMode::Song), // Climax Drop 2 counter-bells!
-                place(part_bell, 56, 4, PhaseMode::Song), // Outro shimmer
-            ],
+            instrument: inst_bell,
+            voice: VoiceSlots {
+                transpose: None,
+                dynamics: Some(0.92),
+                feel: None,
+            },
+            launch: vec![Launchable::new(node_bell_shimmer)],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
+            id: lane_bass,
             name: "Bass".into(),
-            parts: vec![lp(part_sub), lp(part_bass_tease), lp(part_bass_drop)],
-            placements: vec![
-                place(part_sub, 4, 4, PhaseMode::Song),
-                place(part_bass_tease, 8, 8, PhaseMode::Song), // Hook Tease restrained rolling bass (leaves headroom for Drop 1!)
-                place(part_sub, 16, 4, PhaseMode::Song), // Pulls sub out for last 4 bars of Build 1!
-                place(part_bass_drop, 24, 8, PhaseMode::Song), // Drop 1 bass SLAMS!
-                place(part_sub, 36, 4, PhaseMode::Song), // Second half of Breakdown: warm sub swells under floating Bell+Pad!
-                place(part_sub, 40, 4, PhaseMode::Song), // Early Build 2 warm anchor (pulls out for 4-bar snare roll!)
-                place(part_bass_drop, 48, 8, PhaseMode::Song), // Climax Drop 2 bass!
-                place(part_sub, 56, 5, PhaseMode::Song), // Outro warm tail
+            instrument: inst_bass,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_warm_sub),
+                Launchable::new(node_rolling_bass),
             ],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
+            id: lane_kick,
             name: "Kick".into(),
-            parts: vec![lp(part_kick_4), lp(part_kick_build)],
-            placements: vec![
-                place(part_kick_4, 8, 8, PhaseMode::Song), // Tease groove
-                place(part_kick_build, 20, 4, PhaseMode::Restart), // Build 1 -> cuts 2 beats before drop!
-                place(part_kick_4, 24, 8, PhaseMode::Song),        // Drop 1!
-                place(part_kick_build, 44, 4, PhaseMode::Restart), // Build 2 -> pre-drop breath!
-                place(part_kick_4, 48, 8, PhaseMode::Song),        // Climax Drop 2!
-                place(part_kick_4, 56, 4, PhaseMode::Song),        // Outro fade
-            ],
+            instrument: inst_kick,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node_kick_4)],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
-            name: "EDM Kit".into(),
-            parts: vec![
-                lp(part_kit_tease),
-                lp(part_kit_tease_lift),
-                lp(part_kit_build),
-                lp(part_kit_drop1),
-                lp(part_kit_climax),
-                lp(part_kit_outro),
-            ],
-            placements: vec![
-                place(part_kit_tease, 8, 4, PhaseMode::Song), // Tease hats + rim
-                place(part_kit_tease_lift, 12, 4, PhaseMode::Song), // Tease backbeat clap lift
-                place(part_kit_tease, 16, 4, PhaseMode::Song), // Early Build 1 groove
-                place(part_kit_build, 20, 4, PhaseMode::Restart), // Build 1 pitching 32nd snare roll!
-                place(part_kit_drop1, 24, 8, PhaseMode::Restart), // Drop 1 Crash + Snare/Clap + Hats + Toms!
-                place(part_kit_crash, 32, 1, PhaseMode::Restart), // Breakdown release Crash!
-                place(part_kit_tease, 40, 4, PhaseMode::Song),    // Early Build 2 groove
-                place(part_kit_build, 44, 4, PhaseMode::Restart), // Build 2 massive roll!
-                place(part_kit_climax, 48, 8, PhaseMode::Restart), // Climax Crash + Ride + Snare/Clap + Toms!
-                place(part_kit_outro, 56, 4, PhaseMode::Restart),  // Outro Crash + groove wind-down
-            ],
+            id: lane_build_kick,
+            name: "Build Kick".into(),
+            instrument: inst_kick,
+            voice: VoiceSlots {
+                transpose: None,
+                dynamics: Some(0.94),
+                feel: None,
+            },
+            launch: vec![launch_restart(node_kick_build)],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
+            id: lane_crash,
+            name: "Crash".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                launch_restart(node_drop_crash),
+                launch_restart(node_release_crash),
+            ],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_snare,
+            name: "Snare".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_drop_kit_backbeat),
+                launch_restart(node_snare_build),
+            ],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_clap,
+            name: "Clap".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node_backbeat_clap)],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_hats,
+            name: "Hats".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node_live_hats)],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_open_hat,
+            name: "Open Hat".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node_open_hat)],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_ride,
+            name: "Ride".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node_climax_ride)],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_rim,
+            name: "Rim".into(),
+            instrument: inst_kit,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_swung_rim),
+                Launchable::new(node_drop_rim),
+            ],
+            placements: Vec::new(),
+        },
+        Lane {
+            id: lane_perc,
             name: "Perc".into(),
-            parts: vec![lp(part_perc)],
-            placements: vec![
-                place(part_perc, 28, 4, PhaseMode::Song), // Drop 1 second-half energy lift!
-                place(part_perc, 48, 8, PhaseMode::Song), // Climax Drop 2 full Euclidean drive!
-            ],
+            instrument: inst_perc,
+            voice: VoiceSlots {
+                transpose: None,
+                dynamics: Some(0.94),
+                feel: None,
+            },
+            launch: vec![Launchable::new(node_perc_groove)],
+            placements: Vec::new(),
         },
         Lane {
-            id: ids.next(),
+            id: lane_fx_sweep,
             name: "FX Sweep".into(),
-            parts: vec![lp_restart(part_fx_riser), lp_restart(part_fx_impact)],
-            placements: vec![
-                place_steps(part_fx_riser, 256, 120, PhaseMode::Restart), // Build 1 riser (bars 17–24.5)
-                place(part_fx_impact, 24, 4, PhaseMode::Restart), // Drop 1 downlifter impact!
-                place(part_fx_impact, 32, 4, PhaseMode::Restart), // Breakdown release downlifter
-                place_steps(part_fx_riser, 640, 120, PhaseMode::Restart), // Build 2 riser (bars 41–48.5)
-                place(part_fx_impact, 48, 4, PhaseMode::Restart), // Climax downlifter impact!
+            instrument: inst_fx_sweep,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                launch_restart(node_fx_riser),
+                launch_restart(node_fx_impact),
+            ],
+            placements: Vec::new(),
+        },
+    ];
+
+    // ─── 6. Reusable Sections (6 Definitions → 8 Instances: Build ×2, Drop ×2) ───
+    let play_item = |lane: Id,
+                     node: Id,
+                     start_step: i32,
+                     length_steps: u32,
+                     phase: PhaseMode,
+                     dynamics: Option<f32>| {
+        Item::Play {
+            lane,
+            placement: Placement {
+                id: ids.next(),
+                node,
+                start_step,
+                length_steps,
+                phase,
+                offset_steps: 0,
+                context: ContextMode::Own,
+                voice: VoiceSlots {
+                    transpose: None,
+                    dynamics,
+                    feel: None,
+                },
+                exceptions: Vec::new(),
+            },
+        }
+    };
+    let silence_item = |lane: Id, start_step: i32, length_steps: u32| Item::Silence {
+        id: ids.next(),
+        lane,
+        start_step,
+        length_steps,
+    };
+
+    let sec_intro_id = ids.next();
+    let sec_tease_id = ids.next();
+    let sec_build_id = ids.next();
+    let sec_drop_id = ids.next();
+    let sec_breakdown_id = ids.next();
+    let sec_outro_id = ids.next();
+
+    let drop_kit_lanes = [lane_crash, lane_snare, lane_hats, lane_open_hat, lane_rim];
+
+    let sections = vec![
+        // S1: Intro (bars 1–8)
+        Section {
+            id: sec_intro_id,
+            name: "Intro".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
+            items: vec![play_item(
+                lane_bass,
+                node_warm_sub,
+                64,
+                64,
+                PhaseMode::Song,
+                None,
+            )],
+        },
+        // S2: Hook Tease (bars 9–16)
+        Section {
+            id: sec_tease_id,
+            name: "Hook Tease".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
+            items: vec![
+                play_item(lane_lead, node_hook_tease, 0, 128, PhaseMode::Song, None),
+                play_item(
+                    lane_bass,
+                    node_rolling_bass,
+                    0,
+                    128,
+                    PhaseMode::Song,
+                    Some(0.72),
+                ),
+                play_item(lane_kick, node_kick_4, 0, 128, PhaseMode::Song, None),
+                play_item(
+                    lane_hats,
+                    node_live_hats,
+                    0,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.78),
+                ),
+                play_item(
+                    lane_hats,
+                    node_live_hats,
+                    64,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.84),
+                ),
+                play_item(
+                    lane_open_hat,
+                    node_open_hat,
+                    0,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.78),
+                ),
+                play_item(
+                    lane_open_hat,
+                    node_open_hat,
+                    64,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.84),
+                ),
+                play_item(lane_rim, node_swung_rim, 0, 64, PhaseMode::Song, Some(0.78)),
+                play_item(
+                    lane_rim,
+                    node_swung_rim,
+                    64,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.84),
+                ),
+                play_item(
+                    lane_clap,
+                    node_backbeat_clap,
+                    64,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.84),
+                ),
+            ],
+        },
+        // S3 & S6: Build (bars 17–24 & bars 41–48)
+        Section {
+            id: sec_build_id,
+            name: "Build".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
+            items: vec![
+                play_item(lane_lead, node_hook_tease, 0, 120, PhaseMode::Song, None),
+                silence_item(lane_chords, 120, 8),
+                silence_item(lane_arp, 120, 8),
+                play_item(lane_bass, node_warm_sub, 0, 64, PhaseMode::Song, None),
+                play_item(
+                    lane_build_kick,
+                    node_kick_build,
+                    64,
+                    64,
+                    PhaseMode::Restart,
+                    None,
+                ),
+                play_item(
+                    lane_hats,
+                    node_live_hats,
+                    0,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.78),
+                ),
+                play_item(
+                    lane_open_hat,
+                    node_open_hat,
+                    0,
+                    64,
+                    PhaseMode::Song,
+                    Some(0.78),
+                ),
+                play_item(lane_rim, node_swung_rim, 0, 64, PhaseMode::Song, Some(0.78)),
+                play_item(
+                    lane_snare,
+                    node_snare_build,
+                    64,
+                    64,
+                    PhaseMode::Restart,
+                    Some(0.98),
+                ),
+                play_item(
+                    lane_fx_sweep,
+                    node_fx_riser,
+                    0,
+                    120,
+                    PhaseMode::Restart,
+                    None,
+                ),
+            ],
+        },
+        // S4 & S7: Drop (bars 25–32 & bars 49–56 as Climax)
+        Section {
+            id: sec_drop_id,
+            name: "Drop".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: drop_kit_lanes
+                .iter()
+                .map(|&lane| {
+                    (
+                        ParamAddress::Lane {
+                            lane,
+                            slot: VoiceSlotParam::Dynamics,
+                        },
+                        0.98,
+                    )
+                })
+                .collect(),
+            items: vec![
+                play_item(
+                    lane_lead,
+                    node_hook_main,
+                    0,
+                    128,
+                    PhaseMode::Song,
+                    Some(0.92),
+                ),
+                play_item(lane_chords, node_drop_stabs, 0, 128, PhaseMode::Song, None),
+                play_item(lane_bass, node_rolling_bass, 0, 128, PhaseMode::Song, None),
+                play_item(lane_kick, node_kick_4, 0, 128, PhaseMode::Song, None),
+                play_item(
+                    lane_crash,
+                    node_drop_crash,
+                    0,
+                    128,
+                    PhaseMode::Section,
+                    None,
+                ),
+                play_item(
+                    lane_snare,
+                    node_drop_kit_backbeat,
+                    0,
+                    128,
+                    PhaseMode::Section,
+                    None,
+                ),
+                play_item(lane_hats, node_live_hats, 0, 128, PhaseMode::Section, None),
+                play_item(
+                    lane_open_hat,
+                    node_open_hat,
+                    0,
+                    128,
+                    PhaseMode::Section,
+                    None,
+                ),
+                play_item(lane_rim, node_drop_rim, 0, 128, PhaseMode::Section, None),
+                play_item(lane_perc, node_perc_groove, 64, 64, PhaseMode::Song, None),
+                play_item(
+                    lane_fx_sweep,
+                    node_fx_impact,
+                    0,
+                    64,
+                    PhaseMode::Restart,
+                    None,
+                ),
+            ],
+        },
+        // S5: Breakdown (bars 33–40)
+        Section {
+            id: sec_breakdown_id,
+            name: "Breakdown".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
+            items: vec![
+                play_item(lane_bell, node_bell_shimmer, 0, 128, PhaseMode::Song, None),
+                play_item(lane_bass, node_warm_sub, 64, 64, PhaseMode::Song, None),
+                play_item(
+                    lane_crash,
+                    node_release_crash,
+                    0,
+                    16,
+                    PhaseMode::Section,
+                    Some(0.88),
+                ),
+                play_item(
+                    lane_fx_sweep,
+                    node_fx_impact,
+                    0,
+                    64,
+                    PhaseMode::Restart,
+                    None,
+                ),
+            ],
+        },
+        // S8: Outro (bars 57–64)
+        Section {
+            id: sec_outro_id,
+            name: "Outro".into(),
+            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
+            items: vec![
+                play_item(lane_lead, node_hook_tease, 0, 64, PhaseMode::Song, None),
+                play_item(lane_bell, node_bell_shimmer, 0, 64, PhaseMode::Song, None),
+                play_item(lane_bass, node_warm_sub, 0, 80, PhaseMode::Song, None),
+                play_item(lane_kick, node_kick_4, 0, 64, PhaseMode::Song, None),
+                play_item(
+                    lane_crash,
+                    node_drop_crash,
+                    0,
+                    64,
+                    PhaseMode::Section,
+                    Some(0.84),
+                ),
+                play_item(
+                    lane_clap,
+                    node_backbeat_clap,
+                    0,
+                    64,
+                    PhaseMode::Section,
+                    Some(0.84),
+                ),
+                play_item(
+                    lane_hats,
+                    node_live_hats,
+                    0,
+                    64,
+                    PhaseMode::Section,
+                    Some(0.84),
+                ),
             ],
         },
     ];
 
-    // ─── 7. Sections, 6 Project Macros (M1..M6), Modulations & Sidechain Ducks ───
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Intro".into(),
-            start_step: 0,
-            length_steps: 128,
+    let mut climax_values = vec![(
+        ParamAddress::Node {
+            node: node_sparkle_arp,
+            param: NodeParam::ArpRate,
         },
-        Section {
-            id: ids.next(),
-            name: "Hook Tease".into(),
-            start_step: 128,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Build 1".into(),
-            start_step: 256,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Drop 1".into(),
-            start_step: 384,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Breakdown".into(),
-            start_step: 512,
-            length_steps: 128,
-        },
-        Section {
-            id: ids.next(),
-            name: "Build 2".into(),
+        2.0,
+    )];
+    climax_values.extend(drop_kit_lanes.iter().map(|&lane| {
+        (
+            ParamAddress::Lane {
+                lane,
+                slot: VoiceSlotParam::Dynamics,
+            },
+            1.0,
+        )
+    }));
+
+    let instances = vec![
+        SectionInstance::new(1, sec_intro_id, 0),
+        SectionInstance::new(2, sec_tease_id, 128),
+        SectionInstance::new(3, sec_build_id, 256),
+        SectionInstance::new(4, sec_drop_id, 384),
+        SectionInstance::new(5, sec_breakdown_id, 512),
+        // Build #2 (bars 41–48): pins `Sparkle Arp` rate ×2 and lifts Arp without accent shaping.
+        SectionInstance {
+            id: 6,
+            section: sec_build_id,
             start_step: 640,
-            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: vec![(
+                ParamAddress::Node {
+                    node: node_sparkle_arp,
+                    param: NodeParam::ArpRate,
+                },
+                2.0,
+            )],
+            overrides: vec![play_item(
+                lane_arp,
+                node_arp_lift,
+                0,
+                120,
+                PhaseMode::Song,
+                None,
+            )],
         },
-        Section {
-            id: ids.next(),
-            name: "Climax".into(),
+        // Drop #2 as Climax (bars 49–56): octave Lead, Arp ×2, Ride, Bell, full-bar Perc, kit 100%.
+        SectionInstance {
+            id: 7,
+            section: sec_drop_id,
             start_step: 768,
-            length_steps: 128,
+            conductor: ConductorSlots::default(),
+            values: climax_values,
+            overrides: vec![
+                play_item(lane_lead, node_hook_climax, 0, 128, PhaseMode::Song, None),
+                play_item(lane_arp, node_arp_lift, 0, 128, PhaseMode::Song, None),
+                play_item(lane_bell, node_bell_shimmer, 0, 128, PhaseMode::Song, None),
+                play_item(
+                    lane_ride,
+                    node_climax_ride,
+                    0,
+                    128,
+                    PhaseMode::Section,
+                    None,
+                ),
+                play_item(lane_perc, node_perc_groove, 0, 128, PhaseMode::Song, None),
+            ],
         },
-        Section {
-            id: ids.next(),
-            name: "Outro".into(),
-            start_step: 896,
-            length_steps: 128,
-        },
+        SectionInstance::new(8, sec_outro_id, 896),
     ];
 
+    // ─── 7. 6 Project Macros (M1..M6), Modulations & Lane-Triggered Sidechain Ducks ───
     let macros = vec![
         // M1: Filter Lift (AUTOMATED across full 64-bar arc!)
         MacroControl {
@@ -3819,52 +3804,49 @@ fn build_afterglow() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "M1 Filter Lift".into(),
-            target: ModulationTarget::Macro { index: 0 },
-            pattern: pat_macro_filter_lift,
+            target: ParamAddress::Macro { index: 0 },
+            node: node_macro_filter_lift,
         },
         Modulation {
             id: ids.next(),
             name: "M2 Drop Wash".into(),
-            target: ModulationTarget::Macro { index: 1 },
-            pattern: pat_macro_drop_wash,
+            target: ParamAddress::Macro { index: 1 },
+            node: node_macro_drop_wash,
         },
         Modulation {
             id: ids.next(),
             name: "M6 Gate Pump".into(),
-            target: ModulationTarget::Macro { index: 5 },
-            pattern: pat_macro_gate_pump,
+            target: ParamAddress::Macro { index: 5 },
+            node: node_macro_gate_pump,
         },
         Modulation {
             id: ids.next(),
             name: "FX Sweep Cutoff".into(),
-            target: ModulationTarget::Instrument {
+            target: ParamAddress::Module {
                 instrument: inst_fx_sweep,
-                parameter: InstrumentParam::Module {
-                    zone: 1,
-                    module: FX_SWEEP_FILTER_MOD,
-                    param: ModuleParam::Cutoff,
-                },
+                zone: 1,
+                module: FX_SWEEP_FILTER_MOD,
+                param: ModuleParam::Cutoff,
             },
-            pattern: pat_sweep_cutoff_arc,
+            node: node_sweep_cutoff_arc,
         },
         Modulation {
             id: ids.next(),
             name: "FX Sweep Pitch".into(),
-            target: ModulationTarget::Instrument {
+            target: ParamAddress::Rack {
                 instrument: inst_fx_sweep,
-                parameter: InstrumentParam::Rack {
-                    param: RackParam::Tune,
-                },
+                param: RackParam::Tune,
             },
-            pattern: pat_sweep_pitch_arc,
+            node: node_sweep_pitch_arc,
         },
         Modulation {
             id: ids.next(),
             name: "FX Sweep Gain".into(),
-            target: ModulationTarget::ChannelGain {
+            target: ParamAddress::Channel {
                 channel: ChannelRef::Channel(ch_fx_sweep),
+                param: ChannelParam::Gain,
             },
-            pattern: pat_sweep_gain_arc,
+            node: node_sweep_gain_arc,
         },
     ];
 
@@ -3872,7 +3854,7 @@ fn build_afterglow() -> Result<Project> {
         Duck {
             id: ids.next(),
             name: "Kick -> Music".into(),
-            source_part: part_kick_4,
+            source_lane: lane_kick,
             target: ChannelRef::Channel(ch_music_grp),
             depth: 0.80,
             recovery_ms: 135.0,
@@ -3880,7 +3862,7 @@ fn build_afterglow() -> Result<Project> {
         Duck {
             id: ids.next(),
             name: "Kick -> Bass".into(),
-            source_part: part_kick_4,
+            source_lane: lane_kick,
             target: ChannelRef::Channel(ch_bass),
             depth: 0.82,
             recovery_ms: 84.0,
@@ -3888,7 +3870,7 @@ fn build_afterglow() -> Result<Project> {
         Duck {
             id: ids.next(),
             name: "Kick -> Hall".into(),
-            source_part: part_kick_4,
+            source_lane: lane_kick,
             target: ChannelRef::Channel(ch_hall_ret),
             depth: 0.86,
             recovery_ms: 175.0,
@@ -3896,7 +3878,7 @@ fn build_afterglow() -> Result<Project> {
         Duck {
             id: ids.next(),
             name: "Build Kick -> Music".into(),
-            source_part: part_kick_build,
+            source_lane: lane_build_kick,
             target: ChannelRef::Channel(ch_music_grp),
             depth: 0.50,
             recovery_ms: 105.0,
@@ -3904,7 +3886,7 @@ fn build_afterglow() -> Result<Project> {
         Duck {
             id: ids.next(),
             name: "Kick -> FX Sweep".into(),
-            source_part: part_kick_4,
+            source_lane: lane_kick,
             target: ChannelRef::Channel(ch_fx_sweep),
             depth: 0.72,
             recovery_ms: 110.0,
@@ -3915,14 +3897,17 @@ fn build_afterglow() -> Result<Project> {
         version: VERSION,
         title: "Afterglow".into(),
         bpm: 128.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: F_MINOR.to_vec(),
         bars: 64,
-        patterns,
+        harmony: None,
+        feel: None,
+        nodes: nl.0,
         instruments,
-        parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks,
         modulations,
@@ -3931,6 +3916,11 @@ fn build_afterglow() -> Result<Project> {
         end: EndRule::Loop,
     };
     project.validate()?;
+    let control_warnings = project.check_control_warnings();
+    ensure!(
+        control_warnings.is_empty(),
+        "Unexpected control warnings: {control_warnings:?}"
+    );
     Ok(project)
 }
 
@@ -3947,14 +3937,17 @@ fn main() -> Result<()> {
             .iter()
             .map(|c| c.inserts.len())
             .sum::<usize>();
+    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Wrote {} ({} bytes · {} patterns · {} parts · {} instruments · {} lanes · {} macros · {} FX)",
+        "Wrote {} ({} bytes · {} nodes ({} named) · {} instruments · {} lanes · {} sections ({} instances) · {} macros · {} FX)",
         out_path.display(),
         json.len(),
-        project.patterns.len(),
-        project.parts.len(),
+        project.nodes.len(),
+        named_nodes,
         project.instruments.len(),
         project.lanes.len(),
+        project.sections.len(),
+        project.instances.len(),
         project.macros.len(),
         fx_count,
     );
@@ -3996,10 +3989,12 @@ fn main() -> Result<()> {
             clipped,
             report.output.dc[0].abs().max(report.output.dc[1].abs()),
         );
-        let frames_per_sec = frames / 8;
-        for (i, sec) in project.sections.iter().enumerate() {
-            let start = i * frames_per_sec;
-            let end = ((i + 1) * frames_per_sec).min(frames);
+        let form = project.form();
+        let total_steps = (project.bars * 16).max(1);
+        for (i, (inst, sec)) in form.iter().enumerate() {
+            let start = (inst.start_step as usize * frames) / total_steps;
+            let end = (((inst.start_step + sec.length_steps) as usize * frames) / total_steps)
+                .min(frames);
             let mut s_peak = 0.0_f64;
             let mut s_sq = 0.0_f64;
             for &[li, ri] in &pcm[start..end] {

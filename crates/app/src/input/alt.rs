@@ -1,9 +1,6 @@
 //! The Alt live layer: performance controls that work the same in every mode,
-//! including Insert, forms, and overlays. Jam (`gj` / `Ctrl+Shift+j`) is this layer
+//! including Edit, Insert, forms, and overlays. Jam (`gj` / `Ctrl+Shift+j`) is this layer
 //! locked on, so there the section and lane keys need no Alt.
-//!
-//! `Alt+h/j/k/l`, `Alt+H/J/K/L`, `Alt+Arrows`, `Alt+Shift+Arrows`, and `Alt+Backspace`
-//! are reserved for direct 2D manipulation and reset and return `None` here.
 use super::*;
 
 impl App {

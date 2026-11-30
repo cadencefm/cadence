@@ -1,7 +1,7 @@
 //! Live MIDI Note + CC + Project Macro automation recording (`R`).
 use crate::*;
 use cadence_core::midi_map::MidiFeedback;
-use cadence_core::music::{midi_to_degree, note_name, ChordTone, MAX_CHORD_TONES};
+use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
 use std::time::Instant;
 
 fn trim_name(text: &str, max_chars: usize) -> String {
@@ -86,70 +86,72 @@ impl App {
     /// Project Macro CC recording (single point of truth).
     fn build_lazy_cc_record_edits(
         &mut self,
-        mod_target: ModulationTarget,
+        mod_target: ParamAddress,
         base_label: &str,
         norm: f32,
         direct_edit: impl FnOnce(bool) -> Option<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
         let max_steps =
-            (cadence_core::material::MAX_BARS * cadence_core::material::STEPS_PER_BAR) as u32;
+            (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR) as u32;
         let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
+        // What is recorded has to be heard: a live value would play over it.
+        if self.live.live_value(mod_target).is_some() {
+            self.set_live_value(mod_target, None, String::new())?;
+        }
 
-        let existing_mod = self
-            .doc
-            .project()
-            .modulations
-            .iter()
-            .find(|m| m.target == mod_target)
-            .cloned();
+        let existing_mod = self.doc.project().driver(mod_target).cloned();
 
-        let existing_values_pat = existing_mod.as_ref().and_then(|m| {
-            self.pattern(m.pattern).and_then(|p| match &p.kind {
-                PatternKind::Values {
+        let existing_values_node = existing_mod.as_ref().and_then(|m| {
+            self.node(m.node).and_then(|n| match &n.body {
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period,
                     ..
-                } => Some((p.id, (*period).max(1))),
+                } => Some((n.id, (*period).max(1))),
                 _ => None,
             })
         });
 
-        if let Some((pat_id, pat_len)) = existing_values_pat {
-            let step = (song_step % u64::from(pat_len)) as u32;
+        if let Some((node_id, node_len)) = existing_values_node {
+            let step = (song_step % u64::from(node_len)) as u32;
             let mut edits = Vec::with_capacity(2);
             if let Some(edit) = direct_edit(true) {
                 edits.push(edit);
             }
             edits.push(Edit::SetValue {
-                pattern: pat_id,
+                node: node_id,
                 step,
                 value: Some(norm),
             });
-            Ok((pat_id, step, edits))
+            Ok((node_id, step, edits))
         } else {
             let step = (song_step % u64::from(default_len)) as u32;
             let fresh = self
                 .doc
                 .fresh_ids(if existing_mod.is_some() { 1 } else { 2 })?;
-            let pat_id = fresh[0];
+            let node_id = fresh[0];
             let base = trim_name(base_label, 108);
-            let pat_name = unique_label(
+            let node_name = unique_label(
                 &base,
-                self.doc.project().patterns.iter().map(|p| p.name.as_str()),
+                self.doc
+                    .project()
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.name.as_deref()),
             );
-            let pattern = Pattern {
-                id: pat_id,
-                name: pat_name,
-                kind: PatternKind::Values {
+            let node = Node::named(
+                node_id,
+                node_name,
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: default_len,
                     mode: ValueMode::Ramp,
                     points: vec![ValuePoint { step, value: norm }],
                 },
-            };
+            );
             let modulation = if let Some(mut existing) = existing_mod {
-                existing.pattern = pat_id;
+                existing.node = node_id;
                 existing
             } else {
                 let mod_id = fresh[1];
@@ -165,35 +167,41 @@ impl App {
                     id: mod_id,
                     name: mod_name,
                     target: mod_target,
-                    pattern: pat_id,
+                    node: node_id,
                 }
             };
             let mut edits = Vec::with_capacity(3);
             if let Some(edit) = direct_edit(false) {
                 edits.push(edit);
             }
-            edits.push(Edit::PutPattern { pattern });
+            edits.push(Edit::PutNode { node });
             edits.push(Edit::PutModulation { modulation });
-            Ok((pat_id, step, edits))
+            Ok((node_id, step, edits))
         }
     }
 
     /// Record a live incoming MIDI CC (or PitchBend) parameter move into a `Values` modulation lane
-    /// during playback. Lazily creates a `Values` pattern + `Modulation` if none exists, overdubs
-    /// sorted points at `song_step_heard() % pat_len`, coalesces rapid consecutive ticks for
+    /// during playback. Lazily creates a `Values` node + `Modulation` if none exists, overdubs
+    /// sorted points at `song_step_heard() % node_len`, coalesces rapid consecutive ticks for
     /// atomic undo, and immediately refreshes live audio.
     pub(super) fn record_midi_cc_automation(
         &mut self,
         address: ParamAddress,
         norm: f32,
     ) -> Result<Option<(Outcome, String, String)>> {
-        let Some(mod_target) = self.param_address_to_mod_target(address) else {
+        if !address.is_automatable() || self.doc.project().validate_address(address).is_err() {
             return Ok(None);
-        };
+        }
         let norm = norm.clamp(0.0, 1.0);
         let (native, short_name, mut val_str) =
             self.resolve_param_normalized_display(address, norm)?;
-        let is_channel_gain = matches!(mod_target, ModulationTarget::ChannelGain { .. });
+        let is_channel_gain = matches!(
+            address,
+            ParamAddress::Channel {
+                param: ChannelParam::Gain,
+                ..
+            }
+        );
         if is_channel_gain {
             val_str = format!("{:.0}%", norm * 100.0);
         }
@@ -208,8 +216,8 @@ impl App {
             false
         };
 
-        let (pat_id, step, edits) = self.build_lazy_cc_record_edits(
-            mod_target,
+        let (node_id, step, edits) = self.build_lazy_cc_record_edits(
+            address,
             &format!("{short_name} CC"),
             norm,
             |existed| {
@@ -234,8 +242,8 @@ impl App {
             edits,
             label,
             document::CoalesceKey::MidiCcRecord {
-                target: mod_target,
-                pattern: pat_id,
+                target: address,
+                node: node_id,
             },
             coalesce,
         )?;
@@ -255,32 +263,26 @@ impl App {
             |m| m.name.clone(),
         );
         let val_str = format!("{:.0}%", value * 100.0);
-        let label = format!("M{} {name} → {val_str}", usize::from(index) + 1);
         let coalesce = self.take_midi_coalesce_window();
-        let out = self.commit_coalesced(
-            vec![Edit::SetMacroValue { index, value }],
-            label,
-            document::CoalesceKey::Macro(index),
-            coalesce,
-        )?;
+        let out = self.set_macro_by_hand(index, value, coalesce)?;
         Ok((out, name, val_str))
     }
 
     /// Record a live incoming MIDI CC (or PitchBend) move on Project Macro `index` (`0..8`)
-    /// directly into a `Values` lane targeting `ModulationTarget::Macro { index }` with coalesced undo.
+    /// directly into a `Values` lane targeting `ParamAddress::Macro { index }` with coalesced undo.
     pub(super) fn record_midi_macro_automation(
         &mut self,
         index: u8,
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
         let norm = norm.clamp(0.0, 1.0);
-        let mod_target = ModulationTarget::Macro { index };
+        let mod_target = ParamAddress::Macro { index };
         let short_name = self.doc.project().macro_control(index).map_or_else(
             || cadence_core::macros::MacroControl::default_name(index),
             |m| m.name.clone(),
         );
         let val_str = format!("{:.0}%", norm * 100.0);
-        let (pat_id, step, edits) = self.build_lazy_cc_record_edits(
+        let (node_id, step, edits) = self.build_lazy_cc_record_edits(
             mod_target,
             &format!("M{} {short_name} CC", usize::from(index) + 1),
             norm,
@@ -300,112 +302,110 @@ impl App {
             label,
             document::CoalesceKey::MidiCcRecord {
                 target: mod_target,
-                pattern: pat_id,
+                node: node_id,
             },
             coalesce,
         )?;
         Ok((out, short_name, val_str))
     }
 
-    /// Record a live MIDI NoteOn into the active literal note pattern (step-entry when stopped,
+    /// Record a live MIDI NoteOn into the active literal note node (step-entry when stopped,
     /// quantized live recording with polyphonic chord stacking when playing).
     pub(super) fn record_midi_note(&mut self, midi: u8, velocity: u8) -> Result<(Outcome, String)> {
-        let pat_id = self
-            .selected_pattern
+        let node_id = self
+            .selected_node
             .filter(|&id| {
-                self.pattern(id)
-                    .is_some_and(|p| matches!(p.kind, PatternKind::Notes { .. }))
+                self.node(id)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
             })
             .or_else(|| {
-                // Fall back to the selected lane's first note pattern.
+                // Fall back to the selected lane's first literal Notes node.
                 let lane_id = self.selected_lane?;
                 let lane = self.lane(lane_id)?;
-                for lp in &lane.parts {
-                    if let Some(part) = self.part(lp.part) {
-                        if self
-                            .pattern(part.pattern)
-                            .is_some_and(|p| matches!(p.kind, PatternKind::Notes { .. }))
-                        {
-                            return Some(part.pattern);
-                        }
+                for entry in &lane.launch {
+                    if self
+                        .node(entry.node)
+                        .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
+                    {
+                        return Some(entry.node);
+                    }
+                }
+                for placement in &lane.placements {
+                    if self
+                        .node(placement.node)
+                        .is_some_and(|n| matches!(n.body, NodeBody::Notes { .. }))
+                    {
+                        return Some(placement.node);
                     }
                 }
                 None
             })
-            .context("Select a literal Notes pattern for MIDI recording")?;
+            .context("Select a literal Notes node for MIDI recording")?;
 
-        let (pat_len, existing_steps) = match &self.pattern(pat_id).context("Pattern missing")?.kind
-        {
-            PatternKind::Notes { steps } => (steps.len().max(1), steps.clone()),
-            _ => bail!("Pattern is not editable notes"),
+        let (node_len, existing_events) = match &self.node(node_id).context("Node missing")?.body {
+            NodeBody::Notes {
+                length_steps,
+                events,
+            } => ((*length_steps as usize).max(1), events.clone()),
+            _ => bail!("Node is not editable notes"),
         };
 
-        let project = self.doc.project();
-        let (degree, accidental) = midi_to_degree(project.root_midi, &project.scale, midi, 0);
         let vel = (f32::from(velocity) / 127.0).clamp(0.05, 1.0);
 
-        let (step_idx, step_value, label) = if !self.transport.playing {
-            let idx = self.cursor % pat_len;
-            let step = Step {
-                active: true,
-                degree,
-                accidental,
-                velocity: vel,
-                gate: 0.75,
-                condition: cadence_core::music::StepCondition::ALWAYS,
-                chord: Vec::new(),
-                source_part: None,
-            };
-            self.cursor = (idx + 1) % pat_len;
+        let (step_idx, step_events, label) = if !self.transport.playing {
+            // A played key records the note it sounds: fixed for a kit, a degree otherwise.
+            let pitch = self.pitch_for_midi(midi);
+            let idx = self.cursor % node_len;
+            let mut event = NoteEvent::note(idx as u32, pitch);
+            event.velocity = vel;
+            event.gate = 0.75;
+            self.cursor = (idx + 1) % node_len;
             (
-                idx,
-                step,
-                format!("Step {}/{pat_len} ← {}", idx + 1, note_name(midi)),
+                idx as u32,
+                vec![event],
+                format!("Step {}/{node_len} ← {}", idx + 1, note_name(midi)),
             )
         } else {
             let song_step = self.song_step_heard();
-            let idx = (song_step as usize) % pat_len;
-            let mut step = existing_steps.get(idx).cloned().unwrap_or_default();
-            let same_live_step = self.midi.last_rec_step == Some(song_step) && step.active;
+            // While the song plays, the note is written so that it plays back as it was
+            // played here: in the key at this step, under the harmony it will follow.
+            let pitch = self.pitch_sounding_at(midi, song_step, node_id);
+            let idx = ((song_step as usize) % node_len) as u32;
+            let mut step_events: Vec<NoteEvent> = existing_events
+                .into_iter()
+                .filter(|ev| ev.step == idx)
+                .collect();
+            let same_live_step =
+                self.midi.last_rec_step == Some(song_step) && !step_events.is_empty();
             if same_live_step
-                && (step.degree != degree || step.accidental != accidental)
-                && !step
-                    .chord
-                    .iter()
-                    .any(|c| c.degree == degree && c.accidental == accidental)
-                && step.chord.len() < MAX_CHORD_TONES
+                && step_events[0].pitch != pitch
+                && !step_events[0].chord.iter().any(|c| c.pitch == pitch)
+                && step_events[0].chord.len() < MAX_CHORD_TONES
             {
-                step.chord.push(ChordTone {
-                    degree,
-                    accidental,
+                step_events[0].chord.push(ChordTone {
+                    pitch,
                     velocity: vel,
                     gate: 0.75,
                 });
             } else {
-                step = Step {
-                    active: true,
-                    degree,
-                    accidental,
-                    velocity: vel,
-                    gate: 0.75,
-                    condition: cadence_core::music::StepCondition::ALWAYS,
-                    chord: Vec::new(),
-                    source_part: None,
-                };
+                let mut event = NoteEvent::note(idx, pitch);
+                event.velocity = vel;
+                event.gate = 0.75;
+                step_events = vec![event];
             }
             self.midi.last_rec_step = Some(song_step);
             (
                 idx,
-                step,
+                step_events,
                 format!("Rec step {} ← {}", idx + 1, note_name(midi)),
             )
         };
 
         let mut out = self.apply(Action::Edit {
             edit: Edit::SetNote {
-                pattern: pat_id,
+                node: node_id,
                 step: step_idx,
-                value: step_value,
+                events: step_events,
             },
         })?;
         self.status = label.clone();

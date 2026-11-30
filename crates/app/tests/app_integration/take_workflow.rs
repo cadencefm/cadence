@@ -1,34 +1,18 @@
 //! End-to-end tests for explicit take arming, take journaling, visual range
 //! marking in the Take deck, discard confirmation, and in-memory take recording.
-use cadence_app::view::{DeckView, FrameView, OverlayView};
-use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers, MemoryHostIo};
+use crate::common::{hermetic_app, snap_view};
+use cadence_app::view::{DeckView, OverlayView};
+use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
-use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
 use cadence_core::take::Take;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-fn hermetic_app(project: Project, save_path: PathBuf, roots: &[PathBuf]) -> App {
-    let lib = SampleLibrary::from_roots(roots, Some(&save_path));
-    App::new_with_library(project, save_path, lib).unwrap()
-}
-
-fn snap_view(app: &App, playing: bool) -> FrameView {
-    let snap = AudioSnapshot {
-        playing,
-        absolute_step: app.transport_step(),
-        sample_rate: 48_000,
-        ..AudioSnapshot::default()
-    };
-    app.frame_view(&snap, "Test · 48 kHz")
-}
 
 #[test]
 fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     let dir = tempfile::tempdir().unwrap();
     let takes_dir = dir.path().join("session-takes");
-    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"), &[]);
+    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     app.set_session_takes_dir(takes_dir.clone());
 
     assert!(
@@ -38,7 +22,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert!(!app.takes.armed, "take_armed must default to false");
 
     // Start playback, loop, mute/unmute, edit BPM, Undo, Redo — all while unarmed.
-    app.press_keys(" ").unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
     assert!(app.playing());
     app.apply(Action::Advance { steps: 64 }).unwrap();
 
@@ -48,11 +32,10 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
         muted: true,
     })
     .unwrap();
-    app.execute_command("bpm 142").unwrap();
+    app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
     app.apply(Action::Advance { steps: 32 }).unwrap();
-    app.press_keys("u").unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
-        .unwrap();
+    app.apply(Action::Undo).unwrap();
+    app.apply(Action::Redo).unwrap();
     app.apply(Action::Advance { steps: 32 }).unwrap();
 
     assert!(
@@ -66,13 +49,13 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert!(app.active_take_path().is_none());
     assert!(app.last_sealed_take_path().is_none());
 
-    let fv = snap_view(&app, true);
+    let fv = snap_view(&app);
     assert!(!fv.chrome.take_armed);
     assert_eq!(fv.chrome.take_recording, None);
 
     // Take deck reports clean unarmed empty state.
-    app.press_keys("gt").unwrap();
-    let fv_take = snap_view(&app, true);
+    app.open_deck(DeckKind::Take).unwrap();
+    let fv_take = snap_view(&app);
     let take_view = fv_take
         .decks
         .iter()
@@ -85,7 +68,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert!(!take_view.take_armed);
 
     // Stop playback: still zero takes recorded and zero session take files written.
-    app.press_keys("<Home>").unwrap();
+    app.apply(Action::Stop).unwrap();
     assert!(app.current_take().is_none());
     assert!(
         !takes_dir.exists() || std::fs::read_dir(&takes_dir).unwrap().count() == 0,
@@ -97,26 +80,26 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
 fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     let dir = tempfile::tempdir().unwrap();
     let takes_dir = dir.path().join("session-takes");
-    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"), &[]);
+    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     app.set_session_takes_dir(takes_dir);
 
     // Arm while stopped via `tr`: TAKE ARM badge (take_armed=true, take_recording=None).
-    app.press_keys("tr").unwrap();
+    app.press_keys(["t", "r"]).unwrap();
     assert!(app.takes.armed);
     assert!(app.take_recording().is_none());
-    let fv_arm = snap_view(&app, false);
+    let fv_arm = snap_view(&app);
     assert!(fv_arm.chrome.take_armed);
     assert_eq!(fv_arm.chrome.take_recording, None);
 
     // Disarm via `tr`: badge disappears.
-    app.press_keys("tr").unwrap();
+    app.press_keys(["t", "r"]).unwrap();
     assert!(!app.takes.armed);
 
     // Start playing UNARMED, advance 1 bar, then arm mid-playback via `tr`.
-    app.press_keys(" ").unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(app.take_recording().is_none());
-    app.press_keys("tr").unwrap();
+    app.press_keys(["t", "r"]).unwrap();
     assert!(app.takes.armed);
     assert!(
         app.take_recording().is_some(),
@@ -124,9 +107,9 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     );
 
     // Record live events so the take is non-empty and unsaved.
-    app.execute_command("bpm 144").unwrap();
+    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
     app.apply(Action::Advance { steps: 32 }).unwrap();
-    let fv_rec = snap_view(&app, true);
+    let fv_rec = snap_view(&app);
     assert!(fv_rec.chrome.take_armed);
     assert!(
         fv_rec.chrome.take_recording.is_some_and(|n| n >= 1),
@@ -135,7 +118,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     );
 
     // Disarm while playing seals the active take cleanly.
-    app.press_keys("tr").unwrap();
+    app.press_keys(["t", "r"]).unwrap();
     assert!(!app.takes.armed);
     assert!(app.take_recording().is_none());
     assert!(
@@ -143,19 +126,19 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
         "sealed take stays inspectable in Take deck"
     );
     assert!(app.last_sealed_take_path().is_some());
-    app.press_keys("<Home>").unwrap();
+    app.apply(Action::Stop).unwrap();
 
-    // Open Take deck (`gt`) and press `X` (Discard Take): must confirm for unsaved take with events!
-    app.press_keys("gt").unwrap();
-    app.press_keys("X").unwrap();
+    // Open Take deck and press `X` (Discard Take): must confirm for unsaved take with events!
+    app.open_deck(DeckKind::Take).unwrap();
+    app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     // Cancel with Esc preserves the take.
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.current_take().is_some());
 
     // Press `X` again then `y` to confirm discard: clears take, sealed path, marks, visual anchor.
-    app.press_keys("Xy").unwrap();
+    app.press_keys(["X", "y"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.current_take().is_none());
     assert!(app.last_sealed_take_path().is_none());
@@ -163,7 +146,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert_eq!(app.takes.mark_end, None);
     assert_eq!(app.takes.visual_anchor, None);
 
-    let fv_empty = snap_view(&app, false);
+    let fv_empty = snap_view(&app);
     let tv = fv_empty
         .decks
         .iter()
@@ -174,23 +157,23 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
         .unwrap();
     assert!(tv.empty);
 
-    // Ex commands `:take arm`, `:take disarm`, `:take discard` work too.
-    app.execute_command("take arm").unwrap();
+    // Typed take arming and discard actions work identically.
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     assert!(app.takes.armed);
-    app.press_keys(" ").unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(app.take_recording().is_some());
-    app.execute_command("take discard").unwrap();
+    app.apply(Action::DiscardTake).unwrap();
     assert!(app.current_take().is_none());
     assert!(
         !app.takes.armed,
         "discarding an active playing take disarms cleanly"
     );
-    app.press_keys("<Home>").unwrap();
+    app.apply(Action::Stop).unwrap();
 
     // Settings (`g,`) live toggle for `Auto-Record Takes` updates config AND `take_armed`.
-    app.press_keys("g,").unwrap();
-    let fv_settings = snap_view(&app, false);
+    app.press_keys(["g", ","]).unwrap();
+    let fv_settings = snap_view(&app);
     let auto_row = match &fv_settings.overlay {
         Some(OverlayView::Settings(sv)) => sv
             .rows
@@ -200,12 +183,16 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
         other => panic!("expected Settings overlay, got {other:?}"),
     };
     for _ in 0..auto_row {
-        app.press_keys("j").unwrap();
+        app.press_keys(["j"]).unwrap();
     }
-    app.press_keys("<m-l>").unwrap();
+    app.press_keys(["e", "l"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
     assert!(app.config.auto_record_takes);
     assert!(app.takes.armed);
-    app.press_keys("<m-h><Esc>").unwrap();
+    app.press_keys(["h", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
     assert!(!app.config.auto_record_takes);
     assert!(!app.takes.armed);
 }
@@ -213,27 +200,30 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 #[test]
 fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"), &[]);
+    let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
 
-    app.press_keys("tr ").unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.execute_command("bpm 140").unwrap();
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Advance { steps: 80 }).unwrap(); // 6 bars total
-    app.press_keys("tr<Home>gt").unwrap();
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+    app.apply(Action::Stop).unwrap();
+    app.open_deck(DeckKind::Take).unwrap();
 
     // Move to bar 2 (0-based index 2 = B03) and press `v` to enter visual marking.
-    app.press_keys("llv").unwrap();
+    app.press_keys(["l", "l", "v"]).unwrap();
     assert_eq!(app.takes.visual_anchor, Some(2));
     assert_eq!(app.takes.mark_start, Some(2));
     assert_eq!(app.takes.mark_end, Some(2));
 
     // Sweep forward 2 bars (`ll`) → B03–B05 (indices 2..=4).
-    app.press_keys("ll").unwrap();
+    app.press_keys(["l", "l"]).unwrap();
     assert_eq!(app.takes.cursor_bar, 4);
     assert_eq!(app.takes.mark_start, Some(2));
     assert_eq!(app.takes.mark_end, Some(4));
 
-    let fv_vis = snap_view(&app, false);
+    let fv_vis = snap_view(&app);
     let tv_vis = fv_vis
         .decks
         .iter()
@@ -246,25 +236,26 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(tv_vis.mark_range, Some((2, 4)));
 
     // Sweep backward past anchor (`hhhh`) → cursor at 0, range 0..=2!
-    app.press_keys("hhhh").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("hhhh")])
+        .unwrap();
     assert_eq!(app.takes.cursor_bar, 0);
     assert_eq!(app.takes.mark_start, Some(0));
     assert_eq!(app.takes.mark_end, Some(2));
 
     // Press `v` again to lock the range cleanly.
-    app.press_keys("v").unwrap();
+    app.press_keys(["v"]).unwrap();
     assert_eq!(app.takes.visual_anchor, None);
     assert_eq!(app.takes.mark_start, Some(0));
     assert_eq!(app.takes.mark_end, Some(2));
 
     // Esc clears range marks first without leaving Take deck!
-    app.press_keys("<Esc>").unwrap();
+    app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.takes.mark_start, None);
     assert_eq!(app.takes.mark_end, None);
 
     // Visual mark bars 1..=2 (`vl`) and keep (`Enter`) into arrangement.
     let rev_before = app.revision();
-    app.press_keys("vl<Enter>").unwrap();
+    app.press_keys(["v", "l", "Enter"]).unwrap();
     assert!(
         app.revision() > rev_before,
         "Enter must keep visually marked take range"
@@ -272,7 +263,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(app.takes.visual_anchor, None);
 
     // Verify Take deck hints advertise `v`, `X`, and `tr`.
-    let fv_hints = snap_view(&app, false);
+    let fv_hints = snap_view(&app);
     let hint_keys: Vec<&str> = fv_hints
         .chrome
         .hints

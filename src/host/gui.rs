@@ -2,6 +2,7 @@
 //! live `--ctl` control socket to `cadence-gui` through the single authoritative
 //! [`apply_outcome_with_hooks`] dispatcher.
 use super::ctl::CtlServer;
+use super::protocol::{CapturedScreenshot, ScreenshotCapture};
 use super::{apply_outcome_with_hooks, HostRecorder, OutcomeHooks, RecoverySync};
 use anyhow::Result;
 use cadence_app::{App, FileDialogRequest, Outcome, RecordingHostCommand};
@@ -10,8 +11,8 @@ use cadence_core::midi_map::MidiFeedback;
 use cadence_core::runtime::{AudioSnapshot, AudioStreamRequest, MidiMessage};
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::{AudioDeviceChange, AudioRuntime};
-use cadence_gui::{GuiOptions, HostBridge, HostPollResult};
-use std::path::PathBuf;
+use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -300,13 +301,49 @@ impl HostBridge for EngineBridge<'_> {
         }
     }
 
-    fn poll_host(&mut self, app: &mut App) -> HostPollResult {
+    fn poll_host(
+        &mut self,
+        app: &mut App,
+        capture: Option<&mut dyn FrameCapture>,
+    ) -> HostPollResult {
+        struct LiveCapture<'a> {
+            capture: Option<&'a mut dyn FrameCapture>,
+            status_label: String,
+        }
+        impl ScreenshotCapture for LiveCapture<'_> {
+            fn capture(
+                &mut self,
+                app_ref: &App,
+                snap: &AudioSnapshot,
+                out_path: &Path,
+                width: Option<u32>,
+                height: Option<u32>,
+            ) -> Result<CapturedScreenshot> {
+                let frame_view = app_ref.frame_view(snap, &self.status_label);
+                let cap = self
+                    .capture
+                    .as_deref_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Live GPU window is not initialized yet"))?;
+                let captured = cap.capture_png(&frame_view, out_path, width, height)?;
+                Ok(CapturedScreenshot {
+                    path: out_path.to_path_buf(),
+                    width: captured.width,
+                    height: captured.height,
+                    scale: captured.scale,
+                })
+            }
+        }
         self.engine
             .set_rack_activity_watch(app.active_patchbay_target());
         let mut redraw = false;
         let mut quit = false;
         if let Some(ctl) = &self.ctl {
-            let summary = ctl.poll_and_dispatch(app, self.engine, &mut self.hooks);
+            let mut live_capture = LiveCapture {
+                capture,
+                status_label: self.audio_status.clone(),
+            };
+            let summary =
+                ctl.poll_and_dispatch(app, self.engine, &mut self.hooks, Some(&mut live_capture));
             redraw |= summary.mutated;
             quit |= summary.quit;
         }

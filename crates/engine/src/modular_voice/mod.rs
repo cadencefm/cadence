@@ -857,6 +857,15 @@ impl ModularVoice {
         self.finalize_trigger(start, same_topology, legato);
     }
 
+    /// Update the active tempo in BPM for tempo-synced voice modules (e.g. `LfoNode`)
+    /// with zero heap allocations.
+    #[inline]
+    pub fn set_bpm(&mut self, bpm: f64) {
+        if bpm.is_finite() {
+            self.bpm = bpm.clamp(20.0, 300.0);
+        }
+    }
+
     /// Update all unlocked `UpdatePolicy::Continuous` module and cable targets from
     /// the live `RackZone` (plus zone pan, rack tune, and tempo). Zero heap allocations.
     pub fn update_continuous_from_zone(
@@ -866,9 +875,7 @@ impl ModularVoice {
         rack_tune: f32,
         bpm: f64,
     ) {
-        if bpm.is_finite() {
-            self.bpm = bpm.clamp(20.0, 300.0);
-        }
+        self.set_bpm(bpm);
         self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
         self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
 

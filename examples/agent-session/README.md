@@ -9,7 +9,7 @@ cargo run --release --locked -- --empty --script examples/agent-session/session.
 cargo run --release --locked -- --project /tmp/session.json --script examples/agent-session/mixer.jsonl --output /tmp/mixed-session.json --check
 ```
 
-`session.jsonl` creates a playable lead, a separate harmonic source, and a retained `AddDegrees` derivation, then updates the part binding to reference it. Optimistic `expected_revision` guards make stale assumptions fail visibly. `mixer.jsonl` adds an independent `Return`, inserts a native `Reverb`, and wires a `Send` from the Lead `Audio` channel. Responses include the authored state; running interactively with `--stdio` adds real-time transport and meter observations.
+`session.jsonl` creates a playable lead lane, a separate harmonic degree curve (`Harmony`), and a retained `Follow` transform (`Moving`), then points the placement at it. Optimistic `expected_revision` guards make stale assumptions fail visibly. `mixer.jsonl` adds an independent `Return`, inserts a native `Reverb`, and wires a `Send` from the Lead `Audio` channel. Responses include the authored state; running interactively with `--stdio` adds real-time transport and meter observations.
 
 ## Remote `--ctl` Control Socket
 
@@ -19,9 +19,9 @@ To drive a running Cadence GUI session from scripts or an AI/agent co-producer (
 # Launch GUI session with Unix control socket enabled
 cadence --empty --ctl
 
-# Inspect compact state, run typed actions or Ex commands, and listen to stereo audio
+# Inspect compact state, run typed actions or modal keys, and listen to stereo audio
 cadence ctl state --compact
-cadence ctl cmd "bpm 128" --compact
+cadence ctl action '{"op":"set_tempo","bpm":128.0}' --compact
 cadence ctl action '{"op":"play","playing":true}' --compact
 cadence ctl meters
 cadence ctl listen --bars 1..5 --out /tmp/preview.wav

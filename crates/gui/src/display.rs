@@ -789,6 +789,49 @@ pub fn trim_label(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Tail-truncate a filesystem path on char boundaries, snapping to a path separator
+/// when possible so the rightmost folder/filename remains intact (e.g.
+/// `…/examples/midnight-pulse/project.json`).
+pub fn trim_path_tail(path: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars {
+        return path.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".into();
+    }
+    let tail = &chars[chars.len() - (max_chars - 1)..];
+    let snapped = if let Some(sep_idx) = tail.iter().position(|&c| c == '/' || c == '\\') {
+        if sep_idx + 1 < tail.len() {
+            &tail[sep_idx..]
+        } else {
+            tail
+        }
+    } else {
+        tail
+    };
+    let mut out = String::with_capacity(snapped.len() + 3);
+    out.push('…');
+    for &c in snapped {
+        out.push(c);
+    }
+    out
+}
+
+/// Compute a clamped scroll start index that centers `selected` within `visible` slots.
+pub fn centered_window_start(selected: usize, total: usize, visible: usize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    selected
+        .min(total.saturating_sub(1))
+        .saturating_sub(visible / 2)
+        .min(total.saturating_sub(visible))
+}
+
 /// Linearly interpolate `values` at normalized horizontal position `norm_x` and map into `plot` Y coordinates.
 pub(crate) fn sample_curve_y(values: &[f32], norm_x: f32, bounds: [f32; 2], plot: Rect) -> f32 {
     let fidx = norm_x.clamp(0.0, 1.0) * (values.len() - 1) as f32;
@@ -994,5 +1037,39 @@ mod tests {
             None,
         );
         assert_eq!(dl.base.curve_vertices.len(), 15);
+    }
+
+    #[test]
+    fn trim_path_tail_preserves_rightmost_folders_and_filename() {
+        let long_path = "/Users/studio/projects/cadence/sessions/midnight-pulse/project.json";
+        assert_eq!(trim_path_tail(long_path, 120), long_path);
+        assert_eq!(
+            trim_path_tail(long_path, 42),
+            "…/sessions/midnight-pulse/project.json"
+        );
+        assert_eq!(
+            trim_path_tail(long_path, 29),
+            "…/midnight-pulse/project.json"
+        );
+        assert_eq!(trim_path_tail(long_path, 28), "…/project.json");
+        assert_eq!(trim_path_tail(long_path, 10), "…ject.json");
+        assert_eq!(
+            trim_path_tail("/a/b/super-long-folder/", 12),
+            "…ong-folder/"
+        );
+        assert_eq!(trim_path_tail("/a/b/c", 1), "…");
+        assert_eq!(trim_path_tail("/a/b/c", 0), "");
+    }
+
+    #[test]
+    fn centered_window_start_clamps_start_middle_end_and_empty() {
+        assert_eq!(centered_window_start(0, 0, 5), 0);
+        assert_eq!(centered_window_start(3, 4, 5), 0);
+        assert_eq!(centered_window_start(0, 20, 6), 0);
+        assert_eq!(centered_window_start(2, 20, 6), 0);
+        assert_eq!(centered_window_start(10, 20, 6), 7);
+        assert_eq!(centered_window_start(19, 20, 6), 14);
+        assert_eq!(centered_window_start(99, 20, 6), 14);
+        assert_eq!(centered_window_start(5, 10, 1), 5);
     }
 }

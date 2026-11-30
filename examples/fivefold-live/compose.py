@@ -31,49 +31,67 @@ STEP_MS = 60_000 / BPM / 4
 BAR_MS = STEP_MS * 16
 KEY_DELAY = 0.012  # seconds per key in real-time replay
 
-# Parts configured on their lanes, (lane, part, phase):
-# Hands already holds [Backbeat, Build Eighths, Build Sixteenths, Crest Throw]
+# Launchable slots configured on their lanes, (lane_id, node_id, phase):
+# Hands already holds [Clap Backbeat, Clap Build Eighths, Clap Build Sixteenths]
 # in song order from its placements, so u2 / u3 launch the two builds.
-# Lift holds [Lift / Noise]; set its phase to restart so i1 restarts the riser.
-PARTS = [
-    ("Lift", "Lift / Noise", "restart"),
+# Lift (lane 8) holds [Two-bar Lift (node 19)]; set its phase to restart so i1 restarts the riser.
+LAUNCHABLES = [
+    (8, 19, "restart"),
 ]
-
-
-def quote(name: str) -> str:
-    return f'"{name}"' if " " in name or "/" in name else name
+HARMONIC_CURRENT_NODE_ID = 2
 
 
 def setup_steps():
-    keys = "".join(f":lane {lane} add {quote(part)} {phase}<Enter>" for lane, part, phase in PARTS)
-    return [
-        {"label": "Set the lift part to restart on launch", "keys": keys},
+    steps = [
+        {
+            "label": "Set the lift node to restart on launch",
+            "action": {
+                "op": "add_launchable",
+                "lane": lane_id,
+                "entry": {"node": node_id, "phase": phase},
+            },
+        }
+        for lane_id, node_id, phase in LAUNCHABLES
+    ]
+    steps.append(
         {
             "label": "Song edits made while playing land on the launch boundary",
-            "keys": ":quantize edits launch<Enter>",
-        },
-    ]
+            "action": {"op": "set_timing", "edits": "launch"},
+        }
+    )
+    return steps
 
 
-# (bar to act in, label, keys). Gestures happen half a bar in; section keys
+# (bar to act in, label, keys_or_action). Gestures happen half a bar in; section keys
 # land at the end of the current pass, everything else on the next downbeat.
 # Lane keys: q Cell, w Pulse, e Prism, r Weight, t Spark, y Breath, u Hands,
 # i Lift.
 PERFORMANCE = [
-    (3, "Pulse waits for Seed's pass to end", "2"),
-    (7, "Weight: the tonic bass joins", "3"),
-    (13, "A clap build in eighths over Weight", "u2"),
-    (15, "Sixteenths and the noise lift; Prism waits for the pass", "u3i14"),
-    (16, "Release the build as Prism arrives", "uuii"),
-    (23, "Unfold: the breakdown exposes the 64-step harmony", "5"),
-    (27, "Live edit: lift Harmonic Current's third quarter", ':value "Harmonic Current" 33 4<Enter>'),
-    (31, "Current: rolling bass under the edited harmony", "6"),
-    (35, "Drop the air for two bars", "e<m-m>"),
-    (37, "Bring it back", "e<m-m>"),
-    (39, "Crest", "7"),
-    (43, "Undo the harmony edit, on the bar", ":undo<Enter>"),
-    (47, "Landing: withdraw to cell, kick and bass", "8"),
-    (55, "Afterglow", "9"),
+    (3, "Pulse waits for Seed's pass to end", {"keys": ["2"]}),
+    (7, "Weight: the tonic bass joins", {"keys": ["3"]}),
+    (13, "A clap build in eighths over Weight", {"keys": ["u", "2"]}),
+    (15, "Sixteenths and the noise lift; Prism waits for the pass", {"keys": [{"text": "u3i14"}]}),
+    (16, "Release the build as Prism arrives", {"keys": [{"text": "uuii"}]}),
+    (23, "Unfold: the breakdown exposes the 64-step harmony", {"keys": ["5"]}),
+    (
+        27,
+        "Live edit: lift Harmonic Current's third quarter",
+        {
+            "action": {
+                "op": "set_value",
+                "node": HARMONIC_CURRENT_NODE_ID,
+                "step": 32,
+                "value": 4.0,
+            }
+        },
+    ),
+    (31, "Current: rolling bass under the edited harmony", {"keys": ["6"]}),
+    (35, "Drop the air for two bars", {"keys": ["e", "Alt+m"]}),
+    (37, "Bring it back", {"keys": ["e", "Alt+m"]}),
+    (39, "Crest", {"keys": ["7"]}),
+    (43, "Undo the harmony edit, on the bar", {"action": {"op": "undo"}}),
+    (47, "Landing: withdraw to cell, kick and bass", {"keys": ["8"]}),
+    (55, "Afterglow", {"keys": ["9"]}),
 ]
 END_BAR = 61
 
@@ -82,42 +100,43 @@ def perform_steps():
     steps = [
         {
             "label": "Follow playback, loop Seed, and arm take recording",
-            "keys": "tftltr",
+            "keys": [{"text": "tftltr"}],
             "wait_ms": 1000,
         },
-        {"label": "Jam", "keys": "gj", "expect": {"mode": "JAM"}, "wait_ms": 1000},
+        {"label": "Jam", "keys": ["g", "j"], "expect": {"mode": "JAM"}, "wait_ms": 1000},
     ]
     first = PERFORMANCE[0][0] - 1 + 0.5
     steps.append(
         {
             "label": "Seed: the five-step cell alone",
-            "keys": " ",
+            "keys": [{"text": " "}],
             "advance": f"{round(first * 16)} steps",
             "wait_ms": round(first * BAR_MS),
         }
     )
     position = first
-    for index, (bar, label, keys) in enumerate(PERFORMANCE):
+    for index, (bar, label, payload) in enumerate(PERFORMANCE):
         target = PERFORMANCE[index + 1][0] - 1 + 0.5 if index + 1 < len(PERFORMANCE) else END_BAR - 1
         bars = target - position
-        typing = len(keys) * KEY_DELAY * 1000
-        steps.append(
-            {
-                "label": label,
-                "keys": keys,
-                "advance": f"{round(bars * 16)} steps",
-                "wait_ms": max(150, round(bars * BAR_MS - typing)),
-            }
-        )
+        step = {"label": label, **payload}
+        step["advance"] = f"{round(bars * 16)} steps"
+        step["wait_ms"] = max(150, round(bars * BAR_MS))
+        steps.append(step)
         position = target
     steps.append(
         {
             "label": "Save the recorded take after one pass of Afterglow",
-            "keys": ":take save examples/fivefold-live/takes/set.take.jsonl<Enter>",
+            "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl"},
             "wait_ms": 600,
         }
     )
-    steps.append({"label": "Pause, leave Jam and return to the song", "keys": " <Esc><Home>", "wait_ms": 1200})
+    steps.append(
+        {
+            "label": "Pause, leave Jam and return to the song",
+            "keys": [{"text": " "}, "Esc", "Home"],
+            "wait_ms": 1200,
+        }
+    )
     return steps
 
 

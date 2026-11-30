@@ -37,8 +37,27 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 pub struct HostPollResult {
     /// Set when host background work (e.g. a `--ctl` control request) mutated state and needs redraw.
     pub redraw: bool,
-    /// Set when a host command requested clean GUI shutdown (e.g. `:q`).
+    /// Set when a host action requested clean GUI shutdown (e.g. `Action::Quit`).
     pub quit: bool,
+}
+
+/// Dimensions and scale factor of a PNG captured by [`FrameCapture::capture_png`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+}
+
+/// Offscreen PNG capture capability supplied to [`HostBridge::poll_host`] while the GPU window is live.
+pub trait FrameCapture {
+    fn capture_png(
+        &mut self,
+        frame: &cadence_app::view::FrameView,
+        out_path: &std::path::Path,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+    ) -> Result<CapturedFrame>;
 }
 
 /// Host runtime bridge supplied by the `cadence` binary to the GUI event loop.
@@ -50,7 +69,11 @@ pub trait HostBridge {
     /// Register an immediate event-loop wakeup callback invoked by off-GUI threads (such as `--ctl`).
     fn set_wake_callback(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
     /// Drain any pending host-initiated work (such as `--ctl` socket requests) synchronously on the GUI thread.
-    fn poll_host(&mut self, _app: &mut App) -> HostPollResult {
+    fn poll_host(
+        &mut self,
+        _app: &mut App,
+        _capture: Option<&mut dyn FrameCapture>,
+    ) -> HostPollResult {
         HostPollResult::default()
     }
 }
@@ -177,7 +200,7 @@ impl WindowGpu {
             present_mode,
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &surface_config);
@@ -212,6 +235,83 @@ impl WindowGpu {
             self.surface_config.width as f32 / scale,
             self.surface_config.height as f32 / scale,
         )
+    }
+}
+
+impl FrameCapture for WindowGpu {
+    fn capture_png(
+        &mut self,
+        frame: &cadence_app::view::FrameView,
+        out_path: &std::path::Path,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+    ) -> Result<CapturedFrame> {
+        let surface_w = self.surface_config.width.max(64);
+        let surface_h = self.surface_config.height.max(64);
+        let has_override = width_override.is_some() || height_override.is_some();
+        let (phys_w, phys_h, scale) = if has_override {
+            let (lw, lh) = self.logical_size();
+            let w = width_override.unwrap_or_else(|| (lw.round() as u32).max(64));
+            let h = height_override.unwrap_or_else(|| (lh.round() as u32).max(64));
+            (w.max(64), h.max(64), 1.0_f32)
+        } else {
+            (
+                surface_w,
+                surface_h,
+                (self.window.scale_factor() as f32).max(1.0),
+            )
+        };
+        let logical_w = phys_w as f32 / scale;
+        let logical_h = phys_h as f32 / scale;
+        let format = self.surface_config.format;
+        let (target_tex, target_view) =
+            headless::create_offscreen_target_with_format(&self.device, phys_w, phys_h, format);
+
+        let resized_temporarily =
+            phys_w != self.surface_config.width || phys_h != self.surface_config.height;
+        if resized_temporarily {
+            self.renderer.resize(&self.device, phys_w, phys_h);
+        }
+
+        let active_theme = Theme::from_id(frame.chrome.theme);
+        populate_display_list(
+            &mut self.display_list,
+            frame,
+            logical_w,
+            logical_h,
+            scale,
+            &active_theme,
+        );
+        let render_result = self.renderer.render(
+            &self.device,
+            &self.queue,
+            &target_view,
+            &self.display_list,
+            &active_theme,
+        );
+        if resized_temporarily {
+            self.renderer.resize(
+                &self.device,
+                self.surface_config.width.max(1),
+                self.surface_config.height.max(1),
+            );
+        }
+        render_result?;
+
+        let rgba = headless::readback_texture_rgba8(
+            &self.device,
+            &self.queue,
+            &target_tex,
+            phys_w,
+            phys_h,
+            format,
+        )?;
+        headless::save_rgba8_png(out_path, phys_w, phys_h, &rgba)?;
+        Ok(CapturedFrame {
+            width: phys_w,
+            height: phys_h,
+            scale,
+        })
     }
 }
 
@@ -275,8 +375,17 @@ impl GuiApp<'_> {
             }
             Err(err) => self.app.status = format!("{err:#}"),
         }
-        let host_polled = self.host.poll_host(self.app);
+        if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
+            self.update_viewport_metrics(lw, lh);
+        }
+        let host_polled = self.host.poll_host(
+            self.app,
+            self.gpu.as_mut().map(|g| g as &mut dyn FrameCapture),
+        );
         if host_polled.redraw {
+            if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
+                self.update_viewport_metrics(lw, lh);
+            }
             self.redraw_needed = true;
             result.redraw = true;
         }
@@ -321,8 +430,9 @@ impl GuiApp<'_> {
             mixer_bank_capacity(metrics.mixer_inner_w, total_channels, true).max(1);
         self.app.view_state.mixer_detail_rows =
             mixer_detail_visible_rows(metrics.mixer_inner_h).max(1);
-        self.app
-            .set_arrange_page_size(self.app.arrange_visible_bars() * 16);
+        self.app.arrange_ui.page_steps = None;
+        let page_steps = self.app.arrange_page_steps();
+        self.app.set_arrange_page_size(page_steps);
     }
 
     fn record_normal_window_size(&mut self, lw: f32, lh: f32) {

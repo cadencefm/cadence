@@ -1,5 +1,5 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
-//! markers, loop indicators, and range selection for `:keep A B` / `Alt+c`.
+//! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
 use crate::App;
 use cadence_core::take::TakeChange;
 
@@ -25,7 +25,7 @@ pub struct TakeBarSummary {
     /// 1-based song bar heard during this take bar (if within arrangement).
     pub song_bar: Option<usize>,
     pub in_loop: bool,
-    /// Active live overrides `(lane_index, part_name)` audible in this bar.
+    /// Active live overrides `(lane_index, node_name)` audible in this bar.
     pub overrides: Vec<(usize, String)>,
     pub edited: bool,
     pub muted_lanes: usize,
@@ -61,7 +61,8 @@ impl App {
                 events: Vec::new(),
             };
         };
-        let total_bars = take.steps().div_ceil(16).max(1) as usize;
+        let take_bar_steps = take.steps_per_bar();
+        let total_bars = take.bars() as usize;
         let cursor_bar = self.takes.cursor_bar.min(total_bars.saturating_sub(1));
         let mark_range = match (self.takes.mark_start, self.takes.mark_end) {
             (Some(a), Some(b)) => {
@@ -81,8 +82,8 @@ impl App {
         let states = take.states().unwrap_or_default();
         let mut bars = Vec::with_capacity(total_bars);
         for bar_idx in 0..total_bars {
-            let step = take.header.start_step + bar_idx as u64 * 16;
-            let bar_end = step + 16;
+            let step = take.header.start_step + bar_idx as u64 * take_bar_steps;
+            let bar_end = step + take_bar_steps;
             let st_idx = states
                 .partition_point(|(from, _)| *from <= step)
                 .saturating_sub(1);
@@ -92,7 +93,10 @@ impl App {
                         cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
                     });
                     let song_len = state.project.arrangement_steps().max(1) as u64;
-                    let sb = seg.song_step(step, song_len).map(|s| s as usize / 16 + 1);
+                    let state_bar_map = state.project.bar_map();
+                    let sb = seg
+                        .song_step(step, song_len)
+                        .map(|s| state_bar_map.bar_at_step(s).bar + 1);
                     let ovs: Vec<(usize, String)> = state
                         .active
                         .iter()
@@ -105,8 +109,8 @@ impl App {
                                 .unwrap_or(0);
                             let name = state
                                 .project
-                                .part(ov.part.part)
-                                .map_or_else(|| "?".into(), |p| p.name.clone());
+                                .node(ov.entry.node)
+                                .map_or_else(|| "?".into(), |n| n.display_name());
                             (lane_idx, name)
                         })
                         .collect();
@@ -145,7 +149,8 @@ impl App {
             .events
             .iter()
             .map(|ev| TakeEventMarker {
-                bar_offset: ev.at.saturating_sub(take.header.start_step) as f32 / 16.0,
+                bar_offset: ev.at.saturating_sub(take.header.start_step) as f32
+                    / take_bar_steps as f32,
                 label: ev.label.clone(),
                 is_edit: matches!(
                     ev.change,

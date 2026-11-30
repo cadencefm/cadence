@@ -6,9 +6,10 @@
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
 use crate::material::{
-    Audition, Boundary, Edit, Id, LanePart, LiveFlags, LiveSegment, Override, Project,
-    LIVE_RING_STEPS, STEPS_PER_BAR,
+    Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
+    LIVE_RING_STEPS,
 };
+use crate::params::ParamAddress;
 use crate::rack::RackPatch;
 use crate::score::ScoreWindow;
 use crate::timeline::{Segment, Timeline};
@@ -28,7 +29,7 @@ pub enum Change {
     },
     Launch {
         lane: Id,
-        part: LanePart,
+        entry: Launchable,
     },
     /// Arrangement timeline segment heard from the boundary.
     Timeline {
@@ -38,6 +39,12 @@ pub enum Change {
         lane: Id,
     },
     ReleaseAll,
+    /// A live value for any valid parameter address, heard in place of its written or
+    /// driven value, or its release back to written/driven state when `value` is `None`.
+    LiveValue {
+        target: ParamAddress,
+        value: Option<f32>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +58,7 @@ pub struct Pending {
 /// A gesture collected while staging, fired with the others on one boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StagedChange {
-    Launch { lane: Id, part: LanePart },
+    Launch { lane: Id, entry: Launchable },
     Release { lane: Id },
     Mute { lane: Id, muted: bool },
     Solo { lane: Id, solo: bool },
@@ -62,9 +69,11 @@ impl StagedChange {
     pub fn label(&self, project: &Project) -> String {
         let lane = |id| project.lane(id).map_or("?".to_string(), |l| l.name.clone());
         match self {
-            Self::Launch { lane: id, part } => format!(
+            Self::Launch { lane: id, entry } => format!(
                 "launch {} in {}",
-                project.part(part.part).map_or("?", |p| p.name.as_str()),
+                project
+                    .node(entry.node)
+                    .map_or_else(|| "?".to_string(), |n| n.display_name()),
                 lane(*id)
             ),
             Self::Release { lane: id } => format!("release {}", lane(*id)),
@@ -102,6 +111,8 @@ pub struct PerformanceState {
     pub flags: LiveFlags,
     pub active: Vec<Override>,
     pub timeline: Option<Segment>,
+    /// Live values overriding any valid address (sound or score, written or driven).
+    pub live_values: Vec<(ParamAddress, f32)>,
 }
 
 impl PerformanceState {
@@ -111,16 +122,24 @@ impl PerformanceState {
             Change::Song { project, .. } => {
                 self.project = Arc::clone(project);
                 self.active.retain(|a| self.project.override_valid(a));
+                self.live_values
+                    .retain(|(target, _)| self.project.validate_address(*target).is_ok());
                 if let Some(seg) = &mut self.timeline {
                     seg.end = self.project.end;
                 }
             }
             Change::Flags { flags } => self.flags = flags.clone(),
-            Change::Launch { lane, part } => {
-                launch_into(&self.project, &mut self.active, *lane, *part, at);
+            Change::Launch { lane, entry } => {
+                launch_into(&self.project, &mut self.active, *lane, *entry, at);
             }
             Change::Release { lane } => self.active.retain(|a| a.lane != *lane),
             Change::ReleaseAll => self.active.clear(),
+            Change::LiveValue { target, value } => {
+                self.live_values.retain(|(other, _)| other != target);
+                if let Some(value) = value.filter(|v| v.is_finite()) {
+                    self.live_values.push((*target, value));
+                }
+            }
         }
     }
 }
@@ -133,7 +152,7 @@ pub struct Performance {
     timeline: Timeline,
     /// Waiting changes, in the order they were made.
     pub pending: Vec<Pending>,
-    /// Transient pattern audition layered on (or soloed on) the ring.
+    /// Transient node audition layered on (or soloed on) the ring.
     /// Never recorded in takes and never kept by Keep.
     pub audition: Option<Audition>,
     /// The transport step triggered next.
@@ -144,8 +163,8 @@ pub struct Performance {
     /// Increments with every live change; separate from the song revision.
     pub sequence: u64,
     next_id: u64,
-    /// The last part each lane played, for toggling it back on.
-    pub last_part: Vec<(Id, LanePart)>,
+    /// The last node each lane launched, for toggling it back on.
+    pub last_launch: Vec<(Id, Launchable)>,
 }
 
 impl Performance {
@@ -161,6 +180,7 @@ impl Performance {
                 flags,
                 active: Vec::new(),
                 timeline: Some(initial),
+                live_values: Vec::new(),
             },
             timeline: Timeline::new(initial),
             pending: Vec::new(),
@@ -170,7 +190,7 @@ impl Performance {
             base: 0,
             sequence: 0,
             next_id: 1,
-            last_part: Vec::new(),
+            last_launch: Vec::new(),
         }
     }
 
@@ -245,10 +265,30 @@ impl Performance {
         self.state.project = Arc::new(project.clone());
         self.state.flags = flags.clone();
         self.state.active.retain(|a| project.override_valid(a));
+        self.state
+            .live_values
+            .retain(|(target, _)| project.validate_address(*target).is_ok());
         if let Some(seg) = &mut self.state.timeline {
             seg.end = project.end;
         }
         self.rebuild_timeline();
+        self.sequence += 1;
+    }
+
+    /// Apply channel mute/solo state immediately onto heard flags and onto any queued
+    /// `Change::Flags` without disturbing lane flags or landing pending launches/timeline remaps.
+    pub fn apply_channel_flags(&mut self, flags: &LiveFlags) {
+        fn copy_channel_flags(dst: &mut LiveFlags, src: &LiveFlags) {
+            dst.muted_channels = src.muted_channels.clone();
+            dst.solo_channels = src.solo_channels.clone();
+            dst.master_muted = src.master_muted;
+        }
+        copy_channel_flags(&mut self.state.flags, flags);
+        for pending in &mut self.pending {
+            if let Change::Flags { flags: queued } = &mut pending.change {
+                copy_channel_flags(queued, flags);
+            }
+        }
         self.sequence += 1;
     }
 
@@ -257,16 +297,13 @@ impl Performance {
         if !self.playing {
             return Ok(self.next_step);
         }
-        let Some(quantum) = boundary.quantum(project)? else {
-            return Ok(self.next_step);
-        };
         let next = self.next_step;
-        let upcoming = next.div_ceil(quantum) * quantum;
+        let Some((previous, upcoming)) = boundary.previous_and_upcoming(project, next)? else {
+            return Ok(next);
+        };
         if next > 0 && upcoming > next {
             // A press just after a boundary usually meant that boundary.
-            let last = next - 1;
-            let previous = last / quantum * quantum;
-            let missed = last - previous + 1;
+            let missed = next - previous;
             if missed <= u64::from(project.timing.late_tolerance_steps) && previous != upcoming {
                 return Ok(previous);
             }
@@ -403,9 +440,9 @@ impl Performance {
         let mut landed = Vec::new();
         for pending in due {
             self.state.apply(pending.at, &pending.change);
-            if let Change::Launch { lane, part } = pending.change {
-                self.last_part.retain(|(l, _)| *l != lane);
-                self.last_part.push((lane, part));
+            if let Change::Launch { lane, entry } = pending.change {
+                self.last_launch.retain(|(l, _)| *l != lane);
+                self.last_launch.push((lane, entry));
             }
             landed.push(Landed {
                 at: pending.at,
@@ -433,6 +470,38 @@ impl Performance {
         landed
     }
 
+    /// The live value of `target`, if it has one.
+    pub fn live_value(&self, target: ParamAddress) -> Option<f32> {
+        self.state
+            .live_values
+            .iter()
+            .find(|(other, _)| *other == target)
+            .map(|(_, value)| *value)
+    }
+
+    /// Every live value now heard.
+    pub fn live_values(&self) -> &[(ParamAddress, f32)] {
+        &self.state.live_values
+    }
+
+    /// Give `target` a live value, or release it with `None`. A live value is heard at
+    /// once rather than on a boundary: it is a hand on a control, not a musical event.
+    pub fn set_live_value(
+        &mut self,
+        target: ParamAddress,
+        value: Option<f32>,
+        label: String,
+    ) -> Landed {
+        let change = Change::LiveValue { target, value };
+        self.state.apply(self.next_step, &change);
+        self.sequence += 1;
+        Landed {
+            at: self.next_step,
+            change,
+            label,
+        }
+    }
+
     /// Activity a lane will have once every pending change lands.
     pub fn expected(&self) -> Vec<Override> {
         let mut state = self.state.clone();
@@ -442,11 +511,11 @@ impl Performance {
         state.active
     }
 
-    pub fn last_part(&self, lane: Id) -> Option<LanePart> {
-        self.last_part
+    pub fn last_launch(&self, lane: Id) -> Option<Launchable> {
+        self.last_launch
             .iter()
             .find(|(l, _)| *l == lane)
-            .map(|(_, p)| *p)
+            .map(|(_, entry)| *entry)
     }
 
     pub fn lane_state(&self, lane: Id) -> Option<&Override> {
@@ -475,7 +544,7 @@ impl Performance {
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
-        self.base = last / STEPS_PER_BAR as u64 * STEPS_PER_BAR as u64;
+        self.base = statics.bar_map().snap_bar_down(last);
         let mut owned: Vec<(u64, PerformanceState)> = vec![(0, self.state.clone())];
         for pending in self.ordered() {
             let mut next = owned.last().expect("first segment").1.clone();
@@ -495,54 +564,50 @@ impl Performance {
                 active: &state.active,
                 timeline: state.timeline,
                 audition: self.audition,
+                live_values: &state.live_values,
             })
             .collect();
         statics.compile_live_with_audition(current_flags, self.base, &segments, audition_patch)
     }
 }
 
-/// A lane starts a part by value; the newest launch takes the part's instrument
-/// from any other lane playing it.
+/// A lane starts a node by value, replacing what that lane was playing. Other lanes are
+/// left alone, including lanes that play the same instrument.
 pub(crate) fn launch_into(
     project: &Project,
     active: &mut Vec<Override>,
     lane: Id,
-    part: LanePart,
+    entry: Launchable,
     at: u64,
 ) {
-    if project.lane(lane).is_none() || project.part(part.part).is_none() {
+    if project.lane(lane).is_none() || project.node(entry.node).is_none() {
         return;
-    }
-    if let Some(instrument) = project.part_instrument(part.part) {
-        active.retain(|a| project.part_instrument(a.part.part) != Some(instrument));
     }
     active.retain(|a| a.lane != lane);
     active.push(Override {
         lane,
-        part,
+        entry,
         anchor: at,
     });
     active.sort_by_key(|a| a.lane);
 }
 
-/// `bar.beat.step`, one-based, for a transport step.
-pub fn position_label(step: u64) -> String {
-    format!(
-        "{:03}.{}.{}",
-        step / 16 + 1,
-        step % 16 / 4 + 1,
-        step % 4 + 1
-    )
+/// `bar.beat.step`, one-based, for a transport step under `bar_map`.
+pub fn position_label_in(step: u64, bar_map: &crate::material::BarMap) -> String {
+    bar_map.format_pos(step)
 }
 
-/// Beats (rounded up) until a step, from the step about to play.
-pub fn beats_until(next_step: u64, at: u64) -> u64 {
-    at.saturating_sub(next_step).div_ceil(4)
+/// Beats (rounded up) until `at`, from the step about to play under `bar_map`.
+pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap) -> u64 {
+    let spb = (bar_map.bar_at_step(next_step).meter.steps_per_beat() as u64).max(1);
+    at.saturating_sub(next_step).div_ceil(spb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mixer::ChannelRef;
+    use crate::params::{ConductorSlotParam, RackParam, VoiceSlotParam};
 
     #[test]
     fn boundary_never_snaps_backward_on_exact_boundary_and_update_heard_preserves_pending() {
@@ -568,7 +633,7 @@ mod tests {
             32,
             Change::Launch {
                 lane: project.lanes[0].id,
-                part: LanePart::new(project.parts[0].id),
+                entry: project.lanes[0].launch[0],
             },
             "launch".into(),
         );
@@ -585,6 +650,46 @@ mod tests {
             1,
             "update_heard_project must preserve pending live changes"
         );
+    }
+
+    #[test]
+    fn live_values_retain_any_valid_sound_or_score_address_and_prune_removed_entities() {
+        let project = Project::demo();
+        let mut perf = Performance::new(&project);
+
+        let sound_addr = ParamAddress::Rack {
+            instrument: project.instruments[0].id,
+            param: RackParam::Cutoff,
+        };
+        let score_lane_addr = ParamAddress::Lane {
+            lane: project.lanes[0].id,
+            slot: VoiceSlotParam::Dynamics,
+        };
+        let score_song_addr = ParamAddress::Song {
+            slot: ConductorSlotParam::Feel,
+        };
+        let removed_lane_addr = ParamAddress::Lane {
+            lane: project.lanes[2].id,
+            slot: VoiceSlotParam::Transpose,
+        };
+
+        perf.set_live_value(sound_addr, Some(0.42), "cutoff".into());
+        perf.set_live_value(score_lane_addr, Some(0.75), "dynamics".into());
+        perf.set_live_value(score_song_addr, Some(0.18), "feel".into());
+        perf.set_live_value(removed_lane_addr, Some(0.5), "transpose".into());
+
+        // Removing lane 3 invalidates only `removed_lane_addr`; undriven sound and score
+        // addresses remain valid and are retained across song updates.
+        let mut trimmed = project.clone();
+        let removed_lane = trimmed.lanes[2].id;
+        trimmed.ducks.retain(|d| d.source_lane != removed_lane);
+        trimmed.lanes.retain(|l| l.id != removed_lane);
+
+        perf.update_heard_project(&trimmed, &LiveFlags::default());
+        assert_eq!(perf.live_value(sound_addr), Some(0.42));
+        assert_eq!(perf.live_value(score_lane_addr), Some(0.75));
+        assert_eq!(perf.live_value(score_song_addr), Some(0.18));
+        assert_eq!(perf.live_value(removed_lane_addr), None);
     }
 
     #[test]
@@ -611,5 +716,81 @@ mod tests {
         assert_eq!(rewound_window.start, 0);
         assert!(rewound_window.contains(0));
         assert!(!perf.needs_extension());
+    }
+
+    #[test]
+    fn apply_channel_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
+        let project = Project::demo();
+        let lane0 = project.lanes[0].id;
+        let lane1 = project.lanes[1].id;
+        let launch0 = project.lanes[0].launch[0];
+        let ch0 = project.mixer.channels[0].id;
+
+        let mut initial_flags = LiveFlags::default();
+        initial_flags.set_lane_muted(lane0, true);
+        let mut perf = Performance::new_with_flags(&project, initial_flags);
+        perf.playing = true;
+        perf.next_step = 4;
+
+        // Queue a bar-boundary lane launch, a section timeline remap, and a lane-mute flag change.
+        perf.enqueue(
+            16,
+            Change::Launch {
+                lane: lane0,
+                entry: launch0,
+            },
+            "launch".into(),
+        );
+        let jump_seg = Segment::new(16, 64, None, project.end);
+        perf.enqueue(
+            16,
+            Change::Timeline { segment: jump_seg },
+            "jump section".into(),
+        );
+        let mut queued_flags = perf.heard_flags().clone();
+        queued_flags.set_lane_muted(lane1, true);
+        perf.enqueue(
+            16,
+            Change::Flags {
+                flags: queued_flags.clone(),
+            },
+            "mute lane 1".into(),
+        );
+
+        let seq_before = perf.sequence;
+        let mut channel_update = queued_flags.clone();
+        channel_update
+            .set_channel_muted(ChannelRef::Channel(ch0), true)
+            .unwrap();
+        channel_update
+            .set_channel_muted(ChannelRef::Master, true)
+            .unwrap();
+        perf.apply_channel_flags(&channel_update);
+
+        assert_eq!(perf.sequence, seq_before + 1);
+        // Channel mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        assert!(perf.heard_flags().lane_muted(lane0));
+        assert!(
+            !perf.heard_flags().lane_muted(lane1),
+            "pending lane mute must not leak early onto heard flags"
+        );
+        // Pending launch, timeline remap, and lane flags remain queued untouched.
+        assert_eq!(perf.pending.len(), 3);
+        assert!(perf.active().is_empty());
+        assert_eq!(perf.heard_segment().song, 0);
+
+        // Once transport crosses step 16, pending changes land and keep the channel mutes intact.
+        perf.next_step = 17;
+        let landed = perf.land_due();
+        assert_eq!(landed.len(), 3);
+        assert!(perf.pending.is_empty());
+        assert_eq!(perf.active().len(), 1);
+        assert_eq!(perf.last_launch(lane0), Some(launch0));
+        assert_eq!(perf.heard_segment(), jump_seg);
+        assert!(perf.heard_flags().lane_muted(lane1));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
     }
 }

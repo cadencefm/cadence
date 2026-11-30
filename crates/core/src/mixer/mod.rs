@@ -53,7 +53,7 @@ pub struct Mixer {
     pub ducks: Vec<Duck>,
     #[serde(default, skip_serializing_if = "LiveFlags::is_empty")]
     pub flags: LiveFlags,
-    /// Compiled custom project-pattern trigger grids for `Filter` inserts with `env_pattern_id: Some(..)`.
+    /// Compiled custom project-node trigger grids for `Filter` inserts with `env_node_id: Some(..)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filter_env_triggers: Vec<(u64, CompiledFilterPattern)>,
     /// Lock-free snapshot of external rhythmic filter grooves prepared off the audio thread.

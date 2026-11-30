@@ -395,57 +395,69 @@ fn parse_riff_wave(bytes: &[u8]) -> Option<RiffParse<'_>> {
     })
 }
 
-/// Encode standard RIFF metadata chunks (`inst`, `smpl`, and optional `cue ` + `LIST/adtl/labl`)
+/// Encode standard RIFF metadata chunks (optional `inst`, `smpl`, and `cue ` + `LIST/adtl/labl`)
 /// with exact 2-byte RIFF word alignment. Shared by [`write_wav_with_metadata`] and
 /// [`update_wav_riff_metadata_bytes`].
 fn encode_riff_metadata_chunks(sample_rate: u32, frames: usize, meta: &SampleMetadata) -> Vec<u8> {
     let mut out = Vec::new();
     let root = meta.root_midi.min(127);
-    let fine_i8 = meta.fine_cents.round().clamp(-50.0, 50.0) as i8;
-    let lo_note = meta.low_midi.unwrap_or(0).min(127);
-    let hi_note = meta.high_midi.unwrap_or(127).min(127).max(lo_note);
-    let lo_vel = meta.low_vel.unwrap_or(0).min(127);
-    let hi_vel = meta.high_vel.unwrap_or(127).min(127).max(lo_vel).max(1);
-
-    // 7-byte RIFF `inst` chunk (+ 1 word-alignment pad byte).
-    out.extend_from_slice(b"inst");
-    out.extend_from_slice(&7u32.to_le_bytes());
-    out.extend_from_slice(&[root, fine_i8 as u8, 0, lo_note, hi_note, lo_vel, hi_vel]);
-    out.push(0);
-
-    // RIFF `smpl` chunk (MIDI unity note, pitch fraction, and optional loop record).
+    let fine_nonzero = meta.fine_cents.is_finite() && meta.fine_cents != 0.0;
     let has_loop = meta.loop_mode != SampleLoopMode::Off && meta.loop_end > meta.loop_start;
-    let smpl_body_len: usize = if has_loop { 36 + 24 } else { 36 };
-    let sample_period_ns = (1_000_000_000u64 / u64::from(sample_rate.max(1))) as u32;
-    let pitch_frac = if meta.fine_cents.is_finite() && meta.fine_cents > 0.0 {
-        ((f64::from(meta.fine_cents.clamp(0.0, 99.999)) / 100.0) * f64::from(u32::MAX)).round()
-            as u32
-    } else {
-        0
-    };
-    let mut smpl = vec![0u8; smpl_body_len];
-    smpl[8..12].copy_from_slice(&sample_period_ns.to_le_bytes());
-    smpl[12..16].copy_from_slice(&u32::from(root).to_le_bytes());
-    smpl[16..20].copy_from_slice(&pitch_frac.to_le_bytes());
-    if has_loop {
-        let loop_start = meta.loop_start.min(frames.saturating_sub(1)) as u32;
-        let loop_end_inclusive = meta
-            .loop_end
-            .min(frames)
-            .saturating_sub(1)
-            .max(loop_start as usize) as u32;
-        let loop_type: u32 = match meta.loop_mode {
-            SampleLoopMode::PingPong => 1,
-            _ => 0,
-        };
-        smpl[28..32].copy_from_slice(&1u32.to_le_bytes());
-        smpl[40..44].copy_from_slice(&loop_type.to_le_bytes());
-        smpl[44..48].copy_from_slice(&loop_start.to_le_bytes());
-        smpl[48..52].copy_from_slice(&loop_end_inclusive.to_le_bytes());
+
+    // 7-byte RIFF `inst` chunk (+ 1 word-alignment pad byte) only when pitch/key/vel metadata is explicit.
+    if meta.has_root
+        || fine_nonzero
+        || meta.low_midi.is_some()
+        || meta.high_midi.is_some()
+        || meta.low_vel.is_some()
+        || meta.high_vel.is_some()
+    {
+        let fine_i8 = meta.fine_cents.round().clamp(-50.0, 50.0) as i8;
+        let lo_note = meta.low_midi.unwrap_or(0).min(127);
+        let hi_note = meta.high_midi.unwrap_or(127).min(127).max(lo_note);
+        let lo_vel = meta.low_vel.unwrap_or(0).min(127);
+        let hi_vel = meta.high_vel.unwrap_or(127).min(127).max(lo_vel).max(1);
+
+        out.extend_from_slice(b"inst");
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(&[root, fine_i8 as u8, 0, lo_note, hi_note, lo_vel, hi_vel]);
+        out.push(0);
     }
-    out.extend_from_slice(b"smpl");
-    out.extend_from_slice(&(smpl.len() as u32).to_le_bytes());
-    out.extend_from_slice(&smpl);
+
+    // RIFF `smpl` chunk (MIDI unity note, pitch fraction, and optional loop record) only when explicit.
+    if meta.has_root || has_loop || fine_nonzero {
+        let smpl_body_len: usize = if has_loop { 36 + 24 } else { 36 };
+        let sample_period_ns = (1_000_000_000u64 / u64::from(sample_rate.max(1))) as u32;
+        let pitch_frac = if meta.fine_cents.is_finite() && meta.fine_cents > 0.0 {
+            ((f64::from(meta.fine_cents.clamp(0.0, 99.999)) / 100.0) * f64::from(u32::MAX)).round()
+                as u32
+        } else {
+            0
+        };
+        let mut smpl = vec![0u8; smpl_body_len];
+        smpl[8..12].copy_from_slice(&sample_period_ns.to_le_bytes());
+        smpl[12..16].copy_from_slice(&u32::from(root).to_le_bytes());
+        smpl[16..20].copy_from_slice(&pitch_frac.to_le_bytes());
+        if has_loop {
+            let loop_start = meta.loop_start.min(frames.saturating_sub(1)) as u32;
+            let loop_end_inclusive = meta
+                .loop_end
+                .min(frames)
+                .saturating_sub(1)
+                .max(loop_start as usize) as u32;
+            let loop_type: u32 = match meta.loop_mode {
+                SampleLoopMode::PingPong => 1,
+                _ => 0,
+            };
+            smpl[28..32].copy_from_slice(&1u32.to_le_bytes());
+            smpl[40..44].copy_from_slice(&loop_type.to_le_bytes());
+            smpl[44..48].copy_from_slice(&loop_start.to_le_bytes());
+            smpl[48..52].copy_from_slice(&loop_end_inclusive.to_le_bytes());
+        }
+        out.extend_from_slice(b"smpl");
+        out.extend_from_slice(&(smpl.len() as u32).to_le_bytes());
+        out.extend_from_slice(&smpl);
+    }
 
     // Standard RIFF `cue ` chunk + optional `LIST`/`adtl` (`labl`) slice markers.
     let mut slices = meta.slices.clone();
@@ -2115,6 +2127,108 @@ mod decode_and_metadata_tests {
         assert_eq!(loaded_mono.meta.low_midi, Some(42));
         assert_eq!(loaded_mono.meta.high_midi, Some(42));
         assert_eq!(loaded_mono.meta.loop_mode, SampleLoopMode::Off);
+    }
+
+    #[test]
+    fn default_metadata_emits_no_inst_or_smpl_chunks_while_slices_and_explicit_meta_roundtrip() {
+        let has_chunk = |wav: &[u8], tag: &[u8; 4]| -> bool {
+            let mut pos = 12usize;
+            while pos + 8 <= wav.len() {
+                let cid = &wav[pos..pos + 4];
+                let csz = read_le_u32(wav, pos + 4).unwrap_or(0) as usize;
+                if cid == tag {
+                    return true;
+                }
+                let body_start = pos + 8;
+                let padded = csz.saturating_add(csz & 1);
+                pos = body_start.saturating_add(padded);
+            }
+            false
+        };
+
+        let left: Vec<f32> = (0..512).map(|i| ((i as f32) * 0.05).sin() * 0.5).collect();
+
+        // 1. Default metadata must emit neither `inst` nor `smpl`, keeping `has_root == false`.
+        let plain = encode_wav_with_metadata_bytes(&left, None, 48_000, &SampleMetadata::default())
+            .unwrap();
+        assert!(!has_chunk(&plain, b"inst"));
+        assert!(!has_chunk(&plain, b"smpl"));
+        assert!(!has_chunk(&plain, b"cue "));
+        let decoded_plain = decode_sample_bytes(
+            &plain,
+            "Violin_C3".into(),
+            "Violin_C3.wav".into(),
+            PathBuf::from("Violin_C3.wav"),
+        )
+        .unwrap();
+        assert!(!decoded_plain.meta.has_root);
+        assert_eq!(decoded_plain.meta.low_midi, None);
+        assert_eq!(decoded_plain.meta.high_midi, None);
+        assert_eq!(decoded_plain.meta.low_vel, None);
+        assert_eq!(decoded_plain.meta.high_vel, None);
+
+        // 2. Slices-only metadata emits `cue ` + `LIST` without `inst` or `smpl`.
+        let slices_only = SampleMetadata {
+            slices: vec![
+                SampleSlice::new(0, Some("Hit 1".into())),
+                SampleSlice::new(256, Some("Hit 2".into())),
+            ],
+            ..SampleMetadata::default()
+        };
+        let sliced_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &slices_only).unwrap();
+        assert!(!has_chunk(&sliced_wav, b"inst"));
+        assert!(!has_chunk(&sliced_wav, b"smpl"));
+        assert!(has_chunk(&sliced_wav, b"cue "));
+        assert!(has_chunk(&sliced_wav, b"LIST"));
+        let decoded_sliced = decode_sample_bytes(
+            &sliced_wav,
+            "Break".into(),
+            "Break.wav".into(),
+            PathBuf::from("Break.wav"),
+        )
+        .unwrap();
+        assert!(!decoded_sliced.meta.has_root);
+        assert_eq!(decoded_sliced.meta.slices, slices_only.slices);
+
+        // 3. Loop-only metadata emits `smpl` without `inst` and roundtrips loop bounds.
+        let loop_only = SampleMetadata {
+            loop_mode: SampleLoopMode::Forward,
+            loop_start: 64,
+            loop_end: 320,
+            ..SampleMetadata::default()
+        };
+        let looped_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &loop_only).unwrap();
+        assert!(!has_chunk(&looped_wav, b"inst"));
+        assert!(has_chunk(&looped_wav, b"smpl"));
+        let decoded_loop = decode_sample_bytes(
+            &looped_wav,
+            "Pad".into(),
+            "Pad.wav".into(),
+            PathBuf::from("Pad.wav"),
+        )
+        .unwrap();
+        assert_eq!(decoded_loop.meta.loop_mode, SampleLoopMode::Forward);
+        assert_eq!(decoded_loop.meta.loop_start, 64);
+        assert_eq!(decoded_loop.meta.loop_end, 320);
+
+        // 4. Key-range-only metadata emits `inst` without `smpl` and roundtrips bounds.
+        let range_only = SampleMetadata {
+            low_midi: Some(48),
+            high_midi: Some(60),
+            ..SampleMetadata::default()
+        };
+        let ranged_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &range_only).unwrap();
+        assert!(has_chunk(&ranged_wav, b"inst"));
+        assert!(!has_chunk(&ranged_wav, b"smpl"));
+        let decoded_range = decode_sample_bytes(
+            &ranged_wav,
+            "Zone".into(),
+            "Zone.wav".into(),
+            PathBuf::from("Zone.wav"),
+        )
+        .unwrap();
+        assert_eq!(decoded_range.meta.low_midi, Some(48));
+        assert_eq!(decoded_range.meta.high_midi, Some(60));
     }
 
     #[test]

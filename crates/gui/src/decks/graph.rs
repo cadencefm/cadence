@@ -1,5 +1,5 @@
 //! GPU Live Relationship / Patchbay Graph deck (`gG`):
-//! 5 signal-flow columns (`SOURCES` → `DERIVED` → `PARTS` → `INSTRUMENTS` → `MIXER / FX`)
+//! 5 signal-flow columns (`SOURCES` → `DERIVED` → `LANES` → `INSTRUMENTS` → `MIXER / FX`)
 //! linked by smooth cubic-Bezier GPU patch cables with upstream + downstream path illumination
 //! and Reason/ReWire back-panel offscreen cable routing + scroll indicators.
 //!
@@ -67,7 +67,7 @@ pub fn draw_graph(
         dl,
         legend_row,
         &[
-            ("PATTERN", theme.accent.focus),
+            ("NODE", theme.accent.focus),
             ("SIGNAL", theme.accent.routing),
             ("MOD", theme.accent.modulation),
             ("MACRO", theme.accent.audition),
@@ -90,7 +90,10 @@ pub fn draw_graph(
                         GraphTarget::Instrument(_) | GraphTarget::Channel(_) => {
                             audio_activity_norm(node.activity)
                         }
-                        _ => node.activity.clamp(0.0, 1.0),
+                        GraphTarget::Node(_)
+                        | GraphTarget::Lane(_)
+                        | GraphTarget::Macro(_)
+                        | GraphTarget::Effect(_) => node.activity.clamp(0.0, 1.0),
                     };
                     let mut cn = CableNode::new(
                         &node.name,
@@ -101,7 +104,7 @@ pub fn draw_graph(
                     cn.activity = activity;
                     cn.hot = node.hot || node.activity > 1.0;
                     cn.clipped = node.clipped;
-                    cn.bypassed = node.is_effect && node.is_bypassed;
+                    cn.bypassed = node.is_bypassed;
                     cn.selected = node.selected;
                     cn.in_path = node.in_path;
                     cn.indented = node.is_effect;
@@ -148,9 +151,17 @@ mod tests {
         GraphNode {
             col,
             row,
-            target: GraphTarget::Pattern((col * 100 + row + 1) as u64),
+            target: if col == 2 {
+                GraphTarget::Lane((col * 100 + row + 1) as u64)
+            } else {
+                GraphTarget::Node((col * 100 + row + 1) as u64)
+            },
             name: format!("Node {col}:{row}"),
-            badge: "PAT".into(),
+            badge: if col == 2 {
+                "LANE".into()
+            } else {
+                "NOTES".into()
+            },
             detail: "16 steps".into(),
             color_index: row,
             activity: 0.0,
@@ -184,7 +195,7 @@ mod tests {
                     nodes: col1_nodes,
                 },
                 GraphColumn {
-                    title: "PARTS",
+                    title: "LANES",
                     nodes: vec![],
                 },
                 GraphColumn {
@@ -275,8 +286,12 @@ mod tests {
                     nodes: vec![dummy_node(0, 0, true, true)],
                 },
                 GraphColumn {
-                    title: "PARTS",
-                    nodes: vec![dummy_node(1, 0, false, true)],
+                    title: "LANES",
+                    nodes: vec![GraphNode {
+                        target: GraphTarget::Lane(2),
+                        badge: "LANE".into(),
+                        ..dummy_node(1, 0, false, true)
+                    }],
                 },
             ],
             edges: vec![GraphEdge {

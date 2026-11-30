@@ -2,7 +2,7 @@
 
 **32 bars · 108 BPM · D Dorian · ~1:11**
 
-*Glass Cathedral* highlights Cadence's contemplative, polymetric generative side — built from 100% pure synthesis, retained pattern algebra, playable ambient Macros (`M1..M4`), automated spatial `Send` swells, and lush native DSP (`Chorus`, polymetric 5/16 `Delay`, 5.8s `Reverb`, surgical `Eq`, and a 4-stage studio mastering chain).
+*Glass Cathedral* highlights Cadence's contemplative, polymetric generative side — built from 100% pure synthesis, retained node algebra, playable ambient Macros (`M1..M4`), automated spatial `Send` swells, and lush native DSP (`Chorus`, polymetric 5/16 `Delay`, 5.8s `Reverb`, surgical `Eq`, and a 4-stage studio mastering chain).
 
 ## Play & Inspect
 
@@ -21,15 +21,15 @@ Once open:
 - Press **`Space`** to play from Bar 1, or jump directly to **`⌥1` Nave**, **`⌥2` Refraction**, **`⌥3` Resonance**, or **`⌥4` Stillness** on the next bar boundary.
 - Press **`gk`** to open the **Macros Deck** and perform **`M2 Glass Shimmer`**, **`M3 Echo Orbit`**, and **`M4 Cello Depth`** in real time while **`M1 Vault Bloom`** glides across its automated 32-bar arc.
 - Press **`gG`** to inspect the Signal Graph, including the dedicated `Glass` / `Chimes` silk EQs, `Tap` 5/16 delay, `Cathedral` 5.8s reverb, and 4-stage `Master` chain.
-- Press **`:open "Cathedral Bells"`** then **`gp`** to edit the inline `:mini` chimes.
+- Press **`:`** (Fuzzy Action Palette), type **`Cathedral Bells`**, and press **`Enter`** to inspect the sub-step crystalline chimes.
 
 ## Musical Structure (4 Sections × 8 Bars)
 
 | Section | Bars | Key | Musical Arc |
 | --- | --- | --- | --- |
 | **1. Nave** | 1–8 | `⌥1` | Chorused D-Dorian 9th pad opens inside the stone vault; mono legato Cello drone & 7×11 Glass Marimba enter at Bar 5 |
-| **2. Refraction** | 9–16 | `⌥2` | Celesta-voiced `Crystal Chime` Mini bells enter on the right; `Euclidean(5,16)` Soft Pulse & swung Micro Dust arrive at Bar 13 |
-| **3. Resonance** | 17–24 | `⌥3` | `Glass 5/11` shifts into cascading `Triplet Rain` (`3/2` random arp); `M1 Vault Bloom` peaks with breathing 5/16 delay swells |
+| **2. Refraction** | 9–16 | `⌥2` | Celesta-voiced `Crystal Chime` bells (`Cathedral Bells`) enter on the right; `Euclidean(5,16)` Soft Pulse & swung Micro Dust arrive at Bar 13 |
+| **3. Resonance** | 17–24 | `⌥3` | `Glass Phasing` shifts into cascading `Triplet Rain` (`3/2` random arp); `M1 Vault Bloom` peaks with breathing 5/16 delay swells |
 | **4. Stillness** | 25–32 | `⌥4` | Layers recede gracefully into Pad + Cello; `Pad -> Cathedral` blooms on Bar 31 and Bar 32 dissolves naturally into the 5.8s reverb tail |
 
 ## Playable Macros & Automated Spatial Sends
@@ -45,9 +45,9 @@ Once open:
 
 ## Key Generative Techniques
 
-- **Polymetric Phasing (`SeededValues(7)` × `Euclidean(5, 11)`):** A 7-step deterministic seeded melody masked by an 11-step Euclidean rhythm creates a 77-step evolving glass marimba canon, mirrored every 3rd cycle via **`Every(3, GlassStream, Reverse(GlassStream))`**.
-- **Triplet Rain (`TimeScale(3/2)` over `Arp(Random)`):** A random arpeggiator sampling sustained D-Dorian 9th chords (`Dm9 → G13 → Cmaj7 → Am7`) is time-compressed `3:2` into floating triplet raindrops.
-- **Dedicated Celesta-Voiced Mini Bells (`Cathedral Bells`):** `d5 ~ [a5 c6] ~ ~ f5 [e5 d5] ~ a4 ~ [c5 e5 g5] ~ ~ [f5 a5] ~ ~` plays through its own softer `Crystal Chime` patch (panned right against `Glass Marimba` left) so the climax shimmers without upper-mid clash.
+- **Polymetric Phasing (`SeededValues(7)` × `Euclidean(5, 11)`):** A 7-step deterministic seeded melody paired with an 11-step Euclidean rhythm creates a 77-step evolving glass marimba canon, mirrored every 3rd cycle via **`Every(3, GlassStream, Reverse(GlassStream))`**.
+- **Triplet Rain (`TimeScale(3/2)` over `Arp(Random)`):** A random arpeggiator sampling sustained D-Dorian 9th chords (`Dm9 → G13 → Cmaj7 → Am7`) is time-compressed `3:2` into floating triplet raindrops, transposed `+12 st` and scaled to `52%` velocity in its transform chain.
+- **Dedicated Celesta-Voiced Chimes (`Cathedral Bells`):** Sub-step `NoteEvent` flourishes (half-step pairs and triplet triad arpeggiations) play through a dedicated softer `Crystal Chime` patch panned right against `Glass Marimba` left so the climax shimmers without upper-mid clash.
 - **Grounded Cello & Micro-Percussion:** `RangeFold(36..48)` keeps the mono legato Cello Drone locked in `C2..C3`, paired with an `Euclidean(5, 16)` warm D2 soft pulse and `Swing(0.22)` → `Chance(0.36)` bandpass micro-dust.
 
 ## Studio Mix & Mastering Chain

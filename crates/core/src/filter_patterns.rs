@@ -4,7 +4,7 @@
 //! Supports 8th-, 16th-, and 32nd-note step resolutions, variable pattern lengths
 //! (`1..=64`, including odd-meter polyrhythms), per-step velocity accents (`0..=127`),
 //! and snappy vs. smooth-attack sweep contours — usable both standalone in any Cadence
-//! track (alongside custom project `Pattern` bindings) and with user-supplied external
+//! track (alongside custom project `Node` bindings) and with user-supplied external
 //! groove banks of up to 128 slots (`0..=127`, matching 7-bit MIDI & stable modulation
 //! coordinates).
 //!
@@ -14,7 +14,7 @@
 //! ([`CompiledFilterPattern::neutral`]) without aliasing onto another groove.
 
 use crate::config::UserConfig;
-use crate::material::{Id, Pattern, PatternKind, ValuePoint, ValueUnit};
+use crate::material::{Id, Node, NodeBody, TransformOp, ValuePoint, ValueUnit};
 use crate::params::ValueMode;
 use crate::presets::PresetCatalog;
 use crate::store;
@@ -241,8 +241,8 @@ impl FilterEnvPreset {
     }
 
     /// Convert this groove's step contour into an editable literal Cadence `Values(Normalized)`
-    /// pattern (`Ramp` when `smooth_attack` is true, `Hold` when snappy).
-    pub fn to_pattern(&self, id: Id) -> Pattern {
+    /// node (`Ramp` when `smooth_attack` is true, `Hold` when snappy).
+    pub fn to_node(&self, id: Id) -> Node {
         let len = usize::from(self.length)
             .min(self.steps.len())
             .clamp(1, MAX_FILTER_ENV_STEPS);
@@ -255,14 +255,14 @@ impl FilterEnvPreset {
             })
             .collect();
         let name = strip_groove_id_prefix(&self.name).to_string();
-        Pattern {
+        Node::named(
             id,
-            name: if name.is_empty() {
+            if name.is_empty() {
                 format!("Groove {:02}", self.id)
             } else {
                 name
             },
-            kind: PatternKind::Values {
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: len as u32,
                 mode: if self.smooth_attack {
@@ -272,25 +272,25 @@ impl FilterEnvPreset {
                 },
                 points,
             },
-        }
+        )
     }
 
-    /// Convert this groove into project pattern(s) that preserve exact timing & step values
-    /// across `compile_filter_pattern` for ALL resolutions (`8`, `16`, and `32`):
-    /// - `16th`: 1 editable literal `Values(Normalized)` pattern (`base_id`).
+    /// Convert this groove into project node(s) that preserve exact timing & step values
+    /// across `compile_filter_node` for ALL resolutions (`8`, `16`, and `32`):
+    /// - `16th`: 1 editable literal `Values(Normalized)` node (`base_id`).
     /// - `8th` / `32nd`: editable literal `Values(Normalized)` (`base_id`) + `TimeScale` wrapper
     ///   (`1/2` for 8th, `2/1` for 32nd) at `wrapper_id`.
     ///
-    /// Returns `(patterns_to_add, bound_pattern_id)`.
-    pub fn to_project_patterns(
+    /// Returns `(nodes_to_add, bound_node_id)`.
+    pub fn to_project_nodes(
         &self,
         base_id: Id,
         wrapper_id: Id,
         base_name: String,
         wrapper_name: Option<String>,
-    ) -> (Vec<Pattern>, Id) {
-        let mut base = self.to_pattern(base_id);
-        base.name = base_name;
+    ) -> (Vec<Node>, Id) {
+        let mut base = self.to_node(base_id);
+        base.name = Some(base_name.clone());
         match self.resolution {
             8 | 32 => {
                 let (num, den, suffix) = if self.resolution == 32 {
@@ -298,16 +298,17 @@ impl FilterEnvPreset {
                 } else {
                     (1, 2, "1/8")
                 };
-                let wrap_name = wrapper_name.unwrap_or_else(|| format!("{} {suffix}", base.name));
-                let wrapper = Pattern {
-                    id: wrapper_id,
-                    name: wrap_name,
-                    kind: PatternKind::TimeScale {
-                        source: base_id,
-                        num,
-                        den,
+                let wrap_name = wrapper_name.unwrap_or_else(|| format!("{base_name} {suffix}"));
+                let wrapper = Node::named(
+                    wrapper_id,
+                    wrap_name,
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num, den },
+                        bypassed: false,
+                        main: base_id,
+                        side: Vec::new(),
                     },
-                };
+                );
                 (vec![base, wrapper], wrapper_id)
             }
             _ => (vec![base], base_id),
@@ -858,26 +859,22 @@ mod tests {
     }
 
     #[test]
-    fn all_24_factory_grooves_round_trip_through_project_patterns_bit_identically() {
+    fn all_24_factory_grooves_round_trip_through_project_nodes_bit_identically() {
         let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
         let catalog = FilterGrooveCatalog::load_file(&path).unwrap();
         for groove in catalog.grooves() {
             let mut project = Project::empty();
-            let (pats, bound_id) = groove.to_project_patterns(
-                10,
-                11,
-                strip_groove_id_prefix(&groove.name).into(),
-                None,
-            );
-            for pat in pats {
-                project.patterns.push(pat);
+            let (nodes, bound_id) =
+                groove.to_project_nodes(10, 11, strip_groove_id_prefix(&groove.name).into(), None);
+            for node in nodes {
+                project.nodes.push(node);
             }
             project
                 .validate()
                 .unwrap_or_else(|e| panic!("groove {} failed validate: {e:#}", groove.name));
             let round_tripped = project
-                .compile_filter_pattern(bound_id)
-                .unwrap_or_else(|| panic!("groove {} failed compile_filter_pattern", groove.name));
+                .compile_filter_node(bound_id)
+                .unwrap_or_else(|| panic!("groove {} failed compile_filter_node", groove.name));
             assert_eq!(
                 round_tripped,
                 groove.compile(),

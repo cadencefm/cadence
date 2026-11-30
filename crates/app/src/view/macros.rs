@@ -13,11 +13,16 @@ pub enum MacroTargetKind {
     Effect,
     Channel,
     Send,
+    Macro,
+    Node,
+    Lane,
+    Song,
+    Section,
 }
 
 impl MacroTargetKind {
     /// All macro target kinds in canonical display order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Rack,
         Self::Zone,
         Self::Module,
@@ -25,6 +30,11 @@ impl MacroTargetKind {
         Self::Effect,
         Self::Channel,
         Self::Send,
+        Self::Macro,
+        Self::Node,
+        Self::Lane,
+        Self::Song,
+        Self::Section,
     ];
 
     /// Short uppercase badge label rendered in the Macros deck and parameter prompts.
@@ -37,6 +47,11 @@ impl MacroTargetKind {
             Self::Effect => "FX",
             Self::Channel => "CH",
             Self::Send => "SEND",
+            Self::Macro => "MACRO",
+            Self::Node => "NODE",
+            Self::Lane => "LANE",
+            Self::Song => "SONG",
+            Self::Section => "SEC",
         }
     }
 }
@@ -64,9 +79,12 @@ pub struct MacroSlotView {
     pub configured: bool,
     pub name: String,
     pub value: f32,
-    /// Live evaluated macro position (`0.0..=1.0`) when automated via `ModulationTarget::Macro`.
+    /// Live evaluated macro position (`0.0..=1.0`) when driven by a live value, modulation,
+    /// or section value on `ParamAddress::Macro`.
     pub effective_value: Option<f32>,
     pub mod_pattern_name: Option<String>,
+    /// True when a live value is heard in place of the curve.
+    pub live_value: bool,
     pub midi_badge: Option<String>,
     pub learning: bool,
     pub selected: bool,
@@ -103,8 +121,9 @@ impl App {
         for slot_i in 0..MAX_PROJECT_MACROS {
             let index = slot_i as u8;
             let live_mod = self.live_macro_modulation_at(index, query_time);
-            let effective_value = live_mod.as_ref().map(|(v, _)| *v);
-            let mod_pattern_name = live_mod.map(|(_, name)| name);
+            let effective_value = live_mod.as_ref().map(|driven| driven.value);
+            let live_value = live_mod.as_ref().is_some_and(|driven| driven.live);
+            let mod_pattern_name = live_mod.map(|driven| driven.curve);
             let midi_badge = self.midi_badge_for_macro(slot_i);
             let learning = self.is_macro_learning(slot_i);
             let selected = slot_i == selected_index;
@@ -143,6 +162,7 @@ impl App {
                     value: mac.value,
                     effective_value,
                     mod_pattern_name,
+                    live_value,
                     midi_badge,
                     learning,
                     selected,
@@ -156,6 +176,7 @@ impl App {
                     value: 0.0,
                     effective_value,
                     mod_pattern_name,
+                    live_value,
                     midi_badge,
                     learning,
                     selected,
@@ -178,18 +199,63 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Action;
     use cadence_core::material::Project;
+    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::params::ParamAddress;
+    use cadence_core::rack::{ModuleKind, ModuleParam};
 
     #[test]
     fn macro_binding_min_and_max_display_use_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "macros-unit.json".into()).unwrap();
-        let ch_name = app.project().mixer.channels[0].name.clone();
-        app.execute_command("macro 1 bind instrument Saw cutoff 0.0 1.0")
-            .unwrap();
-        app.execute_command(&format!("macro 1 bind channel {ch_name} gain 0.0 1.0"))
-            .unwrap();
-        app.execute_command(&format!("macro 1 bind channel {ch_name} pan 0.0 1.0"))
-            .unwrap();
+        let saw = app
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.name == "Saw")
+            .expect("demo Saw instrument");
+        let saw_id = saw.id;
+        let zone_id = saw.rack.zones[0].id;
+        let filter_mod_id = saw.rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            .expect("Saw filter module")
+            .id;
+        let ch_ref = ChannelRef::Channel(app.project().mixer.channels[0].id);
+
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Module {
+                instrument: saw_id,
+                zone: zone_id,
+                module: filter_mod_id,
+                param: ModuleParam::Cutoff,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Channel {
+                channel: ch_ref,
+                param: ChannelParam::Gain,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Channel {
+                channel: ch_ref,
+                param: ChannelParam::Pan,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
         let view = app.build_macros_view(&AudioSnapshot::default());
         let bindings = &view.slots[0].bindings;
         assert_eq!(bindings.len(), 3);

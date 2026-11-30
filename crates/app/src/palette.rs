@@ -1,18 +1,7 @@
-//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`) with top-slot Ex command
-//! passthrough for `--key-script` and direct command entry.
+//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`).
 use super::*;
 use cadence_core::config::ThemeId;
 use cadence_core::music::{note_name, scale_label};
-
-/// Single point of truth deciding whether `raw` should surface the top
-/// `▶ Run command: <raw>` passthrough entry in the Fuzzy Action Palette.
-pub(crate) fn is_recognized_command_line(raw: &str) -> bool {
-    let mut parts = raw.split_whitespace();
-    let Some(verb) = parts.next().and_then(commands::ExVerb::parse) else {
-        return false;
-    };
-    verb.allows_zero_args() || parts.next().is_some()
-}
 
 #[derive(Clone, Debug)]
 pub struct PaletteItemView {
@@ -20,7 +9,6 @@ pub struct PaletteItemView {
     pub label: String,
     pub detail: String,
     pub shortcut: &'static str,
-    pub is_command: bool,
     pub selected: bool,
 }
 
@@ -30,19 +18,16 @@ pub struct PaletteView {
     pub items: Vec<PaletteItemView>,
     pub cursor: usize,
     pub total_matches: usize,
-    pub command_passthrough: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PaletteState {
     pub query: String,
     pub cursor: usize,
-    pub user_moved: bool,
 }
 
 #[derive(Clone, Debug)]
 enum PaletteAction {
-    RunCommand(String),
     SongProperties {
         row: song_props::SongPropRow,
         edit: bool,
@@ -57,8 +42,7 @@ enum PaletteAction {
     DeleteInstrument,
     RenameChannel,
     RenameEffect,
-    RenamePattern,
-    RenamePart,
+    RenameNode,
     RenameLane,
     ReloadSamples,
     ReloadPresets,
@@ -68,7 +52,6 @@ enum PaletteAction {
     SampleSliceToKit,
     SampleWriteRiffMeta,
     SampleProcess(SampleEditOp),
-    EditMiniNotation,
     GoDeck(layout::DeckKind),
     GoDevices(DevicesTab),
     GoInstrument,
@@ -80,6 +63,13 @@ enum PaletteAction {
     ToggleStage,
     KeepFocusedOverride,
     KeepAllOverrides,
+    KeepLiveValue {
+        flatten: bool,
+    },
+    KeepAllLiveValues {
+        flatten: bool,
+    },
+    ReleaseLiveValues,
     ReleaseFocusedLane,
     ReleaseAllLanes,
     LayoutPreset(u8),
@@ -100,11 +90,23 @@ enum PaletteAction {
     ToggleAudioRecord,
     OpenRecordDialog,
     CycleInputMonitor,
-    CreatePattern,
-    DerivePattern,
-    ForkPattern,
-    FreezePattern,
-    DeletePattern,
+    CreateNode,
+    DeriveNode,
+    VaryNode,
+    DetachNode,
+    ForkNode,
+    FreezeNode,
+    DeleteNode,
+    ToggleTransformBypass,
+    AddControlTransform,
+    AddVelocityTransform,
+    SetSectionConductor(Option<Id>, ConductorSlotParam),
+    SetSongTimeSignature,
+    SetSectionTimeSignature(Id),
+    SetNoteSubStepOffset,
+    PinSectionValue(Id),
+    PinInstanceValue(Id),
+    SetPlacementContext(Id),
     OpenInspect,
     NewProject,
     Workflow(WorkflowKind),
@@ -128,12 +130,30 @@ enum PaletteAction {
     Redo,
     JumpSection(Id),
     LoopSection(Id),
-    OpenPattern(Id),
+    /// Place another instance of the section at the Arrange cursor's bar.
+    PlaceSection(Id),
+    /// Remove the placed instance of the section at the Arrange cursor.
+    UnplaceSection(Id),
+    /// Make the section what is heard at the Arrange cursor: under one of its instances,
+    /// take in what the song plays there; elsewhere, redefine it from those bars.
+    CaptureSection(Id),
+    /// Write the instance under the Arrange cursor back to the song.
+    DetachSection(Id),
+    /// Make the section's block under the Arrange cursor this instance's own.
+    OwnSectionBlock,
+    /// Revert an instance-owned override block back to the section's shared block.
+    RevertSectionBlock(Id),
+    SilenceLaneAtCursor,
+    ToggleFoldSharedLanes,
+    WrapTransform,
+    ExtractRhythm,
+    ExtractContour,
+    OpenNode(Id),
     OpenInstrument(Id),
-    OpenPart(Id),
     OpenChannel(ChannelRef),
     OpenEffect(Id),
     OpenLane(Id),
+    InspectLane(Id),
     OpenModulation(Id),
     ReplacePlacement(Id, verbs::Replace),
 }
@@ -146,7 +166,6 @@ struct PaletteEntry {
     keywords: String,
     shortcut: &'static str,
     priority: i32,
-    is_command: bool,
     action: PaletteAction,
 }
 
@@ -224,17 +243,30 @@ impl App {
         self.modal = ActiveModal::Palette(Box::new(PaletteState {
             query: initial,
             cursor: 0,
-            user_moved: false,
         }));
         self.input.count = None;
         self.input.resume_mode = resume_mode;
         self.input.mode = Mode::Palette;
     }
 
+    fn focused_live_value_target(&self) -> Option<ParamAddress> {
+        if let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) {
+            if self.live.live_value(addr).is_some() {
+                return Some(addr);
+            }
+        }
+        if let Some(addr) = self.focused_param_address() {
+            if self.live.live_value(addr).is_some() {
+                return Some(addr);
+            }
+        }
+        self.live.live_values().last().map(|(addr, _)| *addr)
+    }
+
     fn build_palette_entries(&self) -> Vec<PaletteEntry> {
         let p = self.doc.project();
         let mut entries: Vec<PaletteEntry> =
-            Vec::with_capacity(64 + p.sections.len() + p.patterns.len() + p.instruments.len());
+            Vec::with_capacity(96 + p.sections.len() + p.nodes.len() + p.instruments.len());
 
         fn push(
             entries: &mut Vec<PaletteEntry>,
@@ -252,7 +284,6 @@ impl App {
                 keywords: keywords.into(),
                 shortcut,
                 priority: 0,
-                is_command: false,
                 action,
             });
         }
@@ -469,7 +500,7 @@ impl App {
             "Reverse Sample Audio & Slices",
             "Reverse audio frames, crop bounds, loop points, and slices into a new WAV",
             "sample reverse rev backwards flip wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::Reverse),
         );
         push(
@@ -478,7 +509,7 @@ impl App {
             "Fade In Sample",
             "Apply raised-cosine (Hann) fade-in to active crop into a new portable WAV",
             "sample fade in ramp attack smooth wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::FadeIn { duration_ms: None }),
         );
         push(
@@ -487,7 +518,7 @@ impl App {
             "Fade Out Sample",
             "Apply raised-cosine (Hann) fade-out to active crop into a new portable WAV",
             "sample fade out tail decay smooth wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
         );
         push(
@@ -617,102 +648,250 @@ impl App {
             push(
                 &mut entries,
                 "AUTHOR",
-                "Replace Placement Pattern",
-                "Swap the pattern played by the focused placement",
-                "replace placement pattern swap",
+                "Replace Placement Node",
+                "Swap the node played by the focused placement",
+                "replace placement node pattern swap",
                 "r",
-                PaletteAction::ReplacePlacement(pid, verbs::Replace::Pattern),
+                PaletteAction::ReplacePlacement(pid, verbs::Replace::Node),
             );
             push(
                 &mut entries,
                 "AUTHOR",
                 "Replace Placement Instrument / Sound",
-                "Swap the instrument played by the focused placement",
+                "Swap the instrument played by the focused placement's lane",
                 "replace placement instrument sound swap",
                 "r (on Instrument)",
                 PaletteAction::ReplacePlacement(pid, verbs::Replace::Instrument),
+            );
+            let ctx_desc = self
+                .placement(pid)
+                .map(|(_, pl)| format!("Currently {}", self.format_context_mode(pl.context)))
+                .unwrap_or_else(|| "Follow / Own / Instance".into());
+            push(
+                &mut entries,
+                "ARRANGE",
+                "Set Placement Context",
+                format!("{ctx_desc} · Follow, Own, or specific section instance"),
+                "placement context follow own instance harmony key tempo feel",
+                "Detail: Enter",
+                PaletteAction::SetPlacementContext(pid),
             );
         }
         push(
             &mut entries,
             "AUTHOR",
-            "Edit Mini-Notation",
-            "Open live-validated Mini-Notation code editor",
-            "mini notation tidal strudel code pattern",
-            "Enter",
-            PaletteAction::EditMiniNotation,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "New Pattern",
-            "Create Notes, Rhythm, Values, Euclidean, or Mini pattern",
-            "new create pattern notes rhythm values mini euclid",
+            "New Node",
+            "Create Notes, Rhythm, Values, or Euclidean material node",
+            "new create node pattern notes rhythm values euclid",
             "n",
-            PaletteAction::CreatePattern,
+            PaletteAction::CreateNode,
         );
         push(
             &mut entries,
             "AUTHOR",
-            "Derive Pattern",
-            "Create derived pattern from existing material",
-            "derive transform pattern transpose mask arp swing",
+            "Derive Node",
+            "Create derived node from existing material",
+            "derive transform node pattern transpose mask arp swing velocity control",
             "d",
-            PaletteAction::DerivePattern,
+            PaletteAction::DeriveNode,
         );
         push(
             &mut entries,
             "AUTHOR",
-            "New Part",
-            "Bind a pattern to an instrument",
-            "new part bind pattern instrument",
-            "nb",
-            PaletteAction::Workflow(WorkflowKind::Part),
+            "Wrap / Add Transform",
+            "Insert a non-destructive transform onto the active Arrange, Bank, Lane, or Pattern chain",
+            "wrap add transform chain derive transpose shift swing mask arp chance rangefold velocity control arrange bank pattern",
+            "e: w / d",
+            PaletteAction::WrapTransform,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Add Control Transform",
+            "Attach a per-note normalized curve (TransformOp::Control) onto the active chain",
+            "add control transform curve per-note parameter automation wrap chain",
+            "Palette",
+            PaletteAction::AddControlTransform,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Add Velocity Transform",
+            "Wrap the active chain with a Velocity dynamics stage (TransformOp::Velocity)",
+            "add velocity transform dynamics scale wrap chain",
+            "Palette",
+            PaletteAction::AddVelocityTransform,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Toggle Transform Bypass",
+            "Bypass or re-enable the focused transform stage without removing it from the chain",
+            "toggle transform bypass mute disable enable chain stage",
+            "b",
+            PaletteAction::ToggleTransformBypass,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Vary Node",
+            "Create a Variation following the base node (untouched steps keep following base)",
+            "vary variation node derive sparse override follow base",
+            "Palette",
+            PaletteAction::VaryNode,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Detach Node",
+            "Materialize a Variation or derived node into an independent literal copy",
+            "detach node materialize decouple literal independent",
+            "Palette",
+            PaletteAction::DetachNode,
+        );
+        let extract_target_name = self
+            .active_node_for_extract()
+            .and_then(|id| self.node(id))
+            .map(Node::display_name);
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Extract Rhythm from Node",
+            extract_target_name.as_deref().map_or_else(
+                || "Extract a literal Rhythm node from the active Notes node".into(),
+                |name| format!("Extract literal Rhythm hits from '{name}'"),
+            ),
+            "extract rhythm hits trigger node pattern notes derive separate",
+            "Palette",
+            PaletteAction::ExtractRhythm,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Extract Contour from Node",
+            extract_target_name.as_deref().map_or_else(
+                || "Extract a literal Degrees Values contour from the active Notes node".into(),
+                |name| format!("Extract literal Degrees Values contour from '{name}'"),
+            ),
+            "extract contour degrees values melody pitch node pattern notes derive separate",
+            "Palette",
+            PaletteAction::ExtractContour,
+        );
+        let bar_map = p.bar_map();
+        let silence_detail = self.selected_lane.and_then(|id| self.lane(id)).map_or_else(
+            || "Silence the focused Arrange lane over the highlighted block or section".into(),
+            |lane| {
+                format!(
+                    "Toggle silence on '{}' at bar {}",
+                    lane.name,
+                    bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1
+                )
+            },
+        );
+        push(
+            &mut entries,
+            "ARRANGE",
+            "Silence Lane at Cursor",
+            silence_detail,
+            "silence lane mute gap block rest section override arrange",
+            "e: s",
+            PaletteAction::SilenceLaneAtCursor,
+        );
+        let fold_detail = self
+            .selected_lane
+            .and_then(|id| self.lane(id))
+            .and_then(|lane| {
+                self.lane_instruments(lane).into_iter().find_map(|inst_id| {
+                    let count = self.shared_instrument_lanes(inst_id).len();
+                    (count >= 2).then(|| {
+                        let inst_name = self
+                            .instrument(inst_id)
+                            .map_or("Instrument", |i| i.name.as_str());
+                        if self.arrange_ui.folded_instruments.contains(&inst_id) {
+                            format!("Unfold {inst_name} ({count} shared lanes)")
+                        } else {
+                            format!("Fold {count} lanes sharing {inst_name} into one row")
+                        }
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                "Collapse or expand Arrange lanes sharing the same instrument".into()
+            });
+        push(
+            &mut entries,
+            "ARRANGE",
+            "Fold / Unfold Shared Instrument Lanes",
+            fold_detail,
+            "fold unfold collapse expand shared instrument lanes arrange group",
+            "f",
+            PaletteAction::ToggleFoldSharedLanes,
+        );
+        push(
+            &mut entries,
+            "SECTION",
+            "Set Section Tempo",
+            self.section_at_cursor().map_or_else(
+                || "Choose a section and override its tempo (BPM)".into(),
+                |placed| format!("Override tempo (BPM) on section '{}'", placed.name),
+            ),
+            "set section tempo bpm conductor speed override",
+            "Palette",
+            PaletteAction::SetSectionConductor(
+                self.section_at_cursor().map(|p| p.section),
+                ConductorSlotParam::Tempo,
+            ),
+        );
+        push(
+            &mut entries,
+            "SECTION",
+            "Set Section Feel",
+            self.section_at_cursor().map_or_else(
+                || "Choose a section and override its swing/feel amount".into(),
+                |placed| format!("Override feel/swing on section '{}'", placed.name),
+            ),
+            "set section feel swing groove conductor override",
+            "Palette",
+            PaletteAction::SetSectionConductor(
+                self.section_at_cursor().map(|p| p.section),
+                ConductorSlotParam::Feel,
+            ),
         );
         push(
             &mut entries,
             "AUTHOR",
             "New Lane",
-            "Add an arrangement lane",
-            "new lane track",
+            "Add an arrangement lane bound to an instrument",
+            "new lane track instrument",
             "nl",
             PaletteAction::Workflow(WorkflowKind::Lane),
         );
         push(
             &mut entries,
             "AUTHOR",
-            "Place Part on Arrangement",
-            "Schedule a part onto a lane",
-            "place part arrangement clip",
+            "Place Node on Arrangement",
+            "Schedule a node onto a lane",
+            "place node pattern arrangement clip",
             "no",
             PaletteAction::Workflow(WorkflowKind::Place),
         );
         push(
             &mut entries,
             "AUTHOR",
-            "New Placed Part",
-            "Create Pattern, Instrument, Part, and Arrangement placement in one workflow",
-            "new placed part quick create track clip arrangement",
+            "New Placed Lane",
+            "Create Node, Instrument, Lane, and Arrangement placement in one workflow",
+            "new placed lane quick create track clip arrangement",
             "np",
-            PaletteAction::Workflow(WorkflowKind::PlacedPart),
+            PaletteAction::Workflow(WorkflowKind::PlacedLane),
         );
         push(
             &mut entries,
             "AUTHOR",
-            "Rename Pattern",
-            "Edit the selected pattern's name and metadata",
-            "rename edit pattern material",
+            "Rename Node",
+            "Edit the selected node's name and metadata",
+            "rename edit node pattern material",
             "gp: r",
-            PaletteAction::RenamePattern,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Rename Part",
-            "Rename the selected part",
-            "rename part",
-            "Part: r",
-            PaletteAction::RenamePart,
+            PaletteAction::RenameNode,
         );
         push(
             &mut entries,
@@ -874,8 +1053,8 @@ impl App {
             &mut entries,
             "MIXER",
             "Add Sidechain Duck",
-            "Configure part-triggered sidechain ducking",
-            "duck sidechain pump kick",
+            "Configure lane-triggered sidechain ducking",
+            "duck sidechain pump kick lane",
             "nu",
             PaletteAction::Workflow(WorkflowKind::Duck),
         );
@@ -883,8 +1062,8 @@ impl App {
             &mut entries,
             "MIXER",
             "Add Global Modulation",
-            "Automate any instrument, FX, mixer, or macro parameter",
-            "mod modulation automation curve",
+            "Automate any Rack, FX, mixer, macro, or score parameter",
+            "mod modulation automation curve node lane section song",
             "ny",
             PaletteAction::Workflow(WorkflowKind::Modulation),
         );
@@ -1172,7 +1351,7 @@ impl App {
             },
             "Open or close the floating live performance keyboard & launch surface",
             "toggle jam live keyboard perform surface",
-            "gj / Ctrl+Shift+j",
+            "gj",
             PaletteAction::ToggleJam,
         );
         push(
@@ -1233,39 +1412,123 @@ impl App {
             "tX",
             PaletteAction::CancelAllPending,
         );
+        let live_val_count = self.live.live_values().len();
+        let focused_live_desc = self.focused_live_value_target().map_or_else(
+            || "Commit active live value as a curve breakpoint (or constant if undriven)".into(),
+            |addr| {
+                format!(
+                    "Commit live value on {} (breakpoint default)",
+                    self.param_label(addr)
+                )
+            },
+        );
+        push(
+            &mut entries,
+            "LIVE",
+            "Keep Live Value",
+            focused_live_desc,
+            "keep live value commit breakpoint ride automation parameter",
+            "Palette",
+            PaletteAction::KeepLiveValue { flatten: false },
+        );
+        push(
+            &mut entries,
+            "LIVE",
+            "Flatten Live Value to Constant",
+            self.focused_live_value_target().map_or_else(
+                || "Write active live value directly as a constant parameter value".into(),
+                |addr| {
+                    format!(
+                        "Flatten live value on {} to constant",
+                        self.param_label(addr)
+                    )
+                },
+            ),
+            "flatten live value constant keep commit ride overwrite",
+            "Palette",
+            PaletteAction::KeepLiveValue { flatten: true },
+        );
+        push(
+            &mut entries,
+            "LIVE",
+            "Keep All Live Values",
+            if live_val_count > 0 {
+                format!(
+                    "Commit all {live_val_count} active live value{} (breakpoint default)",
+                    if live_val_count == 1 { "" } else { "s" }
+                )
+            } else {
+                "Commit all active live values into the document (breakpoint default)".into()
+            },
+            "keep all live values commit breakpoints ride automation",
+            "Palette",
+            PaletteAction::KeepAllLiveValues { flatten: false },
+        );
+        push(
+            &mut entries,
+            "LIVE",
+            "Flatten All Live Values to Constant",
+            if live_val_count > 0 {
+                format!(
+                    "Flatten all {live_val_count} active live value{} directly to constants",
+                    if live_val_count == 1 { "" } else { "s" }
+                )
+            } else {
+                "Flatten all active live values directly to constant parameter values".into()
+            },
+            "flatten all live values constant keep commit overwrite",
+            "Palette",
+            PaletteAction::KeepAllLiveValues { flatten: true },
+        );
+        push(
+            &mut entries,
+            "LIVE",
+            "Release All Live Values",
+            if live_val_count > 0 {
+                format!(
+                    "Release {live_val_count} active live value{} back to authored state",
+                    if live_val_count == 1 { "" } else { "s" }
+                )
+            } else {
+                "Release all live parameter rides back to authored values".into()
+            },
+            "release clear all live values ride reset",
+            "Palette",
+            PaletteAction::ReleaseLiveValues,
+        );
         push(
             &mut entries,
             "CREATE",
-            "Fork Selected Pattern",
-            "Duplicate the selected pattern into an independent copy",
-            "fork pattern clone duplicate material",
+            "Fork Selected Node",
+            "Duplicate the selected node into an independent copy keeping its upstream inputs",
+            "fork node pattern clone duplicate material",
             "f (Pattern)",
-            PaletteAction::ForkPattern,
+            PaletteAction::ForkNode,
         );
         push(
             &mut entries,
             "CREATE",
-            "Freeze Pattern to Literal…",
-            "Bake a derived, Mini, Euclidean, or Seeded pattern into editable steps",
-            "freeze bake flatten literal pattern",
+            "Freeze Node to Literal…",
+            "Bake a derived, Variation, Euclidean, or Seeded node into editable steps",
+            "freeze bake flatten literal node pattern",
             "F (Pattern)",
-            PaletteAction::FreezePattern,
+            PaletteAction::FreezeNode,
         );
         push(
             &mut entries,
             "CREATE",
-            "Delete Selected Pattern…",
-            "Remove the selected pattern with dependency confirmation",
-            "delete remove pattern material",
+            "Delete Selected Node…",
+            "Remove the selected node with dependency confirmation",
+            "delete remove node pattern material",
             "X (Material)",
-            PaletteAction::DeletePattern,
+            PaletteAction::DeleteNode,
         );
         push(
             &mut entries,
             "APP",
-            "Inspect Pattern Dependencies",
-            "View full pattern dependency graph, consumers, and provenance",
-            "inspect dependencies consumers material graph pattern",
+            "Inspect Node Dependencies",
+            "View full node dependency graph, consumers, and provenance",
+            "inspect dependencies consumers material graph node pattern",
             "I (Pattern)",
             PaletteAction::OpenInspect,
         );
@@ -1411,15 +1674,58 @@ impl App {
             PaletteAction::Redo,
         );
 
-        // 7. Dynamic Live Project Entries (Sections, Patterns, Instruments, Parts, Channels, Effects, Lanes, Modulations)
+        if self.can_edit_current_node_notes() {
+            push(
+                &mut entries,
+                "AUTHOR",
+                "Set Note Sub-Step Offset",
+                format!(
+                    "Set exact micro-timing offset on step {} (e.g. 1/3, 1/2, 2/3, 3/4, 0.15)",
+                    self.cursor + 1
+                ),
+                "substep offset micro timing flam triplet swing nudge fraction pattern note",
+                "e: (/)/n",
+                PaletteAction::SetNoteSubStepOffset,
+            );
+        }
+        push(
+            &mut entries,
+            "SONG",
+            "Set Song Time Signature",
+            format!(
+                "Currently {} ({} steps/bar) · e.g. 4/4, 3/4, 6/8, 7/8, 5/4",
+                p.time_signature.label(),
+                p.time_signature.steps_per_bar()
+            ),
+            "time signature meter bars beats compound 3/4 4/4 5/4 6/8 7/8 9/8 12/8",
+            "gP",
+            PaletteAction::SetSongTimeSignature,
+        );
+
+        // 7. Dynamic Live Project Entries (Sections, Nodes, Instruments, Channels, Effects, Lanes, Modulations)
         for sec in &p.sections {
-            let start_bar = sec.start_step / 16 + 1;
-            let len_bars = sec.length_steps.div_ceil(16);
+            let sec_meter = sec.conductor.time_signature.unwrap_or(p.time_signature);
+            let len_bars = sec
+                .length_steps
+                .div_ceil(sec_meter.steps_per_bar() as u32)
+                .max(1);
+            let placed = match p.instances_of(sec.id).as_slice() {
+                [] => "not placed".to_string(),
+                [only] => format!(
+                    "bar {}",
+                    bar_map.bar_at_step(u64::from(only.start_step)).bar + 1
+                ),
+                several => format!(
+                    "placed {} times from bar {}",
+                    several.len(),
+                    bar_map.bar_at_step(u64::from(several[0].start_step)).bar + 1
+                ),
+            };
             push(
                 &mut entries,
                 "SECTION",
                 format!("Jump Section: {}", sec.name),
-                format!("Bar {start_bar} ({len_bars} bars)"),
+                format!("{len_bars} bars · {placed}"),
                 format!("jump section goto {}", sec.name),
                 "Alt+1–0",
                 PaletteAction::JumpSection(sec.id),
@@ -1428,24 +1734,162 @@ impl App {
                 &mut entries,
                 "SECTION",
                 format!("Loop Section: {}", sec.name),
-                format!(
-                    "Set loop region to bars {start_bar}–{}",
-                    start_bar + len_bars - 1
-                ),
+                format!("Loop its next {len_bars} bars · {placed}"),
                 format!("loop section repeat {}", sec.name),
                 "tl",
                 PaletteAction::LoopSection(sec.id),
             );
-        }
-        for pat in &p.patterns {
+            // What can be done with the section at the Arrange cursor's bar.
+            let here = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1;
+            let placed_here = self
+                .section_at_cursor()
+                .filter(|placed| placed.section == sec.id);
+            if let Some(placed_here) = placed_here {
+                let placed_bar = bar_map.bar_at_step(u64::from(placed_here.start_step)).bar + 1;
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Capture Into Section: {}", sec.name),
+                    "Take what the song plays under it here; every instance plays it",
+                    format!("capture section own take {}", sec.name),
+                    "e: c",
+                    PaletteAction::CaptureSection(sec.id),
+                );
+                if self.section_block_at_cursor().is_some() {
+                    push(
+                        &mut entries,
+                        "SECTION",
+                        format!("Make This Block This {}'s Own", sec.name),
+                        "Edits then stay on this instance only; Scope or x reverts to every instance",
+                        format!("own vary override instance block {}", sec.name),
+                        "e: o",
+                        PaletteAction::OwnSectionBlock,
+                    );
+                }
+                if let Some((block, _)) = self.instance_block_at_cursor() {
+                    push(
+                        &mut entries,
+                        "SECTION",
+                        format!("Revert This Block To Every {}", sec.name),
+                        "Remove this instance's override so the section's shared block plays again",
+                        format!("revert shared section block override {}", sec.name),
+                        "e: o",
+                        PaletteAction::RevertSectionBlock(block.id()),
+                    );
+                }
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Pin Parameter on Instance: {} @ bar {placed_bar}", sec.name),
+                    "Pin any sound or score parameter override for this section instance only",
+                    format!("pin value parameter override instance section {}", sec.name),
+                    "",
+                    PaletteAction::PinInstanceValue(placed_here.instance),
+                );
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Detach Section Here: {}", sec.name),
+                    "These bars become the song's own placements again",
+                    format!("detach section unfold edit {}", sec.name),
+                    "e: D",
+                    PaletteAction::DetachSection(sec.id),
+                );
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Unplace Section Here: {}", sec.name),
+                    format!(
+                        "Remove this instance of {} from bar {placed_bar} (keeps the section definition)",
+                        sec.name
+                    ),
+                    format!("unplace remove instance section {}", sec.name),
+                    "",
+                    PaletteAction::UnplaceSection(placed_here.instance),
+                );
+            } else {
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Place Section Here: {}", sec.name),
+                    format!("Another instance at bar {here} · {placed}"),
+                    format!("place section instance repeat {}", sec.name),
+                    "",
+                    PaletteAction::PlaceSection(sec.id),
+                );
+                push(
+                    &mut entries,
+                    "SECTION",
+                    format!("Redefine Section From Here: {}", sec.name),
+                    format!("It becomes what bar {here} onward plays, and is placed here"),
+                    format!("capture redefine section from {}", sec.name),
+                    "",
+                    PaletteAction::CaptureSection(sec.id),
+                );
+            }
             push(
                 &mut entries,
-                "PATTERN",
-                format!("Open Pattern: {}", pat.name),
-                format!("{} pattern", pat.kind.label()),
-                format!("open pattern material {} {}", pat.name, pat.kind.label()),
+                "SECTION",
+                format!("Pin Parameter on Section: {}", sec.name),
+                "Pin any sound or score parameter value across every instance of this section",
+                format!("pin value parameter section conductor {}", sec.name),
+                "",
+                PaletteAction::PinSectionValue(sec.id),
+            );
+            push(
+                &mut entries,
+                "SECTION",
+                format!("Set Section Tempo: {}", sec.name),
+                sec.conductor.tempo.map_or_else(
+                    || format!("Currently inherited ({:.1} BPM)", p.bpm),
+                    |t| format!("Currently {t:.1} BPM"),
+                ),
+                format!("set section tempo bpm {}", sec.name),
+                "",
+                PaletteAction::SetSectionConductor(Some(sec.id), ConductorSlotParam::Tempo),
+            );
+            push(
+                &mut entries,
+                "SECTION",
+                format!("Set Section Feel: {}", sec.name),
+                sec.conductor.feel.map_or_else(
+                    || "Currently inherited (song)".into(),
+                    |f| format!("Currently {:.0}%", f * 100.0),
+                ),
+                format!("set section feel swing {}", sec.name),
+                "",
+                PaletteAction::SetSectionConductor(Some(sec.id), ConductorSlotParam::Feel),
+            );
+            push(
+                &mut entries,
+                "SECTION",
+                format!("Set Section Time Signature: {}", sec.name),
+                sec.conductor.time_signature.map_or_else(
+                    || format!("Currently inherited ({})", p.time_signature.label()),
+                    |ts| {
+                        format!(
+                            "Currently {} ({} steps/bar)",
+                            ts.label(),
+                            ts.steps_per_bar()
+                        )
+                    },
+                ),
+                format!("set section meter time signature {}", sec.name),
+                "",
+                PaletteAction::SetSectionTimeSignature(sec.id),
+            );
+        }
+        for node in self.visible_nodes() {
+            let name = node.display_name();
+            let lbl = node.body.label();
+            push(
+                &mut entries,
+                "NODE",
+                format!("Open Node: {name}"),
+                format!("{} · {}", lbl, node.body.summary()),
+                format!("open node pattern material {name} {lbl}"),
                 "gp",
-                PaletteAction::OpenPattern(pat.id),
+                PaletteAction::OpenNode(node.id),
             );
         }
         for inst in &p.instruments {
@@ -1463,23 +1907,6 @@ impl App {
                 format!("open instrument rack sound {} {rack_desc}", inst.name),
                 "gi",
                 PaletteAction::OpenInstrument(inst.id),
-            );
-        }
-        for part in &p.parts {
-            let pat = self
-                .pattern(part.pattern)
-                .map_or("?", |pt| pt.name.as_str());
-            let inst = self
-                .instrument(part.instrument)
-                .map_or("?", |i| i.name.as_str());
-            push(
-                &mut entries,
-                "PART",
-                format!("Open Part: {}", part.name),
-                format!("{pat} → {inst}"),
-                format!("open part detail {} {pat} {inst}", part.name),
-                "Part",
-                PaletteAction::OpenPart(part.id),
             );
         }
         for ch_ref in self.channels() {
@@ -1543,31 +1970,43 @@ impl App {
             }
         }
         for lane in &p.lanes {
+            let inst_name = self
+                .instrument(lane.instrument)
+                .map_or("?", |i| i.name.as_str());
             push(
                 &mut entries,
                 "LANE",
                 format!("Open Lane: {}", lane.name),
                 format!(
-                    "{} placement{} · {} bank part{}",
-                    lane.placements.len(),
-                    if lane.placements.len() == 1 { "" } else { "s" },
-                    lane.parts.len(),
-                    if lane.parts.len() == 1 { "" } else { "s" }
+                    "{inst_name} · {} placement{} · {} launch slot{}",
+                    p.placements_on(lane),
+                    if p.placements_on(lane) == 1 { "" } else { "s" },
+                    lane.launch.len(),
+                    if lane.launch.len() == 1 { "" } else { "s" }
                 ),
-                format!("open lane track arrange {}", lane.name),
+                format!("open lane track arrange {} {inst_name}", lane.name),
                 "ga",
                 PaletteAction::OpenLane(lane.id),
             );
+            push(
+                &mut entries,
+                "LANE",
+                format!("Inspect Lane: {}", lane.name),
+                format!("Open Lane Detail ({inst_name}, voice slots, launch slots)"),
+                format!("inspect detail lane {} {inst_name}", lane.name),
+                "Lane",
+                PaletteAction::InspectLane(lane.id),
+            );
         }
         for m in &p.modulations {
-            let pat = self.pattern(m.pattern).map_or("?", |pt| pt.name.as_str());
-            let target = crate::drafts::format_modulation_target(p, m.target);
+            let node = self.node_name(m.node);
+            let target = crate::links_ui::format_modulation_target(p, m.target);
             push(
                 &mut entries,
                 "MODULATION",
                 format!("Open Modulation: {}", m.name),
-                format!("{pat} → {target}"),
-                format!("open edit modulation automation {} {pat} {target}", m.name),
+                format!("{node} → {target}"),
+                format!("open edit modulation automation {} {node} {target}", m.name),
                 "e",
                 PaletteAction::OpenModulation(m.id),
             );
@@ -1576,7 +2015,7 @@ impl App {
         entries
     }
 
-    fn filtered_palette_entries(&self, state: &PaletteState) -> (Vec<PaletteEntry>, bool) {
+    fn filtered_palette_entries(&self, state: &PaletteState) -> Vec<PaletteEntry> {
         let mut ranked: Vec<(i32, usize, PaletteEntry)> = self
             .build_palette_entries()
             .into_iter()
@@ -1595,25 +2034,7 @@ impl App {
             ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         }
 
-        let mut results: Vec<PaletteEntry> = ranked.into_iter().map(|(_, _, e)| e).collect();
-        let trimmed = state.query.trim();
-        let command_passthrough = is_recognized_command_line(trimmed);
-        if command_passthrough {
-            results.insert(
-                0,
-                PaletteEntry {
-                    category: "CMD",
-                    label: format!("▶ Run command: {trimmed}"),
-                    detail: "Execute Ex command line directly".into(),
-                    keywords: String::new(),
-                    shortcut: "Enter",
-                    priority: 0,
-                    is_command: true,
-                    action: PaletteAction::RunCommand(trimmed.to_string()),
-                },
-            );
-        }
-        (results, command_passthrough)
+        ranked.into_iter().map(|(_, _, e)| e).collect()
     }
 
     pub fn palette_view(&self) -> Option<PaletteView> {
@@ -1621,7 +2042,7 @@ impl App {
             .modal
             .palette()
             .filter(|_| self.input.mode == Mode::Palette)?;
-        let (entries, command_passthrough) = self.filtered_palette_entries(state);
+        let entries = self.filtered_palette_entries(state);
         let cursor = if entries.is_empty() {
             0
         } else {
@@ -1636,7 +2057,6 @@ impl App {
                 label: e.label,
                 detail: e.detail,
                 shortcut: e.shortcut,
-                is_command: e.is_command,
                 selected: i == cursor,
             })
             .collect();
@@ -1645,7 +2065,6 @@ impl App {
             items,
             cursor,
             total_matches,
-            command_passthrough,
         })
     }
 
@@ -1664,7 +2083,6 @@ impl App {
                     if let Some(p) = self.modal.palette_mut() {
                         p.query.clear();
                         p.cursor = 0;
-                        p.user_moved = false;
                     }
                     return Ok(Outcome::default());
                 }
@@ -1697,7 +2115,7 @@ impl App {
                     self.input.mode = Mode::Normal;
                     return Ok(Outcome::default());
                 };
-                let (entries, command_passthrough) = self.filtered_palette_entries(&state);
+                let entries = self.filtered_palette_entries(&state);
                 let resume = self.input.resume_mode.take();
                 self.input.mode = if resume == Some(Mode::Jam) {
                     Mode::Jam
@@ -1705,37 +2123,32 @@ impl App {
                     Mode::Normal
                 };
 
-                if state.query.trim().is_empty() && entries.is_empty() {
+                if entries.is_empty() {
                     if let Some(mode) = resume {
                         self.input.mode = mode;
+                    }
+                    let q = state.query.trim();
+                    if !q.is_empty() {
+                        self.status = format!("No matching action for '{q}'");
                     }
                     return Ok(Outcome::default());
                 }
 
-                // If user hasn't moved off index 0 and typed a recognized command line, run it cleanly!
-                let result = if !state.user_moved && state.cursor == 0 && command_passthrough {
-                    self.execute_command(state.query.trim())
-                } else {
-                    let idx = state.cursor.min(entries.len().saturating_sub(1));
-                    if let Some(entry) = entries.get(idx) {
-                        self.execute_palette_action(entry.action.clone())
-                    } else {
-                        // Fallback: if query was non-empty and had 0 palette matches, try execute_command
-                        // so unknown Ex commands surface their clear helpful error message.
-                        let q = state.query.trim();
-                        if !q.is_empty() {
-                            self.execute_command(q)
-                        } else {
-                            Ok(Outcome::default())
-                        }
-                    }
-                };
-                if resume == Some(Mode::Tutorial) {
+                let idx = state.cursor.min(entries.len().saturating_sub(1));
+                let action = entries[idx].action.clone();
+                let result = self.execute_palette_action(action.clone());
+                if matches!(
+                    action,
+                    PaletteAction::OpenTutorial | PaletteAction::OpenHelp
+                ) && matches!(resume, Some(Mode::Edit | Mode::Jam))
+                {
+                    self.input.resume_mode = resume;
+                } else if resume == Some(Mode::Tutorial) {
                     if let Ok(ref out) = result {
                         if !out.quit {
                             self.help_ui.tutorial_step = (self.help_ui.tutorial_step + 1)
                                 .min(TUTORIAL.len().saturating_sub(1));
-                            if self.input.mode == Mode::Normal {
+                            if matches!(self.input.mode, Mode::Normal | Mode::Tutorial) {
                                 self.input.mode = Mode::Tutorial;
                             } else {
                                 self.input.resume_mode = Some(Mode::Tutorial);
@@ -1751,7 +2164,6 @@ impl App {
                 if let Some(p) = self.modal.palette_mut() {
                     p.query.pop();
                     p.cursor = 0;
-                    p.user_moved = false;
                 }
                 Ok(Outcome::default())
             }
@@ -1760,7 +2172,6 @@ impl App {
                     if p.query.len() < 2048 {
                         p.query.push(c);
                         p.cursor = 0;
-                        p.user_moved = false;
                     }
                 }
                 Ok(Outcome::default())
@@ -1773,20 +2184,18 @@ impl App {
         let Some(state) = self.modal.palette() else {
             return;
         };
-        let len = self.filtered_palette_entries(state).0.len();
+        let len = self.filtered_palette_entries(state).len();
         if len == 0 {
             return;
         }
         if let Some(p) = self.modal.palette_mut() {
             let next = (p.cursor as isize + delta).rem_euclid(len as isize) as usize;
             p.cursor = next;
-            p.user_moved = next != 0;
         }
     }
 
     fn execute_palette_action(&mut self, action: PaletteAction) -> Result<Outcome> {
         match action {
-            PaletteAction::RunCommand(cmd) => self.execute_command(&cmd),
             PaletteAction::SongProperties { row, edit } => {
                 self.open_song_properties(row, edit);
                 Ok(Outcome::default())
@@ -1850,22 +2259,16 @@ impl App {
                 .context("Select or open an effect to rename")?;
                 self.begin_workflow(WorkflowKind::RenameEffect(id))
             }
-            PaletteAction::RenamePattern => {
-                let id = self
-                    .selected_pattern
-                    .context("Select a pattern to rename")?;
+            PaletteAction::RenameNode => {
+                let id = self.selected_node.context("Select a node to rename")?;
                 self.begin_authoring(Draft::edit(self.doc.project(), id)?)
             }
-            PaletteAction::RenamePart => {
-                let id = match self.detail {
-                    Detail::Part(id) => Some(id),
-                    _ => self.selected_part,
-                }
-                .context("Select a part to rename")?;
-                self.begin_workflow(WorkflowKind::RenamePart(id))
-            }
             PaletteAction::RenameLane => {
-                let id = self.selected_lane.context("Select a lane to rename")?;
+                let id = match self.detail {
+                    Detail::Lane(id) => Some(id),
+                    _ => self.selected_lane,
+                }
+                .context("Select a lane to rename")?;
                 self.begin_workflow(WorkflowKind::RenameLane(id))
             }
             PaletteAction::ReloadSamples => self.apply(Action::ReloadSamples),
@@ -1894,7 +2297,16 @@ impl App {
                     .context("No Sampler instrument in project")?;
                 self.open_slice_to_kit_picker(inst, zone, module)
             }
-            PaletteAction::SampleWriteRiffMeta => self.execute_sample_write_meta_command(),
+            PaletteAction::SampleWriteRiffMeta => {
+                let (inst, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler instrument in project")?;
+                self.apply(Action::WriteSampleRiffMetadata {
+                    instrument: inst,
+                    zone,
+                    module,
+                })
+            }
             PaletteAction::SampleProcess(edit) => {
                 let (inst, zone, module) = self
                     .resolve_sample_deck_target()
@@ -1907,7 +2319,6 @@ impl App {
                     edit,
                 })
             }
-            PaletteAction::EditMiniNotation => self.open_active_mini_editor(),
             PaletteAction::GoDeck(kind) => self.focus_docked_deck(kind),
             PaletteAction::GoDevices(tab) => {
                 self.open_devices_deck(tab);
@@ -1944,6 +2355,16 @@ impl App {
                 }
             }
             PaletteAction::KeepAllOverrides => self.keep_all_overrides(),
+            PaletteAction::KeepLiveValue { flatten } => {
+                let target = self
+                    .focused_live_value_target()
+                    .context("No active live value to keep")?;
+                self.apply(Action::KeepLiveValue { target, flatten })
+            }
+            PaletteAction::KeepAllLiveValues { flatten } => {
+                self.apply(Action::KeepAllLiveValues { flatten })
+            }
+            PaletteAction::ReleaseLiveValues => self.apply(Action::ReleaseLiveValues),
             PaletteAction::ReleaseFocusedLane => {
                 let lane = self.focused_lane().context("Select a lane to release")?;
                 self.apply(Action::Release { lane, at: None })
@@ -1984,42 +2405,104 @@ impl App {
             PaletteAction::ToggleAudioRecord => self.apply(Action::ToggleAudioRecord),
             PaletteAction::OpenRecordDialog => self.open_record_dialog(),
             PaletteAction::CycleInputMonitor => self.apply(Action::CycleInputMonitor),
-            PaletteAction::CreatePattern => self.begin_create(),
-            PaletteAction::DerivePattern => {
-                self.begin_authoring(Draft::derive(self.selected_pattern))
+            PaletteAction::CreateNode => self.begin_create(),
+            PaletteAction::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
+            PaletteAction::VaryNode => {
+                if let Some(pid) = match self.detail {
+                    Detail::Placement(id) => Some(id),
+                    _ if self.arrange_canvas_focused() => self.selected_placement,
+                    _ => None,
+                } {
+                    return self.vary_for_placement(pid);
+                }
+                let base = self.selected_node.context("Select a node to vary")?;
+                self.apply(Action::VaryNode { base, name: None })
             }
-            PaletteAction::ForkPattern => {
-                let id = self.selected_pattern.context("Select a pattern to fork")?;
-                let source = self.pattern(id).context("Pattern missing")?;
-                let name = crate::unique_name(
-                    &format!("{} fork", source.name),
-                    self.doc.project().patterns.iter().map(|p| p.name.as_str()),
-                    None,
-                );
-                self.apply(Action::Fork { source: id, name })
+            PaletteAction::DetachNode => {
+                let node = match self.selected_control().map(|c| c.target) {
+                    Some(ControlTarget::Chain { node, .. }) => Some(node),
+                    _ => self.selected_node,
+                }
+                .context("Select a Variation or derived node to detach")?;
+                self.apply(Action::DetachNode { node, name: None })
             }
-            PaletteAction::FreezePattern => {
-                let id = self
-                    .selected_pattern
-                    .context("Select a pattern to freeze")?;
-                let pat = self.pattern(id).context("Pattern missing")?;
+            PaletteAction::ForkNode => {
+                let id = self.selected_node.context("Select a node to fork")?;
+                let source = self.node(id).context("Node missing")?;
+                let name = source.name_str().map(|orig| {
+                    crate::unique_name_in(
+                        &format!("{orig} fork"),
+                        self.doc.project().nodes.iter().filter_map(Node::name_str),
+                    )
+                });
+                self.apply(Action::ForkNode { source: id, name })
+            }
+            PaletteAction::FreezeNode => {
+                let id = self.selected_node.context("Select a node to freeze")?;
+                let node = self.node(id).context("Node missing")?;
                 ensure!(
                     !matches!(
-                        pat.kind,
-                        PatternKind::Notes { .. }
-                            | PatternKind::Rhythm { .. }
-                            | PatternKind::Values { .. }
+                        node.body,
+                        NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
                     ),
-                    "Pattern '{}' is already literal",
-                    pat.name
+                    "Node '{}' is already literal",
+                    node.display_name()
                 );
-                self.begin_workflow(WorkflowKind::FreezePattern(id))
+                self.begin_workflow(WorkflowKind::FreezeNode(id))
             }
-            PaletteAction::DeletePattern => {
+            PaletteAction::DeleteNode => {
+                let id = self.selected_node.context("Select a node to delete")?;
+                self.request_delete_node(id)
+            }
+            PaletteAction::ToggleTransformBypass => {
+                if let Some(res) = self.detail_toggle_chain_bypass() {
+                    return res;
+                }
                 let id = self
-                    .selected_pattern
-                    .context("Select a pattern to delete")?;
-                self.request_delete_pattern(id)
+                    .selected_node
+                    .context("Select a transform stage to bypass")?;
+                let node = self.node(id).context("Node missing")?;
+                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
+                    bail!("'{}' is not a transform stage", node.display_name());
+                };
+                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+                self.apply(Action::SetNodeBypass {
+                    node: id,
+                    bypassed: !bypassed,
+                })
+            }
+            PaletteAction::AddControlTransform => {
+                let site = self.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to attach a Control transform",
+                )?;
+                self.begin_wrap_control(site, None)
+            }
+            PaletteAction::AddVelocityTransform => {
+                let site = self.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to wrap with Velocity",
+                )?;
+                self.begin_wrap_velocity(site)
+            }
+            PaletteAction::SetSectionConductor(section, slot) => match section {
+                Some(section) => self.begin_param_value_input(
+                    ParamAddress::Section { section, slot },
+                    String::new(),
+                ),
+                None => self.open_section_conductor_slot_picker(slot),
+            },
+            PaletteAction::SetSongTimeSignature => {
+                self.begin_song_time_signature_value_input(String::new())
+            }
+            PaletteAction::SetSectionTimeSignature(section) => {
+                self.begin_section_time_signature_value_input(section, String::new())
+            }
+            PaletteAction::SetNoteSubStepOffset => self.begin_note_offset_value_input(),
+            PaletteAction::PinSectionValue(section) => self.open_pin_section_value_picker(section),
+            PaletteAction::PinInstanceValue(instance) => {
+                self.open_pin_instance_value_picker(instance)
+            }
+            PaletteAction::SetPlacementContext(placement) => {
+                self.open_placement_context_picker(placement)
             }
             PaletteAction::OpenInspect => {
                 self.help_ui.overlay_scroll = 0;
@@ -2116,34 +2599,72 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::LoopSection(id) => {
-                if let Some(sec) = self
-                    .doc
-                    .project()
-                    .sections
-                    .iter()
-                    .find(|s| s.id == id)
-                    .cloned()
-                {
-                    self.arrange_ui.step = sec.start_step;
+                if let Some(placed) = self.next_instance_of(id) {
+                    self.arrange_ui.step = placed.start_step;
                     self.select_at_cursor();
                     return self.loop_section_at_cursor();
                 }
                 Ok(Outcome::default())
             }
-            PaletteAction::OpenPattern(id) => {
-                self.select_pattern(id)?;
+            PaletteAction::PlaceSection(id) => self.apply(Action::PlaceSection {
+                section: id,
+                start_step: self
+                    .doc
+                    .project()
+                    .bar_map()
+                    .snap_bar_down(u64::from(self.arrange_ui.step))
+                    as u32,
+            }),
+            PaletteAction::UnplaceSection(instance) => {
+                self.apply(Action::UnplaceSection { instance })
+            }
+            PaletteAction::CaptureSection(id) => {
+                let under_cursor = self
+                    .section_at_cursor()
+                    .is_some_and(|placed| placed.section == id);
+                let at_step = (!under_cursor).then(|| {
+                    self.doc
+                        .project()
+                        .bar_map()
+                        .snap_bar_down(u64::from(self.arrange_ui.step)) as u32
+                });
+                self.apply(Action::CaptureSection {
+                    section: id,
+                    at_step,
+                })
+            }
+            PaletteAction::DetachSection(id) => self.apply(Action::DetachSection {
+                section: id,
+                at_step: Some(self.arrange_ui.step),
+            }),
+            PaletteAction::OwnSectionBlock => {
+                self.apply(Action::OwnSectionBlock { placement: None })
+            }
+            PaletteAction::RevertSectionBlock(placement) => {
+                self.apply(Action::RevertSectionBlock { placement })
+            }
+            PaletteAction::SilenceLaneAtCursor => self.silence_lane_at_cursor(),
+            PaletteAction::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
+            PaletteAction::WrapTransform => self.wrap_active_target(),
+            PaletteAction::ExtractRhythm => {
+                let source = self
+                    .active_node_for_extract()
+                    .context("Select a Notes node to extract rhythm from")?;
+                self.apply(Action::ExtractRhythm { source, name: None })
+            }
+            PaletteAction::ExtractContour => {
+                let source = self
+                    .active_node_for_extract()
+                    .context("Select a Notes node to extract contour from")?;
+                self.apply(Action::ExtractContour { source, name: None })
+            }
+            PaletteAction::OpenNode(id) => {
+                self.select_node(id)?;
                 self.go_to_deck(self.workspace_deck(Workspace::Pattern));
                 Ok(Outcome::default())
             }
             PaletteAction::OpenInstrument(id) => {
                 self.open_instrument(id)?;
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenPart(id) => {
-                ensure!(self.part(id).is_some(), "Part missing");
-                self.push_back();
-                self.selected_part = Some(id);
-                self.show_detail(Detail::Part(id));
                 Ok(Outcome::default())
             }
             PaletteAction::OpenChannel(ch) => {
@@ -2160,6 +2681,10 @@ impl App {
                 self.selected_lane = Some(id);
                 self.go_to_deck(self.workspace_deck(Workspace::Arrange));
                 self.select_at_cursor();
+                Ok(Outcome::default())
+            }
+            PaletteAction::InspectLane(id) => {
+                self.open_lane(id)?;
                 Ok(Outcome::default())
             }
             PaletteAction::OpenModulation(id) => {

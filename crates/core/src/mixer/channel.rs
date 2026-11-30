@@ -142,7 +142,7 @@ pub fn normalize_duck_recovery_ms(ms: f32) -> f32 {
 pub struct Duck {
     pub id: u64,
     pub name: String,
-    pub source_part: u64,
+    pub source_lane: u64,
     pub target: ChannelRef,
     pub depth: f32,
     pub recovery_ms: f32,
@@ -211,7 +211,8 @@ pub enum MixerParamTarget {
         channel: ChannelRef,
         param: ChannelParam,
     },
-    /// Internal multiplicative level-shape envelope driven by `ModulationTarget::ChannelGain`.
+    /// Internal multiplicative level-shape envelope driven by a direct modulation of
+    /// `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
     ChannelGainScale {
         channel: ChannelRef,
     },

@@ -1,9 +1,10 @@
 //! Custom `wgpu 30` + `glyphon 0.12` GPU rendering engine for Cadence.
 //!
-//! Renders `DisplayList` through 3 lightweight WGSL pipelines:
-//! 1. Main + Selective Emissive MRT pass (`sdf_quad.wgsl` + `scope.wgsl`)
-//! 2. Half-resolution 2-pass separable Gaussian phosphor bloom (`bloom.wgsl`)
-//! 3. Final additive composite + razor-sharp HiDPI `glyphon` text on top
+//! Renders `DisplayList` through 3 lightweight WGSL pipelines with zero full-res
+//! offscreen targets:
+//! 1. Optional half-res `Rgba8Unorm` selective emissive + 2-pass separable Gaussian bloom (`bloom.wgsl`)
+//! 2. Direct single-pass geometry (`sdf_quad.wgsl` + `scope.wgsl`) onto the swapchain surface
+//! 3. Hardware-additive bloom composite + razor-sharp HiDPI `glyphon` text + modal overlays on top
 
 use crate::display::{CurveVertex, DisplayList, DrawCmd, QuadInstance, TextAlign};
 use crate::theme::Theme;
@@ -43,7 +44,8 @@ fn no_ligatures_features() -> FontFeatures {
     features
 }
 
-const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Half-resolution bloom ping-pong target format (4 B/px; linear emissive `[0, 2]` scaled by `0.5`).
+const BLOOM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Maximum unused frame age before a cached shaped `glyphon::Buffer` is evicted.
 const TEXT_CACHE_EVICT_AGE: u64 = 120;
@@ -197,36 +199,33 @@ struct BlurParamsUniform {
     _pad: f32,
 }
 
-struct RenderTargets {
-    bloom_width: u32,
-    bloom_height: u32,
-    _main_tex: wgpu::Texture,
-    main_view: wgpu::TextureView,
-    _emissive_tex: wgpu::Texture,
-    emissive_view: wgpu::TextureView,
+struct BloomTargets {
+    width: u32,
+    height: u32,
     _bloom_a_tex: wgpu::Texture,
     bloom_a_view: wgpu::TextureView,
     _bloom_b_tex: wgpu::Texture,
     bloom_b_view: wgpu::TextureView,
     blur_h_bg: wgpu::BindGroup,
     blur_v_bg: wgpu::BindGroup,
-    composite_main_bg: wgpu::BindGroup,
-    composite_bloom_bg: wgpu::BindGroup,
+    composite_bg: wgpu::BindGroup,
 }
 
 struct BloomLayouts {
     sampler: wgpu::Sampler,
     blur_bgl: wgpu::BindGroupLayout,
-    bloom_tex_bgl: wgpu::BindGroupLayout,
     blur_h_buf: wgpu::Buffer,
     blur_v_buf: wgpu::Buffer,
     composite_buf: wgpu::Buffer,
 }
 
-struct LayerResources {
-    label: &'static str,
+struct GeometryPipelines {
     quad_pipeline: wgpu::RenderPipeline,
     scope_pipeline: wgpu::RenderPipeline,
+}
+
+struct LayerBuffers {
+    label: &'static str,
     quad_buf: wgpu::Buffer,
     quad_cap: usize,
     curve_buf: wgpu::Buffer,
@@ -247,9 +246,11 @@ pub struct GpuRenderer {
     bloom: BloomLayouts,
     blur_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
-    base_layer: LayerResources,
-    overlay_layer: LayerResources,
-    targets: RenderTargets,
+    main_pipelines: GeometryPipelines,
+    emissive_pipelines: GeometryPipelines,
+    base_buffers: LayerBuffers,
+    overlay_buffers: LayerBuffers,
+    bloom_targets: Option<BloomTargets>,
     font_system: FontSystem,
     swash_cache: SwashCache,
     viewport: Viewport,
@@ -358,20 +359,6 @@ impl GpuRenderer {
                 },
             ],
         });
-        let bloom_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cadence.bloom_tex.bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cadence.sdf_quad"),
             source: wgpu::ShaderSource::Wgsl(include_str!("sdf_quad.wgsl").into()),
@@ -391,163 +378,104 @@ impl GpuRenderer {
             immediate_size: 0,
         });
 
-        let main_blend = wgpu::BlendState::ALPHA_BLENDING;
-        // Premultiplied Porter-Duff OVER on the emissive target preserves Z-order occlusion:
-        // opaque non-emissive cards or dimming rectangles cleanly occlude glow from curves behind them.
-        let emissive_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        };
-        let mrt_targets = [
-            Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: Some(main_blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-            Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: Some(emissive_blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-        ];
-
-        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadence.sdf_quad.pipeline"),
-            layout: Some(&geom_layout),
-            vertex: wgpu::VertexState {
-                module: &quad_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<QuadInstance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4,
-                        1 => Float32x4,
-                        2 => Float32x4,
-                        3 => Float32x4,
-                        4 => Float32x4,
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &quad_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &mrt_targets,
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let scope_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadence.scope.pipeline"),
-            layout: Some(&geom_layout),
-            vertex: wgpu::VertexState {
-                module: &scope_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<CurveVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2,
-                        1 => Float32,
-                        2 => Float32,
-                        3 => Float32x4,
-                        4 => Float32,
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &scope_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &mrt_targets,
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let overlay_target = [Some(wgpu::ColorTargetState {
+        let main_target = [Some(wgpu::ColorTargetState {
             format: surface_format,
-            blend: Some(main_blend),
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let overlay_quad_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("cadence.overlay_quad.pipeline"),
-                layout: Some(&geom_layout),
-                vertex: wgpu::VertexState {
-                    module: &quad_shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<QuadInstance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x4,
-                            1 => Float32x4,
-                            2 => Float32x4,
-                            3 => Float32x4,
-                            4 => Float32x4,
-                        ],
-                    })],
+        // Premultiplied Porter-Duff OVER on the half-res emissive target preserves exact Z-order
+        // occlusion: opaque non-emissive cards cleanly occlude glow from curves behind them.
+        let emissive_target = [Some(wgpu::ColorTargetState {
+            format: BLOOM_FORMAT,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &quad_shader,
-                    entry_point: Some("fs_overlay"),
-                    compilation_options: Default::default(),
-                    targets: &overlay_target,
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-        let overlay_scope_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("cadence.overlay_scope.pipeline"),
-                layout: Some(&geom_layout),
-                vertex: wgpu::VertexState {
-                    module: &scope_shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<CurveVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x2,
-                            1 => Float32,
-                            2 => Float32,
-                            3 => Float32x4,
-                            4 => Float32,
-                        ],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &scope_shader,
-                    entry_point: Some("fs_overlay"),
-                    compilation_options: Default::default(),
-                    targets: &overlay_target,
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+                alpha: wgpu::BlendComponent::OVER,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+
+        let quad_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<QuadInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4,
+                1 => Float32x4,
+                2 => Float32x4,
+                3 => Float32x4,
+                4 => Float32x4,
+            ],
+        };
+        let scope_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<CurveVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x2,
+                1 => Float32,
+                2 => Float32,
+                3 => Float32x4,
+                4 => Float32,
+            ],
+        };
+
+        let make_geom_pipelines =
+            |label_prefix: &str, entry_point: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+                let quad_pipeline =
+                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some(&format!("{label_prefix}.sdf_quad")),
+                        layout: Some(&geom_layout),
+                        vertex: wgpu::VertexState {
+                            module: &quad_shader,
+                            entry_point: Some("vs_main"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(quad_vertex_layout.clone())],
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &quad_shader,
+                            entry_point: Some(entry_point),
+                            compilation_options: Default::default(),
+                            targets,
+                        }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    });
+                let scope_pipeline =
+                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some(&format!("{label_prefix}.scope")),
+                        layout: Some(&geom_layout),
+                        vertex: wgpu::VertexState {
+                            module: &scope_shader,
+                            entry_point: Some("vs_main"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(scope_vertex_layout.clone())],
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &scope_shader,
+                            entry_point: Some(entry_point),
+                            compilation_options: Default::default(),
+                            targets,
+                        }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    });
+                GeometryPipelines {
+                    quad_pipeline,
+                    scope_pipeline,
+                }
+            };
+
+        let main_pipelines = make_geom_pipelines("cadence.main", "fs_main", &main_target);
+        let emissive_pipelines =
+            make_geom_pipelines("cadence.emissive", "fs_emissive", &emissive_target);
 
         let blur_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cadence.blur.layout"),
@@ -568,7 +496,7 @@ impl GpuRenderer {
                 entry_point: Some("fs_blur"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
+                    format: BLOOM_FORMAT,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -580,14 +508,9 @@ impl GpuRenderer {
             cache: None,
         });
 
-        let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cadence.composite.layout"),
-            bind_group_layouts: &[Some(&blur_bgl), Some(&bloom_tex_bgl)],
-            immediate_size: 0,
-        });
         let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cadence.composite.pipeline"),
-            layout: Some(&composite_layout),
+            layout: Some(&blur_layout),
             vertex: wgpu::VertexState {
                 module: &bloom_shader,
                 entry_point: Some("vs_fullscreen"),
@@ -600,7 +523,18 @@ impl GpuRenderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
-                    blend: None,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -611,32 +545,16 @@ impl GpuRenderer {
             cache: None,
         });
 
-        let base_layer = LayerResources::new(
-            device,
-            "cadence.base",
-            quad_pipeline,
-            scope_pipeline,
-            4096,
-            16384,
-        );
-        let overlay_layer = LayerResources::new(
-            device,
-            "cadence.overlay",
-            overlay_quad_pipeline,
-            overlay_scope_pipeline,
-            512,
-            2048,
-        );
+        let base_buffers = LayerBuffers::new(device, "cadence.base", 4096, 16384);
+        let overlay_buffers = LayerBuffers::new(device, "cadence.overlay", 512, 2048);
 
         let bloom = BloomLayouts {
             sampler,
             blur_bgl,
-            bloom_tex_bgl,
             blur_h_buf,
             blur_v_buf,
             composite_buf,
         };
-        let targets = bloom.create_targets(device, width, height);
 
         let font_system = create_embedded_font_system();
 
@@ -657,9 +575,11 @@ impl GpuRenderer {
             bloom,
             blur_pipeline,
             composite_pipeline,
-            base_layer,
-            overlay_layer,
-            targets,
+            main_pipelines,
+            emissive_pipelines,
+            base_buffers,
+            overlay_buffers,
+            bloom_targets: None,
             font_system,
             swash_cache,
             viewport,
@@ -671,7 +591,7 @@ impl GpuRenderer {
         }
     }
 
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    pub fn resize(&mut self, _device: &wgpu::Device, width: u32, height: u32) {
         let width = width.max(1);
         let height = height.max(1);
         if self.width == width && self.height == height {
@@ -679,7 +599,12 @@ impl GpuRenderer {
         }
         self.width = width;
         self.height = height;
-        self.targets = self.bloom.create_targets(device, width, height);
+        // Release old bloom targets immediately; reallocate lazily only if bloom is active.
+        self.bloom_targets = None;
+    }
+
+    pub fn bloom_targets_allocated(&self) -> bool {
+        self.bloom_targets.is_some()
     }
 
     pub fn render(
@@ -693,17 +618,29 @@ impl GpuRenderer {
         let w = self.width as f32;
         let h = self.height as f32;
 
-        // 1. Upload uniforms.
+        // 1. Upload uniforms and lazily manage half-res Rgba8Unorm bloom ping-pong targets.
         let globals = GlobalsUniform {
             viewport: [w, h],
             _pad: [0.0; 2],
         };
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
+        if theme.glow.bloom_strength <= 0.0 {
+            self.bloom_targets = None;
+        }
         let bloom_active = list.base.emissive_count > 0 && theme.glow.bloom_strength > 0.0;
         if bloom_active {
-            let bw = self.targets.bloom_width.max(1) as f32;
-            let bh = self.targets.bloom_height.max(1) as f32;
+            let bloom_w = (self.width / 2).max(1);
+            let bloom_h = (self.height / 2).max(1);
+            let needs_create = self
+                .bloom_targets
+                .as_ref()
+                .is_none_or(|t| t.width != bloom_w || t.height != bloom_h);
+            if needs_create {
+                self.bloom_targets = Some(self.bloom.create_targets(device, bloom_w, bloom_h));
+            }
+            let bw = bloom_w as f32;
+            let bh = bloom_h as f32;
             let blur_h = BlurParamsUniform {
                 texel_dir: [1.35 / bw, 0.0],
                 strength: 1.0,
@@ -714,25 +651,21 @@ impl GpuRenderer {
                 strength: 1.0,
                 _pad: 0.0,
             };
+            let composite = BlurParamsUniform {
+                texel_dir: [0.0, 0.0],
+                strength: theme.glow.bloom_strength,
+                _pad: 0.0,
+            };
             queue.write_buffer(&self.bloom.blur_h_buf, 0, bytemuck::bytes_of(&blur_h));
             queue.write_buffer(&self.bloom.blur_v_buf, 0, bytemuck::bytes_of(&blur_v));
+            queue.write_buffer(&self.bloom.composite_buf, 0, bytemuck::bytes_of(&composite));
         }
-        let composite = BlurParamsUniform {
-            texel_dir: [0.0, 0.0],
-            strength: if bloom_active {
-                theme.glow.bloom_strength
-            } else {
-                0.0
-            },
-            _pad: 0.0,
-        };
-        queue.write_buffer(&self.bloom.composite_buf, 0, bytemuck::bytes_of(&composite));
 
         // 2. Upload base + overlay geometry buffers (growing dynamically if needed).
-        self.base_layer.upload(device, queue, &list.base);
+        self.base_buffers.upload(device, queue, &list.base);
         let has_overlay = !list.overlay.is_empty();
         if has_overlay {
-            self.overlay_layer.upload(device, queue, &list.overlay);
+            self.overlay_buffers.upload(device, queue, &list.overlay);
         }
 
         // 3. Prepare cached glyphon text buffers for both base and overlay layers.
@@ -753,55 +686,48 @@ impl GpuRenderer {
             label: Some("cadence.frame_encoder"),
         });
 
-        // Pass 1: Base Main + Emissive MRT geometry pass in exact painter's order.
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cadence.pass_main_mrt"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.targets.main_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(theme.surface.canvas.to_wgpu_clear()),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.targets.emissive_view,
+        // Optional bloom pre-passes (half-res emissive + H/V separable blur) run BEFORE opening
+        // `target_view` so the swapchain surface only ever executes a single LoadOp::Clear pass.
+        let active_bloom = if bloom_active {
+            self.bloom_targets.as_ref()
+        } else {
+            None
+        };
+        if let Some(bloom) = active_bloom {
+            // Pass 1: Half-res selective emissive geometry in exact painter's order (bloom_b).
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cadence.pass_emissive"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &bloom.bloom_b_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: if bloom_active {
-                                wgpu::StoreOp::Store
-                            } else {
-                                wgpu::StoreOp::Discard
-                            },
+                            store: wgpu::StoreOp::Store,
                         },
-                    }),
-                ],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            self.base_layer.draw(
-                &mut pass,
-                &list.base,
-                &self.globals_bg,
-                (self.width, self.height),
-            );
-        }
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                self.base_buffers.draw(
+                    &mut pass,
+                    &list.base,
+                    &self.emissive_pipelines,
+                    &self.globals_bg,
+                    (self.width, self.height),
+                    (bloom.width, bloom.height),
+                );
+            }
 
-        // Pass 2: Skip half-res horizontal + vertical phosphor blur completely when zero bloom.
-        if bloom_active {
-            // Pass 2a: Half-res horizontal phosphor blur (emissive -> bloom_a).
+            // Pass 2a: Half-res horizontal phosphor blur (bloom_b -> bloom_a).
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("cadence.pass_bloom_h"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.targets.bloom_a_view,
+                        view: &bloom.bloom_a_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -815,7 +741,7 @@ impl GpuRenderer {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.targets.blur_h_bg, &[]);
+                pass.set_bind_group(0, &bloom.blur_h_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
 
@@ -824,7 +750,7 @@ impl GpuRenderer {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("cadence.pass_bloom_v"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.targets.bloom_b_view,
+                        view: &bloom.bloom_b_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -838,15 +764,15 @@ impl GpuRenderer {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &self.targets.blur_v_bg, &[]);
+                pass.set_bind_group(0, &bloom.blur_v_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
         }
 
-        // Pass 3: Additive composite onto swapchain + crisp base glyphon text on top.
+        // Single swapchain pass: base geometry -> additive bloom -> base text -> modal overlay.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cadence.pass_composite_and_text"),
+                label: Some("cadence.pass_frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target_view,
                     depth_slice: None,
@@ -861,21 +787,34 @@ impl GpuRenderer {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.composite_pipeline);
-            pass.set_bind_group(0, &self.targets.composite_main_bg, &[]);
-            pass.set_bind_group(1, &self.targets.composite_bloom_bg, &[]);
-            pass.draw(0..3, 0..1);
+            self.base_buffers.draw(
+                &mut pass,
+                &list.base,
+                &self.main_pipelines,
+                &self.globals_bg,
+                (self.width, self.height),
+                (self.width, self.height),
+            );
+            pass.set_scissor_rect(0, 0, self.width, self.height);
+
+            if let Some(bloom) = active_bloom {
+                pass.set_pipeline(&self.composite_pipeline);
+                pass.set_bind_group(0, &bloom.composite_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
 
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .context("Rendering base glyphon text")?;
 
-            // Pass 4 (in-place): Modal overlays render strictly on top of base decks & base text!
+            // Modal overlays render strictly on top of base decks, bloom, and base text.
             if has_overlay {
-                self.overlay_layer.draw(
+                self.overlay_buffers.draw(
                     &mut pass,
                     &list.overlay,
+                    &self.main_pipelines,
                     &self.globals_bg,
+                    (self.width, self.height),
                     (self.width, self.height),
                 );
                 pass.set_scissor_rect(0, 0, self.width, self.height);
@@ -990,15 +929,8 @@ enum ActivePipeline {
     Curves,
 }
 
-impl LayerResources {
-    fn new(
-        device: &wgpu::Device,
-        label: &'static str,
-        quad_pipeline: wgpu::RenderPipeline,
-        scope_pipeline: wgpu::RenderPipeline,
-        quad_cap: usize,
-        curve_cap: usize,
-    ) -> Self {
+impl LayerBuffers {
+    fn new(device: &wgpu::Device, label: &'static str, quad_cap: usize, curve_cap: usize) -> Self {
         let quad_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: (quad_cap * std::mem::size_of::<QuadInstance>()) as u64,
@@ -1013,8 +945,6 @@ impl LayerResources {
         });
         Self {
             label,
-            quad_pipeline,
-            scope_pipeline,
             quad_buf,
             quad_cap,
             curve_buf,
@@ -1062,23 +992,29 @@ impl LayerResources {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         layer: &crate::display::DisplayLayer,
+        pipelines: &'a GeometryPipelines,
         globals_bg: &'a wgpu::BindGroup,
-        (width, height): (u32, u32),
+        (src_w, src_h): (u32, u32),
+        (dst_w, dst_h): (u32, u32),
     ) {
         if layer.commands.is_empty() {
             return;
         }
+        let scale_x = dst_w as f32 / src_w.max(1) as f32;
+        let scale_y = dst_h as f32 / src_h.max(1) as f32;
         let mut active = ActivePipeline::None;
         let mut last_scissor: Option<(u32, u32, u32, u32)> = None;
 
         for cmd in &layer.commands {
             match *cmd {
                 DrawCmd::Quads(batch) => {
-                    let Some(scissor) = scissor_rect(batch.clip, width, height) else {
+                    let Some(scissor) =
+                        scissor_rect_scaled(batch.clip, scale_x, scale_y, dst_w, dst_h)
+                    else {
                         continue;
                     };
                     if active != ActivePipeline::Quads {
-                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_pipeline(&pipelines.quad_pipeline);
                         pass.set_bind_group(0, globals_bg, &[]);
                         pass.set_vertex_buffer(0, self.quad_buf.slice(..));
                         active = ActivePipeline::Quads;
@@ -1090,11 +1026,13 @@ impl LayerResources {
                     pass.draw(0..6, batch.start..batch.start + batch.count);
                 }
                 DrawCmd::Curves(batch) => {
-                    let Some(scissor) = scissor_rect(batch.clip, width, height) else {
+                    let Some(scissor) =
+                        scissor_rect_scaled(batch.clip, scale_x, scale_y, dst_w, dst_h)
+                    else {
                         continue;
                     };
                     if active != ActivePipeline::Curves {
-                        pass.set_pipeline(&self.scope_pipeline);
+                        pass.set_pipeline(&pipelines.scope_pipeline);
                         pass.set_bind_group(0, globals_bg, &[]);
                         pass.set_vertex_buffer(0, self.curve_buf.slice(..));
                         active = ActivePipeline::Curves;
@@ -1110,15 +1048,17 @@ impl LayerResources {
     }
 }
 
-fn scissor_rect(
+fn scissor_rect_scaled(
     clip: crate::display::Rect,
+    scale_x: f32,
+    scale_y: f32,
     max_w: u32,
     max_h: u32,
 ) -> Option<(u32, u32, u32, u32)> {
-    let x0 = clip.x.floor().max(0.0) as u32;
-    let y0 = clip.y.floor().max(0.0) as u32;
-    let x1 = clip.right().ceil().min(max_w as f32).max(0.0) as u32;
-    let y1 = clip.bottom().ceil().min(max_h as f32).max(0.0) as u32;
+    let x0 = (clip.x * scale_x).floor().clamp(0.0, max_w as f32) as u32;
+    let y0 = (clip.y * scale_y).floor().clamp(0.0, max_h as f32) as u32;
+    let x1 = (clip.right() * scale_x).ceil().clamp(0.0, max_w as f32) as u32;
+    let y1 = (clip.bottom() * scale_y).ceil().clamp(0.0, max_h as f32) as u32;
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
@@ -1126,21 +1066,24 @@ fn scissor_rect(
 }
 
 impl BloomLayouts {
-    fn create_targets(&self, device: &wgpu::Device, width: u32, height: u32) -> RenderTargets {
-        let bloom_width = (width / 2).max(1);
-        let bloom_height = (height / 2).max(1);
-        let make_tex = |label, w, h| {
+    fn create_targets(
+        &self,
+        device: &wgpu::Device,
+        bloom_width: u32,
+        bloom_height: u32,
+    ) -> BloomTargets {
+        let make_tex = |label| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
+                    width: bloom_width,
+                    height: bloom_height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: HDR_FORMAT,
+                format: BLOOM_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -1149,89 +1092,44 @@ impl BloomLayouts {
             (tex, view)
         };
 
-        let (main_tex, main_view) = make_tex("cadence.main_hdr", width, height);
-        let (emissive_tex, emissive_view) = make_tex("cadence.emissive_hdr", width, height);
-        let (bloom_a_tex, bloom_a_view) = make_tex("cadence.bloom_a", bloom_width, bloom_height);
-        let (bloom_b_tex, bloom_b_view) = make_tex("cadence.bloom_b", bloom_width, bloom_height);
+        let (bloom_a_tex, bloom_a_view) = make_tex("cadence.bloom_a");
+        let (bloom_b_tex, bloom_b_view) = make_tex("cadence.bloom_b");
 
-        let blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadence.blur_h.bg"),
-            layout: &self.blur_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&emissive_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.blur_h_buf.as_entire_binding(),
-                },
-            ],
-        });
-        let blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadence.blur_v.bg"),
-            layout: &self.blur_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.blur_v_buf.as_entire_binding(),
-                },
-            ],
-        });
-        let composite_main_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadence.composite_main.bg"),
-            layout: &self.blur_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&main_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.composite_buf.as_entire_binding(),
-                },
-            ],
-        });
-        let composite_bloom_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadence.composite_bloom.bg"),
-            layout: &self.bloom_tex_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&bloom_b_view),
-            }],
-        });
+        let make_bg = |label, view: &wgpu::TextureView, buf: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.blur_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
 
-        RenderTargets {
-            bloom_width,
-            bloom_height,
-            _main_tex: main_tex,
-            main_view,
-            _emissive_tex: emissive_tex,
-            emissive_view,
+        let blur_h_bg = make_bg("cadence.blur_h.bg", &bloom_b_view, &self.blur_h_buf);
+        let blur_v_bg = make_bg("cadence.blur_v.bg", &bloom_a_view, &self.blur_v_buf);
+        let composite_bg = make_bg("cadence.composite.bg", &bloom_b_view, &self.composite_buf);
+
+        BloomTargets {
+            width: bloom_width,
+            height: bloom_height,
             _bloom_a_tex: bloom_a_tex,
             bloom_a_view,
             _bloom_b_tex: bloom_b_tex,
             bloom_b_view,
             blur_h_bg,
             blur_v_bg,
-            composite_main_bg,
-            composite_bloom_bg,
+            composite_bg,
         }
     }
 }
@@ -1253,6 +1151,35 @@ mod tests {
             align,
             clip: rect,
         }
+    }
+
+    #[test]
+    fn scissor_rect_scaled_clamps_full_and_half_resolution_bounds() {
+        // Full-res 1:1
+        assert_eq!(
+            scissor_rect_scaled(Rect::new(10.2, 20.8, 100.5, 50.1), 1.0, 1.0, 200, 100),
+            Some((10, 20, 101, 51))
+        );
+        // Half-res (0.5x) even dimensions
+        assert_eq!(
+            scissor_rect_scaled(Rect::new(10.0, 20.0, 100.0, 50.0), 0.5, 0.5, 100, 50),
+            Some((5, 10, 50, 25))
+        );
+        // Half-res odd source dimensions (`101 -> 50`) clamped cleanly within target bounds
+        let sx = 50.0 / 101.0;
+        let sy = 33.0 / 67.0;
+        let (x, y, w, h) = scissor_rect_scaled(Rect::new(0.0, 0.0, 101.0, 67.0), sx, sy, 50, 33)
+            .expect("full viewport scissor");
+        assert!(x + w <= 50 && y + h <= 33 && w == 50 && h == 33);
+        // Out-of-bounds or empty clip returns None
+        assert_eq!(
+            scissor_rect_scaled(Rect::new(250.0, 10.0, 50.0, 20.0), 0.5, 0.5, 100, 50),
+            None
+        );
+        assert_eq!(
+            scissor_rect_scaled(Rect::new(10.0, 10.0, 0.0, 20.0), 0.5, 0.5, 100, 50),
+            None
+        );
     }
 
     #[test]
@@ -1290,6 +1217,57 @@ mod tests {
         assert_eq!(cache.total_entries, 1, "unused entries must be trimmed");
         assert!(cache.get(&k_static, "MIXER").is_some());
         assert!(cache.get(&k_eph, "001.1.1").is_none());
+    }
+
+    #[test]
+    fn text_buffer_cache_stays_bounded_during_sustained_animated_playback() {
+        let mut font_system = create_embedded_font_system();
+        let theme = Theme::cadence_dark();
+        let mut cache = TextBufferCache::new();
+        let static_label = make_run("ARRANGEMENT", 12.0, true, TextAlign::Left, 160.0);
+
+        // Simulate 10 seconds (600 frames @ 60 Hz) of live playback with changing
+        // transport clock + 8 animated dB readouts per frame.
+        let mut peak_entries = 0usize;
+        for frame in 0..600u64 {
+            cache.begin_frame();
+            cache.ensure_shaped(&mut font_system, &static_label, 2.0, theme.font.family);
+            let clock = make_run(
+                &format!(
+                    "{:03}.{}.{}",
+                    frame / 16 + 1,
+                    (frame % 16) / 4 + 1,
+                    frame % 4 + 1
+                ),
+                12.0,
+                true,
+                TextAlign::Right,
+                90.0,
+            );
+            cache.ensure_shaped(&mut font_system, &clock, 2.0, theme.font.family);
+            for ch in 0..8u64 {
+                let db = make_run(
+                    &format!("-{:02}.{} dB", (frame + ch * 7) % 60, (frame * 3 + ch) % 10),
+                    11.0,
+                    false,
+                    TextAlign::Right,
+                    64.0,
+                );
+                cache.ensure_shaped(&mut font_system, &db, 2.0, theme.font.family);
+            }
+            cache.trim_periodic();
+            peak_entries = peak_entries.max(cache.total_entries);
+        }
+
+        assert!(
+            peak_entries <= TEXT_CACHE_SOFT_CAP + 16,
+            "animated playback text cache must remain strictly bounded (peak={peak_entries})"
+        );
+        assert!(
+            cache.total_entries < 1500,
+            "periodic sweeps must keep active entry count modest (got {})",
+            cache.total_entries
+        );
     }
 
     fn collect_glyphs(buffer: &Buffer) -> Vec<&glyphon::LayoutGlyph> {

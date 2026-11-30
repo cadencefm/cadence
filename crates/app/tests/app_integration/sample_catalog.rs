@@ -1,3 +1,4 @@
+use crate::common::write_synthetic_wav;
 use cadence_core::sampler::{load_sample_file, SampleLibrary};
 use std::{fs, path::Path, sync::Arc};
 fn tone(path: &Path, value: i16) {
@@ -69,7 +70,7 @@ fn explicit_roots_and_project_relative_assets_are_portable_and_isolated() {
     let t = tempfile::tempdir().unwrap();
     let samples = t.path().join("samples");
     fs::create_dir(&samples).unwrap();
-    tone(&samples.join("tone.wav"), 1000);
+    write_synthetic_wav(&samples.join("tone.wav"), 8_000, 80, 440.0);
     let mut lib = SampleLibrary::from_roots(&[], Some(&t.path().join("project.json")));
     assert_eq!(lib.total_count(), 1);
     assert!(!lib.index_truncated());
@@ -81,7 +82,7 @@ fn explicit_roots_and_project_relative_assets_are_portable_and_isolated() {
 #[test]
 fn directory_symlink_cycles_are_skipped_but_audio_file_aliases_work() {
     let t = tempfile::tempdir().unwrap();
-    tone(&t.path().join("tone.wav"), 1000);
+    write_synthetic_wav(&t.path().join("tone.wav"), 8_000, 80, 440.0);
     std::os::unix::fs::symlink(t.path(), t.path().join("cycle")).unwrap();
     std::os::unix::fs::symlink(t.path().join("tone.wav"), t.path().join("alias.wav")).unwrap();
     let mut lib = SampleLibrary::from_roots(&[t.path().into()], None);
@@ -110,7 +111,7 @@ fn roots_only_catalog_excludes_implicit_project_assets_but_keeps_relative_loadin
     let t = tempfile::tempdir().unwrap();
     let samples = t.path().join("samples");
     fs::create_dir(&samples).unwrap();
-    tone(&samples.join("tone.wav"), 1000);
+    write_synthetic_wav(&samples.join("tone.wav"), 8_000, 80, 440.0);
     let mut lib = SampleLibrary::from_roots_only(&[], Some(&t.path().join("project.json")));
     assert_eq!(lib.total_count(), 0);
     assert!(lib.load("./samples/tone.wav").is_ok());
@@ -121,52 +122,57 @@ fn roots_only_catalog_excludes_implicit_project_assets_but_keeps_relative_loadin
 
 #[test]
 fn riff_inst_smpl_metadata_defaults_and_folder_import() {
-    use cadence_app::{Action, App};
-    use cadence_core::{material::Project, rack::ModuleKind, sampler::SampleLoopMode};
+    use cadence_app::{workflow::SoundChoice, Action, App};
+    use cadence_core::{
+        material::Project,
+        rack::{ModuleKind, RackTemplate},
+        sampler::SampleLoopMode,
+    };
     use std::io::Cursor;
 
-    let write_synthetic_wav = |path: &Path,
-                               frames: usize,
-                               freq_hz: f32,
-                               inst: Option<[u8; 7]>,
-                               smpl: Option<(u32, u32, u32, u32)>| {
-        let mut cursor = Cursor::new(Vec::<u8>::new());
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 44_100,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        {
-            let mut w = hound::WavWriter::new(&mut cursor, spec).unwrap();
-            for n in 0..frames {
-                let phase = n as f32 * freq_hz * std::f32::consts::TAU / 44_100.0;
-                w.write_sample((phase.sin() * 14_000.0) as i16).unwrap();
+    let write_wav_with_riff_chunks =
+        |path: &Path,
+         frames: usize,
+         freq_hz: f32,
+         inst: Option<[u8; 7]>,
+         smpl: Option<(u32, u32, u32, u32)>| {
+            let mut cursor = Cursor::new(Vec::<u8>::new());
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            {
+                let mut w = hound::WavWriter::new(&mut cursor, spec).unwrap();
+                for n in 0..frames {
+                    let phase = n as f32 * freq_hz * std::f32::consts::TAU / 44_100.0;
+                    w.write_sample((phase.sin() * 14_000.0) as i16).unwrap();
+                }
+                w.finalize().unwrap();
             }
-            w.finalize().unwrap();
-        }
-        let mut bytes = cursor.into_inner();
-        if let Some(inst_bytes) = inst {
-            bytes.extend_from_slice(b"inst");
-            bytes.extend_from_slice(&7u32.to_le_bytes());
-            bytes.extend_from_slice(&inst_bytes);
-            bytes.push(0); // word-align padding
-        }
-        if let Some((root, loop_type, start, end)) = smpl {
-            let mut body = vec![0u8; 36 + 24];
-            body[12..16].copy_from_slice(&root.to_le_bytes());
-            body[28..32].copy_from_slice(&1u32.to_le_bytes());
-            body[40..44].copy_from_slice(&loop_type.to_le_bytes());
-            body[44..48].copy_from_slice(&start.to_le_bytes());
-            body[48..52].copy_from_slice(&end.to_le_bytes());
-            bytes.extend_from_slice(b"smpl");
-            bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            bytes.extend_from_slice(&body);
-        }
-        let riff_size = (bytes.len() - 8) as u32;
-        bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
-        fs::write(path, bytes).unwrap();
-    };
+            let mut bytes = cursor.into_inner();
+            if let Some(inst_bytes) = inst {
+                bytes.extend_from_slice(b"inst");
+                bytes.extend_from_slice(&7u32.to_le_bytes());
+                bytes.extend_from_slice(&inst_bytes);
+                bytes.push(0); // word-align padding
+            }
+            if let Some((root, loop_type, start, end)) = smpl {
+                let mut body = vec![0u8; 36 + 24];
+                body[12..16].copy_from_slice(&root.to_le_bytes());
+                body[28..32].copy_from_slice(&1u32.to_le_bytes());
+                body[40..44].copy_from_slice(&loop_type.to_le_bytes());
+                body[44..48].copy_from_slice(&start.to_le_bytes());
+                body[48..52].copy_from_slice(&end.to_le_bytes());
+                bytes.extend_from_slice(b"smpl");
+                bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(&body);
+            }
+            let riff_size = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+            fs::write(path, bytes).unwrap();
+        };
 
     let dir = tempfile::tempdir().unwrap();
     let samples_dir = dir.path().join("orch");
@@ -174,7 +180,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
 
     // Looped WAV with both 7-byte inst (bounds 55..67, vel 32..120) and smpl (root 60, forward loop 100..900).
     let looped_wav = samples_dir.join("OSTR C4.wav");
-    write_synthetic_wav(
+    write_wav_with_riff_chunks(
         &looped_wav,
         1200,
         261.63,
@@ -184,17 +190,24 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     // Unlooped filename-pitched WAVs (no inst/smpl) in a separate folder for midpoint splits.
     let pitched_dir = dir.path().join("violin");
     fs::create_dir_all(&pitched_dir).unwrap();
-    write_synthetic_wav(&pitched_dir.join("Violin_C3.wav"), 800, 130.8, None, None);
-    write_synthetic_wav(&pitched_dir.join("Violin_F3.wav"), 800, 174.6, None, None);
-    write_synthetic_wav(&pitched_dir.join("Violin_C4.wav"), 800, 261.6, None, None);
+    write_wav_with_riff_chunks(&pitched_dir.join("Violin_C3.wav"), 800, 130.8, None, None);
+    write_wav_with_riff_chunks(&pitched_dir.join("Violin_F3.wav"), 800, 174.6, None, None);
+    write_wav_with_riff_chunks(&pitched_dir.join("Violin_C4.wav"), 800, 261.6, None, None);
 
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
     let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
 
-    // 1. `:sampler` applies full smpl loop & root defaults.
-    app.execute_command("sampler StrSolo \"./orch/OSTR C4.wav\"")
-        .unwrap();
+    // 1. Creating a Sampler with a sample path applies full smpl loop & root defaults.
+    app.apply(Action::CreateInstrument {
+        name: "StrSolo".into(),
+        sound: SoundChoice::Sampler {
+            path: Some("./orch/OSTR C4.wav".into()),
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
     let solo_id = app.selected_instrument.unwrap();
     let (_, _, _, p) = app
         .instrument(solo_id)
@@ -207,11 +220,22 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!(p.loop_mode, SampleLoopMode::Forward);
     assert_eq!((p.loop_start, p.loop_end), (100, 901));
 
-    // 2. `:sample` on blank Sampler applies identical RIFF defaults.
-    app.execute_command("instrument StrTwo sampler").unwrap();
+    // 2. Assigning a sample to a blank Sampler via ZoneSetSample applies identical RIFF defaults.
+    app.apply(Action::CreateInstrument {
+        name: "StrTwo".into(),
+        sound: SoundChoice::Sampler {
+            path: None,
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
     let two_id = app.selected_instrument.unwrap();
-    app.execute_command("sample \"./orch/OSTR C4.wav\"")
-        .unwrap();
+    app.apply(Action::ZoneSetSample {
+        instrument: Some(two_id),
+        path: "./orch/OSTR C4.wav".into(),
+    })
+    .unwrap();
     let (_, _, _, p2) = app
         .instrument(two_id)
         .unwrap()
@@ -223,11 +247,19 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!(p2.loop_mode, SampleLoopMode::Forward);
     assert_eq!((p2.loop_start, p2.loop_end), (100, 901));
 
-    // 3. `:zone sample` on Blank Kit Rack applies full 7-byte inst + smpl + one_shot=false.
-    app.execute_command("instrument StrZones kit").unwrap();
+    // 3. ZoneSetSample on a Kit Rack applies full 7-byte inst + smpl + one_shot=false.
+    app.apply(Action::CreateInstrument {
+        name: "StrZones".into(),
+        sound: SoundChoice::Template(RackTemplate::Kit),
+        channel: None,
+    })
+    .unwrap();
     let kit_id = app.selected_instrument.unwrap();
-    app.execute_command("zone sample \"./orch/OSTR C4.wav\"")
-        .unwrap();
+    app.apply(Action::ZoneSetSample {
+        instrument: Some(kit_id),
+        path: "./orch/OSTR C4.wav".into(),
+    })
+    .unwrap();
     {
         let k = &app.instrument(kit_id).unwrap().rack;
         let z = &k.zones[0];
@@ -247,9 +279,13 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         assert_eq!((sp.loop_start, sp.loop_end), (100, 901));
     }
 
-    // 4. `:zone import ./violin` builds sorted contiguous midpoint key splits spanning 0..=127 + undo.
+    // 4. ZoneImportFolder builds sorted contiguous midpoint key splits spanning 0..=127 + undo.
     let before_import = app.project().clone();
-    app.execute_command("zone import ./violin").unwrap();
+    app.apply(Action::ZoneImportFolder {
+        instrument: Some(kit_id),
+        folder: "./violin".into(),
+    })
+    .unwrap();
     {
         let k = &app.instrument(kit_id).unwrap().rack;
         assert_eq!(k.zones.len(), 3);

@@ -129,18 +129,16 @@ fn remap_pin_to_zone(pin: &PanelPin, zone_id: u16, voice_name: &str) -> Option<P
     Some(PanelPin { target, label })
 }
 
-fn voice_reference_velocity(project: &Project, instrument_id: u64) -> f32 {
+fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, instrument_id: u64) -> f32 {
+    let Some(inst_idx) = score.instrument_index(instrument_id) else {
+        return 1.0;
+    };
     let mut max_vel = 0.0_f32;
-    for part in project
-        .parts
-        .iter()
-        .filter(|p| p.instrument == instrument_id)
-    {
-        if let Some(pat) = project.patterns.iter().find(|p| p.id == part.pattern) {
-            if let cadence_core::material::PatternKind::Notes { steps } = &pat.kind {
-                for step in steps.iter().filter(|s| s.active) {
-                    max_vel = max_vel.max((step.velocity * part.velocity_scale).clamp(0.0, 1.0));
-                }
+    for ev in &score.events {
+        if usize::from(ev.inst_idx) == inst_idx {
+            max_vel = max_vel.max(ev.velocity.clamp(0.0, 1.0));
+            for tone in ev.chord_tones() {
+                max_vel = max_vel.max(tone.velocity.clamp(0.0, 1.0));
             }
         }
     }
@@ -413,7 +411,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             );
         }
 
-        let steps = (project.bars as u64) * 16;
+        let steps = project.arrangement_steps().max(1) as u64;
         let fade_frames =
             ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
 
@@ -444,7 +442,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 .position(|f| f[0].abs().max(f[1].abs()) > ONSET_THRESHOLD)
                 .with_context(|| {
                     format!(
-                        "Voice '{}' produced silence — check its pattern/placement in {}",
+                        "Voice '{}' produced silence — check its node/placement in {}",
                         ch.name,
                         opts.source_project.display()
                     )
@@ -571,6 +569,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     let mut voice_presets = Vec::new();
 
     if opts.out_synth_preset.is_some() || opts.out_voices_dir.is_some() {
+        let reference_score = project.compile()?;
         let mut resolved_voices = Vec::with_capacity(audio_channels.len());
         for (ch, &(midi, choke_group)) in audio_channels.iter().zip(mappings.iter()) {
             let inst = resolve_channel_voice(&project, ch)?;
@@ -603,7 +602,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 zone.high_midi = *midi;
                 zone.set_root_midi(*midi);
                 zone.choke_group = zone.choke_group.or(*choke_group);
-                let ref_vel = voice_reference_velocity(&project, inst.id);
+                let ref_vel = voice_reference_velocity(&reference_score, inst.id);
                 let post_db = fold_channel_into_zone(
                     &mut zone,
                     &inst.rack,
@@ -703,7 +702,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 zone.high_midi = 127;
                 zone.set_root_midi(*midi);
                 zone.choke_group = None;
-                let ref_vel = voice_reference_velocity(&project, inst.id);
+                let ref_vel = voice_reference_velocity(&reference_score, inst.id);
                 let post_db = fold_channel_into_zone(
                     zone,
                     &inst.rack,

@@ -1,17 +1,15 @@
 use crate::common::{
-    load_demo_project, render_checked, reset_inserts_and_channel_gain_automation, with_gpu,
+    build_showcase_project, render_checked, reset_inserts_and_channel_gain_automation, with_gpu,
     DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
-use cadence_app::App;
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_app::{Action, App};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
     ChannelRef, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch,
     EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::FilterMode;
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
 use cadence_gui::theme::Theme;
@@ -19,7 +17,7 @@ use cadence_gui::theme::Theme;
 #[test]
 fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
-        let (mut project, demo_path) = load_demo_project();
+        let (mut project, demo_path) = build_showcase_project();
         reset_inserts_and_channel_gain_automation(&mut project);
 
         let base_id = project.max_id() + 1;
@@ -70,7 +68,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 drive: 0.35,
                 mix: 1.0,
                 env_pattern: 6,
-                env_pattern_id: None,
+                env_node_id: None,
                 env_amount: 2.8,
                 env_decay_ms: 220.0,
             }),
@@ -140,12 +138,12 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         }
 
         // Live PCF Cutoff modulation so Filter deck displays the live sweep ribbon + mod curve.
-        let next_pat_id = project.max_id() + 1;
-        let next_mod_id = next_pat_id + 1;
-        project.patterns.push(Pattern {
-            id: next_pat_id,
-            name: "PCF Sweep".into(),
-            kind: PatternKind::Values {
+        let next_node_id = project.max_id() + 1;
+        let next_mod_id = next_node_id + 1;
+        project.nodes.push(Node::named(
+            next_node_id,
+            "PCF Sweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 32,
                 mode: ValueMode::Ramp,
@@ -160,14 +158,14 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: next_mod_id,
             name: "PCF Cutoff".into(),
-            pattern: next_pat_id,
-            target: ModulationTarget::Effect {
+            node: next_node_id,
+            target: ParamAddress::Effect {
                 device: filter_id,
-                parameter: EffectParam::Cutoff,
+                param: EffectParam::Cutoff,
             },
         });
 
@@ -232,10 +230,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         ];
         let mut rendered_frames = Vec::with_capacity(cases.len());
         for (idx, (id, filename)) in cases.into_iter().enumerate() {
-            if idx > 0 {
-                app.press_keys("<Esc>").unwrap();
-            }
-            app.execute_command(&format!("fx {id}")).unwrap();
+            app.open_effect(id).unwrap();
             let fv = app.frame_view(&snap, STATUS);
             let ev = fv
                 .decks
@@ -259,9 +254,12 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         }
 
         // Bypassed EQ renders distinctly with BYPASSED badge.
-        app.press_keys("<Esc>").unwrap();
-        app.execute_command(&format!("fx bypass {eq_id}")).unwrap();
-        app.execute_command(&format!("fx {eq_id}")).unwrap();
+        app.apply(Action::SetEffectBypass {
+            device: eq_id,
+            bypassed: true,
+        })
+        .unwrap();
+        app.open_effect(eq_id).unwrap();
         let px_byp = render_checked(
             gpu,
             "fx-09-eq-bypassed.png",
@@ -273,8 +271,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
 
         // Compact 1024×680 Limiter split-pane check (verifies HeadlessGpu::resize + zero clipping).
         gpu.resize(1024, 680);
-        app.press_keys("<Esc>").unwrap();
-        app.execute_command(&format!("fx {limiter_id}")).unwrap();
+        app.open_effect(limiter_id).unwrap();
         render_checked(
             gpu,
             "fx-10-limiter-compact-1024x680.png",
@@ -337,7 +334,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                 drive: 0.0,
                 mix: 0.55,
                 env_pattern: 12,
-                env_pattern_id: None,
+                env_node_id: None,
                 env_amount: 2.0,
                 env_decay_ms: 180.0,
             }),
@@ -353,18 +350,12 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         snap_44k.set_effect_meter(comp_hot_id, 4.2, 6.5);
 
         let mut app = App::new_in_memory(project, "fx-edge-cases.json".into()).unwrap();
-        for (idx, (id, filename)) in [
+        for (id, filename) in [
             (rev_mono_id, "fx-11-reverb-mono.png"),
             (comp_hot_id, "fx-12-comp-neg-makeup.png"),
             (filt_par_id, "fx-13-filter-44k-parallel.png"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if idx > 0 {
-                app.press_keys("<Esc>").unwrap();
-            }
-            app.execute_command(&format!("fx {id}")).unwrap();
+        ] {
+            app.open_effect(id).unwrap();
             render_checked(
                 gpu,
                 filename,
@@ -374,12 +365,12 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
             );
         }
 
-        // Filter Groove Browser (`Pjjjj`) over Filter deck in Dark & Studio Light.
-        app.press_keys("Pjjjj").unwrap();
+        // Filter Groove Browser over Filter deck in Dark & Studio Light.
+        app.open_groove_browser_view(filt_par_id).unwrap();
         let fv_groove = app.frame_view(&snap_44k, "Metal · 44.1 kHz");
         assert!(
             matches!(fv_groove.overlay, Some(OverlayView::GrooveBrowser(_))),
-            "expected GrooveBrowser overlay on P in Filter deck"
+            "expected GrooveBrowser overlay on Filter deck"
         );
         let px_grv_dark = render_checked(
             gpu,
@@ -475,8 +466,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         };
         let mut mode_app = App::new_in_memory(mode_proj, "fx-modes.json".into()).unwrap();
         let mut render_fx = |id: u64, name: &str| {
-            mode_app.press_keys("<Esc>").unwrap();
-            mode_app.execute_command(&format!("fx {id}")).unwrap();
+            mode_app.open_effect(id).unwrap();
             render_checked(
                 gpu,
                 name,

@@ -2,9 +2,9 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence::host::{
     self,
     ctl::{parse_listen_bars, resolve_ctl_socket, send_ctl_request},
-    protocol::{HostRequest, ListenRequest, DEFAULT_LISTEN_SAMPLE_RATE},
+    protocol::{HostRequest, ListenRequest, ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE},
 };
-use cadence_app::{load_document, Action, App, CoreHostIo};
+use cadence_app::{load_document, Action, App, CoreHostIo, KeySequence, KeyStep};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand};
@@ -20,7 +20,7 @@ use std::{
     name = "cadence",
     version,
     about = "A GPU-accelerated, keyboard-driven modal musical instrument",
-    long_about = "A modal musical workspace with independent patterns, retained derivations, parts, arrangement lanes, and a native mixer. Literal and composed material share the same editor and command interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
+    long_about = "A modal musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
 )]
 struct Args {
     #[command(subcommand)]
@@ -157,6 +157,18 @@ struct Args {
 enum Command {
     /// Query or control a running Cadence GUI instance via its live `--ctl` Unix socket.
     Ctl(CtlArgs),
+    /// Run a stdio Model Context Protocol (MCP) JSON-RPC 2.0 server bridging onto a live `--ctl` socket.
+    Mcp(McpArgs),
+}
+
+#[derive(Parser, Debug)]
+struct McpArgs {
+    /// Path to the running Cadence Unix control socket (auto-discovers CADENCE_CTL_SOCK or <session_dir>/ctl.sock per call if omitted).
+    #[arg(long, conflicts_with = "session_dir")]
+    sock: Option<PathBuf>,
+    /// Resolve `<SESSION_DIR>/ctl.sock` explicitly.
+    #[arg(long = "session-dir", conflicts_with = "sock")]
+    session_dir: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -180,17 +192,6 @@ enum CtlCommand {
     },
     /// Fetch live mixer channel peaks/headroom/clip flags and Compressor/Limiter GR meters.
     Meters,
-    /// Execute a Cadence Ex command line on the live GUI session (pushed onto `u` undo stack).
-    Cmd {
-        /// Ex command line (e.g. `"bpm 132"`, `"param cutoff 1200"`, `"param TR-808.BD.cutoff 1200"`).
-        line: String,
-        /// Fail with a revision conflict if the live GUI revision does not match.
-        #[arg(long = "expected-revision")]
-        expected_revision: Option<u64>,
-        /// Return compact telemetry instead of the full project JSON dump.
-        #[arg(long)]
-        compact: bool,
-    },
     /// Execute a typed JSON `Action` on the live GUI session.
     Action {
         /// JSON object representing a typed `cadence_app::Action` (e.g. `'{"op":"play","playing":true}'`).
@@ -201,6 +202,32 @@ enum CtlCommand {
         /// Return compact telemetry instead of the full project JSON dump.
         #[arg(long)]
         compact: bool,
+    },
+    /// Send discrete key strokes, chords, or literal text to the live GUI session.
+    Keys {
+        /// Discrete key strokes or `+`-separated chords (e.g. `g a Enter Alt+1`; use `-- -` for `-`).
+        strokes: Vec<String>,
+        /// Literal text typed verbatim before any trailing strokes (e.g. `--text "Shared Ground" Enter`).
+        #[arg(long)]
+        text: Option<String>,
+        /// Fail with a revision conflict if the live GUI revision does not match.
+        #[arg(long = "expected-revision")]
+        expected_revision: Option<u64>,
+        /// Return the full project JSON dump instead of compact UI state.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Capture a PNG screenshot of the live GUI frame without OS window-capture permissions.
+    Screenshot {
+        /// Destination PNG path (defaults to `<session_dir>/eye.png`).
+        #[arg(long = "out", alias = "output")]
+        out: Option<PathBuf>,
+        /// Optional pixel width override (`64..=7680`; defaults to live window width).
+        #[arg(long)]
+        width: Option<u32>,
+        /// Optional pixel height override (`64..=4320`; defaults to live window height).
+        #[arg(long)]
+        height: Option<u32>,
     },
     /// Capture stereo 16-bit WAV audio (offline bar window or live speaker tap) with telemetry.
     #[command(group(ArgGroup::new("listen_mode").required(true).args(["bars", "live"])))]
@@ -283,16 +310,6 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
             meters: true,
             ..HostRequest::default()
         },
-        CtlCommand::Cmd {
-            line,
-            expected_revision,
-            compact,
-        } => HostRequest {
-            expected_revision,
-            compact,
-            cmd: Some(line),
-            ..HostRequest::default()
-        },
         CtlCommand::Action {
             json,
             expected_revision,
@@ -307,6 +324,39 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
                 ..HostRequest::default()
             }
         }
+        CtlCommand::Keys {
+            strokes,
+            text,
+            expected_revision,
+            full,
+        } => {
+            let mut steps = Vec::new();
+            if let Some(literal) = text {
+                steps.push(KeyStep::text(literal));
+            }
+            for stroke in strokes {
+                steps.push(KeyStep::stroke(stroke));
+            }
+            ensure!(
+                !steps.is_empty(),
+                "Specify at least one key stroke (e.g. `cadence ctl keys g a Enter`) or `--text`"
+            );
+            let keys = KeySequence::from_steps(steps)?;
+            HostRequest {
+                expected_revision,
+                compact: !full,
+                keys: Some(keys),
+                ..HostRequest::default()
+            }
+        }
+        CtlCommand::Screenshot { out, width, height } => HostRequest {
+            screenshot: Some(ScreenshotRequest {
+                out_path: out,
+                width,
+                height,
+            }),
+            ..HostRequest::default()
+        },
         CtlCommand::Listen {
             bars,
             solo,
@@ -359,12 +409,26 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut args = Args::parse();
-    if let Some(Command::Ctl(ctl_args)) = args.command.take() {
-        ensure!(
-            !has_top_level_session_flags(&args),
-            "Top-level session flags cannot be combined with `cadence ctl`; pass --sock or --session-dir after `ctl`"
-        );
-        return run_ctl_client(ctl_args);
+    if let Some(cmd) = args.command.take() {
+        match cmd {
+            Command::Ctl(ctl_args) => {
+                ensure!(
+                    !has_top_level_session_flags(&args),
+                    "Top-level session flags cannot be combined with `cadence ctl`; pass --sock or --session-dir after `ctl`"
+                );
+                return run_ctl_client(ctl_args);
+            }
+            Command::Mcp(mcp_args) => {
+                ensure!(
+                    !has_top_level_session_flags(&args),
+                    "Top-level session flags cannot be combined with `cadence mcp`; pass --sock or --session-dir after `mcp`"
+                );
+                return host::mcp::run_mcp_stdio(
+                    mcp_args.sock.as_deref(),
+                    mcp_args.session_dir.as_deref(),
+                );
+            }
+        }
     }
 
     if args.bars.is_some() && args.render.is_none() && args.stems.is_none() {
@@ -667,20 +731,27 @@ fn run() -> Result<()> {
     }
     if args.check {
         app.project().validate()?;
+        let control_warnings = app.project().check_control_warnings();
+        for warning in &control_warnings {
+            eprintln!("cadence: warning: {warning}");
+        }
         println!(
             "{}",
             serde_json::json!({
                 "valid": true,
                 "ready": app.ready(),
                 "sample_issues": app.sample_issues(),
+                "control_warnings": control_warnings,
                 "title": app.project().title,
                 "bpm": app.project().bpm,
-                "patterns": app.project().patterns.len(),
+                "time_signature": app.project().time_signature.label(),
+                "nodes": app.project().nodes.len(),
                 "instruments": app.project().instruments.len(),
-                "parts": app.project().parts.len(),
                 "lanes": app.project().lanes.len(),
+                "sections": app.project().sections.len(),
+                "instances": app.project().instances.len(),
                 "bars": app.project().bars,
-                "arrangement_steps": app.project().bars * 16,
+                "arrangement_steps": app.project().arrangement_steps(),
                 "revision": app.revision(),
             })
         );
@@ -694,7 +765,7 @@ fn run() -> Result<()> {
         let scores = take.compile(args.take_tail_bars)?;
         let bank = host::load_take_samples(&scores, &mut app.assets.library)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(16);
+        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(take.steps_per_bar());
         let steps = take
             .steps()
             .checked_add(tail_steps)
@@ -712,7 +783,7 @@ fn run() -> Result<()> {
         }
         eprintln!(
             "Rendered take of {} bars ({} changes) at {} Hz to {}",
-            steps.div_ceil(16),
+            steps.div_ceil(take.steps_per_bar()),
             take.events.len(),
             args.sample_rate,
             path.display()
@@ -740,13 +811,14 @@ fn run() -> Result<()> {
     if let Some(stems_dir) = &args.stems {
         app.ensure_samples_ready()?;
         let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let stem_steps = app.project().bar_map().bar_start(bars as usize);
         let stems = audio::render_stems_with_samples_report(
             app.project(),
             app.flags(),
             app.sample_bank(),
             stems_dir,
             0,
-            u64::from(bars) * 16,
+            stem_steps,
             args.sample_rate,
         )?;
         eprintln!(
@@ -762,7 +834,7 @@ fn run() -> Result<()> {
     }
 
     if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler part(s) unavailable; affected parts are silent. Use :assets to inspect or repair.", app.sample_issues().len());
+        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
     app.set_audio_inventory(engine.enumerate_inventory());
@@ -791,26 +863,32 @@ fn run() -> Result<()> {
     {
         let ctl_server = if let Some(ctl_arg) = &args.ctl {
             let trimmed = ctl_arg.trim();
-            let (sock_path, ear_path) = if trimmed.is_empty() {
+            let (sock_path, ear_path, eye_path) = if trimmed.is_empty() {
                 let dir = session_dir
                     .as_ref()
                     .context("Session directory unavailable for default --ctl socket")?;
-                (dir.ctl_socket_path(), dir.ear_wav_path())
+                (
+                    dir.ctl_socket_path(),
+                    dir.ear_wav_path(),
+                    dir.eye_png_path(),
+                )
             } else {
                 let explicit = PathBuf::from(trimmed);
+                let parent = explicit
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
                 let ear = session_dir
                     .as_ref()
                     .map(|d| d.ear_wav_path())
-                    .unwrap_or_else(|| {
-                        explicit
-                            .parent()
-                            .filter(|p| !p.as_os_str().is_empty())
-                            .unwrap_or_else(|| Path::new("."))
-                            .join("ear.wav")
-                    });
-                (explicit, ear)
+                    .unwrap_or_else(|| parent.join("ear.wav"));
+                let eye = session_dir
+                    .as_ref()
+                    .map(|d| d.eye_png_path())
+                    .unwrap_or_else(|| parent.join("eye.png"));
+                (explicit, ear, eye)
             };
-            let server = host::ctl::CtlServer::bind(sock_path, ear_path)?;
+            let server = host::ctl::CtlServer::bind(sock_path, ear_path, eye_path)?;
             eprintln!("Cadence control socket: {}", server.path().display());
             Some(server)
         } else {

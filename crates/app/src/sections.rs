@@ -7,8 +7,304 @@
 //! to the next launch boundary; Backspace cancels; Home clears.
 use super::*;
 use cadence_core::live::Change;
-use cadence_core::material::Section;
+use cadence_core::material::{BlockKind, InstanceAt, Item, PlayedKind, Section, SectionInstance};
 use cadence_core::timeline::Segment;
+
+/// A section as it lies on the song: one instance with what its definition gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedSection {
+    pub instance: Id,
+    pub section: Id,
+    pub name: String,
+    pub start_step: u32,
+    pub length_steps: u32,
+}
+
+impl PlacedSection {
+    /// The step after the last one this instance covers.
+    pub fn end_step(&self) -> u32 {
+        self.start_step + self.length_steps
+    }
+
+    /// The instance's span as a loop region.
+    pub fn region(&self) -> (u32, u32) {
+        (self.start_step, self.end_step())
+    }
+
+    /// The instance's span in bars, as `bar 3` or `bars 3–6`.
+    pub fn bars_label(&self, bar_map: &cadence_core::material::BarMap) -> String {
+        let start_bar = bar_map.bar_at_step(u64::from(self.start_step)).bar + 1;
+        let end_bar = bar_map
+            .bars_covering(u64::from(self.end_step()))
+            .max(start_bar);
+        if start_bar == end_bar {
+            format!("bar {start_bar}")
+        } else {
+            format!("bars {start_bar}–{end_bar}")
+        }
+    }
+}
+
+impl From<(&cadence_core::material::InstanceAt, &Section)> for PlacedSection {
+    fn from((instance, section): (&cadence_core::material::InstanceAt, &Section)) -> Self {
+        Self {
+            instance: instance.id,
+            section: section.id,
+            name: section.name.clone(),
+            start_step: instance.start_step,
+            length_steps: section.length_steps,
+        }
+    }
+}
+
+impl From<(&SectionInstance, &Section)> for PlacedSection {
+    fn from((instance, section): (&SectionInstance, &Section)) -> Self {
+        Self {
+            instance: instance.id,
+            section: section.id,
+            name: section.name.clone(),
+            start_step: instance.start_step,
+            length_steps: section.length_steps,
+        }
+    }
+}
+
+/// Remove or trim/split any existing items on `lane` overlapping signed relative range
+/// `[from, until)` inside a section's items or an instance's overrides.
+pub(crate) fn clear_item_range(
+    items: &mut Vec<Item>,
+    lane: Id,
+    from: i32,
+    until: i32,
+    next_id: &mut Id,
+) {
+    if from >= until {
+        return;
+    }
+    let existing = std::mem::take(items);
+    for item in existing {
+        if item.lane() != lane {
+            items.push(item);
+            continue;
+        }
+        let a = item.start_step();
+        let b = a + item.length_steps() as i32;
+        if b <= from || a >= until {
+            items.push(item);
+            continue;
+        }
+        if a < from {
+            let head_len = (from - a) as u32;
+            match &item {
+                Item::Play { lane, placement } => items.push(Item::Play {
+                    lane: *lane,
+                    placement: placement.trimmed(0, head_len),
+                }),
+                Item::Silence {
+                    id,
+                    lane,
+                    start_step,
+                    ..
+                } => items.push(Item::Silence {
+                    id: *id,
+                    lane: *lane,
+                    start_step: *start_step,
+                    length_steps: head_len,
+                }),
+            }
+        }
+        if b > until {
+            let tail_skip = (until - a) as u32;
+            let tail_len = (b - until) as u32;
+            let fresh_id = if a < from {
+                let id = *next_id;
+                *next_id += 1;
+                Some(id)
+            } else {
+                None
+            };
+            match &item {
+                Item::Play { lane, placement } => {
+                    let mut tail = placement.trimmed(tail_skip, tail_len);
+                    if let Some(id) = fresh_id {
+                        tail.id = id;
+                    }
+                    items.push(Item::Play {
+                        lane: *lane,
+                        placement: tail,
+                    });
+                }
+                Item::Silence { id, lane, .. } => items.push(Item::Silence {
+                    id: fresh_id.unwrap_or(*id),
+                    lane: *lane,
+                    start_step: until,
+                    length_steps: tail_len,
+                }),
+            }
+        }
+    }
+}
+
+/// Move kept music (or kept silence on a muted/empty lane) that lies over a section's items
+/// up into the covering instance's overrides.
+///
+/// A keep writes what was heard onto the song's lane. Where a section, or one of its
+/// instances, already occupies that lane, the song is not heard there, so kept placements
+/// become that instance's own `Item::Play` overrides (taken off the song) and kept gaps
+/// over a section's `Item::Play` become `Item::Silence` overrides. Handles signed item
+/// starts (pickups and tails). Returns how many overrides were written.
+pub(crate) fn lift_kept_under_sections(
+    project: &Project,
+    lane: Id,
+    placements: &mut Vec<Placement>,
+    instances: &mut [SectionInstance],
+    (start, end): (u32, u32),
+    next_id: &mut Id,
+) -> usize {
+    let mut lifted = 0;
+    let keep_start = i64::from(start);
+    let keep_end = i64::from(end);
+    for instance in instances.iter_mut() {
+        let Some(section) = project.section(instance.section) else {
+            continue;
+        };
+        let origin = i64::from(instance.start_step);
+        let item_overlap = |item: &Item| -> Option<(u32, u32)> {
+            if item.lane() != lane {
+                return None;
+            }
+            let a = (origin + i64::from(item.start_step())).max(keep_start);
+            let b = (origin + i64::from(item.start_step()) + i64::from(item.length_steps()))
+                .min(keep_end);
+            (a < b).then_some((a as u32, b as u32))
+        };
+        let mut span_from = u32::MAX;
+        let mut span_until = 0u32;
+        let mut section_play_spans: Vec<(u32, u32)> = Vec::new();
+        for item in &section.items {
+            if let Some((a, b)) = item_overlap(item) {
+                span_from = span_from.min(a);
+                span_until = span_until.max(b);
+                if item.as_play().is_some() {
+                    section_play_spans.push((a, b));
+                }
+            }
+        }
+        for item in &instance.overrides {
+            if let Some((a, b)) = item_overlap(item) {
+                span_from = span_from.min(a);
+                span_until = span_until.max(b);
+            }
+        }
+        if span_from >= span_until {
+            continue;
+        }
+        // Extend to the nominal section intersection whenever the instance already covers
+        // part of this kept stretch so partial replacements align cleanly to section bounds.
+        let nom_from = start.max(instance.start_step);
+        let nom_until = end.min(instance.start_step + section.length_steps);
+        let (from, until) = if nom_from < nom_until {
+            (span_from.min(nom_from), span_until.max(nom_until))
+        } else {
+            (span_from, span_until)
+        };
+
+        let mut kept: Vec<Placement> = placements
+            .iter()
+            .filter_map(|placement| {
+                let p_start = i64::from(placement.start_step);
+                let p_end = p_start + i64::from(placement.length_steps);
+                let a = p_start.max(i64::from(from));
+                let b = p_end.min(i64::from(until));
+                (a < b).then(|| placement.trimmed((a - p_start) as u32, (b - a) as u32))
+            })
+            .collect();
+        kept.sort_by_key(|p| p.start_step);
+
+        // Trim/split any existing overrides of this instance on `lane` in `[from, until)`.
+        let rel_from = (i64::from(from) - origin) as i32;
+        let rel_until = (i64::from(until) - origin) as i32;
+        let before_overrides = instance.overrides.clone();
+        clear_item_range(&mut instance.overrides, lane, rel_from, rel_until, next_id);
+        let cleared_existing = instance.overrides != before_overrides;
+
+        // Compute uncovered gaps in `[from, until)` where the kept lane was silent/muted.
+        let mut gaps: Vec<(u32, u32)> = Vec::new();
+        let mut cursor = from;
+        for piece in &kept {
+            let p_start = piece.start_step as u32;
+            let p_end = p_start + piece.length_steps;
+            if p_start > cursor {
+                gaps.push((cursor, p_start));
+            }
+            cursor = cursor.max(p_end);
+        }
+        if cursor < until {
+            gaps.push((cursor, until));
+        }
+
+        // Write kept `Play` pieces as instance overrides.
+        for mut piece in kept {
+            piece.id = *next_id;
+            *next_id += 1;
+            piece.context = ContextMode::Own;
+            instance
+                .overrides
+                .push(Item::from_placed(lane, &piece, instance.start_step));
+            lifted += 1;
+        }
+
+        // Where a kept gap lies over a section `Play` item on this lane, emit `Item::Silence`
+        // so the section's item does not leak through the muted/empty passage.
+        section_play_spans.sort_unstable();
+        let mut silence_spans: Vec<(u32, u32)> = Vec::new();
+        for (g0, g1) in gaps {
+            for &(s0, s1) in &section_play_spans {
+                let a = g0.max(s0);
+                let b = g1.min(s1);
+                if a < b {
+                    if let Some(last) = silence_spans.last_mut().filter(|last| a <= last.1) {
+                        last.1 = last.1.max(b);
+                    } else {
+                        silence_spans.push((a, b));
+                    }
+                }
+            }
+        }
+        for (a, b) in silence_spans {
+            let id = *next_id;
+            *next_id += 1;
+            instance.overrides.push(Item::Silence {
+                id,
+                lane,
+                start_step: (i64::from(a) - origin) as i32,
+                length_steps: b - a,
+            });
+            lifted += 1;
+        }
+        if cleared_existing && lifted == 0 {
+            lifted += 1;
+        }
+
+        crate::overrides::clear_placement_range(placements, from, until, next_id);
+    }
+    lifted
+}
+
+/// The edits that write back every instance that differs from the project's.
+pub(crate) fn changed_instances(project: &Project, instances: Vec<SectionInstance>) -> Vec<Edit> {
+    instances
+        .into_iter()
+        .filter(|instance| {
+            project
+                .instances
+                .iter()
+                .find(|existing| existing.id == instance.id)
+                != Some(instance)
+        })
+        .map(|instance| Edit::PutInstance { instance })
+        .collect()
+}
 
 impl App {
     /// Active Jam/Alt bank index clamped to the project's current bank count.
@@ -64,33 +360,98 @@ impl App {
     }
 
     fn section(&self, id: Id) -> Option<&Section> {
-        self.doc.project().sections.iter().find(|s| s.id == id)
+        self.doc.project().section(id)
     }
 
-    /// The named section spanning the current Arrange cursor, if any.
-    /// When sections overlap, prefers the most specific (latest-starting, then newest) section.
-    pub(super) fn section_at_cursor(&self) -> Option<&Section> {
-        let cursor = self.arrange_ui.step;
+    /// The section placed under `song_step`, if any.
+    pub(crate) fn placed_section_at(&self, song_step: u32) -> Option<PlacedSection> {
         self.doc
             .project()
-            .sections
+            .instance_at(u64::from(song_step))
+            .map(PlacedSection::from)
+    }
+
+    /// The section placed under the Arrange cursor, if any.
+    pub(super) fn section_at_cursor(&self) -> Option<PlacedSection> {
+        self.placed_section_at(self.arrange_ui.step)
+    }
+
+    /// The section an instance of which covers `song_step`.
+    pub(crate) fn section_heard_at(&self, song_step: u64) -> Option<Id> {
+        self.doc
+            .project()
+            .instance_at(song_step)
+            .map(|(_, section)| section.id)
+    }
+
+    /// The section a jump to `song_step` lands on: the one with an instance starting there.
+    pub(crate) fn section_starting_at(&self, song_step: u64) -> Option<Id> {
+        self.doc
+            .project()
+            .instances
             .iter()
-            .filter(|s| (s.start_step..s.start_step + s.length_steps).contains(&cursor))
-            .max_by_key(|s| (s.start_step, s.id))
+            .find(|instance| u64::from(instance.start_step) == song_step)
+            .map(|instance| instance.section)
+    }
+
+    /// Every placed section in the order the song plays them.
+    pub(crate) fn form(&self) -> Vec<PlacedSection> {
+        self.doc
+            .project()
+            .form()
+            .into_iter()
+            .map(PlacedSection::from)
+            .collect()
+    }
+
+    /// The song step being heard while playing, otherwise the Arrange cursor.
+    fn position_for_sections(&self) -> u64 {
+        if self.transport.playing {
+            let song_len = self.doc.project().arrangement_steps().max(1) as u64;
+            self.live
+                .timeline()
+                .song_step(self.transport.next_step, song_len)
+                .unwrap_or(u64::from(self.arrange_ui.step))
+        } else {
+            u64::from(self.arrange_ui.step)
+        }
+    }
+
+    /// Where a jump to section `id` goes: its next instance after the position being
+    /// heard (or the cursor when stopped), wrapping round to its first.
+    pub(crate) fn next_instance_of(&self, id: Id) -> Option<PlacedSection> {
+        let position = self.position_for_sections();
+        let instances: Vec<PlacedSection> = self
+            .form()
+            .into_iter()
+            .filter(|placed| placed.section == id)
+            .collect();
+        instances
+            .iter()
+            .find(|placed| u64::from(placed.start_step) > position)
+            .or_else(|| instances.first())
+            .cloned()
     }
 
     pub(super) fn jump_to_section_id(&mut self, id: Id, key_hint: Option<char>) -> Result<Outcome> {
-        let target = self.section(id).context("Section missing")?.clone();
+        ensure!(self.section(id).is_some(), "Section missing");
+        let target = self.next_instance_of(id).with_context(|| {
+            format!(
+                "Section '{}' is not placed on the song · place it via the Palette",
+                self.section(id).map_or("", |section| section.name.as_str())
+            )
+        })?;
         let mut out = Outcome::default();
         if self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
+            out.transport.extend(stopped.transport);
             out.live_notes_off.extend(stopped.live_notes_off);
             out.changed |= stopped.changed;
         }
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
         let len = u64::from(target.length_steps);
-        let region = (target.start_step, target.start_step + target.length_steps);
+        let region = target.region();
         if looping {
             self.transport.loop_region = Some(region);
         }
@@ -138,13 +499,9 @@ impl App {
                 .and_then(|cur| {
                     self.doc
                         .project()
-                        .sections
-                        .iter()
-                        .find(|s| {
-                            (u64::from(s.start_step)..u64::from(s.start_step + s.length_steps))
-                                .contains(&cur)
-                        })
-                        .map(|s| now + (u64::from(s.start_step + s.length_steps) - cur))
+                        .instance_at(cur)
+                        .map(PlacedSection::from)
+                        .map(|placed| now + (u64::from(placed.end_step()) - cur))
                 })
                 .filter(|&end| end > now)
                 .unwrap_or(launch_at)
@@ -159,8 +516,9 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        let bar = self.song_position(at) / 16 + 1;
-        let next_bar = self.song_position(launch_at) / 16 + 1;
+        let bar_map = self.doc.project().bar_map();
+        let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
+        let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
         self.status = if again {
             format!("{} at bar {bar}", target.name)
         } else {
@@ -180,28 +538,26 @@ impl App {
     /// (falling back to ±1 bar when no sections are defined).
     pub(super) fn jump_section(&mut self, forward: bool, count: usize) {
         self.suspend_follow();
-        let mut starts: Vec<(u32, String)> = self
-            .doc
-            .project()
-            .sections
-            .iter()
-            .map(|s| (s.start_step, s.name.clone()))
+        let starts: Vec<(u32, String)> = self
+            .form()
+            .into_iter()
+            .map(|placed| (placed.start_step, placed.name))
             .collect();
-        starts.sort_by_key(|(step, _)| *step);
-        starts.dedup_by_key(|(step, _)| *step);
 
         if starts.is_empty() {
-            let max_step = (self.doc.project().bars as u32)
-                .saturating_mul(16)
-                .saturating_sub(1);
-            let stride = (count.max(1).min(u32::MAX as usize / 16) as u32) * 16;
-            self.arrange_ui.step = if forward {
-                self.arrange_ui.step.saturating_add(stride).min(max_step)
+            let project = self.doc.project();
+            let bar_map = project.bar_map();
+            let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+            let last_bar = project.bars.saturating_sub(1);
+            let target_bar = if forward {
+                cur_bar.saturating_add(count.max(1)).min(last_bar)
             } else {
-                self.arrange_ui.step.saturating_sub(stride)
+                cur_bar.saturating_sub(count.max(1))
             };
+            let max_step = project.arrangement_steps().saturating_sub(1) as u32;
+            self.arrange_ui.step = (bar_map.bar_start(target_bar) as u32).min(max_step);
             self.select_at_cursor();
-            self.status = format!("Bar {}", self.arrange_ui.step / 16 + 1);
+            self.status = format!("Bar {}", target_bar + 1);
             return;
         }
 
@@ -226,20 +582,29 @@ impl App {
         if let Some((step, name)) = target {
             self.arrange_ui.step = *step;
             self.select_at_cursor();
-            self.status = format!("Section '{name}' · bar {}", step / 16 + 1);
+            let bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(*step))
+                .bar
+                + 1;
+            self.status = format!("Section '{name}' · bar {bar}");
         }
     }
 
     pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
         let sec = self.section(id).context("Section missing")?;
-        let start_bar = sec.start_step / 16 + 1;
-        let end_bar = (sec.start_step + sec.length_steps)
-            .div_ceil(16)
-            .max(start_bar);
-        let range = if start_bar == end_bar {
-            format!("bar {start_bar}")
-        } else {
-            format!("bars {start_bar}–{end_bar}")
+        let bar_map = self.doc.project().bar_map();
+        let placed: Vec<PlacedSection> = self
+            .form()
+            .into_iter()
+            .filter(|placed| placed.section == id)
+            .collect();
+        let range = match placed.as_slice() {
+            [] => "not placed".to_string(),
+            [only] => only.bars_label(&bar_map),
+            several => format!("placed {} times", several.len()),
         };
         Ok(format!("Delete section '{}' ({range})?", sec.name))
     }
@@ -260,17 +625,408 @@ impl App {
         Ok(out)
     }
 
+    /// The section's block under the Arrange cursor, with the instance it is seen in.
+    pub(crate) fn section_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
+        let block = self.block(self.selected_placement?)?;
+        match block.home {
+            Home::Section(at) => Some((block, at)),
+            Home::Song | Home::Instance(_) => None,
+        }
+    }
+
+    /// An instance-owned override block under the Arrange cursor, with its instance.
+    pub(crate) fn instance_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
+        let block = self.block(self.selected_placement?)?;
+        match block.home {
+            Home::Instance(at) => Some((block, at)),
+            Home::Song | Home::Section(_) => None,
+        }
+    }
+
+    /// Make a section's block (`placement`, or the selected block) this instance's own: a copy
+    /// of it as an override (preserving full relative start including negative pickups, phase,
+    /// offset, and exceptions), so that edits change this instance and no other.
+    pub(crate) fn own_section_block(&mut self, placement: Option<Id>) -> Result<Outcome> {
+        let target_id = placement
+            .or(self.selected_placement)
+            .context("No section block selected")?;
+        let block = self
+            .block(target_id)
+            .filter(|block| block.home != Home::Song)
+            .context("No section block under the cursor")?;
+        let placed = self
+            .placed_section_of(block.home)
+            .context("Section missing")?;
+        let Home::Section(at) = block.home else {
+            bail!("This block is already this {}'s own", placed.name);
+        };
+        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(target_id);
+        let prev_cursor = self.control_cursor;
+        let mut own_item = self
+            .doc
+            .project()
+            .section(at.section)
+            .and_then(|s| s.items.iter().find(|i| i.id() == target_id))
+            .context("Section item missing")?
+            .clone();
+        let own_id = self.doc.fresh_ids(1)?[0];
+        let subject = match &mut own_item {
+            Item::Play { placement, .. } => {
+                placement.id = own_id;
+                self.node_name(placement.node)
+            }
+            Item::Silence { id, .. } => {
+                *id = own_id;
+                "Silence".to_string()
+            }
+        };
+        let mut instance = self
+            .doc
+            .project()
+            .instances
+            .iter()
+            .find(|i| i.id == at.id)
+            .context("Section instance missing")?
+            .clone();
+        instance.overrides.push(own_item);
+        let label = format!(
+            "{subject} is this {}'s own here · edits stay on this instance · Scope or x reverts to every {}",
+            placed.name, placed.name
+        );
+        let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
+        if detail_focused {
+            self.selected_placement = Some(own_id);
+            self.show_detail(Detail::Placement(own_id));
+            let len = self.control_descriptors().len();
+            self.control_cursor = prev_cursor.min(len.saturating_sub(1));
+        } else {
+            self.select_at_cursor();
+        }
+        Ok(out)
+    }
+
+    /// Remove an instance-owned override block (`placement`) so the section's shared block plays
+    /// here again. Keeps the Placement deck focused on the revealed shared block when open.
+    pub(crate) fn revert_section_block(&mut self, placement: Id) -> Result<Outcome> {
+        let block = self.block(placement).context("Placement missing")?;
+        let Home::Instance(at) = block.home else {
+            bail!("This block is already shared across the section");
+        };
+        let placed = self
+            .placed_section_of(block.home)
+            .context("Section missing")?;
+        let detail_focused = self.deck_focused() && self.detail == Detail::Placement(placement);
+        let prev_cursor = self.control_cursor;
+        let lane = block.lane;
+        let start_step = block.start_step().max(0) as u32;
+        let subject = match &block.kind {
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
+        let status = format!(
+            "Reverted this {}'s {} · every {} plays here again · u restores it",
+            placed.name, subject, placed.name
+        );
+        let out = self.commit(
+            vec![Edit::RemovePlacement { id: placement }],
+            status.clone(),
+        )?;
+        // Find the revealed block on this lane at this step (normally the underlying section item).
+        let revealed = self
+            .doc
+            .project()
+            .sheets()
+            .lane(lane)
+            .iter()
+            .find(|played| {
+                played.from <= start_step
+                    && start_step < played.until
+                    && played.instance.is_some_and(|inst| inst.id == at.id)
+            })
+            .map(cadence_core::material::Played::id);
+        if detail_focused {
+            if let Some(next_id) = revealed {
+                self.selected_placement = Some(next_id);
+                self.show_detail(Detail::Placement(next_id));
+                let len = self.control_descriptors().len();
+                self.control_cursor = prev_cursor.min(len.saturating_sub(1));
+            } else {
+                self.select_at_cursor();
+            }
+        } else {
+            self.select_at_cursor();
+        }
+        self.status = status;
+        Ok(out)
+    }
+
+    pub(crate) fn node_name(&self, node: Id) -> String {
+        self.node(node)
+            .map_or_else(|| "node".to_string(), |n| n.display_name())
+    }
+
+    /// The instance a block written to `home` is seen in, with its section.
+    pub(crate) fn placed_section_of(&self, home: Home) -> Option<PlacedSection> {
+        let instance = home.instance()?;
+        Some(PlacedSection::from((
+            &instance,
+            self.section(instance.section)?,
+        )))
+    }
+
+    /// Who a change to the block written to `home` reaches, said when the block is opened.
+    /// Nothing for a placement of the song.
+    pub(crate) fn block_reach(&self, home: Home) -> Option<String> {
+        let name = self.placed_section_of(home)?.name;
+        Some(if matches!(home, Home::Instance(_)) {
+            format!("This block is this {name}'s own · changes stay here · Scope or x reverts to every {name}")
+        } else {
+            format!("This block is {name}'s · changes reach every {name} · Scope row makes it this one's")
+        })
+    }
+
+    /// What a status line calls a block that plays `node` and is written to `home`:
+    /// `placement` on the song, `Lead in every Verse`, `Lead in this Verse`.
+    pub(crate) fn block_name(&self, home: Home, node: Id) -> String {
+        let Some(placed) = self.placed_section_of(home) else {
+            return "placement".into();
+        };
+        let whose = if matches!(home, Home::Instance(_)) {
+            "this"
+        } else {
+            "every"
+        };
+        format!("{} in {whose} {}", self.node_name(node), placed.name)
+    }
+
+    /// What a status line calls any `Block` (placed node or explicit silence).
+    pub(crate) fn block_label(&self, block: &Block) -> String {
+        match &block.kind {
+            BlockKind::Play { placement, .. } => self.block_name(block.home, placement.node),
+            BlockKind::Silence { .. } => match self.placed_section_of(block.home) {
+                Some(placed) => {
+                    let whose = if matches!(block.home, Home::Instance(_)) {
+                        "this"
+                    } else {
+                        "every"
+                    };
+                    format!("Silence in {whose} {}", placed.name)
+                }
+                None => "silence".into(),
+            },
+        }
+    }
+
+    /// The instance of `section` that a command without a bar means: the one under the
+    /// Arrange cursor, otherwise the section's first.
+    fn instance_in_view(&self, section: Id) -> Option<PlacedSection> {
+        self.section_at_cursor()
+            .filter(|placed| placed.section == section)
+            .or_else(|| {
+                self.form()
+                    .into_iter()
+                    .find(|placed| placed.section == section)
+            })
+    }
+
+    /// The instance of `section` that covers `song_step`.
+    fn instance_covering(&self, section: Id, song_step: u32) -> Option<PlacedSection> {
+        self.form().into_iter().find(|placed| {
+            placed.section == section && (placed.start_step..placed.end_step()).contains(&song_step)
+        })
+    }
+
+    /// Make `section` be exactly what is heard in the bars at `at`, and make those bars an
+    /// instance of it.
+    ///
+    /// Under an instance of the section, the song's placements that show through it are
+    /// taken into the section. Anywhere else, the section's items become what the song
+    /// plays there and the section is placed there. Either way the bars sound as they did,
+    /// and every other instance now plays the same.
+    pub(crate) fn capture_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+        let project = self.doc.project();
+        let definition = project.section(section).context("Section missing")?.clone();
+        let existing = match at {
+            Some(step) => self.instance_covering(section, step),
+            None => self.instance_in_view(section),
+        };
+        let start = match (&existing, at) {
+            (Some(placed), _) => placed.start_step,
+            (None, Some(step)) => step,
+            (None, None) => bail!(
+                "'{}' is not placed · move to a bar and redefine it from the Palette",
+                definition.name,
+            ),
+        };
+        let end = start + definition.length_steps;
+        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut items = if existing.is_some() {
+            definition.items.clone()
+        } else {
+            Vec::new()
+        };
+        let mut edits = self.grow_song_to(end);
+        let sheets = project.sheets();
+        let (mut taken, mut lanes_taken) = (0usize, 0usize);
+        for lane in &project.lanes {
+            let mut placements = lane.placements.clone();
+            let before = taken;
+            for played in sheets.lane(lane.id) {
+                let (from, until) = (played.from.max(start), played.until.min(end));
+                if played.instance.is_some() || from >= until {
+                    continue;
+                }
+                let Some(whole) = played.as_play() else {
+                    continue;
+                };
+                let skip = (i64::from(from) - i64::from(whole.start_step)) as u32;
+                let mut piece = whole.trimmed(skip, until - from);
+                piece.id = next_id;
+                next_id += 1;
+                let mut captured = Item::from_placed(lane.id, &piece, start);
+                if let Item::Play { placement, .. } = &mut captured {
+                    placement.context = ContextMode::Own;
+                    if placement.phase == PhaseMode::Section {
+                        if let Some(period) = project.strictly_periodic_period(placement.node) {
+                            placement.offset_steps =
+                                i64::from(placement.offset_steps).rem_euclid(period as i64) as i32;
+                        }
+                    }
+                }
+                items.push(captured);
+                crate::overrides::clear_placement_range(&mut placements, from, until, &mut next_id);
+                taken += 1;
+            }
+            if taken > before {
+                lanes_taken += 1;
+                edits.push(Edit::PutLane {
+                    lane: Lane {
+                        placements,
+                        ..lane.clone()
+                    },
+                });
+            }
+        }
+        if taken == 0 && existing.is_some() {
+            let bar_map = project.bar_map();
+            self.select_at_cursor();
+            self.status = format!(
+                "{} already owns everything heard in {}",
+                definition.name,
+                existing.map_or_else(String::new, |placed| placed.bars_label(&bar_map))
+            );
+            return Ok(Outcome::default());
+        }
+        let name = definition.name.clone();
+        let instances = project.instances_of(section).len() + usize::from(existing.is_none());
+        let captured_bar = project.bar_map().bar_at_step(u64::from(start)).bar + 1;
+        edits.push(Edit::PutSection {
+            section: Section {
+                items,
+                ..definition
+            },
+        });
+        if existing.is_none() {
+            edits.push(Edit::PutInstance {
+                instance: SectionInstance::new(next_id, section, start),
+            });
+        }
+        let out = self.apply(Action::Transaction { edits })?;
+        self.select_at_cursor();
+        self.status = format!(
+            "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
+            if lanes_taken == 1 { "" } else { "s" },
+            if instances == 1 { "" } else { "s" },
+        );
+        Ok(out)
+    }
+
+    /// Write one instance of `section` back to the song as ordinary placements and take
+    /// the instance off. The bars sound as they did; the section keeps its other instances.
+    pub(crate) fn detach_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+        let project = self.doc.project();
+        let definition = project.section(section).context("Section missing")?.clone();
+        let placed = match at {
+            Some(step) => self.instance_covering(section, step),
+            None => self.instance_in_view(section),
+        }
+        .with_context(|| format!("'{}' is not placed there", definition.name))?;
+        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let mut edits = Vec::new();
+        let sheets = project.sheets();
+        for lane in &project.lanes {
+            let mut placements = lane.placements.clone();
+            let mut written = false;
+            // Every stretch this instance plays on the lane, the section's blocks and the
+            // instance's own alike, exactly as it is heard.
+            for played in sheets
+                .lane(lane.id)
+                .iter()
+                .filter(|played| played.instance.is_some_and(|at| at.id == placed.instance))
+            {
+                match &played.kind {
+                    PlayedKind::Play(whole) => {
+                        let skip = (i64::from(played.from) - i64::from(whole.start_step)) as u32;
+                        let mut placement = whole.trimmed(skip, played.until - played.from);
+                        placement.id = next_id;
+                        next_id += 1;
+                        // What the song had under it was not heard; this takes its place.
+                        crate::overrides::apply_placement_span_with_id(
+                            &mut placements,
+                            placement,
+                            &mut next_id,
+                        );
+                        written = true;
+                    }
+                    PlayedKind::Silence { .. } => {
+                        // Explicit silence over the song removes whatever the song had beneath it.
+                        crate::overrides::clear_placement_range(
+                            &mut placements,
+                            played.from,
+                            played.until,
+                            &mut next_id,
+                        );
+                        written = true;
+                    }
+                }
+            }
+            if written {
+                edits.push(Edit::PutLane {
+                    lane: Lane {
+                        placements,
+                        ..lane.clone()
+                    },
+                });
+            }
+        }
+        edits.push(Edit::RemoveInstance {
+            id: placed.instance,
+        });
+        let bar_map = project.bar_map();
+        let left = project.instances_of(section).len() - 1;
+        let out = self.apply(Action::Transaction { edits })?;
+        self.select_at_cursor();
+        self.status = format!(
+            "{} are the song's own again · {} is placed {left} time{}",
+            {
+                let mut bars = placed.bars_label(&bar_map);
+                if let Some(first) = bars.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                bars
+            },
+            definition.name,
+            if left == 1 { "" } else { "s" },
+        );
+        Ok(out)
+    }
+
     /// `tl`: loop the section under the Arrange cursor.
     pub(super) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
         let section = self
             .section_at_cursor()
-            .cloned()
             .context("No section under the cursor · press nt to add one")?;
-        let region = (
-            section.start_step,
-            section.start_step + section.length_steps,
-        );
-        let out = self.activate_loop(region)?;
+        let out = self.activate_loop(section.region())?;
         if self.live.pending_timeline().is_none() {
             self.status = format!("Looping {}", section.name);
         }
@@ -289,21 +1045,33 @@ mod tests {
         let mut proj = Project::empty();
         proj.title = "Bank Test".into();
         proj.bars = section_count.max(4) * 2;
+        proj.mixer
+            .channels
+            .push(Channel::new(50, ChannelKind::Audio, "Main"));
+        proj.instruments.push(InstrumentInstance {
+            id: 51,
+            name: "Synth".into(),
+            rack: RackPatch::default_synth(),
+            channel: 50,
+        });
         for i in 0..lane_count {
             proj.lanes.push(cadence_core::material::Lane {
                 id: 100 + i as Id,
                 name: format!("Lane {}", i + 1),
+                instrument: 51,
+                voice: cadence_core::material::VoiceSlots::default(),
+                launch: Vec::new(),
                 placements: Vec::new(),
-                parts: Vec::new(),
             });
         }
         for i in 0..section_count {
-            proj.sections.push(Section {
-                id: 200 + i as Id,
-                name: format!("Sec {}", i + 1),
-                start_step: (i as u32) * 32,
-                length_steps: 32,
-            });
+            proj.sections
+                .push(Section::new(200 + i as Id, format!("Sec {}", i + 1), 32));
+            proj.instances.push(SectionInstance::new(
+                400 + i as Id,
+                200 + i as Id,
+                (i as u32) * 32,
+            ));
         }
         let io = std::sync::Arc::new(crate::MemoryHostIo::new("/workspace"));
         App::new_with_host_io(proj, PathBuf::from("/workspace/bank-test.json"), io).unwrap()
@@ -312,8 +1080,8 @@ mod tests {
     #[test]
     fn bank_2_sections_align_badges_keys_and_never_leak_bank_1_slots() {
         let mut app = app_with_sections_and_lanes(12, 2);
-        app.press_keys("z2").unwrap(); // Arrange + Bank visible
-        app.press_keys("gj").unwrap(); // Enter Jam mode
+        app.press_keys(["z", "2"]).unwrap(); // Arrange + Bank visible
+        app.press_keys(["g", "j"]).unwrap(); // Enter Jam mode
 
         let snap = AudioSnapshot::default();
 
@@ -345,7 +1113,7 @@ mod tests {
         assert_eq!(bank1.sections[0].key_char, Some('1'));
 
         // Page to Bank 2 (`Tab` in Jam).
-        app.press_keys("<Tab>").unwrap();
+        app.press_keys(["Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
 
         let frame2 = app.frame_view(&snap, "");
@@ -389,9 +1157,9 @@ mod tests {
         assert_eq!(hud2.sections[1].1, "Sec 12");
 
         // Pressing '1' on Bank 2 jumps to Sec 11 (step 320); pressing '2' jumps to Sec 12 (step 352).
-        app.press_keys("1").unwrap();
+        app.press_keys(["1"]).unwrap();
         assert_eq!(app.arrange_ui.step, 10 * 32);
-        app.press_keys("2").unwrap();
+        app.press_keys(["2"]).unwrap();
         assert_eq!(app.arrange_ui.step, 11 * 32);
 
         // Pressing '3' on Bank 2 MUST fail cleanly instead of jumping to Sec 3 from Bank 1!
@@ -411,11 +1179,11 @@ mod tests {
     #[test]
     fn bank_2_for_many_lanes_with_few_sections_keeps_bank_1_sections_accessible() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.effective_bank_sections().len(), 4);
 
-        app.press_keys("4").unwrap();
+        app.press_keys(["4"]).unwrap();
         assert_eq!(app.arrange_ui.step, 3 * 32);
 
         let err = app
@@ -427,8 +1195,8 @@ mod tests {
     #[test]
     fn bank_2_for_many_sections_with_few_lanes_keeps_bank_1_lanes_accessible() {
         let mut app = app_with_sections_and_lanes(12, 4);
-        app.press_keys("gb").unwrap();
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "b"]).unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert!(app.bank_lanes().is_empty());
         assert_eq!(app.play_bank_lanes().len(), 4);
@@ -448,6 +1216,8 @@ mod tests {
                 _ => None,
             })
             .expect("Bank deck");
+        assert_eq!(bank.section_bank, 1);
+        assert_eq!(bank.section_bank_count, 2);
         assert_eq!(bank.lanes.len(), 4);
         assert_eq!(bank.lanes[0].key_char, Some('q'));
         assert_eq!(bank.lanes[3].key_char, Some('r'));
@@ -463,11 +1233,11 @@ mod tests {
     #[test]
     fn bank_deck_selection_and_badges_stay_aligned_across_bank_2_lanes() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys("gb").unwrap();
+        app.press_keys(["g", "b"]).unwrap();
         let snap = AudioSnapshot::default();
 
         // Jump to the last lane (Lane 12, index 11) in Bank 1 Normal mode.
-        app.press_keys("G").unwrap();
+        app.press_keys(["G"]).unwrap();
         assert_eq!(app.view_state.bank_lane_idx, 11);
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
@@ -486,9 +1256,9 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Move up one lane to Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.press_keys("k").unwrap();
+        app.press_keys(["k"]).unwrap();
         assert_eq!(app.view_state.bank_lane_idx, 10);
-        app.press_keys("gj<Tab>").unwrap();
+        app.press_keys(["g", "j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.play_bank_lanes().len(), 2);
 
@@ -501,6 +1271,8 @@ mod tests {
                 _ => None,
             })
             .expect("Bank deck on Bank 2");
+        assert_eq!(bank2.section_bank, 0);
+        assert_eq!(bank2.section_bank_count, 1);
         assert_eq!(bank2.lanes.len(), 12);
         assert_eq!(bank2.selected_lane_idx, 10);
         assert_eq!(bank2.lanes[0].key_char, None);
@@ -522,5 +1294,74 @@ mod tests {
             .open_lane_layer('e')
             .expect_err("empty Bank 2 lane slot must not leak Bank 1 Lane 3");
         assert!(format!("{err:#}").contains("No lane on e"));
+    }
+
+    #[test]
+    fn capture_section_sets_own_context_so_pickups_read_section_conductor() {
+        let mut app = App::new_in_memory(Project::empty(), "capture_own.json".into()).unwrap();
+        app.apply(Action::SetBars { bars: 16 }).unwrap();
+        app.apply(Action::SetKey {
+            root_midi: 60,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        })
+        .unwrap();
+        app.apply(Action::PlacedLane {
+            name: "Lead".into(),
+            sound: crate::action::PlacedSound::New(crate::drafts::SoundChoice::Template(
+                cadence_core::rack::RackTemplate::Synth,
+            )),
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1)],
+            start_step: 0,
+            duration_steps: Some(256),
+            phase: PhaseMode::Song,
+            voice: Default::default(),
+        })
+        .unwrap();
+        let lead_lane = app.project().lanes[0].id;
+        app.apply(Action::CreateSection {
+            name: "Chorus".into(),
+            start_step: 128,
+            length_steps: 128,
+        })
+        .unwrap();
+        let chorus_id = app.project().sections[0].id;
+        app.apply(Action::SetSectionKey {
+            section: chorus_id,
+            key: Some(cadence_core::material::Key {
+                root_midi: 65,
+                scale: vec![0, 2, 4, 5, 7, 9, 11],
+            }),
+        })
+        .unwrap();
+
+        app.apply(Action::CaptureSection {
+            section: chorus_id,
+            at_step: Some(128),
+        })
+        .unwrap();
+        let captured = app.project().sections[0].items[0]
+            .as_play()
+            .expect("captured Play item");
+        assert_eq!(captured.context, ContextMode::Own);
+
+        // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
+        let sec_item_id = captured.id;
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.set_arrange_cursor(Some(lead_lane), 128);
+        assert_eq!(app.selected_placement, Some(sec_item_id));
+        app.press_keys(["e", "h", "Esc"]).unwrap();
+        assert_eq!(app.project().sections[0].items[0].start_step(), -4);
+
+        let compiled = app.compiled_project();
+        let pickup_ev = compiled
+            .step_events(124)
+            .iter()
+            .find(|ev| ev.lane_id == Some(lead_lane))
+            .expect("pickup note at step 124");
+        assert_eq!(
+            pickup_ev.midi, 65,
+            "captured pickup with ContextMode::Own must sound in Chorus's key (F4 = 65)"
+        );
     }
 }

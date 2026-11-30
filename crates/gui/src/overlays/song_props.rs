@@ -1,5 +1,5 @@
 //! Song / Project Properties (`gP` / `Ctrl+Shift+I`) modal overlay — styled cohesively
-//! with Settings (modeless direct adjust + inline Title editor).
+//! with Settings (`e` Edit mode adjustment + inline Title/exact value entry).
 use super::overlay_frame;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -57,49 +57,8 @@ pub(super) fn draw_song_properties(
         TextAlign::Left,
     );
 
-    // Compute vertical layout with smooth centering around selected row.
-    enum Item<'a> {
-        Header(&'static str),
-        Row(&'a cadence_app::SongPropRowView),
-    }
-    let mut items: Vec<(f32, f32, Item<'_>)> = Vec::with_capacity(view.rows.len() + 4);
-    let mut cursor_y = 4.0_f32;
-    let mut selected_top = 0.0_f32;
-    let mut selected_bottom = 44.0_f32;
-    let mut last_group = "";
-    for row in &view.rows {
-        let mut group_top = cursor_y;
-        if row.group != last_group {
-            if !last_group.is_empty() {
-                cursor_y += 6.0;
-            }
-            group_top = cursor_y;
-            items.push((cursor_y, 18.0, Item::Header(row.group)));
-            cursor_y += 18.0;
-            last_group = row.group;
-        }
-        if row.selected {
-            selected_top = group_top;
-            selected_bottom = cursor_y + 42.0;
-        }
-        items.push((cursor_y, 42.0, Item::Row(row)));
-        cursor_y += 46.0;
-    }
-    let total_h = cursor_y;
-    let max_scroll = (total_h - body.h).max(0.0);
-    let scroll_y = if max_scroll <= 0.0 {
-        0.0
-    } else {
-        let desired =
-            ((selected_top + selected_bottom) * 0.5 - body.h * 0.5).clamp(0.0, max_scroll);
-        if selected_bottom - desired > body.h {
-            (selected_bottom - body.h + 4.0).clamp(0.0, max_scroll)
-        } else if selected_top < desired {
-            selected_top.clamp(0.0, max_scroll)
-        } else {
-            desired
-        }
-    };
+    let (items, scroll_y) =
+        super::layout_grouped_rows(&view.rows, 4.0, body.h, |row| row.group, |row| row.selected);
 
     dl.push_clip(body);
     let small_cw = theme.char_width(theme.font.small);
@@ -109,7 +68,7 @@ pub(super) fn draw_song_properties(
             continue;
         }
         match item {
-            Item::Header(group) => {
+            super::GroupedListItem::Header(group) => {
                 dl.text(
                     Rect::new(body.x + 2.0, y, body.w, 16.0),
                     group,
@@ -119,7 +78,7 @@ pub(super) fn draw_song_properties(
                     TextAlign::Left,
                 );
             }
-            Item::Row(row) => {
+            super::GroupedListItem::Row(row) => {
                 let r = Rect::new(body.x, y, body.w, 42.0);
                 let editing_row = row.selected && active_edit;
                 let row_accent = if editing_row {
@@ -130,11 +89,11 @@ pub(super) fn draw_song_properties(
                 dl.panel(
                     r,
                     if editing_row {
-                        theme.accent.edit.with_alpha(0.14)
+                        theme.surface.recessed.mix(theme.accent.edit, 0.20)
                     } else if row.selected {
                         theme.surface.selection
                     } else {
-                        theme.surface.recessed.with_alpha(0.70)
+                        theme.surface.overlay.mix(theme.surface.recessed, 0.70)
                     },
                     if row.selected {
                         row_accent
@@ -163,12 +122,10 @@ pub(super) fn draw_song_properties(
                     row.label,
                     theme.font.body,
                     row.selected,
-                    if editing_row {
-                        theme.accent.edit
-                    } else if row.selected {
-                        theme.accent.focus
-                    } else {
+                    if row.selected {
                         theme.text.primary
+                    } else {
+                        theme.text.secondary
                     },
                     TextAlign::Left,
                 );
@@ -178,7 +135,11 @@ pub(super) fn draw_song_properties(
                     trim_label(row.detail, max_detail),
                     theme.font.small - 0.5,
                     false,
-                    theme.text.muted,
+                    if row.selected {
+                        theme.text.secondary
+                    } else {
+                        theme.text.muted
+                    },
                     TextAlign::Left,
                 );
 
@@ -192,9 +153,9 @@ pub(super) fn draw_song_properties(
                 dl.panel(
                     val_rect,
                     if editing_row {
-                        theme.accent.edit.with_alpha(0.22)
+                        theme.surface.recessed.mix(theme.accent.edit, 0.22)
                     } else if row.selected {
-                        theme.accent.focus.with_alpha(0.16)
+                        theme.surface.recessed.mix(theme.accent.focus, 0.20)
                     } else {
                         theme.surface.elevated
                     },
@@ -215,13 +176,7 @@ pub(super) fn draw_song_properties(
                     trim_label(&val_text, max_val),
                     theme.font.small,
                     true,
-                    if editing_row {
-                        theme.accent.edit
-                    } else if row.selected {
-                        theme.accent.focus
-                    } else {
-                        theme.text.primary
-                    },
+                    theme.text.primary,
                     TextAlign::Center,
                 );
             }
@@ -271,7 +226,7 @@ pub(super) fn draw_song_properties(
     } else {
         dl.text(
             Rect::new(footer.x, footer.y + 10.0, footer.w, 20.0),
-            "j/k row  ·  w/b group  ·  Alt+h/l ,/. adjust  ·  Enter exact/rename  ·  Alt+Bksp reset  ·  u/U undo  ·  Esc close",
+            "j/k row  ·  w/b group  ·  e edit (h/l adjust, Bksp reset)  ·  Enter exact/rename  ·  u/U undo  ·  Esc close",
             theme.font.small,
             true,
             theme.accent.warning_key,

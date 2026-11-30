@@ -1,7 +1,10 @@
-//! Frontend-neutral keyboard input types.
+//! Frontend-neutral keyboard input types and zero-delimiter key-step wire protocol.
 //!
 //! `cadence-gui` (from `winit`) and scripted/protocol hosts translate native
-//! key events into these types before handing them to `App`.
+//! key events or [`KeyStep`] lists into these types before handing them to `App`.
+use crate::input::{format_key_stroke, parse_key_stroke};
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,7 +73,8 @@ impl BitAnd for KeyModifiers {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KeyEventKind {
     #[default]
     Press,
@@ -100,5 +104,162 @@ impl KeyEvent {
             modifiers,
             kind,
         }
+    }
+}
+
+/// One element of a zero-delimiter [`KeySequence`].
+///
+/// Every ASCII character — including `<`, `>`, `(`, `)`, `[`, `]`, `{`, `}` — is free for
+/// Cadence's keyboard grammar because strokes are discrete elements rather than bracket-delimited
+/// substrings:
+/// - `"g"`, `"<"`, `"("`, `" "` → literal character press
+/// - `"Enter"`, `"Esc"`, `"Alt+l"`, `"Ctrl+Shift+p"` → named key or `+`-separated chord
+/// - `{ "text": "Shared Ground" }` → literal character presses typed verbatim
+/// - `{ "key": "z", "kind": "press" | "repeat" | "release" }` → explicit sustained key event
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum KeyStep {
+    /// A single literal character or `+`-separated named key / chord.
+    Stroke(String),
+    /// A literal run of printable characters pressed in order.
+    Text { text: String },
+    /// An explicit key event with `press`, `repeat`, or `release` semantics.
+    Event {
+        key: String,
+        #[serde(default)]
+        kind: KeyEventKind,
+    },
+}
+
+impl KeyStep {
+    pub fn stroke(stroke: impl Into<String>) -> Self {
+        Self::Stroke(stroke.into())
+    }
+
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    pub fn event(key: impl Into<String>, kind: KeyEventKind) -> Self {
+        Self::Event {
+            key: key.into(),
+            kind,
+        }
+    }
+}
+
+impl From<&str> for KeyStep {
+    fn from(value: &str) -> Self {
+        Self::Stroke(value.to_owned())
+    }
+}
+
+impl From<String> for KeyStep {
+    fn from(value: String) -> Self {
+        Self::Stroke(value)
+    }
+}
+
+/// One validated key event decoded from a [`KeyStep`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedKey {
+    pub event: KeyEvent,
+    /// True when decoded from [`KeyStep::Event`], sustaining held Jam notes until `Release`.
+    pub sustain: bool,
+}
+
+/// Validated sequence of decoded keyboard events.
+///
+/// Deserializes from a JSON array of [`KeyStep`] items and validates every stroke strictly at
+/// decode time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<KeyStep>", into = "Vec<KeyStep>")]
+pub struct KeySequence(pub Vec<DecodedKey>);
+
+impl KeySequence {
+    pub fn from_steps<I, S>(steps: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<KeyStep>,
+    {
+        let mut decoded = Vec::new();
+        for step in steps {
+            match step.into() {
+                KeyStep::Stroke(stroke) => {
+                    let event = parse_key_stroke(&stroke)?;
+                    decoded.push(DecodedKey {
+                        event,
+                        sustain: false,
+                    });
+                }
+                KeyStep::Text { text } => {
+                    for ch in text.chars() {
+                        if ch.is_control() {
+                            bail!(
+                                "Control character U+{:04X} is not allowed in text steps; use named key strokes such as \"Enter\" or \"Tab\"",
+                                ch as u32
+                            );
+                        }
+                        decoded.push(DecodedKey {
+                            event: KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                            sustain: false,
+                        });
+                    }
+                }
+                KeyStep::Event { key, kind } => {
+                    let mut event = parse_key_stroke(&key)?;
+                    event.kind = kind;
+                    decoded.push(DecodedKey {
+                        event,
+                        sustain: true,
+                    });
+                }
+            }
+        }
+        Ok(Self(decoded))
+    }
+
+    pub fn decoded(&self) -> &[DecodedKey] {
+        &self.0
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = KeyEvent> + '_ {
+        self.0.iter().map(|k| k.event)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl TryFrom<Vec<KeyStep>> for KeySequence {
+    type Error = String;
+
+    fn try_from(steps: Vec<KeyStep>) -> std::result::Result<Self, Self::Error> {
+        Self::from_steps(steps).map_err(|err| format!("{err:#}"))
+    }
+}
+
+impl From<KeySequence> for Vec<KeyStep> {
+    fn from(sequence: KeySequence) -> Self {
+        sequence
+            .0
+            .into_iter()
+            .map(|decoded| {
+                let stroke = format_key_stroke(decoded.event.code, decoded.event.modifiers);
+                if decoded.sustain || decoded.event.kind != KeyEventKind::Press {
+                    KeyStep::Event {
+                        key: stroke,
+                        kind: decoded.event.kind,
+                    }
+                } else {
+                    KeyStep::Stroke(stroke)
+                }
+            })
+            .collect()
     }
 }

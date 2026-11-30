@@ -74,9 +74,15 @@ impl App {
             self.live.next_step = now;
             self.live.playing = false;
             self.refresh_audio()?;
+            let start_bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(start))
+                .bar
+                + 1;
             self.status = format!(
-                "Paused at loop start (bar {}) · Home again for song start · Space resumes",
-                start / 16 + 1
+                "Paused at loop start (bar {start_bar}) · Home again for song start · Space resumes"
             );
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
@@ -151,15 +157,16 @@ impl App {
 
     pub(super) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
-        if !self.transport.playing {
-            return self.cue_song(bar * 16, false);
+        let bar_map = self.doc.project().bar_map();
+        let target_step = bar_map.bar_start(bar);
+        if !self.transport.playing || self.is_solo_auditioning() {
+            return self.cue_song(target_step as usize, false);
         }
         let now = self.transport.next_step;
-        let at = now.div_ceil(16) * 16;
-        let seg =
-            cadence_core::timeline::Segment::new(at, (bar * 16) as u64, None, self.end_rule());
+        let at = bar_map.snap_bar_up(now);
+        let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
-        self.live.enqueue(
+        let pending_id = self.live.enqueue(
             at,
             cadence_core::live::Change::Timeline { segment: seg },
             label.clone(),
@@ -167,10 +174,176 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label);
+        self.status = self.describe_landing(&label, pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
         })
+    }
+
+    pub(super) fn apply_jump_section(
+        &mut self,
+        section: Id,
+        at: Option<cadence_core::material::Boundary>,
+    ) -> Result<Outcome> {
+        let Some(boundary) = at else {
+            return self.trigger_section_jump_by_id(section, None);
+        };
+        if self.staging.is_some() {
+            return self.trigger_section_jump_by_id(section, None);
+        }
+        let section_name = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?
+            .name
+            .clone();
+        let target = self.next_instance_of(section).with_context(|| {
+            format!("Section '{section_name}' is not placed on the song · place it via the Palette")
+        })?;
+        let mut out = Outcome::default();
+        let mut exited_solo_audition = false;
+        if self.is_solo_auditioning() {
+            let stopped = self.stop_audition()?;
+            out.live_notes_off.extend(stopped.live_notes_off);
+            out.changed |= stopped.changed;
+            exited_solo_audition = true;
+        }
+        let looping = self.playing_loop().is_some();
+        let start = u64::from(target.start_step);
+        let len = u64::from(target.length_steps);
+        if looping {
+            self.transport.loop_region = Some(target.region());
+        }
+        let now = self.transport.next_step;
+        if !self.transport.playing {
+            self.live.cancel_pending_timeline();
+            self.arrange_ui.step = target.start_step;
+            self.select_at_cursor();
+            let segment = cadence_core::timeline::Segment::new(
+                now,
+                start,
+                looping.then_some((start, len)),
+                self.end_rule(),
+            );
+            self.live.set_segment(segment);
+            if let Some(take) = &mut self.takes.active {
+                take.record_segment(now, segment, &format!("section {}", target.name));
+            }
+            self.transport.step = now;
+            self.transport.next_step = now;
+            self.live.next_step = now;
+            self.refresh_audio()?;
+            self.status = format!("{} · Space plays it", target.name);
+            out.changed = true;
+            if exited_solo_audition {
+                out.transport.push(TransportIntent::Play { playing: false });
+            }
+            out.transport.push(TransportIntent::Seek { step: now });
+            return Ok(out);
+        }
+        let step_at = self.live.boundary(self.doc.project(), boundary)?.max(now);
+        let segment = cadence_core::timeline::Segment::new(
+            step_at,
+            start,
+            looping.then_some((start, len)),
+            self.end_rule(),
+        );
+        self.live.enqueue(
+            step_at,
+            cadence_core::live::Change::Timeline { segment },
+            format!("section {}", target.name),
+        );
+        let landed = self.live.land_due();
+        self.record_landed(landed);
+        self.refresh_audio()?;
+        let bar = self
+            .doc
+            .project()
+            .bar_map()
+            .bar_at_step(self.song_position(step_at))
+            .bar
+            + 1;
+        self.status = format!("{} at bar {bar}", target.name);
+        out.changed = true;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{NodeType, Project};
+
+    #[test]
+    fn apply_cue_bar_exits_solo_audition_symmetrically_with_cue_song() {
+        let project = Project::demo();
+        let note_node = project
+            .nodes
+            .iter()
+            .find(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
+            .expect("demo note node")
+            .id;
+
+        let mut via_cue_bar =
+            App::new_in_memory(project.clone(), "cue-bar-audition.json".into()).unwrap();
+        via_cue_bar
+            .apply(Action::Audition {
+                node: note_node,
+                length: None,
+            })
+            .unwrap();
+        assert!(via_cue_bar.is_solo_auditioning());
+        assert!(via_cue_bar.playing());
+        via_cue_bar.advance(4);
+
+        let bar_out = via_cue_bar.apply(Action::CueBar { bar: 2 }).unwrap();
+        assert!(!via_cue_bar.is_solo_auditioning());
+        assert!(!via_cue_bar.is_auditioning());
+        assert!(!via_cue_bar.playing());
+        assert_eq!(via_cue_bar.song_step_heard(), 32);
+        assert!(via_cue_bar.live.pending.is_empty());
+        assert!(bar_out.changed);
+        assert!(bar_out
+            .transport
+            .contains(&TransportIntent::Play { playing: false }));
+        assert!(bar_out
+            .transport
+            .iter()
+            .any(|t| matches!(t, TransportIntent::Seek { .. })));
+        assert!(
+            via_cue_bar.status.contains("003.1.1"),
+            "unexpected status: {}",
+            via_cue_bar.status
+        );
+
+        let mut via_cue_song =
+            App::new_in_memory(project, "cue-song-audition.json".into()).unwrap();
+        via_cue_song
+            .apply(Action::Audition {
+                node: note_node,
+                length: None,
+            })
+            .unwrap();
+        via_cue_song.advance(4);
+        let song_out = via_cue_song
+            .apply(Action::CueSong {
+                step: 32,
+                play: false,
+            })
+            .unwrap();
+
+        assert_eq!(
+            via_cue_bar.is_solo_auditioning(),
+            via_cue_song.is_solo_auditioning()
+        );
+        assert_eq!(via_cue_bar.playing(), via_cue_song.playing());
+        assert_eq!(
+            via_cue_bar.song_step_heard(),
+            via_cue_song.song_step_heard()
+        );
+        assert_eq!(via_cue_bar.status, via_cue_song.status);
+        assert_eq!(bar_out.transport, song_out.transport);
     }
 }

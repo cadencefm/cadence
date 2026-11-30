@@ -103,9 +103,9 @@ fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, them
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
     let hint = match rack.active_tab {
-        RackTab::Panel => "H/L tab · h/l mod · Alt+h/l ,/. adjust · a add · x del · p pin",
-        RackTab::Patchbay => "H/L tab · hjkl move · w/b cable · Alt+h/l ,/. amt · c patch · x cut",
-        RackTab::Zones => "H/L tab · h/l zone · j/k ctrl · Alt+h/l ,/. adjust · a/d/x zone",
+        RackTab::Panel => "H/L tab · h/l mod · e edit · a add · x del · p pin · & links",
+        RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · c/C/x patch/amt/cut",
+        RackTab::Zones => "H/L tab · h/l zone · j/k ctrl · e edit · a/d/x zone",
     };
     draw_deck_tab_bar(
         dl,

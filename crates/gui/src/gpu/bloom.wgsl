@@ -1,5 +1,7 @@
-// Separable 9-tap phosphor bloom blur and final additive composite shader.
-// Text is rendered via glyphon AFTER composite so typography stays razor-sharp.
+// Separable 9-tap phosphor bloom blur and hardware-additive bloom composite shader.
+// Text is rendered via glyphon AFTER additive bloom so typography stays razor-sharp.
+
+const EMISSIVE_DECODE_SCALE: f32 = 2.0;
 
 struct BlurParams {
     texel_dir: vec2<f32>,  // (dx, 0) for horizontal or (0, dy) for vertical
@@ -10,9 +12,6 @@ struct BlurParams {
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(1) var src_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: BlurParams;
-
-// Second texture used only by fs_composite (bloom texture).
-@group(1) @binding(0) var bloom_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -46,11 +45,6 @@ fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
-    let base = textureSample(src_tex, src_sampler, in.uv);
-    if params.strength <= 0.0 {
-        return vec4<f32>(base.rgb, 1.0);
-    }
-    let glow = textureSample(bloom_tex, src_sampler, in.uv);
-    let rgb = base.rgb + glow.rgb * params.strength;
-    return vec4<f32>(rgb, 1.0);
+    let glow = textureSample(src_tex, src_sampler, in.uv);
+    return vec4<f32>(glow.rgb * (EMISSIVE_DECODE_SCALE * params.strength), 0.0);
 }

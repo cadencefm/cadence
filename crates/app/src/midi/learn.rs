@@ -95,23 +95,23 @@ impl App {
                 format!("{} Gain", self.channel_name(ch)),
             ));
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             let lane_index = self
                 .view_state
                 .bank_lane_idx
                 .min(self.doc.project().lanes.len().saturating_sub(1));
             if let Some(lane) = self.doc.project().lanes.get(lane_index) {
-                if !lane.parts.is_empty() {
-                    let part_index = self.view_state.bank_part_idx.min(lane.parts.len() - 1);
-                    let part_name = self
-                        .part(lane.parts[part_index].part)
-                        .map_or("Part", |p| p.name.as_str());
+                if !lane.launch.is_empty() {
+                    let slot_index = self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
+                    let node_name = self
+                        .node(lane.launch[slot_index].node)
+                        .map_or_else(|| "Node".to_string(), |n| n.display_name());
                     return Some((
-                        MidiTarget::LaunchLanePart {
+                        MidiTarget::LaunchLaneSlot {
                             lane_index,
-                            part_index,
+                            slot_index,
                         },
-                        format!("{} · {part_name}", lane.name),
+                        format!("{} · {node_name}", lane.name),
                     ));
                 }
             }
@@ -178,7 +178,7 @@ impl App {
             } else if self.midi_focused() {
                 "Focus a mapping row to re-learn, or press a to add a MIDI mapping".into()
             } else {
-                "Focus a parameter, mixer strip, or bank part to MIDI Learn".into()
+                "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn".into()
             };
             return out;
         };
@@ -231,7 +231,7 @@ impl App {
             (
                 MidiSource::Note { .. },
                 MidiTarget::LaunchSection { .. }
-                | MidiTarget::LaunchLanePart { .. }
+                | MidiTarget::LaunchLaneSlot { .. }
                 | MidiTarget::Transport { .. },
             ) => MidiValueMode::Trigger,
             (

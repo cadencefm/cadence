@@ -7,10 +7,150 @@ mod roll;
 
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::{db_norm, METER_ZERO_DB_NORM};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
+
+/// Vertical scroll window state shared by Arrange's ruler header badge and row renderers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ArrangeScrollWindow {
+    pub row_h: f32,
+    pub total_rows: usize,
+    pub visible_rows: usize,
+    pub first_row: usize,
+    pub above_lanes: usize,
+    pub below_lanes: usize,
+}
+
+impl ArrangeScrollWindow {
+    pub(super) fn overflows(self) -> bool {
+        self.total_rows > self.visible_rows
+    }
+
+    pub(super) fn badge_label(self) -> Option<String> {
+        match (self.above_lanes > 0, self.below_lanes > 0) {
+            (true, true) => Some(format!("▲{} ▼{}", self.above_lanes, self.below_lanes)),
+            (true, false) => Some(format!("▲{}", self.above_lanes)),
+            (false, true) => Some(format!("▼{}", self.below_lanes)),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Build the visual row table for Arrange Placements: each lane plus an optional dimmed `arr.`
+/// underlay row when a live override is active on that lane.
+pub(super) fn placement_rows(view: &ArrangeDeckView) -> Vec<(usize, bool)> {
+    let mut rows = Vec::with_capacity(view.lanes.len());
+    for (i, lane) in view.lanes.iter().enumerate() {
+        rows.push((i, false));
+        if lane.override_info.is_some() {
+            rows.push((i, true));
+        }
+    }
+    rows
+}
+
+/// Compute the clamped vertical scroll window and hidden lane counts for Arrange Placements.
+pub(super) fn compute_placements_scroll(
+    view: &ArrangeDeckView,
+    rows: &[(usize, bool)],
+    body: Rect,
+) -> ArrangeScrollWindow {
+    let total_rows = rows.len();
+    if total_rows == 0 {
+        return ArrangeScrollWindow {
+            row_h: 24.0,
+            total_rows: 0,
+            visible_rows: 0,
+            first_row: 0,
+            above_lanes: 0,
+            below_lanes: 0,
+        };
+    }
+    let row_h = (body.h / total_rows as f32).clamp(24.0, 42.0);
+    let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
+    let sel_row = rows
+        .iter()
+        .position(|&(i, arr)| !arr && view.lanes[i].selected)
+        .unwrap_or(0);
+    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
+    let end_row = (first_row + visible_rows).min(total_rows);
+    let above_lanes = rows[..first_row].iter().filter(|&&(_, arr)| !arr).count();
+    let below_lanes = rows[end_row..].iter().filter(|&&(_, arr)| !arr).count();
+    ArrangeScrollWindow {
+        row_h,
+        total_rows,
+        visible_rows,
+        first_row,
+        above_lanes,
+        below_lanes,
+    }
+}
+
+/// Compute the clamped vertical scroll window and hidden lane counts for Arrange Overview.
+pub(super) fn compute_overview_scroll(view: &ArrangeDeckView, body: Rect) -> ArrangeScrollWindow {
+    let total_rows = view.lanes.len();
+    if total_rows == 0 {
+        return ArrangeScrollWindow {
+            row_h: 24.0,
+            total_rows: 0,
+            visible_rows: 0,
+            first_row: 0,
+            above_lanes: 0,
+            below_lanes: 0,
+        };
+    }
+    let row_h = (body.h / total_rows as f32).clamp(24.0, 72.0);
+    let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
+    let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
+    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
+    let end_row = (first_row + visible_rows).min(total_rows);
+    ArrangeScrollWindow {
+        row_h,
+        total_rows,
+        visible_rows,
+        first_row,
+        above_lanes: first_row,
+        below_lanes: total_rows.saturating_sub(end_row),
+    }
+}
+
+/// Draw a subtle vertical scrollbar track and thumb along the right edge of the Arrange lane
+/// gutter whenever rows overflow the viewport vertically.
+pub(super) fn draw_gutter_scrollbar(
+    dl: &mut DisplayList,
+    body: Rect,
+    geom: TimelineGeom,
+    scroll: ArrangeScrollWindow,
+    focused: bool,
+    theme: &Theme,
+) {
+    if !scroll.overflows() || body.h < 12.0 {
+        return;
+    }
+    let track = Rect::new(
+        body.x + geom.gutter_w - 2.5,
+        body.y + 2.0,
+        3.0,
+        (body.h - 4.0).max(8.0),
+    );
+    dl.rounded(track, theme.meter.track_bg, 1.5);
+    let frac = (scroll.visible_rows as f32 / scroll.total_rows as f32).clamp(0.14, 1.0);
+    let thumb_h = (track.h * frac).max(12.0).min(track.h);
+    let max_first = scroll.total_rows.saturating_sub(scroll.visible_rows).max(1);
+    let thumb_y = track.y + (scroll.first_row as f32 / max_first as f32) * (track.h - thumb_h);
+    let thumb_col = if focused {
+        theme.accent.focus.with_alpha(0.75)
+    } else {
+        theme.text.secondary.with_alpha(0.45)
+    };
+    dl.rounded(
+        Rect::new(track.x, thumb_y, track.w, thumb_h),
+        thumb_col,
+        1.5,
+    );
+}
 
 /// Shared horizontal timeline geometry passed to the Arrange sub-views.
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +229,162 @@ pub(crate) fn draw_dashed_vline(dl: &mut DisplayList, x: f32, y0: f32, y1: f32, 
     }
 }
 
+/// Draw a left-edge gutter bracket joining adjacent Arrange lanes that share an instrument.
+pub(super) fn draw_shared_instrument_bracket(
+    dl: &mut DisplayList,
+    x: f32,
+    y: f32,
+    row_h: f32,
+    shares_above: bool,
+    shares_below: bool,
+    theme: &Theme,
+) {
+    if !shares_above && !shares_below {
+        return;
+    }
+    let top = if shares_above { y } else { y + 5.0 };
+    let bottom = if shares_below {
+        y + row_h
+    } else {
+        y + row_h - 5.0
+    };
+    let bracket = theme.text.secondary;
+    dl.fill(
+        Rect::new(x + 1.0, top, 2.0, (bottom - top).max(1.0)),
+        bracket,
+    );
+    if !shares_above {
+        dl.fill(Rect::new(x + 1.0, top, 5.0, 2.0), bracket);
+    }
+    if !shares_below {
+        dl.fill(Rect::new(x + 1.0, bottom - 2.0, 5.0, 2.0), bracket);
+    }
+}
+
+/// Draw a lane's name and optional non-default `VoiceSlots` hint (`+12st · 80% · swing 18%`)
+/// cleanly inside the gutter column without colliding with M/S, meter, or fold badges (SPOT).
+pub(super) fn draw_lane_name_and_voice_hint(
+    dl: &mut DisplayList,
+    rect: Rect,
+    name: &str,
+    voice_hint: Option<&str>,
+    selected: bool,
+    name_color: Color,
+    theme: &Theme,
+) {
+    if rect.w < 12.0 || rect.h < 10.0 {
+        return;
+    }
+    if let Some(hint) = voice_hint.filter(|h| !h.is_empty()) {
+        if rect.h >= 30.0 {
+            let top_h = (rect.h * 0.54).floor();
+            let bot_h = (rect.h - top_h).max(10.0);
+            let max_c = (rect.w / theme.char_width(theme.font.small)) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y + 1.0, rect.w, top_h),
+                trim_label(name, max_c),
+                theme.font.small,
+                selected,
+                name_color,
+                TextAlign::Left,
+            );
+            let hint_font = (theme.font.small - 2.0).max(8.5);
+            let max_h = (rect.w / theme.char_width(hint_font)) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y + top_h - 1.0, rect.w, bot_h),
+                trim_label(hint, max_h),
+                hint_font,
+                false,
+                theme.badges.conductor,
+                TextAlign::Left,
+            );
+            return;
+        }
+        // Single-line compact row: fit name + muted voice hint inline if space allows.
+        let name_cw = theme.char_width(theme.font.small);
+        let hint_font = (theme.font.small - 2.0).max(8.5);
+        let hint_cw = theme.char_width(hint_font);
+        let raw_name_w = (name.chars().count() as f32 * name_cw + 4.0).min(rect.w * 0.62);
+        let avail_hint_w = rect.w - raw_name_w - 3.0;
+        if avail_hint_w >= 34.0 {
+            let max_c = (raw_name_w / name_cw).floor().max(2.0) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y, raw_name_w, rect.h),
+                trim_label(name, max_c),
+                theme.font.small,
+                selected,
+                name_color,
+                TextAlign::Left,
+            );
+            let compact_hint = hint.replace(" · ", "·");
+            let max_h = ((avail_hint_w - 4.0) / hint_cw).floor().max(3.0) as usize;
+            let trimmed_h = trim_label(&compact_hint, max_h);
+            let pw = (trimmed_h.chars().count() as f32 * hint_cw + 5.0).min(avail_hint_w);
+            let ph = 13.0_f32.min((rect.h - 4.0).max(10.0));
+            let pr = Rect::new(
+                rect.x + raw_name_w + 2.0,
+                rect.y + (rect.h - ph) * 0.5,
+                pw,
+                ph,
+            );
+            dl.rounded(
+                pr,
+                theme.badges.conductor.with_alpha(0.16),
+                theme.radii.badge,
+            );
+            dl.text(
+                pr.inset(2.5, 0.0),
+                trimmed_h,
+                hint_font,
+                false,
+                theme.badges.conductor,
+                TextAlign::Left,
+            );
+            return;
+        }
+    }
+    let max_c = (rect.w / theme.char_width(theme.font.small)) as usize;
+    dl.text(
+        rect,
+        trim_label(name, max_c),
+        theme.font.small,
+        selected,
+        name_color,
+        TextAlign::Left,
+    );
+}
+
+/// Draw a compact `×N` badge pill on a folded shared-instrument Arrange row.
+pub(super) fn draw_folded_badge(
+    dl: &mut DisplayList,
+    rect: Rect,
+    count: usize,
+    selected: bool,
+    theme: &Theme,
+) {
+    let accent = if selected {
+        theme.accent.focus
+    } else {
+        theme.text.secondary
+    };
+    dl.panel(
+        rect,
+        accent.with_alpha(0.16),
+        accent.with_alpha(0.65),
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+    dl.text(
+        rect,
+        format!("×{count}"),
+        theme.font.small - 1.5,
+        true,
+        accent,
+        TextAlign::Center,
+    );
+}
+
 /// Draw a compact vertical dual-channel (L/R) peak meter pill inside an Arrange lane gutter.
 pub(super) fn draw_lane_meter_pill(
     dl: &mut DisplayList,
@@ -151,14 +447,30 @@ pub fn draw_arrange(
     let clock = if view.solo_audition {
         "solo audition".into()
     } else if let Some(pos) = view.playhead_step {
-        let s = pos.floor().max(0.0) as usize;
-        format!(
-            "{} {:03}.{}.{}",
-            if view.playing { "▶" } else { "∥" },
-            s / 16 + 1,
-            (s % 16) / 4 + 1,
-            s % 4 + 1
-        )
+        let s = pos.floor().max(0.0) as u32;
+        if let Some(b) = view
+            .bars
+            .iter()
+            .find(|b| s >= b.start_step && s < b.start_step + b.length_steps)
+        {
+            let rel = s - b.start_step;
+            let sp_beat = u32::from(b.steps_per_beat.max(1));
+            format!(
+                "{} {:03}.{}.{}",
+                if view.playing { "▶" } else { "∥" },
+                b.bar_number,
+                rel / sp_beat + 1,
+                rel % sp_beat + 1
+            )
+        } else {
+            format!(
+                "{} {:03}.{}.{}",
+                if view.playing { "▶" } else { "∥" },
+                s / 16 + 1,
+                (s % 16) / 4 + 1,
+                s % 4 + 1
+            )
+        }
     } else {
         format!("{} end", if view.playing { "▶" } else { "∥" })
     };
@@ -190,7 +502,14 @@ pub fn draw_arrange(
         (inner.w * 0.18).clamp(124.0, 184.0)
     };
     let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
-    let sec_h = if has_sections { 20.0 } else { 0.0 };
+    let any_section_context = view.sections.iter().any(|s| s.context.is_some());
+    let sec_h = if !has_sections {
+        0.0
+    } else if any_section_context && inner.h >= 120.0 {
+        22.0
+    } else {
+        20.0
+    };
     let ruler_h = 22.0;
 
     let (sec_row, rest) = inner.split_top(sec_h);
@@ -205,13 +524,22 @@ pub fn draw_arrange(
         span_steps: view.page_steps.max(1) as f64,
     };
 
+    let scroll = match view.mode {
+        ArrangeView::Placements => {
+            let rows = placement_rows(view);
+            Some(compute_placements_scroll(view, &rows, body))
+        }
+        ArrangeView::Overview => Some(compute_overview_scroll(view, body)),
+        ArrangeView::Roll => None,
+    };
+
     // 1. Optional section bands strip.
     if has_sections {
         draw_section_strip(dl, sec_row, inner.right(), view, geom, theme);
     }
 
-    // 2. Bar ruler + active/pending loop bands + pending edit markers.
-    draw_bar_ruler(dl, ruler_row, inner, view, geom, theme);
+    // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
+    draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
 
     // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
     //    then foreground blocks/notes so opaque row fills never cover the time grid).
@@ -402,6 +730,13 @@ fn draw_section_strip(
                 theme.accent.focus,
                 theme.accent.focus,
             )
+        } else if sec.under_cursor {
+            // The instance the cursor is in, outlined whole: `r`, `X` and `tl` act on it.
+            (
+                theme.surface.elevated,
+                theme.accent.focus.with_alpha(0.85),
+                theme.text.primary,
+            )
         } else {
             (
                 theme.surface.elevated,
@@ -424,23 +759,119 @@ fn draw_section_strip(
         }
         if let Some(lbl_rect) = geom.visible_label_rect(r, 4.0) {
             let prefix = if sec.staged { "◇ " } else { "" };
-            let lbl = match sec.key_char {
+            let name_lbl = match sec.key_char {
                 Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
                 Some(k) => format!("{prefix}⌥{k} {}", sec.name),
                 None => format!("{prefix}{}", sec.name),
             };
-            let max_c = (lbl_rect.w / theme.char_width(theme.font.small)) as usize;
-            dl.text(
-                lbl_rect,
-                trim_label(&lbl, max_c),
-                theme.font.small - 0.5,
-                sec.active || sec.queued || sec.staged,
-                fg,
-                TextAlign::Left,
-            );
+            let title_font = theme.font.small - 0.5;
+            let title_cw = theme.char_width(title_font);
+            if let Some(context) = sec.context.as_deref().filter(|c| !c.is_empty()) {
+                let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
+                let max_name_w = if lbl_rect.w >= name_needed + 44.0 {
+                    name_needed
+                } else {
+                    lbl_rect.w
+                };
+                let max_name_c = (max_name_w / title_cw).floor().max(1.0) as usize;
+                dl.text(
+                    Rect::new(lbl_rect.x, lbl_rect.y, max_name_w, lbl_rect.h),
+                    trim_label(&name_lbl, max_name_c),
+                    title_font,
+                    sec.active || sec.queued || sec.staged,
+                    fg,
+                    TextAlign::Left,
+                );
+                let mut px = lbl_rect.x + max_name_w + 4.0;
+                if px + 36.0 <= lbl_rect.right() {
+                    let pill_font = (theme.font.small - 2.0).max(8.5);
+                    let pill_cw = theme.char_width(pill_font);
+                    let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
+                    let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
+                    let parts: Vec<&str> = context
+                        .split(" · ")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    for (idx, seg) in parts.iter().enumerate() {
+                        let rem_after = parts.len().saturating_sub(idx + 1);
+                        let reserve = if rem_after > 0 { 22.0 } else { 0.0 };
+                        let avail = lbl_rect.right() - px - reserve;
+                        if avail < 28.0 {
+                            let rem = parts.len() - idx;
+                            let more = format!("+{rem}");
+                            let mw = (more.len() as f32 * pill_cw + 8.0)
+                                .min((lbl_rect.right() - px).max(0.0));
+                            if mw >= 18.0 {
+                                let mr = Rect::new(px, pill_y, mw, pill_h);
+                                dl.rounded(
+                                    mr,
+                                    theme.badges.conductor.with_alpha(0.18),
+                                    theme.radii.badge,
+                                );
+                                dl.text(
+                                    mr,
+                                    more,
+                                    pill_font,
+                                    true,
+                                    theme.badges.conductor,
+                                    TextAlign::Center,
+                                );
+                            }
+                            break;
+                        }
+                        let pcol = conductor_badge_color(seg, theme);
+                        let max_c = ((avail - 8.0) / pill_cw).floor().max(3.0) as usize;
+                        let trimmed = trim_label(seg, max_c);
+                        let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
+                        let pr = Rect::new(px, pill_y, pw, pill_h);
+                        dl.panel(
+                            pr,
+                            pcol.with_alpha(0.18),
+                            pcol.with_alpha(0.72),
+                            theme.radii.badge,
+                            0.8,
+                            0.0,
+                        );
+                        dl.text(
+                            pr.inset(4.0, 0.0),
+                            trimmed,
+                            pill_font,
+                            true,
+                            pcol,
+                            TextAlign::Left,
+                        );
+                        px += pw + 4.0;
+                    }
+                }
+            } else {
+                let max_c = (lbl_rect.w / title_cw) as usize;
+                dl.text(
+                    lbl_rect,
+                    trim_label(&name_lbl, max_c),
+                    title_font,
+                    sec.active || sec.queued || sec.staged,
+                    fg,
+                    TextAlign::Left,
+                );
+            }
         }
     }
     dl.pop_clip();
+}
+
+fn conductor_badge_color(segment: &str, theme: &Theme) -> Color {
+    if segment.starts_with("follows ") {
+        theme.accent.audition
+    } else if segment.ends_with(" BPM") {
+        theme.badges.target_song
+    } else if segment == "straight" || segment.starts_with("swing ") {
+        theme.accent.routing
+    } else if segment.ends_with(" value") || segment.ends_with(" values") {
+        theme.accent.modulation
+    } else {
+        theme.badges.conductor
+    }
 }
 
 /// Draw vertical bar, beat, and (when zoomed in) 16th-step grid lines across `area`.
@@ -452,37 +883,40 @@ pub(super) fn draw_vertical_time_grid(
     geom: TimelineGeom,
     theme: &Theme,
 ) {
-    let first_bar = view.page_start_step / 16;
-    let last_bar = (view.page_start_step + view.page_steps)
-        .div_ceil(16)
-        .min(view.song_bars);
-    let px_per_bar = (geom.timeline_w / (geom.span_steps as f32 / 16.0)).max(1.0);
     let right = geom.timeline_x + geom.timeline_w;
-    for bar in first_bar..last_bar {
-        let x = geom.step_to_x((bar * 16) as f64);
+    let px_per_step = geom.timeline_w / (geom.span_steps.max(1.0) as f32);
+    for bar in &view.bars {
+        let bar_start = f64::from(bar.start_step);
+        let bar_px = bar.length_steps as f32 * px_per_step;
+        let x = geom.step_to_x(bar_start);
         if x >= geom.timeline_x - 1.0 && x <= right {
-            dl.fill(
-                Rect::new(x, area.y, 1.0, area.h),
-                theme.border.grid_bar.with_alpha(0.65),
-            );
+            let line_col = if bar.meter_change.is_some() {
+                theme.accent.routing.with_alpha(0.75)
+            } else {
+                theme.border.grid_bar.with_alpha(0.65)
+            };
+            dl.fill(Rect::new(x, area.y, 1.0, area.h), line_col);
         }
-        if px_per_bar >= 64.0 {
-            for beat in 1..4 {
-                let bx = geom.step_to_x((bar * 16 + beat * 4) as f64);
+        let sp_beat = u32::from(bar.steps_per_beat.max(1));
+        if bar_px >= 64.0 {
+            let mut beat_off = sp_beat;
+            while beat_off < bar.length_steps {
+                let bx = geom.step_to_x(f64::from(bar.start_step + beat_off));
                 if bx >= geom.timeline_x && bx < right {
                     dl.fill(
                         Rect::new(bx, area.y, 1.0, area.h),
                         theme.border.grid_beat.with_alpha(0.50),
                     );
                 }
+                beat_off += sp_beat;
             }
         }
-        if px_per_bar >= 240.0 {
-            for sub in 1..16 {
-                if sub % 4 == 0 {
+        if bar_px >= 240.0 {
+            for sub in 1..bar.length_steps {
+                if sub % sp_beat == 0 {
                     continue;
                 }
-                let sx = geom.step_to_x((bar * 16 + sub) as f64);
+                let sx = geom.step_to_x(f64::from(bar.start_step + sub));
                 if sx >= geom.timeline_x && sx < right {
                     dl.fill(
                         Rect::new(sx, area.y, 1.0, area.h),
@@ -500,23 +934,66 @@ fn draw_bar_ruler(
     inner: Rect,
     view: &ArrangeDeckView,
     geom: TimelineGeom,
+    scroll: Option<ArrangeScrollWindow>,
     theme: &Theme,
 ) {
     dl.fill(ruler_row, theme.surface.recessed);
+    let badge_text = scroll.and_then(ArrangeScrollWindow::badge_label);
+    let badge_font = theme.font.small - 1.5;
+    let badge_w = badge_text.as_deref().map_or(0.0, |b| {
+        (b.chars().count() as f32 * theme.char_width(badge_font) + 10.0)
+            .clamp(24.0, (geom.gutter_w * 0.52).max(24.0))
+    });
+    let gutter_text_w = if badge_w > 0.0 {
+        (geom.gutter_w - badge_w - 12.0).max(16.0)
+    } else {
+        (geom.gutter_w - 8.0).max(16.0)
+    };
+    let full_hdr = if view.mode == ArrangeView::Roll {
+        "PITCH"
+    } else if view.jam_active {
+        "LANE (q..p JAM)"
+    } else {
+        "LANE (⌥q..p)"
+    };
+    let max_hdr_chars = (gutter_text_w / theme.char_width(theme.font.small)).floor() as usize;
+    let hdr_label = if full_hdr.chars().count() <= max_hdr_chars {
+        full_hdr.to_string()
+    } else if view.mode != ArrangeView::Roll && max_hdr_chars >= 4 {
+        "LANE".to_string()
+    } else {
+        trim_label(full_hdr, max_hdr_chars)
+    };
     dl.text(
-        Rect::new(inner.x + 6.0, ruler_row.y, geom.gutter_w - 8.0, ruler_row.h),
-        if view.mode == ArrangeView::Roll {
-            "PITCH"
-        } else if view.jam_active {
-            "LANE (q..p JAM)"
-        } else {
-            "LANE (⌥q..p)"
-        },
+        Rect::new(inner.x + 6.0, ruler_row.y, gutter_text_w, ruler_row.h),
+        hdr_label,
         theme.font.small,
         true,
         theme.text.muted,
         TextAlign::Left,
     );
+    if let Some(badge) = badge_text {
+        let pill = Rect::new(
+            inner.x + geom.gutter_w - badge_w - 2.0,
+            ruler_row.y + 3.0,
+            badge_w,
+            (ruler_row.h - 6.0).max(12.0),
+        );
+        let accent = if view.focused {
+            theme.accent.focus
+        } else {
+            theme.text.secondary
+        };
+        dl.panel(
+            pill,
+            accent.with_alpha(0.14),
+            accent.with_alpha(0.62),
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(pill, badge, badge_font, true, accent, TextAlign::Center);
+    }
 
     // Loop bands on ruler.
     if let Some((from, to)) = view.loop_region {
@@ -541,42 +1018,54 @@ fn draw_bar_ruler(
         }
     }
 
-    // Bar ticks & numbers.
-    let first_bar = view.page_start_step / 16;
-    let last_bar = (view.page_start_step + view.page_steps)
-        .div_ceil(16)
-        .min(view.song_bars);
-    let px_per_bar = (geom.timeline_w / (geom.span_steps as f32 / 16.0)).max(1.0);
-    let label_stride = if px_per_bar < 26.0 {
+    // Bar ticks, numbers, and meter-change badges.
+    let px_per_step = geom.timeline_w / (geom.span_steps.max(1.0) as f32);
+    let avg_px_per_bar = if view.bars.is_empty() {
+        16.0 * px_per_step
+    } else {
+        geom.timeline_w / view.bars.len() as f32
+    };
+    let label_stride = if avg_px_per_bar < 26.0 {
         4
-    } else if px_per_bar < 44.0 {
+    } else if avg_px_per_bar < 44.0 {
         2
     } else {
         1
     };
-    for bar in first_bar..last_bar {
-        let x = geom.step_to_x((bar * 16) as f64);
+    let meter_font = (theme.font.small - 1.5).max(8.5);
+    let meter_cw = theme.char_width(meter_font);
+    for bar in &view.bars {
+        let bar_idx = bar.bar_number.saturating_sub(1);
+        let x = geom.step_to_x(f64::from(bar.start_step));
         if x < geom.timeline_x - 1.0 || x > inner.right() {
             continue;
         }
+        let bar_px = (bar.length_steps as f32 * px_per_step).max(1.0);
+        let has_meter_change = bar.meter_change.is_some();
         dl.fill(
-            Rect::new(x, ruler_row.y, 1.0, ruler_row.h),
-            theme.border.grid_bar,
-        );
-        if bar % label_stride == 0 {
-            let pending_edit = view.pending_edit_bars.contains(&(bar as u64));
-            let text = if pending_edit {
-                format!("{:02}✶", bar + 1)
+            Rect::new(
+                x,
+                ruler_row.y,
+                if has_meter_change { 1.5 } else { 1.0 },
+                ruler_row.h,
+            ),
+            if has_meter_change {
+                theme.accent.routing
             } else {
-                format!("{:02}", bar + 1)
+                theme.border.grid_bar
+            },
+        );
+        if bar_idx % label_stride == 0 || has_meter_change {
+            let pending_edit = view.pending_edit_bars.contains(&(bar_idx as u64));
+            let text = if pending_edit {
+                format!("{:02}✶", bar.bar_number)
+            } else {
+                format!("{:02}", bar.bar_number)
             };
+            let num_w = (text.chars().count() as f32 * theme.char_width(theme.font.small) + 4.0)
+                .min((bar_px - 2.0).max(16.0));
             dl.text(
-                Rect::new(
-                    x + 4.0,
-                    ruler_row.y,
-                    (px_per_bar - 4.0).max(24.0),
-                    ruler_row.h,
-                ),
+                Rect::new(x + 4.0, ruler_row.y, num_w.max(18.0), ruler_row.h),
                 text,
                 theme.font.small,
                 pending_edit,
@@ -587,6 +1076,34 @@ fn draw_bar_ruler(
                 },
                 TextAlign::Left,
             );
+            if let Some(meter_lbl) = &bar.meter_change {
+                let pill_w = (meter_lbl.chars().count() as f32 * meter_cw + 8.0).max(24.0);
+                let pill_x = x + 4.0 + num_w + 2.0;
+                if pill_x + pill_w <= inner.right() && bar_px >= num_w + pill_w + 4.0 {
+                    let pill = Rect::new(
+                        pill_x,
+                        ruler_row.y + 3.0,
+                        pill_w,
+                        (ruler_row.h - 6.0).max(12.0),
+                    );
+                    dl.panel(
+                        pill,
+                        theme.accent.routing.with_alpha(0.18),
+                        theme.accent.routing.with_alpha(0.72),
+                        theme.radii.badge,
+                        1.0,
+                        0.0,
+                    );
+                    dl.text(
+                        pill,
+                        meter_lbl,
+                        meter_font,
+                        true,
+                        theme.accent.routing,
+                        TextAlign::Center,
+                    );
+                }
+            }
         }
     }
 }

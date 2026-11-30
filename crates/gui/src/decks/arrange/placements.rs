@@ -1,5 +1,9 @@
 //! Arrangement placement grid with live staging badges, override double-bars, and M/S pills.
-use super::{draw_dashed_rect, draw_lane_meter_pill, draw_vertical_time_grid, TimelineGeom};
+use super::{
+    compute_placements_scroll, draw_dashed_rect, draw_folded_badge, draw_gutter_scrollbar,
+    draw_lane_meter_pill, draw_lane_name_and_voice_hint, draw_shared_instrument_bracket,
+    draw_vertical_time_grid, placement_rows, TimelineGeom,
+};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use cadence_app::view::ArrangeDeckView;
@@ -14,7 +18,7 @@ pub(super) fn draw_placements(
     if view.lanes.is_empty() {
         dl.text(
             body.inset(12.0, 12.0),
-            "No lanes yet  ·  press np for a placed part, or n for creation menu",
+            "No lanes yet  ·  press np for a placed lane, or n for creation menu",
             theme.font.body,
             false,
             theme.text.muted,
@@ -23,26 +27,24 @@ pub(super) fn draw_placements(
         return;
     }
 
-    // Build visual row table (lane row + optional dimmed `arr.` underlay when overridden).
-    let mut rows: Vec<(usize, bool)> = Vec::new();
-    for (i, lane) in view.lanes.iter().enumerate() {
-        rows.push((i, false));
-        if lane.override_info.is_some() {
-            rows.push((i, true));
-        }
-    }
-    let row_h = (body.h / rows.len().max(1) as f32).clamp(24.0, 42.0);
-    let visible = (body.h / row_h).floor().max(1.0) as usize;
-    let sel_row = rows
-        .iter()
-        .position(|&(i, arr)| !arr && view.lanes[i].selected)
-        .unwrap_or(0);
-    let first = sel_row.saturating_sub(visible / 2);
+    let rows = placement_rows(view);
+    let scroll = compute_placements_scroll(view, &rows, body);
+    let row_h = scroll.row_h;
+    let visible = scroll.visible_rows;
+    let first = scroll.first_row;
 
-    // Edit cursor column highlight.
-    let cur_bar_start = (view.cursor_step / 16) * 16;
+    // Edit cursor column highlight (honors variable per-bar step lengths).
+    let (cur_bar_start, cur_bar_len) = view
+        .bars
+        .iter()
+        .find(|b| {
+            view.cursor_step >= b.start_step && view.cursor_step < b.start_step + b.length_steps
+        })
+        .map_or(((view.cursor_step / 16) * 16, 16), |b| {
+            (b.start_step, b.length_steps)
+        });
     let cx0 = geom.step_to_x(f64::from(cur_bar_start));
-    let cx1 = geom.step_to_x(f64::from(cur_bar_start + 16));
+    let cx1 = geom.step_to_x(f64::from(cur_bar_start + cur_bar_len));
 
     for (vis_idx, &(lane_idx, is_arr)) in rows.iter().skip(first).take(visible).enumerate() {
         let lane = &view.lanes[lane_idx];
@@ -71,6 +73,19 @@ pub(super) fn draw_placements(
             Rect::new(body.x, row_rect.bottom() - 1.0, body.w, 1.0),
             theme.border.subtle.with_alpha(0.6),
         );
+
+        // A bracket down the gutter's left edge joins adjacent lanes that play one instrument.
+        if !is_arr {
+            draw_shared_instrument_bracket(
+                dl,
+                body.x,
+                y,
+                row_h,
+                lane.shares_instrument_above,
+                lane.shares_instrument_below,
+                theme,
+            );
+        }
 
         // Gutter: key + lane name + M/S pills (or dimmed `arr.`).
         if is_arr {
@@ -119,23 +134,39 @@ pub(super) fn draw_placements(
                 gx += badge_w + 4.0;
             }
             let meter_reserve = if view.show_lane_meters { 13.0 } else { 0.0 };
+            let fold_badge_w = lane
+                .folded_count
+                .map_or(0.0, |n| if n >= 10 { 28.0 } else { 24.0 });
+            let fold_reserve = if fold_badge_w > 0.0 {
+                fold_badge_w + 4.0
+            } else {
+                0.0
+            };
             let ms_w = 40.0 + meter_reserve;
-            let name_w = (geom.gutter_w - (gx - body.x) - ms_w - 4.0).max(20.0);
-            let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
-            dl.text(
+            let name_w = (geom.gutter_w - (gx - body.x) - ms_w - fold_reserve - 4.0).max(20.0);
+            let name_col = if lane.selected {
+                theme.accent.focus
+            } else if lane.muted {
+                theme.text.muted
+            } else {
+                theme.text.primary
+            };
+            draw_lane_name_and_voice_hint(
+                dl,
                 Rect::new(gx, y, name_w, row_h),
-                trim_label(&lane.name, max_c),
-                theme.font.small,
+                &lane.name,
+                lane.voice_hint.as_deref(),
                 lane.selected,
-                if lane.selected {
-                    theme.accent.focus
-                } else if lane.muted {
-                    theme.text.muted
-                } else {
-                    theme.text.primary
-                },
-                TextAlign::Left,
+                name_col,
+                theme,
             );
+            if let Some(count) = lane.folded_count {
+                let fold_x = body.x + geom.gutter_w - ms_w - fold_badge_w - 2.0;
+                if fold_x >= gx + 16.0 {
+                    let fold_rect = Rect::new(fold_x, y + (row_h - 15.0) * 0.5, fold_badge_w, 15.0);
+                    draw_folded_badge(dl, fold_rect, count, lane.selected, theme);
+                }
+            }
             if view.show_lane_meters {
                 let meter_h = (row_h - 8.0).clamp(14.0, 26.0);
                 let meter_rect = Rect::new(
@@ -198,8 +229,18 @@ pub(super) fn draw_placements(
         dl.push_clip(lane_tl);
         draw_vertical_time_grid(dl, lane_tl, view, geom, theme);
 
-        // Cursor bar cell reticle on the selected lane.
-        if lane.selected && !is_arr && cx1 > geom.timeline_x && cx0 < lane_tl.right() {
+        // Cursor bar cell reticle on the selected lane, where the cursor is on no block. On a
+        // block the whole block is what is selected, and it is drawn selected instead.
+        let cursor_on_block = lane.placements.iter().any(|pl| {
+            pl.selected
+                && (pl.start_step..pl.start_step + pl.length_steps).contains(&view.cursor_step)
+        });
+        if lane.selected
+            && !is_arr
+            && !cursor_on_block
+            && cx1 > geom.timeline_x
+            && cx0 < lane_tl.right()
+        {
             dl.panel(
                 Rect::new(cx0 + 1.0, y + 2.0, (cx1 - cx0 - 2.0).max(4.0), row_h - 5.0),
                 theme.accent.focus.with_alpha(0.08),
@@ -210,54 +251,122 @@ pub(super) fn draw_placements(
             );
         }
 
-        // Placement blocks.
-        for pl in &lane.placements {
+        // Placement & silence blocks (pack overlapping merged blocks on folded rows into sub-strips).
+        let (slot_ids, slot_count) = if lane.folded_count.is_some() && lane.placements.len() > 1 {
+            pack_folded_block_slots(&lane.placements)
+        } else {
+            (vec![0usize; lane.placements.len()], 1usize)
+        };
+        let slot_h = ((row_h - 7.0).max(8.0)) / slot_count.max(1) as f32;
+
+        for (pl_idx, pl) in lane.placements.iter().enumerate() {
             let x0 = geom.step_to_x(f64::from(pl.start_step));
             let x1 = geom.step_to_x(f64::from(pl.start_step + pl.length_steps));
             if x1 <= geom.timeline_x || x0 >= lane_tl.right() {
                 continue;
             }
-            let r = Rect::new(
-                x0 + 1.5,
-                y + 3.0,
-                (x1 - x0 - 3.0).max(4.0),
-                (row_h - 7.0).max(8.0),
-            );
-            let pcol = theme.track_color(pl.part_id as usize);
-            let (fill, border, text_col) = if is_arr {
-                (pcol.with_alpha(0.10), theme.border.subtle, theme.text.muted)
-            } else if lane.muted {
-                (
-                    pcol.with_alpha(0.12),
-                    pcol.with_alpha(0.35),
-                    theme.text.muted,
-                )
+            let slot = slot_ids.get(pl_idx).copied().unwrap_or(0);
+            let block_y = y + 3.0 + slot as f32 * slot_h;
+            let block_h = if slot_count > 1 {
+                (slot_h - 1.0).max(4.0)
             } else {
-                (
-                    pcol.with_alpha(if pl.selected { 0.34 } else { 0.22 }),
-                    if pl.selected {
-                        theme.accent.focus
-                    } else {
-                        pcol.with_alpha(0.80)
-                    },
-                    theme.text.primary,
-                )
+                (row_h - 7.0).max(8.0)
             };
-            dl.panel(
-                r,
-                fill,
-                border,
-                theme.radii.pill,
-                if pl.selected && !is_arr { 1.6 } else { 1.0 },
-                if pl.selected && !is_arr { 0.18 } else { 0.0 },
-            );
-            // Crisp bright top edge bar on active placements.
-            if !is_arr && !lane.muted {
-                dl.fill(
-                    Rect::new(r.x + 2.0, r.y + 1.0, (r.w - 4.0).max(0.0), 2.0),
-                    pcol,
+            let r = Rect::new(x0 + 1.5, block_y, (x1 - x0 - 3.0).max(4.0), block_h);
+            let text_col = if pl.is_silence {
+                let (fill, border, fg) = if is_arr {
+                    (
+                        theme.surface.recessed.with_alpha(0.35),
+                        theme.border.subtle.with_alpha(0.60),
+                        theme.text.muted,
+                    )
+                } else if pl.selected {
+                    (
+                        theme.surface.recessed.mix(theme.accent.focus, 0.14),
+                        theme.accent.focus,
+                        theme.text.primary,
+                    )
+                } else if pl.linked {
+                    (
+                        theme.surface.recessed.mix(theme.accent.focus, 0.08),
+                        theme.accent.focus.with_alpha(0.75),
+                        theme.text.secondary,
+                    )
+                } else if lane.muted {
+                    (
+                        theme.surface.recessed.with_alpha(0.45),
+                        theme.border.subtle.with_alpha(0.65),
+                        theme.text.muted,
+                    )
+                } else {
+                    (
+                        theme.surface.recessed.with_alpha(0.85),
+                        theme.text.muted.with_alpha(0.85),
+                        theme.text.secondary,
+                    )
+                };
+                dl.rounded_glow(
+                    r,
+                    fill,
+                    theme.radii.pill,
+                    if pl.selected && !is_arr { 0.12 } else { 0.0 },
                 );
-            }
+                draw_dashed_rect(
+                    dl,
+                    r,
+                    border,
+                    5.0,
+                    3.0,
+                    if pl.selected && !is_arr { 1.5 } else { 1.1 },
+                );
+                fg
+            } else {
+                let pcol = theme.track_color(pl.node_id as usize);
+                let (fill, border, fg) = if is_arr {
+                    (pcol.with_alpha(0.10), theme.border.subtle, theme.text.muted)
+                } else if lane.muted {
+                    (
+                        pcol.with_alpha(0.12),
+                        pcol.with_alpha(0.35),
+                        theme.text.muted,
+                    )
+                } else {
+                    (
+                        pcol.with_alpha(if pl.selected {
+                            0.34
+                        } else if pl.linked {
+                            0.28
+                        } else {
+                            0.22
+                        }),
+                        if pl.selected {
+                            theme.accent.focus
+                        } else if pl.linked {
+                            // The same block in the section's other instances.
+                            theme.accent.focus.with_alpha(0.80)
+                        } else {
+                            pcol.with_alpha(0.80)
+                        },
+                        theme.text.primary,
+                    )
+                };
+                dl.panel(
+                    r,
+                    fill,
+                    border,
+                    theme.radii.pill,
+                    if pl.selected && !is_arr { 1.6 } else { 1.0 },
+                    if pl.selected && !is_arr { 0.18 } else { 0.0 },
+                );
+                // Crisp bright top edge bar on active placements.
+                if !is_arr && !lane.muted && r.h >= 8.0 {
+                    dl.fill(
+                        Rect::new(r.x + 2.0, r.y + 1.0, (r.w - 4.0).max(0.0), 2.0),
+                        pcol,
+                    );
+                }
+                fg
+            };
             let pl_start = u64::from(pl.start_step);
             let pl_end = pl_start + u64::from(pl.length_steps);
             let occluded_by_override = !is_arr
@@ -265,9 +374,25 @@ pub(super) fn draw_placements(
                     .override_info
                     .as_ref()
                     .is_some_and(|ov| ov.from_step < pl_end && ov.end_step > pl_start);
-            if !occluded_by_override {
+            if !occluded_by_override && r.h >= 11.0 {
                 if let Some(lbl_rect) = geom.visible_label_rect(r, 5.0) {
-                    let mut lbl = pl.part_name.clone();
+                    // A section's item carries the section sign: it is edited in the section,
+                    // and an instance's own block carries the double dagger. Silence blocks add ⊘.
+                    let mut lbl = if pl.is_silence {
+                        if pl.own {
+                            format!("‡ ⊘ {}", pl.node_name)
+                        } else if pl.section.is_some() {
+                            format!("§ ⊘ {}", pl.node_name)
+                        } else {
+                            format!("⊘ {}", pl.node_name)
+                        }
+                    } else if pl.own {
+                        format!("‡ {}", pl.node_name)
+                    } else if pl.section.is_some() {
+                        format!("§ {}", pl.node_name)
+                    } else {
+                        pl.node_name.clone()
+                    };
                     if pl.has_exceptions {
                         lbl.push_str(" *");
                     }
@@ -327,10 +452,10 @@ pub(super) fn draw_placements(
                         if lbl_w >= 28.0 {
                             let max_c =
                                 ((lbl_w - 6.0) / theme.char_width(theme.font.small)) as usize;
-                            let lbl = if max_c >= ov.part_name.chars().count() + 28 {
-                                format!("▶ LIVE: {}  (Alt+x rel · Alt+c keep)", ov.part_name)
+                            let lbl = if max_c >= ov.node_name.chars().count() + 28 {
+                                format!("▶ LIVE: {}  (Alt+x rel · Alt+c keep)", ov.node_name)
                             } else {
-                                format!("▶ LIVE: {}", ov.part_name)
+                                format!("▶ LIVE: {}", ov.node_name)
                             };
                             dl.text(
                                 Rect::new(r.x + 6.0, r.y, lbl_w - 6.0, r.h),
@@ -394,6 +519,29 @@ pub(super) fn draw_placements(
 
         dl.pop_clip();
     }
+
+    draw_gutter_scrollbar(dl, body, geom, scroll, view.focused, theme);
+}
+
+/// Greedily pack overlapping merged blocks inside a folded shared-instrument row into
+/// non-overlapping horizontal sub-strips (returns `(slot_per_block, total_slots)`).
+fn pack_folded_block_slots(
+    blocks: &[cadence_app::view::ArrangePlacementBlock],
+) -> (Vec<usize>, usize) {
+    let mut slot_ends: Vec<u64> = Vec::new();
+    let mut assigned = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let start = u64::from(block.start_step);
+        let end = start + u64::from(block.length_steps);
+        if let Some(slot) = slot_ends.iter().position(|&e| e <= start) {
+            slot_ends[slot] = end;
+            assigned.push(slot);
+        } else {
+            assigned.push(slot_ends.len());
+            slot_ends.push(end);
+        }
+    }
+    (assigned, slot_ends.len().max(1))
 }
 
 fn draw_ms_pill(
@@ -454,6 +602,15 @@ mod tests {
             song_bars: 8,
             page_start_step: 0,
             page_steps: 128,
+            bars: (0..8)
+                .map(|i| cadence_app::view::ArrangeBarView {
+                    bar_number: i + 1,
+                    start_step: (i * 16) as u32,
+                    length_steps: 16,
+                    steps_per_beat: 4,
+                    meter_change: None,
+                })
+                .collect(),
             cursor_step: 0,
             selected_lane: Some(1),
             playhead_step: Some(32.0),
@@ -472,7 +629,11 @@ mod tests {
                 id: 1,
                 index: 0,
                 name: "Arp".into(),
+                voice_hint: None,
                 key_char: Some('e'),
+                shares_instrument_above: false,
+                shares_instrument_below: false,
+                folded_count: None,
                 selected: true,
                 muted: false,
                 solo: false,
@@ -484,23 +645,31 @@ mod tests {
                 placements: vec![
                     ArrangePlacementBlock {
                         id: 10,
-                        part_id: 100,
-                        part_name: "Intro Hook".into(),
+                        node_id: 100,
+                        node_name: "Intro Hook".into(),
                         start_step: 0,
                         length_steps: 16,
+                        section: None,
+                        own: false,
                         phase_restart: false,
                         has_exceptions: false,
+                        is_silence: false,
                         selected: false,
+                        linked: false,
                     },
                     ArrangePlacementBlock {
                         id: 11,
-                        part_id: 101,
-                        part_name: "Arp 16th".into(),
+                        node_id: 101,
+                        node_name: "Arp 16th".into(),
                         start_step: 16,
                         length_steps: 48,
+                        section: None,
+                        own: false,
                         phase_restart: false,
                         has_exceptions: false,
+                        is_silence: false,
                         selected: false,
+                        linked: false,
                     },
                 ],
                 override_info,
@@ -528,8 +697,8 @@ mod tests {
         // the dimmed `↪ arr.` underlay label and the non-overlapped "Intro Hook" main-row label.
         for (from_step, end_step) in [(16, 64), (32, 80)] {
             let view = sample_view(Some(ArrangeOverrideRow {
-                part_id: 200,
-                part_name: "Arp 32nd Lift".into(),
+                node_id: 200,
+                node_name: "Arp 32nd Lift".into(),
                 from_step,
                 end_step,
             }));
@@ -611,23 +780,31 @@ mod tests {
         view.lanes[0].placements = vec![
             ArrangePlacementBlock {
                 id: 20,
-                part_id: 200,
-                part_name: "Tiny Sliver".into(),
+                node_id: 200,
+                node_name: "Tiny Sliver".into(),
                 start_step: 0,
                 length_steps: 33,
+                section: None,
+                own: false,
                 phase_restart: false,
                 has_exceptions: false,
+                is_silence: false,
                 selected: false,
+                linked: false,
             },
             ArrangePlacementBlock {
                 id: 21,
-                part_id: 201,
-                part_name: "Long Verse Pad".into(),
+                node_id: 201,
+                node_name: "Long Verse Pad".into(),
                 start_step: 0,
                 length_steps: 96,
+                section: None,
+                own: false,
                 phase_restart: false,
                 has_exceptions: true,
+                is_silence: false,
                 selected: true,
+                linked: false,
             },
         ];
 
@@ -670,8 +847,8 @@ mod tests {
             span_steps: 128.0,
         };
         let view = sample_view(Some(ArrangeOverrideRow {
-            part_id: 200,
-            part_name: "Arp Lift".into(),
+            node_id: 200,
+            node_name: "Arp Lift".into(),
             from_step: 0,
             end_step: 128,
         }));
@@ -687,5 +864,242 @@ mod tests {
             .texts
             .iter()
             .any(|t| t.text.contains("Alt-x") || t.text.contains("Alt-c")));
+    }
+
+    #[test]
+    fn silence_blocks_and_folded_shared_instrument_badge_render_with_balanced_clips() {
+        let theme = Theme::cadence_dark();
+        let body = Rect::new(0.0, 0.0, 960.0, 120.0);
+        let geom = TimelineGeom {
+            gutter_w: 168.0,
+            timeline_x: 172.0,
+            timeline_w: 788.0,
+            start_step: 0.0,
+            span_steps: 128.0,
+        };
+        let mut view = sample_view(None);
+        view.lanes[0].name = "Kit".into();
+        view.lanes[0].folded_count = Some(3);
+        view.lanes[0].placements = vec![
+            ArrangePlacementBlock {
+                id: 30,
+                node_id: 0,
+                node_name: "Silence".into(),
+                start_step: 0,
+                length_steps: 32,
+                section: Some("Verse".into()),
+                own: false,
+                phase_restart: false,
+                has_exceptions: false,
+                is_silence: true,
+                selected: true,
+                linked: false,
+            },
+            ArrangePlacementBlock {
+                id: 31,
+                node_id: 0,
+                node_name: "Silence".into(),
+                start_step: 64,
+                length_steps: 32,
+                section: Some("Chorus".into()),
+                own: true,
+                phase_restart: false,
+                has_exceptions: false,
+                is_silence: true,
+                selected: false,
+                linked: false,
+            },
+        ];
+
+        let mut dl = DisplayList::new(960.0, 200.0, 1.0);
+        draw_placements(&mut dl, body, &view, geom, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(
+            texts.iter().any(|t| t.contains("§ ⊘ Silence")),
+            "section silence block must render `§ ⊘ Silence`, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("‡ ⊘ Silence")),
+            "instance silence block must render `‡ ⊘ Silence`, got {texts:?}"
+        );
+        assert!(
+            texts.contains(&"×3"),
+            "folded shared-instrument row must render `×3` badge, got {texts:?}"
+        );
+        assert!(
+            dl.base.quads.len() > 20,
+            "dashed silence outlines should emit dashed border quads"
+        );
+    }
+
+    #[test]
+    fn arrange_vertical_overflow_renders_header_scroll_badge_and_gutter_scrollbar() {
+        use super::super::draw_arrange;
+        use cadence_app::view::UiModeKind;
+
+        let theme = Theme::cadence_dark();
+        let make_five_lane_view = |selected_idx: usize| {
+            let mut view = sample_view(None);
+            view.lanes = ["Kick", "Hats", "Bass", "Arp", "Lead"]
+                .iter()
+                .enumerate()
+                .map(|(idx, name)| ArrangeLaneRow {
+                    id: (idx + 1) as u64,
+                    index: idx,
+                    name: (*name).into(),
+                    voice_hint: None,
+                    key_char: Some(match idx {
+                        0 => 'q',
+                        1 => 'w',
+                        2 => 'e',
+                        3 => 'r',
+                        _ => 't',
+                    }),
+                    shares_instrument_above: false,
+                    shares_instrument_below: false,
+                    folded_count: None,
+                    selected: idx == selected_idx,
+                    muted: false,
+                    solo: false,
+                    staged_mute: None,
+                    staged_solo: None,
+                    meter_peak: None,
+                    meter_hot: false,
+                    meter_clipped: false,
+                    placements: Vec::new(),
+                    override_info: None,
+                    pending: Vec::new(),
+                    staged: Vec::new(),
+                })
+                .collect();
+            view.selected_lane = Some((selected_idx + 1) as u64);
+            view
+        };
+
+        // 136px tall outer Arrange deck -> inner ~99px -> minus 22px ruler = ~77px body -> 3 rows at 24px.
+        let compact = Rect::new(0.0, 0.0, 920.0, 136.0);
+        let expected_track_col = theme.meter.track_bg.to_linear();
+        let expected_thumb_col = theme.accent.focus.with_alpha(0.75).to_linear();
+
+        for (selected_idx, expected_badge, expected_visible) in [
+            (0, "▼2", ["Kick", "Hats", "Bass"]),
+            (2, "▲1 ▼1", ["Hats", "Bass", "Arp"]),
+            (4, "▲2", ["Bass", "Arp", "Lead"]),
+        ] {
+            let view = make_five_lane_view(selected_idx);
+            let mut dl = DisplayList::new(920.0, 300.0, 1.0);
+            draw_arrange(&mut dl, compact, &view, UiModeKind::Normal, &theme);
+            assert_eq!(dl.current_clip(), dl.viewport);
+
+            let badge = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == expected_badge)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected scroll badge {expected_badge:?} for selected_idx={selected_idx}, got {:?}",
+                        dl.base.texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>()
+                    )
+                });
+            let lane_hdr = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text.starts_with("LANE"))
+                .expect("LANE gutter header");
+            assert!(
+                lane_hdr.rect.right() < badge.rect.x,
+                "LANE header ({:?}) must not overlap scroll badge ({:?})",
+                lane_hdr.rect,
+                badge.rect
+            );
+            for lane_name in expected_visible {
+                assert!(
+                    dl.base.texts.iter().any(|t| t.text == lane_name),
+                    "expected visible lane {lane_name:?} for selected_idx={selected_idx}"
+                );
+            }
+            assert!(
+                dl.base
+                    .quads
+                    .iter()
+                    .any(|q| (q.rect[2] - 3.0).abs() < 0.01 && q.color_top == expected_track_col),
+                "overflowing Arrange must emit 3px gutter scrollbar track"
+            );
+            assert!(
+                dl.base
+                    .quads
+                    .iter()
+                    .any(|q| (q.rect[2] - 3.0).abs() < 0.01 && q.color_top == expected_thumb_col),
+                "overflowing Arrange must emit 3px gutter scrollbar thumb"
+            );
+        }
+
+        // Tall viewport where all 5 lanes fit omits both badge and scrollbar.
+        let tall = Rect::new(0.0, 0.0, 920.0, 260.0);
+        let view = make_five_lane_view(2);
+        let mut dl_tall = DisplayList::new(920.0, 300.0, 1.0);
+        draw_arrange(&mut dl_tall, tall, &view, UiModeKind::Normal, &theme);
+        assert_eq!(dl_tall.current_clip(), dl_tall.viewport);
+        assert!(
+            !dl_tall
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.contains('▲') || t.text.contains('▼')),
+            "non-overflowing Arrange must omit scroll count badge"
+        );
+        assert!(
+            !dl_tall
+                .base
+                .quads
+                .iter()
+                .any(|q| (q.rect[2] - 3.0).abs() < 0.01 && q.color_top == expected_track_col),
+            "non-overflowing Arrange must omit gutter scrollbar track"
+        );
+    }
+
+    #[test]
+    fn arrange_renders_section_conductor_badges_and_lane_voice_hint() {
+        use super::super::draw_arrange;
+        use cadence_app::view::{SectionBand, UiModeKind};
+
+        let theme = Theme::cadence_dark();
+        let mut view = sample_view(None);
+        view.lanes[0].voice_hint = Some("+12st · 80%".into());
+        view.sections = vec![SectionBand {
+            id: 1,
+            instance: 10,
+            name: "Chorus".into(),
+            context: Some(
+                "F4 Major · follows Chorus chords · 128 BPM · straight · 2 values".into(),
+            ),
+            start_step: 0,
+            length_steps: 128,
+            key_char: Some('1'),
+            active: true,
+            queued: false,
+            staged: false,
+            under_cursor: false,
+        }];
+        let mut dl = DisplayList::new(1120.0, 220.0, 1.0);
+        draw_arrange(
+            &mut dl,
+            Rect::new(0.0, 0.0, 1120.0, 220.0),
+            &view,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl.current_clip(), dl.viewport);
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("Chorus")));
+        assert!(texts.iter().any(|t| t.contains("F4 Major")));
+        assert!(texts.iter().any(|t| t.contains("128 BPM")));
+        assert!(texts.iter().any(|t| t.contains("straight")));
+        assert!(texts.iter().any(|t| t.contains("2 values")));
+        assert!(texts.iter().any(|t| t.contains("+12st")));
     }
 }

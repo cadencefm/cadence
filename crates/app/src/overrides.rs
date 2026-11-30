@@ -1,8 +1,9 @@
-//! Overrides: parts launched over the arrangement on the single performance clock.
+//! Overrides: nodes launched over the arrangement on the single performance clock.
 //! Releasing a lane brings its arrangement back, and Keep writes an override into
 //! the arrangement as one undoable edit.
 use super::*;
-use cadence_core::material::{Exception, LanePart, MAX_BARS};
+use cadence_core::material::{ContextMode, Launchable, Node, Sheet, VoiceSlots, MAX_BARS};
+use cadence_core::music::{EndRule, StepChange};
 use std::collections::HashMap;
 
 /// An active live override in Song mode that was kept via `Alt+c`/`Alt+C` and
@@ -12,14 +13,14 @@ use std::collections::HashMap;
 pub(crate) struct GrowingKeep {
     pub lane: Id,
     pub placement_id: Id,
-    pub part: LanePart,
+    pub entry: Launchable,
     pub anchor: u64,
     pub start_step: u32,
     pub end_step: u32,
 }
 
 impl App {
-    /// Whether any lane currently has an active part override over the arrangement.
+    /// Whether any lane currently has an active node override over the arrangement.
     pub fn overriding(&self) -> bool {
         self.live.overriding()
     }
@@ -62,15 +63,29 @@ impl App {
         Some(song_step as f64 + frac)
     }
 
+    /// Maximum number of Arrange bars that fit within `MAX_VISIBLE_STEPS` under the project's
+    /// widest active bar meter.
+    fn arrange_max_visible_bars(&self) -> usize {
+        let project = self.doc.project();
+        let song_bars = project.bars.max(1);
+        let max_bar_steps = project
+            .sections
+            .iter()
+            .filter_map(|s| s.conductor.time_signature.map(|ts| ts.steps_per_bar()))
+            .fold(project.time_signature.steps_per_bar(), usize::max)
+            .max(1);
+        (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / max_bar_steps)
+            .min(song_bars)
+            .max(1)
+    }
+
     /// Authoritative visible bar span for the Arrange deck (Placements, Overview, and Lane Roll).
     /// Base viewport (`100%`) is `song_bars.min(16)` bars at `arrange_zoom = 1.0`, scaling cleanly
-    /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS / 16`).
+    /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS`).
     pub fn arrange_visible_bars(&self) -> usize {
         let song_bars = self.doc.project().bars.max(1);
-        let max_visible_bars = (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / 16)
-            .min(song_bars)
-            .max(1);
-        let default_bars = song_bars.min(16);
+        let max_visible_bars = self.arrange_max_visible_bars();
+        let default_bars = song_bars.min(16).min(max_visible_bars);
         let zoom = if self.arrange_ui.zoom.is_finite() && self.arrange_ui.zoom > 0.0 {
             self.arrange_ui.zoom
         } else {
@@ -85,12 +100,13 @@ impl App {
         default_bars / self.arrange_visible_bars().max(1) as f32
     }
 
-    /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by pattern length).
-    /// Base viewport (`100%`) is `length.clamp(1, 16)` steps at `pattern_zoom = 1.0`.
+    /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
+    /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
     pub fn pattern_visible_steps(&self, length: usize) -> usize {
         let max_steps = length.clamp(1, 64);
         let min_steps = 4usize.min(max_steps);
-        let default_steps = max_steps.min(16);
+        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+        let default_steps = max_steps.min(bar_steps);
         let zoom = if self.view_state.pattern_zoom.is_finite() && self.view_state.pattern_zoom > 0.0
         {
             self.view_state.pattern_zoom
@@ -100,9 +116,10 @@ impl App {
         ((default_steps as f32 / zoom).round() as usize).clamp(min_steps, max_steps)
     }
 
-    /// Effective Pattern zoom factor relative to the default `length.clamp(1, 16)`-step viewport.
+    /// Effective Pattern zoom factor relative to the default 1-bar viewport.
     pub fn pattern_effective_zoom(&self, length: usize) -> f32 {
-        let default_steps = length.clamp(1, 16) as f32;
+        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+        let default_steps = length.clamp(1, bar_steps) as f32;
         default_steps / self.pattern_visible_steps(length).max(1) as f32
     }
 
@@ -114,7 +131,8 @@ impl App {
             let length = self.current_length().max(1);
             let max_steps = length.clamp(1, 64);
             let min_steps = 4usize.min(max_steps);
-            let default_steps = max_steps.min(16);
+            let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+            let default_steps = max_steps.min(bar_steps);
             let cur_steps = self.pattern_visible_steps(length);
             let target_steps = if direction > 0 {
                 ((cur_steps as f32 / 1.25).round() as usize)
@@ -139,10 +157,8 @@ impl App {
             }
         } else if self.arrange_canvas_focused() {
             let song_bars = self.doc.project().bars.max(1);
-            let max_visible_bars = (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / 16)
-                .min(song_bars)
-                .max(1);
-            let default_bars = song_bars.min(16);
+            let max_visible_bars = self.arrange_max_visible_bars();
+            let default_bars = song_bars.min(16).min(max_visible_bars);
             let cur_bars = self.arrange_visible_bars();
             let target_bars = if direction > 0 {
                 ((cur_bars as f32 / 1.25).round() as usize)
@@ -217,19 +233,21 @@ impl App {
             .unwrap_or_else(|| length.saturating_sub(1))
     }
 
-    /// The parts a lane can play, in lane order.
-    pub fn lane_parts(&self, lane: Id) -> Vec<LanePart> {
-        self.lane(lane).map(|l| l.parts.clone()).unwrap_or_default()
+    /// The launchable nodes a lane can play, in lane order.
+    pub fn lane_launchables(&self, lane: Id) -> Vec<Launchable> {
+        self.lane(lane)
+            .map(|l| l.launch.clone())
+            .unwrap_or_default()
     }
 
-    /// Look up one entry in a lane's part list by zero-based index.
-    pub(super) fn lane_part_at(&self, lane: Id, index: usize) -> Result<LanePart> {
+    /// Look up one entry in a lane's launch list by zero-based index.
+    pub(super) fn lane_launch_at(&self, lane: Id, index: usize) -> Result<Launchable> {
         self.lane(lane)
             .context("Lane missing")?
-            .parts
+            .launch
             .get(index)
             .copied()
-            .with_context(|| format!("No part {} in this lane", index + 1))
+            .with_context(|| format!("No launch slot {} in this lane", index + 1))
     }
 
     /// The song step a lane's override is drawn from: where it landed in the
@@ -246,14 +264,14 @@ impl App {
     }
 
     /// Launches and releases waiting to land on a lane: the song step each
-    /// lands on, and the part a launch brings (`None` for a release).
+    /// lands on, and the node a launch brings (`None` for a release).
     pub fn pending_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
         self.live
             .pending
             .iter()
             .filter_map(|p| match p.change {
-                cadence_core::live::Change::Launch { lane: l, part } if l == lane => {
-                    Some((self.song_position(p.at), Some(part.part)))
+                cadence_core::live::Change::Launch { lane: l, entry } if l == lane => {
+                    Some((self.song_position(p.at), Some(entry.node)))
                 }
                 cadence_core::live::Change::Release { lane: l } if l == lane => {
                     Some((self.song_position(p.at), None))
@@ -264,7 +282,7 @@ impl App {
     }
 
     /// Gestures collected while staging that act on a lane, with the song
-    /// step they would land on if fired now: the part a launch brings, or
+    /// step they would land on if fired now: the node a launch brings, or
     /// `None` for a release.
     pub fn staged_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
         let project = self.doc.project();
@@ -278,8 +296,8 @@ impl App {
         staging
             .iter()
             .filter_map(|change| match change {
-                cadence_core::live::StagedChange::Launch { lane: l, part } if *l == lane => {
-                    Some((song, Some(part.part)))
+                cadence_core::live::StagedChange::Launch { lane: l, entry } if *l == lane => {
+                    Some((song, Some(entry.node)))
                 }
                 cadence_core::live::StagedChange::Release { lane: l } if *l == lane => {
                     Some((song, None))
@@ -313,10 +331,12 @@ impl App {
         })
     }
 
-    /// Staged launch `LanePart` for `lane`, if one is collected.
-    pub fn staged_launch_on_lane(&self, lane: Id) -> Option<LanePart> {
+    /// Staged launch `Launchable` for `lane`, if one is collected.
+    pub fn staged_launch_on_lane(&self, lane: Id) -> Option<Launchable> {
         self.staging.as_ref()?.iter().rev().find_map(|c| match c {
-            cadence_core::live::StagedChange::Launch { lane: l, part } if *l == lane => Some(*part),
+            cadence_core::live::StagedChange::Launch { lane: l, entry } if *l == lane => {
+                Some(*entry)
+            }
             _ => None,
         })
     }
@@ -351,11 +371,12 @@ impl App {
 
     /// Bars where a song edit waits to be heard.
     pub fn pending_edit_bars(&self) -> Vec<u64> {
+        let bar_map = self.doc.project().bar_map();
         self.live
             .pending
             .iter()
             .filter(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
-            .map(|p| self.song_position(p.at) / 16)
+            .map(|p| bar_map.bar_at_step(self.song_position(p.at)).bar as u64)
             .collect()
     }
 
@@ -370,7 +391,7 @@ impl App {
     pub(super) fn keep_override(&mut self, lane: Id) -> Result<Outcome> {
         ensure!(
             self.live.lane_state(lane).is_some(),
-            "This lane plays the arrangement; launch a part to keep"
+            "This lane plays the arrangement; launch a node to keep"
         );
         self.keep_override_lanes(&[lane])
     }
@@ -385,57 +406,102 @@ impl App {
     fn keep_override_lanes(&mut self, lanes: &[Id]) -> Result<Outcome> {
         let seg = self.live.heard_segment();
         let in_song = seg.region.is_none();
-        let current_bars = self.doc.project().bars;
-        let max_steps = (MAX_BARS * 16) as u32;
+        let bar_map = self.doc.project().bar_map();
+        let song_len = self.doc.project().arrangement_steps().max(1) as u64;
+        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
 
         // Allocate an ID pool generous enough for splits + new placements.
         let mut next_id = self.doc.fresh_ids(1)?[0];
         let mut edits = Vec::new();
-        let mut max_end: u32 = (current_bars * 16) as u32;
+        let mut max_end: u32 = song_len.min(u64::from(u32::MAX)) as u32;
         let mut new_growing = Vec::new();
         let mut summary = Vec::new();
+        let mut instances = self.doc.project().instances.clone();
+        let mut lifted = 0usize;
 
         for &lane in lanes {
             let state = *self
                 .live
                 .lane_state(lane)
-                .context("This lane plays the arrangement; launch a part to keep")?;
-            let part = state.part;
-            ensure!(self.part(part.part).is_some(), "Part missing");
+                .context("This lane plays the arrangement; launch a node to keep")?;
+            let entry = state.entry;
+            ensure!(self.node(entry.node).is_some(), "Node missing");
             let (start, end) = match seg.region {
                 Some((start, len)) => (start as u32, (start + len) as u32),
-                None => {
-                    let from = (seg
-                        .song_step_unbounded(state.anchor.max(seg.from))
-                        .unwrap_or(0)
-                        / 16
-                        * 16) as u32;
-                    let now = (seg
-                        .song_step_unbounded(self.live.next_step)
-                        .unwrap_or(u64::from(from))
-                        .div_ceil(16)
-                        * 16) as u32;
-                    let end = now.max(from + 16).min(max_steps);
-                    ensure!(
-                        from < max_steps && end > from,
-                        "Override is past the {MAX_BARS}-bar arrangement limit"
-                    );
-                    (from, end)
-                }
+                None => match seg.end {
+                    EndRule::Continue => {
+                        let from = bar_map.snap_bar_down(
+                            seg.song_step_unbounded(state.anchor.max(seg.from))
+                                .unwrap_or(0),
+                        ) as u32;
+                        let now = bar_map.snap_bar_up(
+                            seg.song_step_unbounded(self.live.next_step)
+                                .unwrap_or(u64::from(from)),
+                        ) as u32;
+                        let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
+                        let end = now.max(min_end).min(max_steps);
+                        ensure!(
+                            from < max_steps && end > from,
+                            "Override is past the {MAX_BARS}-bar arrangement limit"
+                        );
+                        (from, end)
+                    }
+                    EndRule::Loop | EndRule::Stop => {
+                        let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
+                        let anchor_t = state.anchor.max(seg.from);
+                        if let Some(song_now) = seg.song_step(self.live.next_step, song_len) {
+                            let elapsed = self.live.next_step.saturating_sub(anchor_t);
+                            let from_step = song_now - elapsed.min(song_now);
+                            let from = bar_map.snap_bar_down(from_step) as u32;
+                            let now_end = bar_map.snap_bar_up(song_now) as u32;
+                            let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
+                            let end = now_end.max(min_end).min(song_len_u32);
+                            (from, end)
+                        } else {
+                            let from_step = seg.song_step(anchor_t, song_len).unwrap_or(0);
+                            let last_bar_start =
+                                bar_map.bar_start(self.doc.project().bars.saturating_sub(1));
+                            let from = bar_map.snap_bar_down(from_step).min(last_bar_start) as u32;
+                            (from, song_len_u32)
+                        }
+                    }
+                },
             };
             let lane_object = self.lane(lane).context("Lane missing")?.clone();
             let mut placements = lane_object.placements.clone();
+            let (song_phase, song_offset) = match entry.phase {
+                PhaseMode::Section => {
+                    let origin = self
+                        .doc
+                        .project()
+                        .instance_at(u64::from(start))
+                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
+                    (PhaseMode::Song, entry.offset_steps - origin)
+                }
+                other => (other, entry.offset_steps),
+            };
             let placement_id = apply_placement_span(
                 &mut placements,
                 Placement {
                     id: 0,
-                    part: part.part,
-                    start_step: start,
+                    node: entry.node,
+                    start_step: start as i32,
                     length_steps: end - start,
-                    phase: part.phase,
-                    offset_steps: part.offset_steps,
+                    phase: song_phase,
+                    offset_steps: song_offset,
+                    context: ContextMode::Follow,
+                    voice: VoiceSlots::default(),
                     exceptions: Vec::new(),
                 },
+                &mut next_id,
+            );
+            // Where a section plays this lane, what was kept becomes that instance's own.
+            lifted += crate::sections::lift_kept_under_sections(
+                self.doc.project(),
+                lane,
+                &mut placements,
+                &mut instances,
+                (start, end),
                 &mut next_id,
             );
             edits.push(Edit::PutLane {
@@ -449,27 +515,33 @@ impl App {
                 new_growing.push(GrowingKeep {
                     lane,
                     placement_id,
-                    part,
+                    entry,
                     anchor: state.anchor,
                     start_step: start,
                     end_step: end,
                 });
             }
-            let part_name = self
-                .part(part.part)
-                .map_or("the part".into(), |b| b.name.clone());
-            summary.push((part_name, lane_object.name, start / 16 + 1, end / 16));
+            let node_name = self
+                .node(entry.node)
+                .map_or_else(|| "the node".into(), |n| n.display_name());
+            let start_bar = (bar_map.bar_at_step(u64::from(start)).bar + 1) as u32;
+            let end_bar = bar_map.bars_covering(u64::from(end)) as u32;
+            summary.push((node_name, lane_object.name, start_bar, end_bar));
         }
 
-        if max_end > (current_bars * 16) as u32 {
+        if u64::from(max_end) > song_len {
             edits.insert(
                 0,
                 Edit::SetBars {
-                    bars: max_end.div_ceil(16) as usize,
+                    bars: bar_map.bars_covering(u64::from(max_end)),
                 },
             );
         }
 
+        edits.extend(crate::sections::changed_instances(
+            self.doc.project(),
+            instances,
+        ));
         let out = self.apply(Action::Transaction { edits })?;
         if in_song && self.transport.playing {
             self.takes.growing_keeps = new_growing;
@@ -480,12 +552,16 @@ impl App {
         }
 
         if summary.len() == 1 {
-            let (part_name, lane_name, b0, b1) = &summary[0];
+            let (node_name, lane_name, b0, b1) = &summary[0];
             self.status = if in_song && self.transport.playing {
-                format!("Keeping {part_name} on {lane_name} from bar {b0} (growing…)")
+                format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
             } else {
-                format!("Kept {part_name} on {lane_name} in bars {b0}–{b1}")
+                format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
             };
+            if lifted > 0 {
+                self.status
+                    .push_str(" · as this section instance's own, over what its section plays");
+            }
         } else {
             self.status = format!(
                 "Kept {} lane overrides in one edit{}",
@@ -513,19 +589,38 @@ impl App {
             self.takes.growing_keep_revision = None;
             return false;
         }
-        let max_steps = (MAX_BARS * 16) as u32;
-        let now_end = (seg
-            .song_step_unbounded(self.live.next_step)
-            .unwrap_or(0)
-            .div_ceil(16)
-            * 16)
-            .min(u64::from(max_steps)) as u32;
+        let bar_map = self.doc.project().bar_map();
+        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
+        let song_len = self.doc.project().arrangement_steps().max(1) as u64;
+        let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
+        let target_end_for = |keep: &GrowingKeep| -> u32 {
+            match seg.end {
+                EndRule::Continue => bar_map
+                    .snap_bar_up(seg.song_step_unbounded(self.live.next_step).unwrap_or(0))
+                    .min(u64::from(max_steps)) as u32,
+                EndRule::Loop | EndRule::Stop => {
+                    if let Some(heard) = seg.song_step(self.live.next_step, song_len) {
+                        let elapsed = self
+                            .live
+                            .next_step
+                            .saturating_sub(keep.anchor.max(seg.from));
+                        if heard >= u64::from(keep.start_step) && elapsed < song_len {
+                            bar_map.snap_bar_up(heard).min(song_len) as u32
+                        } else {
+                            song_len_u32
+                        }
+                    } else {
+                        song_len_u32
+                    }
+                }
+            }
+        };
 
         // Retain only keeps whose live override is still active and unchanged.
         self.takes.growing_keeps.retain(|k| {
             self.live
                 .lane_state(k.lane)
-                .is_some_and(|st| st.anchor == k.anchor && st.part == k.part)
+                .is_some_and(|st| st.anchor == k.anchor && st.entry == k.entry)
         });
         if self.takes.growing_keeps.is_empty() {
             self.takes.growing_keep_revision = None;
@@ -536,7 +631,7 @@ impl App {
             .takes
             .growing_keeps
             .iter()
-            .any(|k| now_end > k.end_step);
+            .any(|k| target_end_for(k) > k.end_step);
         if !needs_grow {
             return false;
         }
@@ -546,10 +641,12 @@ impl App {
         };
         let mut next_id = fresh[0];
         let mut edits = Vec::new();
-        let mut max_end = (self.doc.project().bars * 16) as u32;
+        let mut max_end = song_len_u32;
         let mut updated = Vec::new();
+        let mut instances = self.doc.project().instances.clone();
 
         for keep in &self.takes.growing_keeps {
+            let now_end = target_end_for(keep);
             if now_end <= keep.end_step {
                 updated.push(keep.clone());
                 continue;
@@ -561,17 +658,38 @@ impl App {
             // Remove the earlier version of our growing placement, then lay down the extended span
             // preserving the same placement ID cleanly.
             placements.retain(|p| p.id != keep.placement_id);
+            let (song_phase, song_offset) = match keep.entry.phase {
+                PhaseMode::Section => {
+                    let origin = self
+                        .doc
+                        .project()
+                        .instance_at(u64::from(keep.start_step))
+                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
+                    (PhaseMode::Song, keep.entry.offset_steps - origin)
+                }
+                other => (other, keep.entry.offset_steps),
+            };
             apply_placement_span_with_id(
                 &mut placements,
                 Placement {
                     id: keep.placement_id,
-                    part: keep.part.part,
-                    start_step: keep.start_step,
+                    node: keep.entry.node,
+                    start_step: keep.start_step as i32,
                     length_steps: now_end - keep.start_step,
-                    phase: keep.part.phase,
-                    offset_steps: keep.part.offset_steps,
+                    phase: song_phase,
+                    offset_steps: song_offset,
+                    context: ContextMode::Follow,
+                    voice: VoiceSlots::default(),
                     exceptions: Vec::new(),
                 },
+                &mut next_id,
+            );
+            crate::sections::lift_kept_under_sections(
+                self.doc.project(),
+                keep.lane,
+                &mut placements,
+                &mut instances,
+                (keep.start_step, now_end),
                 &mut next_id,
             );
             edits.push(Edit::PutLane {
@@ -589,11 +707,15 @@ impl App {
         if edits.is_empty() {
             return false;
         }
-        if max_end > (self.doc.project().bars * 16) as u32 {
+        edits.extend(crate::sections::changed_instances(
+            self.doc.project(),
+            instances,
+        ));
+        if u64::from(max_end) > song_len {
             edits.insert(
                 0,
                 Edit::SetBars {
-                    bars: max_end.div_ceil(16) as usize,
+                    bars: bar_map.bars_covering(u64::from(max_end)),
                 },
             );
         }
@@ -629,18 +751,34 @@ impl App {
         let take = self
             .current_take()
             .context("No take has been recorded yet")?;
-        let total_bars = take.steps().div_ceil(16).max(1) as usize;
+        ensure!(take.steps() > 0, "Selected take range is empty");
+        let take_bar_steps = take.steps_per_bar();
+        let total_bars = take.bars() as usize;
         ensure!(
             start_bar <= total_bars,
             "Take only has {total_bars} bar(s); bar {start_bar} is out of range"
         );
         let clamped_end = end_bar.min(total_bars);
-        let range_start = take.header.start_step + (start_bar as u64 - 1) * 16;
-        let range_end = (take.header.start_step + clamped_end as u64 * 16).min(take.end_step);
+        let states = take.states()?;
+        let initial_seg = states[0].1.timeline.unwrap_or_else(|| {
+            cadence_core::timeline::Segment::new(0, 0, None, states[0].1.project.end)
+        });
+        let initial_bar_offset = initial_seg
+            .song_step_unbounded(take.header.start_step)
+            .map_or(take.header.start_step % take_bar_steps, |s| {
+                s % take_bar_steps
+            });
+        let bar_origin = take
+            .header
+            .start_step
+            .saturating_sub(initial_bar_offset)
+            .max(initial_seg.from);
+        let range_start = bar_origin + (start_bar as u64 - 1) * take_bar_steps;
+        let range_end = bar_origin + clamped_end as u64 * take_bar_steps;
         ensure!(range_end > range_start, "Selected take range is empty");
 
-        let states = take.states()?;
         let base_project = self.doc.project().clone();
+        let base_bar_map = base_project.bar_map();
         let mut resolver = KeepResolver::new(&base_project, self.doc.fresh_ids(1)?[0]);
         let mut lane_placements: HashMap<Id, Vec<Placement>> = base_project
             .lanes
@@ -650,10 +788,10 @@ impl App {
 
         // Collect all bar-aligned boundaries & state change points within [range_start, range_end).
         let mut cuts = vec![range_start, range_end];
-        let mut b = (range_start / 16 + 1) * 16;
+        let mut b = range_start.saturating_add(take_bar_steps);
         while b < range_end {
             cuts.push(b);
-            b += 16;
+            b = b.saturating_add(take_bar_steps);
         }
         for (at, _) in &states {
             if *at > range_start && *at < range_end {
@@ -663,160 +801,259 @@ impl App {
         cuts.sort_unstable();
         cuts.dedup();
 
-        let mut loop_write_cursor = self.arrange_ui.step / 16 * 16;
-        let max_steps = (MAX_BARS * 16) as u32;
-        let mut max_end = (base_project.bars * 16) as u32;
+        let mut loop_write_cursor =
+            base_bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32;
+        let max_steps = base_bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
+        let base_song_steps = base_project.arrangement_steps().min(u32::MAX as usize) as u32;
+        let mut max_end = base_song_steps;
         let mut spans_written = 0usize;
+        // What each state of the take played on each lane, sheet over sheet.
+        let state_sheets: Vec<_> = states
+            .iter()
+            .map(|(_, state)| state.project.sheets())
+            .collect();
+        // Spans written from a launched node or moved to another place: where a section
+        // plays the lane there, they become the instance's own.
+        let mut written: Vec<(Id, u32, u32)> = Vec::new();
+        let mut instances = base_project.instances.clone();
 
         for pair in cuts.windows(2) {
-            let (t0, t1) = (pair[0], pair[1]);
-            let len = (t1 - t0) as u32;
-            if len == 0 {
+            let (seg_start, seg_end) = (pair[0], pair[1]);
+            if seg_end <= seg_start {
                 continue;
             }
             let st_idx = states
-                .partition_point(|(from, _)| *from <= t0)
+                .partition_point(|(from, _)| *from <= seg_start)
                 .saturating_sub(1);
             let state = &states[st_idx].1;
             let seg = state.timeline.unwrap_or_else(|| {
                 cadence_core::timeline::Segment::new(0, 0, None, state.project.end)
             });
             let song_len = state.project.arrangement_steps().max(1) as u64;
-            let Some(heard_song_step) = seg.song_step(t0, song_len) else {
-                continue;
-            };
-            let dest_start = if seg.region.is_some() {
-                let d = loop_write_cursor;
-                loop_write_cursor = loop_write_cursor.saturating_add(len);
-                d
-            } else {
-                seg.song_step_unbounded(t0).unwrap_or(heard_song_step) as u32
-            };
-            ensure!(
-                dest_start.saturating_add(len) <= max_steps,
-                "Kept range exceeds the {MAX_BARS}-bar arrangement limit"
-            );
-            let any_solo = state
-                .project
-                .lanes
-                .iter()
-                .any(|l| state.flags.lane_solo(l.id));
 
-            for lane in &state.project.lanes {
-                let Some(list) = lane_placements.get_mut(&lane.id) else {
-                    continue;
-                };
-                let muted = state.flags.lane_muted(lane.id)
-                    || (any_solo && !state.flags.lane_solo(lane.id));
-                if muted {
-                    // Muted span creates a clean gap in the destination window.
-                    clear_placement_range(
-                        list,
-                        dest_start,
-                        dest_start + len,
-                        &mut resolver.next_id,
-                    );
-                    continue;
-                }
-
-                // Determine what played on this lane at step `t0`.
-                let active_span = if let Some(ov) = state.active.iter().find(|a| a.lane == lane.id)
-                {
-                    let offset = match ov.part.phase {
-                        PhaseMode::Song => {
-                            let elapsed_from_song = heard_song_step as i64 - dest_start as i64;
-                            ov.part.offset_steps + elapsed_from_song as i32
-                        }
-                        PhaseMode::Restart => {
-                            let elapsed = t0.saturating_sub(ov.anchor) as i32;
-                            ov.part.offset_steps + elapsed
-                        }
+            let mut t0 = seg_start;
+            while t0 < seg_end {
+                let (heard_song_step, len, dest_start) = if seg.region.is_some() {
+                    let Some(heard) = seg.song_step(t0, song_len) else {
+                        break;
                     };
-                    Some((ov.part.part, ov.part.phase, offset, Vec::new()))
+                    let t1 = seg
+                        .pass_end(t0, song_len)
+                        .filter(|&pe| pe > t0)
+                        .map_or(seg_end, |pe| pe.min(seg_end));
+                    let len = (t1 - t0) as u32;
+                    let d = loop_write_cursor;
+                    loop_write_cursor = loop_write_cursor.saturating_add(len);
+                    (heard, len, d)
                 } else {
-                    lane.placements
-                        .iter()
-                        .find(|p| {
-                            let s = u64::from(p.start_step);
-                            let e = u64::from(p.start_step + p.length_steps);
-                            (s..e).contains(&heard_song_step)
-                        })
-                        .map(|p| {
-                            let skip = (heard_song_step - u64::from(p.start_step)) as u32;
-                            let offset = match p.phase {
-                                PhaseMode::Song => {
+                    match seg.end {
+                        EndRule::Continue => {
+                            if let Some(heard) = seg.song_step(t0, song_len) {
+                                let len = (seg_end - t0).min(song_len - heard) as u32;
+                                let dest = seg.song_step_unbounded(t0).unwrap_or(heard) as u32;
+                                (heard, len, dest)
+                            } else if let Some(unbounded) = seg.song_step_unbounded(t0) {
+                                let len = (seg_end - t0) as u32;
+                                (unbounded, len, unbounded as u32)
+                            } else {
+                                break;
+                            }
+                        }
+                        EndRule::Loop | EndRule::Stop => {
+                            let Some(heard) = seg.song_step(t0, song_len) else {
+                                break;
+                            };
+                            let len = (seg_end - t0).min(song_len - heard) as u32;
+                            (heard, len, heard as u32)
+                        }
+                    }
+                };
+                if len == 0 {
+                    break;
+                }
+                ensure!(
+                    dest_start.saturating_add(len) <= max_steps,
+                    "Kept range exceeds the {MAX_BARS}-bar arrangement limit"
+                );
+                let any_solo = state
+                    .project
+                    .lanes
+                    .iter()
+                    .any(|l| state.flags.lane_solo(l.id));
+
+                for lane in &state.project.lanes {
+                    let Some(list) = lane_placements.get_mut(&lane.id) else {
+                        continue;
+                    };
+                    let muted = state.flags.lane_muted(lane.id)
+                        || (any_solo && !state.flags.lane_solo(lane.id));
+                    if muted {
+                        // Muted span creates a clean gap in the destination window (and emits
+                        // `Item::Silence` overrides where a section plays this lane).
+                        clear_placement_range(
+                            list,
+                            dest_start,
+                            dest_start + len,
+                            &mut resolver.next_id,
+                        );
+                        written.push((lane.id, dest_start, dest_start + len));
+                        continue;
+                    }
+
+                    // Determine what played on this lane at step `t0`.
+                    let active_span = if let Some(ov) =
+                        state.active.iter().find(|a| a.lane == lane.id)
+                    {
+                        let (phase, offset) = match ov.entry.phase {
+                            PhaseMode::Song => {
+                                let elapsed_from_song = heard_song_step as i64 - dest_start as i64;
+                                (
+                                    PhaseMode::Song,
+                                    ov.entry.offset_steps + elapsed_from_song as i32,
+                                )
+                            }
+                            PhaseMode::Section => {
+                                let origin = state
+                                    .project
+                                    .instance_at(heard_song_step)
+                                    .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
+                                let elapsed_from_song =
+                                    (heard_song_step as i64 - origin) - dest_start as i64;
+                                (
+                                    PhaseMode::Song,
+                                    ov.entry.offset_steps + elapsed_from_song as i32,
+                                )
+                            }
+                            PhaseMode::Restart => {
+                                let elapsed = t0.saturating_sub(ov.anchor) as i32;
+                                (PhaseMode::Restart, ov.entry.offset_steps + elapsed)
+                            }
+                        };
+                        written.push((lane.id, dest_start, dest_start + len));
+                        Some((
+                            ov.entry.node,
+                            phase,
+                            offset,
+                            ContextMode::Follow,
+                            VoiceSlots::default(),
+                            Vec::new(),
+                        ))
+                    } else {
+                        let played = state_sheets[st_idx].at(lane.id, heard_song_step);
+                        let in_place = u64::from(dest_start) == heard_song_step;
+                        // What a section or one of its instances played or silenced stays where it is.
+                        if in_place && played.is_some_and(|played| played.sheet != Sheet::Song) {
+                            continue;
+                        }
+                        if !in_place && played.is_some() {
+                            written.push((lane.id, dest_start, dest_start + len));
+                        }
+                        played.and_then(|played| played.as_play()).map(|p| {
+                            let skip = (heard_song_step as i64 - i64::from(p.start_step)) as u32;
+                            let (phase, offset) = match p.phase {
+                                PhaseMode::Song | PhaseMode::Section => (
+                                    PhaseMode::Song,
                                     p.offset_steps
-                                        + (heard_song_step as i64 - dest_start as i64) as i32
+                                        + (heard_song_step as i64 - dest_start as i64) as i32,
+                                ),
+                                PhaseMode::Restart => {
+                                    (PhaseMode::Restart, p.offset_steps + skip as i32)
                                 }
-                                PhaseMode::Restart => p.offset_steps + skip as i32,
                             };
                             let exceptions = p
                                 .exceptions
                                 .iter()
                                 .filter(|ex| ex.step >= skip && ex.step < skip + len)
-                                .map(|ex| Exception {
+                                .map(|ex| StepChange {
                                     step: ex.step - skip,
-                                    value: ex.value.clone(),
+                                    events: ex.events.clone(),
                                 })
                                 .collect();
-                            (p.part, p.phase, offset, exceptions)
+                            (p.node, phase, offset, p.context, p.voice, exceptions)
                         })
-                };
+                    };
 
-                let Some((orig_part_id, phase, offset_steps, exceptions)) = active_span else {
-                    clear_placement_range(
+                    let Some((orig_node_id, phase, offset_steps, context, voice, exceptions)) =
+                        active_span
+                    else {
+                        clear_placement_range(
+                            list,
+                            dest_start,
+                            dest_start + len,
+                            &mut resolver.next_id,
+                        );
+                        written.push((lane.id, dest_start, dest_start + len));
+                        continue;
+                    };
+
+                    if state.project.node(orig_node_id).is_none() {
+                        continue;
+                    }
+                    let resolved_node_id = resolver.resolve_node(orig_node_id, &state.project)?;
+                    apply_placement_span(
                         list,
-                        dest_start,
-                        dest_start + len,
+                        Placement {
+                            id: 0,
+                            node: resolved_node_id,
+                            start_step: dest_start as i32,
+                            length_steps: len,
+                            phase,
+                            offset_steps,
+                            context,
+                            voice,
+                            exceptions,
+                        },
                         &mut resolver.next_id,
                     );
-                    continue;
-                };
-
-                let Some(state_part) = state.project.part(orig_part_id) else {
-                    continue;
-                };
-                if base_project.instrument(state_part.instrument).is_none() {
-                    continue;
+                    coalesce_adjacent_placements(list);
+                    max_end = max_end.max(dest_start + len);
+                    spans_written += 1;
                 }
-                let resolved_part_id = resolver.resolve_part(state_part, &state.project)?;
-                apply_placement_span(
-                    list,
-                    Placement {
-                        id: 0,
-                        part: resolved_part_id,
-                        start_step: dest_start,
-                        length_steps: len,
-                        phase,
-                        offset_steps,
-                        exceptions,
-                    },
-                    &mut resolver.next_id,
-                );
-                coalesce_adjacent_placements(list);
-                max_end = max_end.max(dest_start + len);
-                spans_written += 1;
+                t0 += u64::from(len);
             }
         }
 
-        let created_patterns = resolver.created_patterns;
-        let created_parts = resolver.created_parts;
+        // Coalesce adjacent written spans per lane so multi-bar muted/kept stretches over a
+        // section produce single clean overrides instead of per-bar fragments.
+        written.sort_unstable();
+        let mut coalesced_written: Vec<(Id, u32, u32)> = Vec::with_capacity(written.len());
+        for (lane, from, until) in written {
+            if let Some(last) = coalesced_written
+                .last_mut()
+                .filter(|last| last.0 == lane && from <= last.2)
+            {
+                last.2 = last.2.max(until);
+            } else {
+                coalesced_written.push((lane, from, until));
+            }
+        }
+        let mut lifted = 0usize;
+        for (lane, from, until) in coalesced_written {
+            if let Some(list) = lane_placements.get_mut(&lane) {
+                lifted += crate::sections::lift_kept_under_sections(
+                    &base_project,
+                    lane,
+                    list,
+                    &mut instances,
+                    (from, until),
+                    &mut resolver.next_id,
+                );
+            }
+        }
+        let created_nodes = resolver.created_nodes;
         ensure!(
-            spans_written > 0 || !created_patterns.is_empty(),
+            spans_written > 0 || !created_nodes.is_empty() || lifted > 0,
             "No audible lane passages in take bars {start_bar}–{clamped_end}"
         );
 
         let mut edits = Vec::new();
-        if max_end > (base_project.bars * 16) as u32 {
+        if max_end > base_song_steps {
             edits.push(Edit::SetBars {
-                bars: max_end.div_ceil(16) as usize,
+                bars: base_bar_map.bars_covering(u64::from(max_end)),
             });
         }
-        for pattern in created_patterns {
-            edits.push(Edit::PutPattern { pattern });
-        }
-        for part in created_parts {
-            edits.push(Edit::PutPart { part });
+        for node in created_nodes {
+            edits.push(Edit::PutNode { node });
         }
         for lane in &base_project.lanes {
             if let Some(updated) = lane_placements.remove(&lane.id) {
@@ -830,13 +1067,14 @@ impl App {
                 }
             }
         }
+        edits.extend(crate::sections::changed_instances(&base_project, instances));
         ensure!(
             !edits.is_empty(),
             "Arrangement already matches take bars {start_bar}–{clamped_end}"
         );
         let forks = edits
             .iter()
-            .filter(|e| matches!(e, Edit::PutPattern { .. }))
+            .filter(|e| matches!(e, Edit::PutNode { .. }))
             .count();
         let out = self.apply(Action::Transaction { edits })?;
         self.status = if forks > 0 {
@@ -852,20 +1090,27 @@ impl App {
 }
 
 /// Remove or split any existing placements overlapping `[start, end)`.
-fn clear_placement_range(placements: &mut Vec<Placement>, start: u32, end: u32, next_id: &mut Id) {
+pub(crate) fn clear_placement_range(
+    placements: &mut Vec<Placement>,
+    start: u32,
+    end: u32,
+    next_id: &mut Id,
+) {
+    let start_i = start as i32;
+    let end_i = end as i32;
     let existing = std::mem::take(placements);
     for pl in existing {
-        let (from, to) = (pl.start_step, pl.start_step + pl.length_steps);
-        if to <= start || from >= end {
+        let (from, to) = (pl.start_step, pl.start_step + pl.length_steps as i32);
+        if to <= start_i || from >= end_i {
             placements.push(pl);
             continue;
         }
-        if from < start {
-            placements.push(trimmed(&pl, 0, start - from));
+        if from < start_i {
+            placements.push(pl.trimmed(0, (start_i - from) as u32));
         }
-        if to > end {
-            let mut tail = trimmed(&pl, end - from, to - end);
-            if from < start {
+        if to > end_i {
+            let mut tail = pl.trimmed((end_i - from) as u32, (to - end_i) as u32);
+            if from < start_i {
                 tail.id = *next_id;
                 *next_id += 1;
             }
@@ -888,32 +1133,34 @@ fn apply_placement_span(
     id
 }
 
-fn apply_placement_span_with_id(
+pub(crate) fn apply_placement_span_with_id(
     placements: &mut Vec<Placement>,
     incoming: Placement,
     next_id: &mut Id,
 ) {
-    let start = incoming.start_step;
+    let start = incoming.start_step.max(0) as u32;
     let end = start + incoming.length_steps;
     clear_placement_range(placements, start, end, next_id);
     placements.push(incoming);
     placements.sort_by_key(|p| p.start_step);
 }
 
-/// Merge adjacent placements on the same lane that share identical part, phase,
-/// continuous offset, and have no exceptions.
+/// Merge adjacent placements on the same lane that share identical node, phase,
+/// context, voice slots, continuous offset, and have no exceptions.
 fn coalesce_adjacent_placements(placements: &mut Vec<Placement>) {
     placements.sort_by_key(|p| p.start_step);
     let mut merged: Vec<Placement> = Vec::with_capacity(placements.len());
     for pl in placements.drain(..) {
         if let Some(prev) = merged.last_mut().filter(|prev| {
-            prev.part == pl.part
+            prev.node == pl.node
                 && prev.phase == pl.phase
-                && prev.start_step + prev.length_steps == pl.start_step
+                && prev.context == pl.context
+                && prev.voice == pl.voice
+                && prev.start_step + prev.length_steps as i32 == pl.start_step
                 && prev.exceptions.is_empty()
                 && pl.exceptions.is_empty()
                 && match prev.phase {
-                    PhaseMode::Song => prev.offset_steps == pl.offset_steps,
+                    PhaseMode::Song | PhaseMode::Section => prev.offset_steps == pl.offset_steps,
                     PhaseMode::Restart => {
                         prev.offset_steps + prev.length_steps as i32 == pl.offset_steps
                     }
@@ -930,10 +1177,8 @@ fn coalesce_adjacent_placements(placements: &mut Vec<Placement>) {
 struct KeepResolver<'a> {
     base_project: &'a Project,
     next_id: Id,
-    created_patterns: Vec<Pattern>,
-    created_parts: Vec<Part>,
-    pat_fork_cache: HashMap<(Id, String), Id>,
-    part_fork_cache: HashMap<(Id, String), Id>,
+    created_nodes: Vec<Node>,
+    node_fork_cache: HashMap<(Id, String), Id>,
 }
 
 impl<'a> KeepResolver<'a> {
@@ -941,127 +1186,117 @@ impl<'a> KeepResolver<'a> {
         Self {
             base_project,
             next_id,
-            created_patterns: Vec::new(),
-            created_parts: Vec::new(),
-            pat_fork_cache: HashMap::new(),
-            part_fork_cache: HashMap::new(),
+            created_nodes: Vec::new(),
+            node_fork_cache: HashMap::new(),
         }
     }
 
-    fn resolve_pattern(&mut self, orig_id: Id, state_project: &Project) -> Result<Id> {
-        let state_pat = state_project
-            .pattern(orig_id)
-            .with_context(|| format!("Take references missing pattern {orig_id}"))?;
+    fn resolve_node(&mut self, orig_id: Id, state_project: &Project) -> Result<Id> {
+        let state_node = state_project
+            .node(orig_id)
+            .with_context(|| format!("Take references missing node {orig_id}"))?;
         let mut remapped: HashMap<Id, Id> = HashMap::new();
-        for src in state_pat.kind.sources() {
-            let resolved = self.resolve_pattern(src, state_project)?;
+        for src in state_node.body.sources() {
+            let resolved = self.resolve_node(src, state_project)?;
             remapped.insert(src, resolved);
         }
-        let rewritten_kind = state_pat
-            .kind
+        let rewritten_body = state_node
+            .body
             .remap_sources(|id| remapped.get(&id).copied().unwrap_or(id));
 
         if self
             .base_project
-            .pattern(orig_id)
-            .is_some_and(|p| p.kind == rewritten_kind)
+            .node(orig_id)
+            .is_some_and(|n| n.body == rewritten_body)
         {
             return Ok(orig_id);
         }
-        let key = (orig_id, serde_json::to_string(&rewritten_kind)?);
-        if let Some(&cached) = self.pat_fork_cache.get(&key) {
+        let key = (orig_id, serde_json::to_string(&rewritten_body)?);
+        if let Some(&cached) = self.node_fork_cache.get(&key) {
             return Ok(cached);
         }
         let id = self.next_id;
         self.next_id += 1;
-        let base_name = format!("{} take", state_pat.name);
-        let name = crate::unique_name(
-            &base_name,
-            self.base_project
-                .patterns
-                .iter()
-                .chain(self.created_patterns.iter())
-                .map(|p| p.name.as_str()),
-            None,
-        );
-        self.created_patterns.push(Pattern {
+        let name = state_node.name_str().map(|orig_name| {
+            let base_name = format!("{orig_name} take");
+            crate::unique_name(
+                &base_name,
+                self.base_project
+                    .nodes
+                    .iter()
+                    .chain(self.created_nodes.iter())
+                    .filter_map(|n| n.name_str()),
+                Some(120),
+            )
+        });
+        self.created_nodes.push(Node {
             id,
             name,
-            kind: rewritten_kind,
+            body: rewritten_body,
         });
-        self.pat_fork_cache.insert(key, id);
-        Ok(id)
-    }
-
-    fn resolve_part(&mut self, state_part: &Part, state_project: &Project) -> Result<Id> {
-        let pattern = self.resolve_pattern(state_part.pattern, state_project)?;
-        let mut parameter_links = Vec::with_capacity(state_part.parameter_links.len());
-        for link in &state_part.parameter_links {
-            let lp = self.resolve_pattern(link.pattern, state_project)?;
-            parameter_links.push(cadence_core::material::ParameterLink {
-                pattern: lp,
-                target: link.target,
-            });
-        }
-        if self.base_project.part(state_part.id).is_some_and(|b| {
-            b.pattern == pattern
-                && b.instrument == state_part.instrument
-                && b.transpose == state_part.transpose
-                && (b.velocity_scale - state_part.velocity_scale).abs() < 1e-6
-                && b.parameter_links == parameter_links
-        }) {
-            return Ok(state_part.id);
-        }
-        let sig = format!(
-            "{pattern}:{}:{}:{:.4}:{:?}",
-            state_part.instrument, state_part.transpose, state_part.velocity_scale, parameter_links
-        );
-        let key = (state_part.id, sig);
-        if let Some(&cached) = self.part_fork_cache.get(&key) {
-            return Ok(cached);
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        let base_name = format!("{} take", state_part.name);
-        let name = crate::unique_name(
-            &base_name,
-            self.base_project
-                .parts
-                .iter()
-                .chain(self.created_parts.iter())
-                .map(|p| p.name.as_str()),
-            None,
-        );
-        self.created_parts.push(Part {
-            id,
-            name,
-            pattern,
-            instrument: state_part.instrument,
-            transpose: state_part.transpose,
-            velocity_scale: state_part.velocity_scale,
-            parameter_links,
-        });
-        self.part_fork_cache.insert(key, id);
+        self.node_fork_cache.insert(key, id);
         Ok(id)
     }
 }
 
-/// The part of a placement from `skip` steps in, `length` steps long.
-fn trimmed(placement: &Placement, skip: u32, length: u32) -> Placement {
-    let mut part = placement.clone();
-    part.start_step += skip;
-    part.length_steps = length;
-    if part.phase == PhaseMode::Restart {
-        part.offset_steps += skip as i32;
-    }
-    part.exceptions = placement
-        .exceptions
-        .iter()
-        .filter(|o| (skip..skip + length).contains(&o.step))
-        .map(|o| Exception {
-            step: o.step - skip,
-            value: o.value.clone(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Boundary;
+
+    #[test]
+    fn keep_override_and_grow_respect_end_rule_loop_without_extending_song() {
+        let mut project = Project::demo();
+        project.bars = 4;
+        project.end = EndRule::Loop;
+        project.timing.launch = Boundary::Now;
+        project.sections.clear();
+        project.instances.clear();
+        project
+            .modulations
+            .retain(|m| !matches!(m.target, ParamAddress::Section { .. }));
+        for lane in &mut project.lanes {
+            lane.placements.retain(|p| p.start_step < 64);
+            for p in &mut lane.placements {
+                let max_len = (64 - p.start_step).max(1) as u32;
+                p.length_steps = p.length_steps.min(max_len);
+            }
+        }
+        let lane0 = project.lanes[0].id;
+        let node0 = project.lanes[0].placements[0].node;
+        let mut app = App::new_in_memory(project, "keep-loop.json".into()).unwrap();
+
+        app.apply(Action::Play { playing: true }).unwrap();
+        // Advance past the 4-bar song end to the start of pass 2, bar 2 (next_step = 80 -> song bar 2, step 16).
+        app.advance(4 * 16 + 16);
+        assert_eq!(app.live.next_step, 80);
+
+        app.apply(Action::Launch {
+            lane: lane0,
+            entry: Launchable::new(node0),
+            at: Some(Boundary::Now),
         })
-        .collect();
-    part
+        .unwrap();
+        app.advance(16); // next_step = 96 (pass 2, bar 3 = song step 32)
+
+        app.apply(Action::KeepOverride { lane: Some(lane0) })
+            .unwrap();
+        assert_eq!(
+            app.project().bars,
+            4,
+            "keeping an override on pass 2 under EndRule::Loop must not extend song length"
+        );
+        assert_eq!(app.takes.growing_keeps.len(), 1);
+        assert_eq!(app.takes.growing_keeps[0].start_step, 16);
+        assert_eq!(app.takes.growing_keeps[0].end_step, 32);
+
+        // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
+        app.advance(48);
+        assert_eq!(
+            app.project().bars,
+            4,
+            "growing keep under EndRule::Loop must never grow past the song's bar length"
+        );
+        assert_eq!(app.takes.growing_keeps[0].end_step, 64);
+    }
 }

@@ -5,7 +5,6 @@ use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_core::mixer::{ChannelRef, EffectKind, MAX_MIXER_CHANNELS};
-use cadence_core::music::STEPS_PER_BAR;
 use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
 use cadence_core::score::ScoreWindow;
 use serde::{Deserialize, Serialize};
@@ -106,6 +105,14 @@ impl RenderSignalAccumulator {
     }
 }
 
+fn score_steps_for_bars(project: &ScoreWindow, bars: u32) -> u64 {
+    if usize::try_from(bars).ok() == Some(project.bars()) {
+        project.arrangement_steps() as u64
+    } else {
+        u64::from(bars) * project.time_signature.steps_per_bar() as u64
+    }
+}
+
 /// Render through the production engine and report pre-protection channel
 /// overloads plus exact PCM statistics. No normalization or corrective audio
 /// processing is added. Preparation and report allocation stay off the callback.
@@ -122,7 +129,7 @@ pub fn render_wav_with_samples_report(
     render_schedule_report(
         &[(0, project)],
         0,
-        u64::from(bars) * STEPS_PER_BAR as u64,
+        score_steps_for_bars(project, bars),
         samples,
         path,
         sample_rate,
@@ -143,7 +150,7 @@ pub fn render_measure_report(
     render_schedule_measure(
         &[(0, project)],
         0,
-        u64::from(bars) * STEPS_PER_BAR as u64,
+        score_steps_for_bars(project, bars),
         samples,
         sample_rate,
     )
@@ -392,6 +399,84 @@ fn write_stereo_wav_atomic<T>(
     }
 }
 
+fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
+    if until <= from {
+        return 0.0;
+    }
+    if score.step_bpm.is_empty() {
+        return (until - from) as f64 * score.step_seconds();
+    }
+    let len = score.step_ranges.len();
+    if len == 0 {
+        return (until - from) as f64 * score.step_seconds();
+    }
+    if let Some(window) = score.live_window {
+        let in_start = from.max(window.start);
+        let in_end = until.min(window.end);
+        let in_count = in_end.saturating_sub(in_start);
+        let outside = (until - from) - in_count;
+        let mut secs = if outside > 0 {
+            outside as f64 * score.step_seconds()
+        } else {
+            0.0
+        };
+        let win_len = window.length();
+        if in_count > 0 {
+            if win_len == len as u64 {
+                let full_cycles = in_count / win_len;
+                let rem = (in_count % win_len) as usize;
+                if full_cycles > 0 {
+                    let cycle_sec: f64 = (0..len)
+                        .map(|slot| step_seconds_for_bpm(score.bpm_at(slot)))
+                        .sum();
+                    secs += full_cycles as f64 * cycle_sec;
+                }
+                for i in 0..rem {
+                    let slot = window.slot(in_start + i as u64).min(len - 1);
+                    secs += step_seconds_for_bpm(score.bpm_at(slot));
+                }
+            } else {
+                for step in in_start..in_end {
+                    let slot = window.slot(step).min(len - 1);
+                    secs += step_seconds_for_bpm(score.bpm_at(slot));
+                }
+            }
+        }
+        return secs;
+    }
+    let len_u64 = len as u64;
+    if score.end_rule == EndRule::Continue {
+        let mut secs = 0.0;
+        let in_end = until.min(len_u64);
+        if from < in_end {
+            for step in from..in_end {
+                secs += step_seconds_for_bpm(score.bpm_at(step as usize));
+            }
+        }
+        let after = until.saturating_sub(from.max(len_u64));
+        if after > 0 {
+            secs += after as f64 * score.step_seconds();
+        }
+        return secs;
+    }
+    let count = until - from;
+    let full_cycles = count / len_u64;
+    let rem = (count % len_u64) as usize;
+    let mut secs = 0.0;
+    if full_cycles > 0 {
+        let cycle_sec: f64 = (0..len)
+            .map(|slot| step_seconds_for_bpm(score.bpm_at(slot)))
+            .sum();
+        secs += full_cycles as f64 * cycle_sec;
+    }
+    let start_slot = (from % len_u64) as usize;
+    for i in 0..rem {
+        let slot = (start_slot + i) % len;
+        secs += step_seconds_for_bpm(score.bpm_at(slot));
+    }
+    secs
+}
+
 fn validate_render_schedule(
     schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
@@ -428,7 +513,7 @@ fn validate_render_schedule(
             .get(index + 1)
             .map_or(end, |(next, _)| (*next).clamp(from, end));
         if until > from {
-            seconds_frames += (until - from) as f64 * score.step_seconds() * sample_rate as f64;
+            seconds_frames += step_range_seconds(score, from, until) * sample_rate as f64;
         }
     }
     let frames = seconds_frames.round() as u64;
@@ -515,8 +600,14 @@ fn render_schedule_validated(
         }
     }
     let (channels, effects) = engine.collect_render_telemetry();
+    let first = schedule[0].1;
+    let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
+        first.bars() as u32
+    } else {
+        steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
+    };
     Ok(RenderReport {
-        bars: steps.div_ceil(STEPS_PER_BAR as u64) as u32,
+        bars: report_bars,
         sample_rate,
         frames,
         channels,

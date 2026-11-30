@@ -70,7 +70,7 @@ pub(crate) struct GrooveBrowserState {
     pub original_flags: LiveFlags,
     pub original_compiled: ScoreWindow,
     pub original_env_pattern: u8,
-    pub original_env_pattern_id: Option<Id>,
+    pub original_env_node_id: Option<Id>,
     pub original_dirty: bool,
     pub all_entries: Vec<FilterEnvPreset>,
     pub cursor: usize,
@@ -143,32 +143,6 @@ fn format_cycle_duration(resolution: u8, length: u8) -> String {
     } else {
         format!("{len}/{res} bar")
     }
-}
-
-fn unique_pattern_name(project: &Project, preferred: &str, reserved: &[String]) -> String {
-    let base = preferred.trim();
-    let base = if base.is_empty() {
-        "Filter Groove"
-    } else {
-        base
-    };
-    let taken = |cand: &str| {
-        project
-            .patterns
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case(cand))
-            || reserved.iter().any(|r| r.eq_ignore_ascii_case(cand))
-    };
-    if !taken(base) {
-        return base.to_string();
-    }
-    for n in 2..=9999 {
-        let cand = format!("{base} {n}");
-        if !taken(&cand) {
-            return cand;
-        }
-    }
-    format!("{base} Copy")
 }
 
 fn parse_explicit_slot_prefix(raw: &str) -> Option<(u8, &str)> {
@@ -250,7 +224,7 @@ impl App {
         let device_name = dev.name.clone();
         let channel_name = self.channel_name(owner).to_string();
         let original_env_pattern = patch.env_pattern;
-        let original_env_pattern_id = patch.env_pattern_id;
+        let original_env_node_id = patch.env_node_id;
         let original_project = self.doc.project().clone();
         let original_flags = self.doc.flags().clone();
         let original_compiled = self.doc.compiled().clone();
@@ -270,7 +244,7 @@ impl App {
             original_flags,
             original_compiled,
             original_env_pattern,
-            original_env_pattern_id,
+            original_env_node_id,
             original_dirty,
             all_entries,
             cursor: initial_cursor,
@@ -296,7 +270,7 @@ impl App {
             original_flags,
             original_compiled,
             original_env_pattern,
-            original_env_pattern_id,
+            original_env_node_id,
             chosen,
         )) = self.modal.groove_browser().map(|gb| {
             (
@@ -305,7 +279,7 @@ impl App {
                 gb.original_flags.clone(),
                 gb.original_compiled.clone(),
                 gb.original_env_pattern,
-                gb.original_env_pattern_id,
+                gb.original_env_node_id,
                 gb.selected_item().map(|g| (g.id, g.name.clone())),
             )
         })
@@ -315,7 +289,7 @@ impl App {
 
         let is_original = chosen
             .as_ref()
-            .is_none_or(|(id, _)| *id == original_env_pattern && original_env_pattern_id.is_none());
+            .is_none_or(|(id, _)| *id == original_env_pattern && original_env_node_id.is_none());
 
         let preview_res = if let Some((target_id, _)) = chosen.as_ref().filter(|_| !is_original) {
             self.doc.preview_filter_groove_from(
@@ -399,7 +373,7 @@ impl App {
         )?;
         self.input.mode = Mode::Normal;
 
-        if selected.id == gb.original_env_pattern && gb.original_env_pattern_id.is_none() {
+        if selected.id == gb.original_env_pattern && gb.original_env_node_id.is_none() {
             self.refresh_audio()?;
             self.status = format!("Kept groove '{}' on {}", selected.name, gb.device_name);
             return Ok(Outcome {
@@ -411,7 +385,7 @@ impl App {
         let edit = self.effect_edit(gb.device_id, |d| {
             if let EffectKind::Filter(fp) = &mut d.kind {
                 fp.env_pattern = selected.id;
-                fp.env_pattern_id = None;
+                fp.env_node_id = None;
             }
             Ok(())
         })?;
@@ -617,7 +591,7 @@ impl App {
                     smooth_attack: g.smooth_attack,
                     summary: summarize_groove_brief(g),
                     is_original: g.id == gb.original_env_pattern
-                        && gb.original_env_pattern_id.is_none(),
+                        && gb.original_env_node_id.is_none(),
                     selected: row_idx == gb.cursor,
                 }
             })
@@ -688,7 +662,7 @@ impl App {
     // ─── Fork Bank Groove → Editable Project Pattern ─────────────────────────
 
     /// Fork the active Filter's groove into an editable project `Pattern` and bind
-    /// `Filter.env_pattern_id = Some(new_id)` in ONE atomic `Document::commit` step.
+    /// `Filter.env_node_id = Some(new_id)` in ONE atomic `Document::commit` step.
     pub(crate) fn fork_active_filter_groove(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {
             self.status = "No Filter effect in project · add one with nf → Filter".into();
@@ -702,20 +676,20 @@ impl App {
         let EffectKind::Filter(fp) = dev.kind else {
             bail!("{} is not a Filter effect", dev.name);
         };
-        let preset = match fp.env_pattern_id {
+        let preset = match fp.env_node_id {
             None => self.assets.filter_grooves.preset(fp.env_pattern),
-            Some(pid) => {
+            Some(nid) => {
                 let compiled = self
                     .doc
                     .project()
-                    .compile_filter_pattern(pid)
-                    .context("Active Filter pattern could not be compiled")?;
-                let pat_name = self
-                    .pattern(pid)
-                    .map_or_else(|| format!("Pattern {pid}"), |p| p.name.clone());
+                    .compile_filter_node(nid)
+                    .context("Active Filter node could not be compiled")?;
+                let node_name = self
+                    .node(nid)
+                    .map_or_else(|| format!("Node {nid}"), Node::display_name);
                 FilterEnvPreset::from_compiled(
                     fp.env_pattern,
-                    format!("{pat_name} Groove"),
+                    format!("{node_name} Groove"),
                     "Custom",
                     compiled,
                 )?
@@ -734,39 +708,51 @@ impl App {
         let base_id = ids[0];
         let wrapper_id = if needs_wrapper { ids[1] } else { base_id };
 
-        let stem = strip_groove_id_prefix(&preset.name);
-        let base_name = unique_pattern_name(self.doc.project(), stem, &[]);
+        let stem = strip_groove_id_prefix(&preset.name).trim();
+        let base_stem = if stem.is_empty() {
+            "Filter Groove"
+        } else {
+            stem
+        };
+        let base_name = crate::unique_name_in(
+            base_stem,
+            self.doc.project().nodes.iter().filter_map(Node::name_str),
+        );
         let wrapper_name = needs_wrapper.then(|| {
             let suffix = if preset.resolution == 32 {
                 "1/32"
             } else {
                 "1/8"
             };
-            unique_pattern_name(
-                self.doc.project(),
+            crate::unique_name_in(
                 &format!("{base_name} {suffix}"),
-                std::slice::from_ref(&base_name),
+                self.doc
+                    .project()
+                    .nodes
+                    .iter()
+                    .filter_map(Node::name_str)
+                    .chain(std::iter::once(base_name.as_str())),
             )
         });
-        let (patterns, bound_id) =
-            preset.to_project_patterns(base_id, wrapper_id, base_name.clone(), wrapper_name);
+        let (nodes, bound_id) =
+            preset.to_project_nodes(base_id, wrapper_id, base_name.clone(), wrapper_name);
 
-        let mut edits: Vec<Edit> = patterns
+        let mut edits: Vec<Edit> = nodes
             .into_iter()
-            .map(|pattern| Edit::PutPattern { pattern })
+            .map(|node| Edit::PutNode { node })
             .collect();
         edits.push(self.effect_edit(device_id, |d| {
             if let EffectKind::Filter(fp) = &mut d.kind {
-                fp.env_pattern_id = Some(bound_id);
+                fp.env_node_id = Some(bound_id);
             }
             Ok(())
         })?);
 
-        let label = format!("Fork groove '{}' → pattern '{}'", preset.name, base_name);
+        let label = format!("Fork groove '{}' → node '{}'", preset.name, base_name);
         let out = self.commit(edits, label)?;
-        self.selected_pattern = Some(base_id);
+        self.selected_node = Some(base_id);
         self.status = format!(
-            "Forked '{}' → editable pattern '{base_name}' (gp edits · u undoes)",
+            "Forked '{}' → editable node '{base_name}' (gp edits · u undoes)",
             preset.name
         );
         Ok(out)
@@ -789,21 +775,21 @@ impl App {
         let EffectKind::Filter(fp) = dev.kind else {
             bail!("{} is not a Filter effect", dev.name);
         };
-        let (compiled, default_name, source_summary) = match fp.env_pattern_id {
-            Some(pid) => {
+        let (compiled, default_name, source_summary) = match fp.env_node_id {
+            Some(nid) => {
                 let compiled = self
                     .doc
                     .project()
-                    .compile_filter_pattern(pid)
-                    .context("Active Filter pattern cannot be exported as a groove")?;
-                let pat_name = self
-                    .pattern(pid)
-                    .map_or_else(|| format!("Pattern {pid}"), |p| p.name.clone());
+                    .compile_filter_node(nid)
+                    .context("Active Filter node cannot be exported as a groove")?;
+                let node_name = self
+                    .node(nid)
+                    .map_or_else(|| format!("Node {nid}"), Node::display_name);
                 (
                     compiled,
-                    pat_name.clone(),
+                    node_name.clone(),
                     format!(
-                        "Pat: {pat_name} · 1/{} · {}st · {}",
+                        "Node: {node_name} · 1/{} · {}st · {}",
                         compiled.resolution,
                         compiled.length,
                         if compiled.smooth_attack {
@@ -927,7 +913,7 @@ impl App {
         self.set_filter_grooves(reloaded);
 
         let needs_project_edit = self.effect(device_id).is_some_and(|(_, d)| match d.kind {
-            EffectKind::Filter(fp) => fp.env_pattern != target_id || fp.env_pattern_id.is_some(),
+            EffectKind::Filter(fp) => fp.env_pattern != target_id || fp.env_node_id.is_some(),
             _ => false,
         });
         let mut out = if needs_project_edit {
@@ -937,7 +923,7 @@ impl App {
             let edit = self.effect_edit(device_id, |d| {
                 if let EffectKind::Filter(fp) = &mut d.kind {
                     fp.env_pattern = target_id;
-                    fp.env_pattern_id = None;
+                    fp.env_node_id = None;
                 }
                 Ok(())
             })?;
@@ -983,7 +969,7 @@ impl App {
     }
 
     /// Load an arbitrary Filter Groove Bank JSON file via `self.io` (shared by File Hub,
-    /// Finder Import, and `:groove-bank <path>`) and immediately refresh the live RT bank.
+    /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let resolved = self.resolve_groove_bank_path(path);
         let bytes = self
@@ -1011,7 +997,7 @@ impl App {
         })
     }
 
-    /// Reload the active Filter Groove Bank from standard preset search roots (`:groove-bank reload`).
+    /// Reload the active Filter Groove Bank from standard preset search roots (`Action::ReloadGrooveBank`).
     pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
         let roots = self.filter_groove_search_roots();
         let reloaded = self.io.load_filter_grooves(&roots);

@@ -13,6 +13,7 @@ impl App {
         self.input.mode = Mode::Authoring;
         Ok(self.release_held())
     }
+
     pub(crate) fn handle_authoring(&mut self, key: KeyEvent) -> Result<Outcome> {
         let (mut draft, origin) = self
             .modal
@@ -33,31 +34,11 @@ impl App {
             }
             DraftOutcome::Submit(submission) => {
                 let target = submission.target;
-                let result = if let Some(id) = target {
-                    if self.pattern(id).is_none() {
-                        Err(anyhow::anyhow!("The edited pattern no longer exists"))
-                    } else {
-                        self.apply(Action::Edit {
-                            edit: Edit::PutPattern {
-                                pattern: Pattern {
-                                    id,
-                                    name: submission.name,
-                                    kind: submission.kind,
-                                },
-                            },
-                        })
-                    }
-                } else {
-                    self.apply(Action::CreatePattern {
-                        name: submission.name,
-                        kind: submission.kind,
-                    })
-                };
-                match result {
+                match self.commit_authoring(submission) {
                     Ok(outcome) => {
                         self.input.mode = Mode::Normal;
                         if let Some(id) = target {
-                            self.select_pattern(id)?;
+                            self.select_node(id)?;
                         }
                         Ok(outcome)
                     }

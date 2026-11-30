@@ -1,7 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "title": "EDM Kit",
   "bpm": 120.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 60,
   "scale": [
     0,
@@ -13,100 +17,20 @@
     11
   ],
   "bars": 7,
-  "patterns": [
+  "nodes": [
     {
       "id": 201,
       "name": "BD Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -114,96 +38,16 @@
     {
       "id": 202,
       "name": "SD Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -211,96 +55,16 @@
     {
       "id": 203,
       "name": "LT Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -308,96 +72,16 @@
     {
       "id": 204,
       "name": "MT Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -405,96 +89,16 @@
     {
       "id": 205,
       "name": "HT Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -502,96 +106,16 @@
     {
       "id": 206,
       "name": "RS Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -599,96 +123,16 @@
     {
       "id": 207,
       "name": "CH Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -696,96 +140,16 @@
     {
       "id": 208,
       "name": "CP Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.0,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -793,96 +157,16 @@
     {
       "id": 209,
       "name": "CR Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -890,96 +174,16 @@
     {
       "id": 210,
       "name": "RD Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -987,96 +191,16 @@
     {
       "id": 211,
       "name": "OH Hit",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 8,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.92,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 1.0,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 1.0
           }
         ]
       }
@@ -4978,325 +4102,224 @@
       "channel": 11
     }
   ],
-  "parts": [
-    {
-      "id": 301,
-      "name": "BD",
-      "pattern": 201,
-      "instrument": 101,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 302,
-      "name": "SD",
-      "pattern": 202,
-      "instrument": 102,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 303,
-      "name": "LT",
-      "pattern": 203,
-      "instrument": 103,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 304,
-      "name": "MT",
-      "pattern": 204,
-      "instrument": 104,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 305,
-      "name": "HT",
-      "pattern": 205,
-      "instrument": 105,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 306,
-      "name": "RS",
-      "pattern": 206,
-      "instrument": 106,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 307,
-      "name": "CH",
-      "pattern": 207,
-      "instrument": 107,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 308,
-      "name": "CP",
-      "pattern": 208,
-      "instrument": 108,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 309,
-      "name": "CR",
-      "pattern": 209,
-      "instrument": 109,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 310,
-      "name": "RD",
-      "pattern": 210,
-      "instrument": 110,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 311,
-      "name": "OH",
-      "pattern": 211,
-      "instrument": 111,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    }
-  ],
   "lanes": [
     {
       "id": 401,
       "name": "BD",
-      "parts": [
+      "instrument": 101,
+      "launch": [
         {
-          "part": 301,
+          "node": 201,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 601,
-          "part": 301,
+          "node": 201,
           "start_step": 0,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 402,
       "name": "SD",
-      "parts": [
+      "instrument": 102,
+      "launch": [
         {
-          "part": 302,
+          "node": 202,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 602,
-          "part": 302,
+          "node": 202,
           "start_step": 8,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 403,
       "name": "LT",
-      "parts": [
+      "instrument": 103,
+      "launch": [
         {
-          "part": 303,
+          "node": 203,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 603,
-          "part": 303,
+          "node": 203,
           "start_step": 16,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 404,
       "name": "MT",
-      "parts": [
+      "instrument": 104,
+      "launch": [
         {
-          "part": 304,
+          "node": 204,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 604,
-          "part": 304,
+          "node": 204,
           "start_step": 24,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 405,
       "name": "HT",
-      "parts": [
+      "instrument": 105,
+      "launch": [
         {
-          "part": 305,
+          "node": 205,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 605,
-          "part": 305,
+          "node": 205,
           "start_step": 32,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 406,
       "name": "RS",
-      "parts": [
+      "instrument": 106,
+      "launch": [
         {
-          "part": 306,
+          "node": 206,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 606,
-          "part": 306,
+          "node": 206,
           "start_step": 40,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 407,
       "name": "CH",
-      "parts": [
+      "instrument": 107,
+      "launch": [
         {
-          "part": 307,
+          "node": 207,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 607,
-          "part": 307,
+          "node": 207,
           "start_step": 48,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 408,
       "name": "CP",
-      "parts": [
+      "instrument": 108,
+      "launch": [
         {
-          "part": 308,
+          "node": 208,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 608,
-          "part": 308,
+          "node": 208,
           "start_step": 56,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 409,
       "name": "CR",
-      "parts": [
+      "instrument": 109,
+      "launch": [
         {
-          "part": 309,
+          "node": 209,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 609,
-          "part": 309,
+          "node": 209,
           "start_step": 64,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 410,
       "name": "RD",
-      "parts": [
+      "instrument": 110,
+      "launch": [
         {
-          "part": 310,
+          "node": 210,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 610,
-          "part": 310,
+          "node": 210,
           "start_step": 72,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     },
     {
       "id": 411,
       "name": "OH",
-      "parts": [
+      "instrument": 111,
+      "launch": [
         {
-          "part": 311,
+          "node": 211,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 611,
-          "part": 311,
+          "node": 211,
           "start_step": 80,
           "length_steps": 8,
-          "phase": "restart",
-          "offset_steps": 0
+          "phase": "restart"
         }
       ]
     }
@@ -5305,8 +4328,14 @@
     {
       "id": 900,
       "name": "EDM Kit",
-      "start_step": 0,
       "length_steps": 88
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 900,
+      "start_step": 0
     }
   ],
   "mixer": {

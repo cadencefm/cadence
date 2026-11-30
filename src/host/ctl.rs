@@ -9,10 +9,10 @@
 //!   while the window is idle or occluded.
 //! - `listen --live` runs off-GUI on a short-lived background thread draining
 //!   `AudioRuntime`'s lock-free stereo tap ring so live Jam/MIDI/GPU rendering never stalls.
-//! - Cleans up both the socket file and any auto-generated `ear.wav` on drop/exit.
+//! - Cleans up the socket file and any auto-generated `ear.wav` / `eye.png` on drop/exit.
 use super::protocol::{
     execute_host_request_bytes, read_bounded_line, read_request_line, HostRequest,
-    HostRequestContext, HostRequestOutcome, RequestLine, MAX_REQUEST_BYTES,
+    HostRequestContext, HostRequestOutcome, RequestLine, ScreenshotCapture, MAX_REQUEST_BYTES,
 };
 use super::OutcomeHooks;
 use anyhow::{bail, ensure, Context, Result};
@@ -103,6 +103,7 @@ mod unix_impl {
     pub struct CtlServer {
         path: PathBuf,
         ear_path: PathBuf,
+        eye_path: PathBuf,
         rx: Receiver<PendingCtlRequest>,
         shutdown: Arc<AtomicBool>,
         wake: WakeSlot,
@@ -111,9 +112,9 @@ mod unix_impl {
     }
 
     impl CtlServer {
-        /// Bind a `0o600` Unix control socket at `sock_path` with default `ear_path`.
+        /// Bind a `0o600` Unix control socket at `sock_path` with default `ear_path` and `eye_path`.
         /// Safely detects live listeners before unlinking any stale socket file.
-        pub fn bind(sock_path: PathBuf, ear_path: PathBuf) -> Result<Self> {
+        pub fn bind(sock_path: PathBuf, ear_path: PathBuf, eye_path: PathBuf) -> Result<Self> {
             if let Some(parent) = sock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent).with_context(|| {
                     format!("Creating control socket directory {}", parent.display())
@@ -235,6 +236,7 @@ mod unix_impl {
             Ok(Self {
                 path: sock_path,
                 ear_path,
+                eye_path,
                 rx,
                 shutdown,
                 wake,
@@ -260,6 +262,7 @@ mod unix_impl {
             app: &mut App,
             audio: &mut AudioRuntime,
             hooks: &mut dyn OutcomeHooks,
+            mut capture_screenshot: Option<&mut dyn ScreenshotCapture>,
         ) -> CtlPollSummary {
             let mut summary = CtlPollSummary::default();
             while let Ok(pending) = self.rx.try_recv() {
@@ -267,7 +270,9 @@ mod unix_impl {
                 let mut ctx = HostRequestContext {
                     audio: Some(&mut *audio),
                     default_ear_path: self.ear_path.clone(),
+                    default_eye_path: self.eye_path.clone(),
                     live_tap_busy: Some(&self.live_tap_busy),
+                    capture_screenshot: capture_screenshot.as_deref_mut(),
                 };
                 match execute_host_request_bytes(app, &pending.bytes, &mut ctx, hooks) {
                     HostRequestOutcome::Immediate {
@@ -315,6 +320,7 @@ mod unix_impl {
             }
             let _ = fs::remove_file(&self.path);
             let _ = fs::remove_file(&self.ear_path);
+            let _ = fs::remove_file(&self.eye_path);
         }
     }
 
@@ -505,7 +511,7 @@ mod non_unix_impl {
     pub struct CtlServer;
 
     impl CtlServer {
-        pub fn bind(_sock_path: PathBuf, _ear_path: PathBuf) -> Result<Self> {
+        pub fn bind(_sock_path: PathBuf, _ear_path: PathBuf, _eye_path: PathBuf) -> Result<Self> {
             bail!("Live Unix control socket (--ctl) is only supported on Unix platforms")
         }
 
@@ -520,6 +526,7 @@ mod non_unix_impl {
             _app: &mut App,
             _audio: &mut AudioRuntime,
             _hooks: &mut dyn OutcomeHooks,
+            _capture_screenshot: Option<&mut dyn ScreenshotCapture>,
         ) -> CtlPollSummary {
             CtlPollSummary::default()
         }
@@ -557,7 +564,9 @@ mod tests {
 
         // 1. Oversized outgoing request (> 64 KiB) is rejected before even connecting.
         let huge_req = HostRequest {
-            cmd: Some("x".repeat(MAX_REQUEST_BYTES + 64)),
+            action: Some(cadence_app::Action::Save {
+                path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
+            }),
             ..HostRequest::default()
         };
         let req_err = send_ctl_request(&sock_path, &huge_req).unwrap_err();

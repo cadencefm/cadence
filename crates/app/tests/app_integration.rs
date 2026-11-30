@@ -7,12 +7,16 @@ mod arrange_pattern_bank_workflows;
 mod arrangement_workflow;
 #[path = "app_integration/authoring_draft.rs"]
 mod authoring_draft;
+#[path = "app_integration/chain_workflow.rs"]
+mod chain_workflow;
 #[path = "app_integration/common.rs"]
 mod common;
 #[path = "app_integration/deck_workflow.rs"]
 mod deck_workflow;
 #[path = "app_integration/devices_audio_deck.rs"]
 mod devices_audio_deck;
+#[path = "app_integration/edit_mode_input.rs"]
+mod edit_mode_input;
 #[path = "app_integration/file_hub_and_assets.rs"]
 mod file_hub_and_assets;
 #[path = "app_integration/follow_workflow.rs"]
@@ -25,10 +29,10 @@ mod links_and_modulations;
 mod material_workflow;
 #[path = "app_integration/modal_authoring.rs"]
 mod modal_authoring;
-#[path = "app_integration/modeless_input.rs"]
-mod modeless_input;
 #[path = "app_integration/navigation_confirms_and_hints.rs"]
 mod navigation_confirms_and_hints;
+#[path = "app_integration/nodes_and_chains.rs"]
+mod nodes_and_chains;
 #[path = "app_integration/overlays_and_palette.rs"]
 mod overlays_and_palette;
 #[path = "app_integration/pattern_and_mixer_workflows.rs"]
@@ -43,6 +47,8 @@ mod sample_catalog;
 mod sample_deck_and_slicing;
 #[path = "app_integration/search_and_help.rs"]
 mod search_and_help;
+#[path = "app_integration/sections_and_live_values.rs"]
+mod sections_and_live_values;
 #[path = "app_integration/signal_graph.rs"]
 mod signal_graph;
 #[path = "app_integration/take_workflow.rs"]

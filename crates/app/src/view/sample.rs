@@ -5,7 +5,6 @@ use crate::sample_deck::{
 };
 use crate::SampleToolbarField;
 use cadence_core::dsp::{compute_waveform_peaks_window, slice_regions};
-use cadence_core::live::position_label;
 use cadence_core::material::Id;
 use cadence_core::rack::{ModuleKind, SampleLoopMode, MAX_ZONES};
 use cadence_core::runtime::{
@@ -131,8 +130,8 @@ impl App {
                     .map(|end| {
                         (end - req.punch_in_abs_step) as f64 * self.doc.compiled().step_seconds()
                     });
-                let punch =
-                    (phase == CapturePhase::Armed).then(|| position_label(req.punch_in_abs_step));
+                let punch = (phase == CapturePhase::Armed)
+                    .then(|| self.transport_step_position_label(req.punch_in_abs_step));
                 (req.instrument_name.clone(), target_secs, punch)
             } else {
                 (default_target_label.to_string(), None, None)

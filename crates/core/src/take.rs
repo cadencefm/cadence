@@ -7,7 +7,7 @@
 //! take replays exactly and renders offline deterministically.
 use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
-    Edit, Id, LanePart, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS, STEPS_PER_BAR,
+    Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
 use crate::mixer::{ChannelParam, ChannelRef};
 use crate::params::ParamAddress;
@@ -51,7 +51,7 @@ pub struct TakeHeader {
 pub enum TakeChange {
     Launch {
         lane: Id,
-        part: LanePart,
+        entry: Launchable,
     },
     Release {
         lane: Id,
@@ -60,6 +60,12 @@ pub enum TakeChange {
     /// Live lane/channel mute and solo flags.
     Flags {
         flags: LiveFlags,
+    },
+    /// A live value for any valid parameter address, or its release back to written/driven state.
+    LiveValue {
+        target: ParamAddress,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
     },
     /// Song edits applied to the document as it stood.
     Edits {
@@ -458,7 +464,7 @@ impl TakeJournal {
             header,
             events: Vec::new(),
             end_step: start_step,
-            last_mark_bar: start_step / STEPS_PER_BAR as u64,
+            last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
             capped,
             sink,
         })
@@ -518,7 +524,7 @@ impl TakeJournal {
             self.capped = true;
             return;
         }
-        let bar = self.end_step / STEPS_PER_BAR as u64;
+        let bar = self.header.project.bar_map().bar_at_step(self.end_step).bar as u64;
         if bar > self.last_mark_bar {
             self.last_mark_bar = bar;
             if let Some(sink) = self.sink.as_mut() {
@@ -533,14 +539,18 @@ impl TakeJournal {
     pub fn record(&mut self, landed: &[Landed]) {
         for landed in landed {
             let change = match &landed.change {
-                Change::Launch { lane, part } => TakeChange::Launch {
+                Change::Launch { lane, entry } => TakeChange::Launch {
                     lane: *lane,
-                    part: *part,
+                    entry: *entry,
                 },
                 Change::Release { lane } => TakeChange::Release { lane: *lane },
                 Change::ReleaseAll => TakeChange::ReleaseAll,
                 Change::Flags { flags } => TakeChange::Flags {
                     flags: flags.clone(),
+                },
+                Change::LiveValue { target, value } => TakeChange::LiveValue {
+                    target: *target,
+                    value: *value,
                 },
                 Change::Timeline { segment } => TakeChange::Segment { segment: *segment },
                 Change::Song {
@@ -654,22 +664,25 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     if (before.bpm - after.bpm).abs() > f64::EPSILON {
         edits.push(Edit::SetTempo { bpm: after.bpm });
     }
+    if before.time_signature != after.time_signature {
+        edits.push(Edit::SetTimeSignature {
+            time_signature: after.time_signature,
+        });
+    }
     if before.root_midi != after.root_midi || before.scale != after.scale {
         edits.push(Edit::SetKey {
             root_midi: after.root_midi,
             scale: after.scale.clone(),
         });
     }
+    if before.feel != after.feel {
+        edits.push(Edit::SetFeel { amount: after.feel });
+    }
     if before.bars != after.bars {
         edits.push(Edit::SetBars { bars: after.bars });
     }
     if before.end != after.end {
         edits.push(Edit::SetEndRule { end: after.end });
-    }
-    if before.timing != after.timing {
-        edits.push(Edit::SetLiveTiming {
-            timing: after.timing,
-        });
     }
 
     // Additions & modifications first (in reference order).
@@ -815,12 +828,20 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
         }
     }
-    for pat in &after.patterns {
-        if before.patterns.iter().find(|b| b.id == pat.id) != Some(pat) {
-            edits.push(Edit::PutPattern {
-                pattern: pat.clone(),
-            });
+    for node in &after.nodes {
+        if before.nodes.iter().find(|b| b.id == node.id) != Some(node) {
+            edits.push(Edit::PutNode { node: node.clone() });
         }
+    }
+    if before.harmony != after.harmony {
+        edits.push(Edit::SetHarmony {
+            node: after.harmony,
+        });
+    }
+    if before.timing != after.timing {
+        edits.push(Edit::SetLiveTiming {
+            timing: after.timing,
+        });
     }
     for inst in &after.instruments {
         match before.instruments.iter().find(|b| b.id == inst.id) {
@@ -848,11 +869,6 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
         }
     }
-    for part in &after.parts {
-        if before.parts.iter().find(|b| b.id == part.id) != Some(part) {
-            edits.push(Edit::PutPart { part: part.clone() });
-        }
-    }
     for lane in &after.lanes {
         if before.lanes.iter().find(|b| b.id == lane.id) != Some(lane) {
             edits.push(Edit::PutLane { lane: lane.clone() });
@@ -862,6 +878,13 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         if before.sections.iter().find(|b| b.id == sec.id) != Some(sec) {
             edits.push(Edit::PutSection {
                 section: sec.clone(),
+            });
+        }
+    }
+    for instance in &after.instances {
+        if before.instances.iter().find(|b| b.id == instance.id) != Some(instance) {
+            edits.push(Edit::PutInstance {
+                instance: instance.clone(),
             });
         }
     }
@@ -901,6 +924,11 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             edits.push(Edit::RemoveMacro { index: mc.index });
         }
     }
+    for instance in &before.instances {
+        if !after.instances.iter().any(|a| a.id == instance.id) {
+            edits.push(Edit::RemoveInstance { id: instance.id });
+        }
+    }
     for sec in &before.sections {
         if !after.sections.iter().any(|a| a.id == sec.id) {
             edits.push(Edit::RemoveSection { id: sec.id });
@@ -934,19 +962,14 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
         }
     }
-    for part in &before.parts {
-        if !after.parts.iter().any(|a| a.id == part.id) {
-            edits.push(Edit::RemovePart { id: part.id });
-        }
-    }
     for inst in &before.instruments {
         if !after.instruments.iter().any(|a| a.id == inst.id) {
             edits.push(Edit::RemoveInstrument { id: inst.id });
         }
     }
-    for pat in &before.patterns {
-        if !after.patterns.iter().any(|a| a.id == pat.id) {
-            edits.push(Edit::RemovePattern { id: pat.id });
+    for node in &before.nodes {
+        if !after.nodes.iter().any(|a| a.id == node.id) {
+            edits.push(Edit::RemoveNode { id: node.id });
         }
     }
     for ch in &before.mixer.channels {
@@ -1075,6 +1098,16 @@ impl Take {
         self.end_step.saturating_sub(self.header.start_step)
     }
 
+    /// Steps per bar in this take's header song meter.
+    pub fn steps_per_bar(&self) -> u64 {
+        self.header.project.time_signature.steps_per_bar() as u64
+    }
+
+    /// Whole bars spanned by this take (at least 1) in its header song meter.
+    pub fn bars(&self) -> u64 {
+        self.steps().div_ceil(self.steps_per_bar()).max(1)
+    }
+
     /// Replay the take through the same [`PerformanceState`] fold used live.
     pub fn states(&self) -> Result<Vec<(u64, PerformanceState)>> {
         let mut state = PerformanceState {
@@ -1082,29 +1115,34 @@ impl Take {
             flags: self.header.flags.clone(),
             active: self.header.active.clone(),
             timeline: self.header.segment,
+            live_values: Vec::new(),
         };
         let mut states = vec![(0, state.clone())];
         for event in &self.events {
             let change = match &event.change {
-                TakeChange::Launch { lane, part } => {
+                TakeChange::Launch { lane, entry } => {
                     ensure!(
                         state.project.lane(*lane).is_some(),
                         "Take launches into missing lane {lane}"
                     );
                     ensure!(
-                        state.project.part(part.part).is_some(),
-                        "Take launches missing part {}",
-                        part.part
+                        state.project.node(entry.node).is_some(),
+                        "Take launches missing node {}",
+                        entry.node
                     );
                     Change::Launch {
                         lane: *lane,
-                        part: *part,
+                        entry: *entry,
                     }
                 }
                 TakeChange::Release { lane } => Change::Release { lane: *lane },
                 TakeChange::ReleaseAll => Change::ReleaseAll,
                 TakeChange::Flags { flags } => Change::Flags {
                     flags: flags.clone(),
+                },
+                TakeChange::LiveValue { target, value } => Change::LiveValue {
+                    target: *target,
+                    value: *value,
                 },
                 TakeChange::Segment { segment } => Change::Timeline { segment: *segment },
                 TakeChange::Edits { edits } => {
@@ -1138,7 +1176,14 @@ impl Take {
     /// instruments, the mixer, channel flags, tempo, key, or the ring window
     /// roll forward. Supports takes of arbitrary length.
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
-        let tail_steps = u64::from(tail_bars).saturating_mul(STEPS_PER_BAR as u64);
+        let states = self.states()?;
+        let final_spb = states
+            .last()
+            .map_or(self.header.project.time_signature, |(_, s)| {
+                s.project.time_signature
+            })
+            .steps_per_bar() as u64;
+        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
         let total = self
             .steps()
             .checked_add(tail_steps)
@@ -1148,7 +1193,6 @@ impl Take {
         let end = start
             .checked_add(total)
             .context("Take end step overflowed")?;
-        let states = self.states()?;
         let segments: Vec<LiveSegment<'_>> = states
             .iter()
             .map(|(from, state)| LiveSegment {
@@ -1158,6 +1202,7 @@ impl Take {
                 active: &state.active,
                 timeline: state.timeline,
                 audition: None,
+                live_values: &state.live_values,
             })
             .collect();
         let mut scores = Vec::new();
@@ -1165,8 +1210,7 @@ impl Take {
         while win_start < end {
             let remaining = end - win_start;
             let win_steps = remaining.min(LIVE_RING_STEPS);
-            let win_bars = win_steps.div_ceil(STEPS_PER_BAR as u64) as usize;
-            let win_end = win_start + (win_bars * STEPS_PER_BAR) as u64;
+            let win_end = win_start + win_steps;
 
             let start_idx = states
                 .partition_point(|(from, _)| *from <= win_start)
@@ -1174,9 +1218,9 @@ impl Take {
             let mut statics = (&states[start_idx].1.project, &states[start_idx].1.flags);
             scores.push((
                 win_start,
-                statics
-                    .0
-                    .compile_live_window(statics.1, win_start, win_bars, &segments)?,
+                statics.0.compile_live_steps_with_audition(
+                    statics.1, win_start, win_steps, &segments, None,
+                )?,
             ));
 
             for (from, state) in &states[start_idx + 1..] {
@@ -1191,11 +1235,12 @@ impl Take {
                 statics = (&state.project, &state.flags);
                 scores.push((
                     *from,
-                    state.project.compile_live_window(
+                    state.project.compile_live_steps_with_audition(
                         &state.flags,
                         win_start,
-                        win_bars,
+                        win_steps,
                         &segments,
+                        None,
                     )?,
                 ));
             }
@@ -1218,7 +1263,7 @@ mod tests {
         modified.title = "Edited Demo".into();
         modified.bpm = 142.5;
         modified.end = EndRule::Continue;
-        modified.patterns[0].name = "Motif Prime".into();
+        modified.nodes[0].name = Some("Motif Prime".into());
         modified.lanes[0].placements.pop();
         let edits = diff_project_edits(&base, &modified);
         assert!(!edits.is_empty());
@@ -1230,7 +1275,7 @@ mod tests {
         assert_eq!(rebuilt.title, modified.title);
         assert_eq!(rebuilt.bpm, modified.bpm);
         assert_eq!(rebuilt.end, modified.end);
-        assert_eq!(rebuilt.patterns[0].name, "Motif Prime");
+        assert_eq!(rebuilt.nodes[0].name.as_deref(), Some("Motif Prime"));
         assert_eq!(
             rebuilt.lanes[0].placements.len(),
             modified.lanes[0].placements.len()
@@ -1347,7 +1392,8 @@ mod tests {
 
     #[test]
     fn journal_clamps_monotonic_timestamps_and_take_compile_skips_removed_instruments() {
-        use crate::material::{Modulation, ModulationTarget};
+        use crate::material::Modulation;
+        use crate::params::VoiceSlotParam;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("monotonic.take.jsonl");
         let base = Project::demo();
@@ -1362,18 +1408,46 @@ mod tests {
         assert_eq!(journal.events()[0].at, 20);
         assert_eq!(journal.events()[1].at, 20);
 
+        // Record a live Launchable override and a Score ParamAddress LiveValue to verify
+        // JSONL roundtrip and PerformanceState replay.
+        let score_addr = ParamAddress::Lane {
+            lane: base.lanes[0].id,
+            slot: VoiceSlotParam::Dynamics,
+        };
+        journal.record(&[
+            Landed {
+                at: 32,
+                change: Change::Launch {
+                    lane: base.lanes[0].id,
+                    entry: base.lanes[0].launch[0],
+                },
+                label: "launch motif".into(),
+            },
+            Landed {
+                at: 48,
+                change: Change::LiveValue {
+                    target: score_addr,
+                    value: Some(0.65),
+                },
+                label: "live dynamics".into(),
+            },
+        ]);
+
         // Remove instrument 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
         // gracefully skips arrangement steps referencing removed instruments across segments!
         let mut trimmed = base.clone();
         trimmed.ducks.clear();
         trimmed.lanes.retain(|l| l.id != 3);
-        trimmed.parts.retain(|p| p.instrument != 3);
         trimmed.instruments.retain(|i| i.id != 3);
         let edits = diff_project_edits(&base, &trimmed);
         journal.record_song(80, Some(edits), &trimmed, "remove kick");
         let take = journal.seal(128).unwrap().unwrap();
         let reloaded = Take::load(&path).unwrap();
-        assert_eq!(reloaded.events.len(), 3);
+        assert_eq!(reloaded.events.len(), 5);
+        let replayed = reloaded.states().unwrap();
+        assert!(replayed
+            .iter()
+            .any(|(at, st)| *at == 48 && st.live_values.contains(&(score_addr, 0.65))));
         let compiled = take.compile(0).unwrap();
         assert!(compiled.len() >= 2);
 
@@ -1381,12 +1455,12 @@ mod tests {
         let mut with_macro = base.clone();
         let mac = crate::macros::MacroControl::new(0, "M1");
         with_macro.macros.push(mac);
-        let pat_id = with_macro.patterns[6].id;
+        let node_id = with_macro.nodes[6].id;
         with_macro.modulations.push(Modulation {
             id: with_macro.max_id() + 1,
             name: "Auto M1".into(),
-            target: ModulationTarget::Macro { index: 0 },
-            pattern: pat_id,
+            target: ParamAddress::Macro { index: 0 },
+            node: node_id,
         });
         let remove_edits = diff_project_edits(&with_macro, &base);
         let mut rebuilt = with_macro.clone();

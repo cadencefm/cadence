@@ -1,6 +1,8 @@
 //! 5-tab File Hub modal (`gf`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{
+    centered_window_start, trim_label, trim_path_tail, DisplayList, Rect, TextAlign,
+};
 use crate::theme::Theme;
 
 pub(super) fn draw_file_hub(
@@ -29,7 +31,7 @@ pub(super) fn draw_file_hub(
         dl.panel(
             tr,
             if *active {
-                theme.accent.focus.with_alpha(0.20)
+                theme.surface.recessed.mix(theme.accent.focus, 0.22)
             } else {
                 theme.surface.recessed
             },
@@ -48,7 +50,7 @@ pub(super) fn draw_file_hub(
             theme.font.small,
             *active,
             if *active {
-                theme.accent.focus
+                theme.text.primary
             } else {
                 theme.text.secondary
             },
@@ -62,8 +64,8 @@ pub(super) fn draw_file_hub(
     let fr = Rect::new(tabs_row.right() - fw, tabs_row.y + 2.0, fw, 24.0);
     dl.panel(
         fr,
-        theme.accent.warning_key.with_alpha(0.14),
-        theme.accent.warning_key.with_alpha(0.70),
+        theme.surface.recessed.mix(theme.accent.warning_key, 0.16),
+        theme.accent.warning_key.with_alpha(0.75),
         theme.radii.pill,
         1.0,
         0.0,
@@ -73,7 +75,7 @@ pub(super) fn draw_file_hub(
         finder_lbl,
         theme.font.small,
         true,
-        theme.accent.warning_key,
+        theme.text.primary,
         TextAlign::Center,
     );
 
@@ -84,15 +86,34 @@ pub(super) fn draw_file_hub(
     if let Some(editing) = &hub.editing_field {
         dl.panel(
             ctx_row,
-            theme.accent.focus.with_alpha(0.15),
+            theme.surface.recessed.mix(theme.accent.focus, 0.18),
             theme.accent.focus,
             theme.radii.badge,
             1.2,
             0.20,
         );
+        let edit_rect = ctx_row.inset(10.0, 0.0);
+        let max_edit_line = (edit_rect.w / cw) as usize;
+        let prefix = "EDIT PATH: ";
+        let suffix = "▏   (Enter apply · Ctrl+u clear · Esc cancel)";
+        let fixed = prefix.chars().count() + suffix.chars().count();
+        let edit_line = if max_edit_line > fixed + 4 {
+            format!(
+                "{prefix}{}{suffix}",
+                trim_path_tail(editing, max_edit_line - fixed)
+            )
+        } else {
+            format!(
+                "{prefix}{}▏",
+                trim_path_tail(
+                    editing,
+                    max_edit_line.saturating_sub(prefix.chars().count() + 1)
+                )
+            )
+        };
         dl.text(
-            ctx_row.inset(10.0, 0.0),
-            format!("EDIT PATH: {editing}▏   (Enter apply · Ctrl+u clear · Esc cancel)"),
+            edit_rect,
+            edit_line,
             theme.font.small,
             true,
             theme.text.primary,
@@ -132,9 +153,18 @@ pub(super) fn draw_file_hub(
                 (dir_rect.w - 16.0).max(40.0)
             };
             let max_dir = (path_w / cw) as usize;
+            let dir_prefix = "DIR: ";
+            let dir_text = if max_dir > dir_prefix.len() + 2 {
+                format!(
+                    "{dir_prefix}{}",
+                    trim_path_tail(&hub.current_dir, max_dir - dir_prefix.len())
+                )
+            } else {
+                trim_path_tail(&hub.current_dir, max_dir)
+            };
             dl.text(
                 Rect::new(dir_rect.x + 8.0, dir_rect.y, path_w, dir_rect.h),
-                trim_label(&format!("DIR: {}", hub.current_dir), max_dir),
+                dir_text,
                 theme.font.small,
                 false,
                 theme.text.secondary,
@@ -198,7 +228,7 @@ pub(super) fn draw_file_hub(
                 "Enter execute row  ·  e edit path inline  ·  F pick path/folder in Finder"
             }
             cadence_app::FileHubTab::Export => {
-                "Alt+h/l or ,/. adjust mode/scope/rate  ·  e edit output  ·  F Finder  ·  Enter render"
+                "e edit (h/l cycle mode/scope/rate or edit path)  ·  F Finder  ·  Enter cycle/render"
             }
             _ => "",
         };
@@ -262,7 +292,7 @@ pub(super) fn draw_file_hub(
     );
     let row_h = if is_form { 44.0 } else { 25.0 };
     let visible = (list_inner.h / row_h).floor().max(1.0) as usize;
-    let first = scroll_window_centered(sel_item_idx, items.len(), visible);
+    let first = centered_window_start(sel_item_idx, items.len(), visible);
     dl.push_clip(list_inner);
 
     if items.is_empty() {
@@ -324,23 +354,23 @@ pub(super) fn draw_file_hub(
                     dl.panel(
                         r,
                         if row.is_action {
-                            badge_col.with_alpha(0.18)
+                            theme.surface.recessed.mix(badge_col, 0.20)
                         } else {
                             theme.surface.selection
                         },
                         if row.is_action {
                             badge_col
                         } else {
-                            theme.accent.focus.with_alpha(0.85)
+                            theme.accent.focus
                         },
                         theme.radii.badge,
-                        1.1,
+                        1.2,
                         if row.is_action { 0.25 } else { 0.10 },
                     );
                 } else {
                     dl.rounded(
                         r,
-                        theme.surface.elevated.with_alpha(0.55),
+                        theme.surface.recessed.mix(theme.surface.elevated, 0.55),
                         theme.radii.badge,
                     );
                 }
@@ -349,8 +379,8 @@ pub(super) fn draw_file_hub(
                 let br = Rect::new(r.x + 6.0, r.y + (r.h - 17.0) * 0.5, bw, 17.0);
                 dl.panel(
                     br,
-                    badge_col.with_alpha(0.16),
-                    badge_col.with_alpha(0.65),
+                    theme.surface.recessed.mix(badge_col, 0.18),
+                    badge_col.with_alpha(0.75),
                     theme.radii.badge,
                     1.0,
                     0.0,
@@ -360,7 +390,7 @@ pub(super) fn draw_file_hub(
                     row.badge,
                     theme.font.small - 1.5,
                     true,
-                    badge_col,
+                    theme.text.primary,
                     TextAlign::Center,
                 );
 
@@ -375,57 +405,64 @@ pub(super) fn draw_file_hub(
                         &row.label,
                         theme.font.body,
                         row.selected || row.is_action,
-                        if row.is_action && row.selected {
-                            badge_col
-                        } else if row.selected {
-                            theme.accent.focus
-                        } else {
-                            theme.text.primary
-                        },
+                        theme.text.primary,
                         TextAlign::Left,
                     );
                     let val_w = (content_w - lbl_w - 8.0).max(80.0);
                     let max_val = (val_w / cw) as usize;
                     dl.text(
                         Rect::new(top_r.x + lbl_w + 8.0, top_r.y, val_w, top_r.h),
-                        trim_label(&row.value, max_val),
+                        trim_path_or_label(&row.value, max_val),
                         theme.font.small,
                         row.selected,
-                        theme.accent.warning_key,
+                        if row.selected {
+                            theme.text.primary
+                        } else {
+                            theme.accent.warning_key
+                        },
                         TextAlign::Right,
                     );
                     let max_det = (content_w / theme.char_width(theme.font.small - 1.0)) as usize;
                     dl.text(
                         sub_r,
-                        trim_label(&row.detail, max_det),
+                        trim_path_or_label(&row.detail, max_det),
                         theme.font.small - 1.0,
                         false,
-                        theme.text.muted,
+                        if row.selected {
+                            theme.text.secondary
+                        } else {
+                            theme.text.muted
+                        },
                         TextAlign::Left,
                     );
                 } else {
-                    let det_w = (content_w * 0.42).min(300.0);
+                    let det_w = (content_w * 0.50).min(440.0);
                     let lbl_w = (content_w - det_w - 8.0).max(120.0);
                     dl.text(
                         Rect::new(content_x, r.y, lbl_w, r.h),
                         trim_label(&row.label, (lbl_w / cw) as usize),
                         theme.font.small,
                         row.selected,
-                        if row.is_dir {
+                        if row.selected {
+                            theme.text.primary
+                        } else if row.is_dir {
                             theme.accent.warning_key
-                        } else if row.selected {
-                            theme.accent.focus
                         } else {
                             theme.text.primary
                         },
                         TextAlign::Left,
                     );
+                    let det_cw = theme.char_width(theme.font.small - 0.5);
                     dl.text(
                         Rect::new(r.right() - det_w - 8.0, r.y, det_w, r.h),
-                        trim_label(&row.detail, (det_w / cw) as usize),
+                        trim_path_or_label(&row.detail, (det_w / det_cw) as usize),
                         theme.font.small - 0.5,
                         false,
-                        theme.text.muted,
+                        if row.selected {
+                            theme.text.secondary
+                        } else {
+                            theme.text.muted
+                        },
                         TextAlign::Right,
                     );
                 }
@@ -447,7 +484,7 @@ pub(super) fn draw_file_hub(
     let max_p = (b_inner.w / cw) as usize;
     dl.text(
         Rect::new(b_inner.x, b_inner.y, b_inner.w, 18.0),
-        trim_label(&hub.preview, max_p),
+        trim_path_or_label(&hub.preview, max_p),
         theme.font.small,
         true,
         theme.accent.focus,
@@ -461,19 +498,29 @@ pub(super) fn draw_file_hub(
             } else {
                 theme.accent.playhead
             };
+            let meta_suffix = format!(
+                "  ·  {} file{}  ·  {:.1}s @ {} Hz",
+                sum.files_written,
+                if sum.files_written == 1 { "" } else { "s" },
+                sum.duration_sec,
+                sum.sample_rate
+            );
+            let export_prefix = "LAST EXPORT: ";
+            let overhead = export_prefix.chars().count() + meta_suffix.chars().count();
+            let export_line = if max_p > overhead + 6 {
+                format!(
+                    "{export_prefix}{}{meta_suffix}",
+                    trim_path_tail(&sum.target, max_p - overhead)
+                )
+            } else {
+                trim_label(
+                    &format!("{export_prefix}{}{meta_suffix}", sum.target),
+                    max_p,
+                )
+            };
             dl.text(
                 Rect::new(b_inner.x, b_inner.y + 22.0, b_inner.w, 18.0),
-                trim_label(
-                    &format!(
-                        "LAST EXPORT: {}  ·  {} file{}  ·  {:.1}s @ {} Hz",
-                        sum.target,
-                        sum.files_written,
-                        if sum.files_written == 1 { "" } else { "s" },
-                        sum.duration_sec,
-                        sum.sample_rate
-                    ),
-                    max_p,
-                ),
+                export_line,
                 theme.font.small,
                 false,
                 theme.text.primary,
@@ -511,7 +558,7 @@ pub(super) fn draw_file_hub(
                     "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter run  ·  e edit path  ·  F Finder  ·  Esc close"
                 }
                 cadence_app::FileHubTab::Export => {
-                    "H/L Tab 1–5 tabs  ·  j/k row  ·  Alt+h/l ,/. adjust  ·  e edit path  ·  Enter render  ·  F Finder  ·  Esc close"
+                    "H/L Tab 1–5 tabs  ·  j/k row  ·  e edit  ·  Enter cycle/render  ·  F Finder  ·  Esc close"
                 }
             }
         };
@@ -529,4 +576,204 @@ pub(super) fn draw_file_hub(
     }
 
     dl.pop_clip();
+}
+
+fn looks_like_path(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() || s.contains(" / ") || s.contains("+/-") {
+        return false;
+    }
+    if s.starts_with('/')
+        || s.starts_with("~/")
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || s.starts_with('\\')
+    {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if let Some((head, tail)) = s.split_once('/') {
+        !head.is_empty()
+            && !tail.is_empty()
+            && !head.contains(' ')
+            && !tail.starts_with(' ')
+            && (tail.contains('/') || tail.contains('.') || head.len() >= 2)
+    } else {
+        s.contains('\\')
+    }
+}
+
+/// Tail-truncate filesystem paths (including `"Quick Save (<path> · clean)"` and
+/// `"Prefix · <path>"` wrappers) while preserving right-truncation for plain prose.
+fn trim_path_or_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if looks_like_path(text) {
+        return trim_path_tail(text, max_chars);
+    }
+    for prefix in ["Quick Save (", "Save ("] {
+        if let Some(rest) = text.strip_prefix(prefix).and_then(|s| s.strip_suffix(')')) {
+            let (path_part, status_suffix) = if let Some((p, st)) = rest.rsplit_once(" · ") {
+                (p, format!(" · {st})"))
+            } else {
+                (rest, ")".into())
+            };
+            if looks_like_path(path_part) {
+                let overhead = prefix.chars().count() + status_suffix.chars().count();
+                if max_chars > overhead + 6 {
+                    return format!(
+                        "{prefix}{}{status_suffix}",
+                        trim_path_tail(path_part, max_chars - overhead)
+                    );
+                }
+                return trim_path_tail(path_part, max_chars);
+            }
+        }
+    }
+    if let Some((head, tail)) = text.rsplit_once(" · ") {
+        if looks_like_path(tail) {
+            let overhead = head.chars().count() + 3;
+            if max_chars > overhead + 8 {
+                return format!("{head} · {}", trim_path_tail(tail, max_chars - overhead));
+            }
+            return trim_path_tail(tail, max_chars);
+        }
+    }
+    trim_label(text, max_chars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::{FileHubRowView, FileHubView};
+    use cadence_app::FileHubTab;
+
+    #[test]
+    fn trim_path_or_label_handles_prose_and_wrapped_paths() {
+        // Prose labels still right-truncate; wrapped paths preserve their tail.
+        assert_eq!(
+            trim_path_or_label("Start a blank project with Settings defaults", 24),
+            "Start a blank project w…"
+        );
+        assert_eq!(
+            trim_path_or_label("Custom (8 bars · +/- adjusts)", 18),
+            "Custom (8 bars · …"
+        );
+        assert_eq!(
+            trim_path_or_label(
+                "Quick Save (/Users/studio/projects/cadence/examples/midnight-pulse/project.json · clean)",
+                52,
+            ),
+            "Quick Save (…/midnight-pulse/project.json · clean)"
+        );
+    }
+
+    #[test]
+    fn file_hub_quick_recent_and_export_output_path_tail_truncate_long_paths() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(20.0, 20.0, 720.0, 520.0);
+
+        let quick = FileHubView {
+            tabs: vec![("Quick Open", true), ("Browse", false)],
+            active_tab: FileHubTab::Quick,
+            current_dir: "/Users/studio/projects/cadence/workspace".into(),
+            query: String::new(),
+            searching: false,
+            editing_field: None,
+            rows: vec![
+                FileHubRowView {
+                    section: "PROJECT",
+                    badge: "NEW",
+                    label: "New Blank Project".into(),
+                    value: String::new(),
+                    detail: "Start a blank project with Settings defaults".into(),
+                    selected: false,
+                    is_action: true,
+                    is_dir: false,
+                },
+                FileHubRowView {
+                    section: "RECENT",
+                    badge: "PROJ",
+                    label: "project.json".into(),
+                    value: String::new(),
+                    detail: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse"
+                        .into(),
+                    selected: true,
+                    is_action: false,
+                    is_dir: false,
+                },
+            ],
+            cursor: 1,
+            preview: "Midnight Pulse · 124 BPM".into(),
+            export_summary: None,
+        };
+        let mut dl_q = DisplayList::new(760.0, 560.0, 1.0);
+        dl_q.begin_overlay();
+        draw_file_hub(&mut dl_q, rect, &quick, &theme);
+        assert_eq!(dl_q.current_clip(), dl_q.viewport);
+        let recent_detail = dl_q
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.contains("midnight-pulse"))
+            .expect("RECENT path must preserve trailing project folder name");
+        assert!(
+            recent_detail.text.starts_with("…/"),
+            "expected left/tail-truncated path starting with `…/`, got: {}",
+            recent_detail.text
+        );
+        assert!(
+            !dl_q
+                .overlay
+                .texts
+                .iter()
+                .any(|t| t.text.starts_with("/Users/studio/projects") && t.text.ends_with('…')),
+            "must not right-truncate RECENT path"
+        );
+
+        let export = FileHubView {
+            tabs: vec![("Export Audio", true)],
+            active_tab: FileHubTab::Export,
+            current_dir: "/Users/studio/projects/cadence/workspace".into(),
+            query: String::new(),
+            searching: false,
+            editing_field: None,
+            rows: vec![FileHubRowView {
+                section: "DESTINATION",
+                badge: "WAV",
+                label: "Output Path".into(),
+                value: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse/midnight-pulse.wav".into(),
+                detail: "16-bit PCM stereo WAV · e edit path · F Finder Save".into(),
+                selected: true,
+                is_action: false,
+                is_dir: false,
+            }],
+            cursor: 0,
+            preview: "Ready to render".into(),
+            export_summary: None,
+        };
+        let mut dl_e = DisplayList::new(760.0, 560.0, 1.0);
+        dl_e.begin_overlay();
+        draw_file_hub(&mut dl_e, rect, &export, &theme);
+        assert_eq!(dl_e.current_clip(), dl_e.viewport);
+        let out_val = dl_e
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.contains("midnight-pulse.wav"))
+            .expect("Export Output Path must preserve filename");
+        assert!(
+            out_val.text.starts_with("…/"),
+            "expected tail-truncated Export Output Path, got: {}",
+            out_val.text
+        );
+    }
 }

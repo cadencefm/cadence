@@ -8,16 +8,18 @@
 //! - 3 instruments & 3 lanes on ReBirth 1.x (`TB-303 A`, `TB-303 B`, `TR-808`), or 4 on
 //!   ReBirth 2.0 (adding `TR-909`), built as `RackPatch` Acid TB-303 synths (`AcidLowPass`
 //!   with velocity accent & `panel_pins`) and multi-zone drum `Rack` kits indexed by `drum_midi`
-//! - Deduplicated shared patterns, derived `Part.transpose` for transposed 303 motifs,
-//!   full non-empty bank `lane.parts` launchpads, dense `>6`-voice drum `PatternKind::Stack`
-//!   overflow layers, BPM-accurate TR-909 flams, and Global Shuffle via `PatternKind::Swing`
+//! - Deduplicated shared `Node`s, `TransformOp::Transpose` sharing for transposed 303 motifs,
+//!   full non-empty bank `lane.launch` slots, fixed `Pitch::Midi` drum notes with BPM-calibrated
+//!   sub-step TR-909 flams inside flat `NodeBody::Notes`, and Global Shuffle via `TransformOp::Swing`
 //! - `Synths` and `Drums` Group busses, `Echo` Return bus driven via standard post-insert
-//!   `ChannelSend` + `ModulationTarget::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
+//!   `ChannelSend` + `ParamAddress::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
 //!   and Master/channel `Compressor`
-//! - Musical section detection with loop-region preservation, event-driven sub-bar Song Mode
-//!   placements with cross-bar TB-303 slide lookahead, and live Master/channel mute & gain,
-//!   knob/`ChannelPan`/`Send`/FX `Values` automation curves (leaving `macros` empty so direct
-//!   Instrument/Effect knob edits take effect immediately)
+//! - Musical form detection with loop-region preservation, reusable deduplicated `Section`
+//!   definitions placed as `SectionInstance`s (using relative `Item::Play` / `Item::Silence`),
+//!   event-driven sub-bar Song Mode placements with cross-bar TB-303 slide lookahead, and live
+//!   Master/channel mute & gain, knob/`ChannelParam::Pan`/`ParamAddress::Send`/FX `Values`
+//!   automation curves (leaving `macros` empty so direct Instrument/Effect knob edits take effect
+//!   immediately)
 
 mod automation;
 mod calibration;
@@ -28,6 +30,9 @@ mod parse_iff;
 mod parse_smf;
 mod patterns;
 mod sections;
+
+/// ReBirth RB-338 hardware patterns are fixed at 16 sixteenth-note steps per 4/4 bar.
+pub(super) const RBS_STEPS_PER_BAR: usize = 16;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +53,12 @@ use std::path::Path;
 pub(super) const TICKS_PER_BAR: u32 = 768;
 pub(super) const POS_PER_BAR: u32 = 32; // 32nd-note resolution in TRAK chunks (2 positions per 16th step)
 pub(super) const MAX_RBS_POS: u32 = 32_000; // 1000 bars × 32
+
+#[inline]
+pub(super) fn clamp_bpm(bpm: f64) -> f64 {
+    let bounds = cadence_core::material::TEMPO_BPM;
+    bpm.clamp(*bounds.start(), *bounds.end())
+}
 
 /// Maximum `.rbs` file size accepted when reading from disk (16 MiB).
 pub const MAX_RBS_BYTES: u64 = 16 * 1024 * 1024;
@@ -108,14 +119,22 @@ pub fn import_rbs_bytes_with_presets(
 ) -> Result<(Project, RbsImportSummary)> {
     let song = parse_rbs(bytes)?;
     let (project, notices) = song.to_cadence_project_with_presets(fallback_title, catalog)?;
-    let placements: usize = project.lanes.iter().map(|l| l.placements.len()).sum();
+    let placements: usize = project
+        .lanes
+        .iter()
+        .map(|l| l.placements.len())
+        .sum::<usize>()
+        + project
+            .sheet_items()
+            .filter(|item| !item.is_silence())
+            .count();
     let summary = RbsImportSummary {
         title: project.title.clone(),
         version: song.version,
         bpm: project.bpm,
         bars: project.bars,
         song_mode: song.song_mode,
-        patterns: project.patterns.len(),
+        nodes: project.nodes.len(),
         placements,
         modulations: project.modulations.len(),
         notices,

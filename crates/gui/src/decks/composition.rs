@@ -1,0 +1,310 @@
+//! GPU Composition Graph, the Graph deck's second view: `SOURCES`, one `STAGE` column per
+//! level of visible transforms, `LANES`, and `INSTRUMENTS`, linked by solid (main/placed/sound)
+//! and dashed (side/control) patch cables with folded unnamed single-consumer inline chain pills
+//! and bypassed stage styling.
+//!
+//! Layout, node cards, offscreen stubs and cable rendering come from the shared
+//! [`crate::decks::cable_graph`] module.
+use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::decks::cable_graph::{
+    draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
+};
+use crate::display::{DisplayList, Rect};
+use crate::theme::{Color, Theme};
+use cadence_app::view::{
+    CompositionDeckView, CompositionEdgeKind, CompositionNode, CompositionTarget, UiModeKind,
+};
+
+fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> Color {
+    match kind {
+        CompositionEdgeKind::Main => theme.track_color(color_index).mix(theme.accent.focus, 0.35),
+        CompositionEdgeKind::Side => theme.accent.audition,
+        CompositionEdgeKind::Control => theme.accent.modulation,
+        CompositionEdgeKind::Placed => theme.accent.playhead,
+        CompositionEdgeKind::Sound => theme.accent.routing,
+    }
+}
+
+fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
+    match node.target {
+        CompositionTarget::Instrument(_) => theme
+            .accent
+            .routing
+            .mix(theme.track_color(node.color_index), 0.5),
+        CompositionTarget::Node(_) | CompositionTarget::Lane(_) => {
+            theme.track_color(node.color_index)
+        }
+    }
+}
+
+/// Flatten `CompositionNode::inline_chain` into individual compact pill labels (preserving order).
+fn collect_inline_pills(inline_chain: &[String]) -> Vec<String> {
+    let mut pills = Vec::new();
+    for entry in inline_chain {
+        for step in entry.split(" |> ").map(str::trim).filter(|s| !s.is_empty()) {
+            pills.push(step.to_owned());
+        }
+    }
+    pills
+}
+
+pub fn draw_composition(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &CompositionDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    let inner = draw_deck_frame(
+        dl,
+        area,
+        &DeckFrameSpec {
+            title: "COMPOSITION GRAPH",
+            right_badge: Some(&view.selected_summary),
+            accent: theme.accent.focus,
+            focused,
+            mode,
+        },
+        theme,
+    );
+    if inner.w < 240.0 || inner.h < 120.0 {
+        return;
+    }
+    dl.push_clip(inner);
+
+    let (legend_row, canvas) = inner.split_top(22.0);
+    draw_cable_legend(
+        dl,
+        legend_row,
+        &[
+            ("MAIN INPUT", theme.accent.focus),
+            ("SIDE (DASH)", theme.accent.audition),
+            ("CTRL (DASH)", theme.accent.modulation),
+            ("ON LANE", theme.accent.playhead),
+            ("SOUND", theme.accent.routing),
+            ("INLINE", theme.badges.inline_chain),
+        ],
+        None,
+        theme,
+    );
+
+    let card_pills: Vec<Vec<Vec<String>>> = view
+        .columns
+        .iter()
+        .map(|column| {
+            column
+                .nodes
+                .iter()
+                .map(|node| collect_inline_pills(&node.inline_chain))
+                .collect()
+        })
+        .collect();
+
+    let columns: Vec<CableColumn<'_>> = view
+        .columns
+        .iter()
+        .zip(&card_pills)
+        .map(|(column, col_pills)| {
+            let nodes = column
+                .nodes
+                .iter()
+                .zip(col_pills)
+                .map(|(node, pills)| {
+                    let mut card = CableNode::new(
+                        &node.name,
+                        &node.badge,
+                        node.detail.as_str(),
+                        node_accent(node, theme),
+                    );
+                    card.activity = if node.sounding && !node.bypassed {
+                        0.85
+                    } else {
+                        0.0
+                    };
+                    card.bypassed = node.bypassed;
+                    card.dimmed = node.unused;
+                    card.inline_pills = pills.as_slice();
+                    card.selected = node.selected;
+                    card.in_path = node.in_path;
+                    card
+                })
+                .collect();
+            CableColumn::new(&column.title, nodes)
+        })
+        .collect();
+
+    let edges: Vec<CableEdge<'_>> = view
+        .edges
+        .iter()
+        .map(|edge| {
+            CableEdge::new(
+                edge.from_col,
+                edge.from_row,
+                edge.to_col,
+                edge.to_row,
+                edge_color(edge.kind, edge.color_index, theme),
+                edge.highlighted,
+            )
+            .with_dashed(matches!(
+                edge.kind,
+                CompositionEdgeKind::Side | CompositionEdgeKind::Control
+            ))
+        })
+        .collect();
+
+    let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row);
+    draw_cable_graph(dl, canvas, &graph, theme);
+
+    dl.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::{CompositionColumn, CompositionEdge};
+
+    #[test]
+    fn composition_graph_draws_inline_pills_bypassed_stages_and_dashed_wires() {
+        let theme = Theme::cadence_dark();
+        let view = CompositionDeckView {
+            columns: vec![
+                CompositionColumn {
+                    title: "SOURCES".into(),
+                    nodes: vec![
+                        CompositionNode {
+                            target: CompositionTarget::Node(1),
+                            name: "Lift".into(),
+                            badge: "VALUES".into(),
+                            detail: "128 steps · Chorus harmony".into(),
+                            inline_chain: Vec::new(),
+                            color_index: 1,
+                            sounding: true,
+                            unused: false,
+                            bypassed: false,
+                            selected: true,
+                            in_path: true,
+                        },
+                        CompositionNode {
+                            target: CompositionTarget::Node(2),
+                            name: "Lead motif".into(),
+                            badge: "NOTES".into(),
+                            detail: "16 steps".into(),
+                            inline_chain: Vec::new(),
+                            color_index: 0,
+                            sounding: true,
+                            unused: false,
+                            bypassed: false,
+                            selected: false,
+                            in_path: false,
+                        },
+                    ],
+                },
+                CompositionColumn {
+                    title: "STAGE 1".into(),
+                    nodes: vec![CompositionNode {
+                        target: CompositionTarget::Node(3),
+                        name: "MutedShift".into(),
+                        badge: "TRANSPOSE · BYP".into(),
+                        detail: "-12 st · bypassed".into(),
+                        inline_chain: Vec::new(),
+                        color_index: 0,
+                        sounding: false,
+                        unused: false,
+                        bypassed: true,
+                        selected: false,
+                        in_path: true,
+                    }],
+                },
+                CompositionColumn {
+                    title: "LANES".into(),
+                    nodes: vec![CompositionNode {
+                        target: CompositionTarget::Lane(4),
+                        name: "Lead".into(),
+                        badge: "LANE".into(),
+                        detail: "1 placed · 1 launch".into(),
+                        inline_chain: vec!["Transpose +5 st |> Control cutoff".into()],
+                        color_index: 0,
+                        sounding: true,
+                        unused: false,
+                        bypassed: false,
+                        selected: false,
+                        in_path: true,
+                    }],
+                },
+                CompositionColumn {
+                    title: "INSTRUMENTS".into(),
+                    nodes: vec![CompositionNode {
+                        target: CompositionTarget::Instrument(5),
+                        name: "Pulse Lead".into(),
+                        badge: "RACK".into(),
+                        detail: "1 lane".into(),
+                        inline_chain: Vec::new(),
+                        color_index: 0,
+                        sounding: true,
+                        unused: false,
+                        bypassed: false,
+                        selected: false,
+                        in_path: true,
+                    }],
+                },
+            ],
+            edges: vec![
+                CompositionEdge {
+                    from_col: 0,
+                    from_row: 0,
+                    to_col: 2,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Control,
+                    highlighted: true,
+                    color_index: 1,
+                },
+                CompositionEdge {
+                    from_col: 0,
+                    from_row: 1,
+                    to_col: 1,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Main,
+                    highlighted: false,
+                    color_index: 0,
+                },
+                CompositionEdge {
+                    from_col: 1,
+                    from_row: 0,
+                    to_col: 2,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Placed,
+                    highlighted: true,
+                    color_index: 0,
+                },
+                CompositionEdge {
+                    from_col: 2,
+                    from_row: 0,
+                    to_col: 3,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Sound,
+                    highlighted: true,
+                    color_index: 0,
+                },
+            ],
+            selected_col: 0,
+            selected_row: 0,
+            selected_summary: "Lift · Values · 128 steps".into(),
+        };
+        let mut dl = DisplayList::new(1080.0, 480.0, 1.0);
+        draw_composition(
+            &mut dl,
+            Rect::new(0.0, 0.0, 1080.0, 480.0),
+            &view,
+            true,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl.current_clip(), dl.viewport);
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("Lift")));
+        assert!(texts.iter().any(|t| t.contains("MutedShift")));
+        assert!(texts.iter().any(|t| t.contains("Transpose +5")));
+        assert!(texts.iter().any(|t| t.contains("Pulse Lead")));
+    }
+}

@@ -305,6 +305,10 @@ impl SessionDir {
         self.root.join("ear.wav")
     }
 
+    pub fn eye_png_path(&self) -> PathBuf {
+        self.root.join("eye.png")
+    }
+
     /// Root directory containing all per-project session directories on this host.
     pub fn sessions_dir() -> Result<PathBuf> {
         Ok(platform_state_dir()?.join("sessions"))

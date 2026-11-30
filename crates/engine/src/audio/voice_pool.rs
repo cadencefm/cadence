@@ -53,6 +53,7 @@ pub(super) struct ZoneTriggerCtx<'a> {
     pub(super) project: &'a ScoreWindow,
     pub(super) samples: &'a SampleBank,
     pub(super) sample_rate: f64,
+    pub(super) bpm: f64,
     pub(super) rendered_frames: u64,
 }
 
@@ -219,6 +220,7 @@ pub(super) struct VoicePool {
     mono_last_pitch: Box<[MonoPitchSlot]>,
     mono_pitch_cursor: usize,
     controls_dirty: bool,
+    last_bpm: f64,
 }
 
 impl VoicePool {
@@ -240,6 +242,7 @@ impl VoicePool {
             mono_last_pitch,
             mono_pitch_cursor: 0,
             controls_dirty: true,
+            last_bpm: 0.0,
         }
     }
 
@@ -556,7 +559,7 @@ impl VoicePool {
         self.clear_preview_voices();
 
         let sr = ctx.sample_rate;
-        let bpm = ctx.project.bpm;
+        let bpm = ctx.bpm;
         let clock_seconds = ctx.rendered_frames as f64 / sr;
 
         match &request.kind {
@@ -785,7 +788,7 @@ impl VoicePool {
         mod_pos: f64,
     ) {
         let inst_index = usize::from(event.inst_idx);
-        let step_sec = ctx.project.step_seconds();
+        let step_sec = step_seconds_for_bpm(ctx.bpm);
         self.trigger_on_track(
             ctx,
             &TriggerRequest {
@@ -890,7 +893,7 @@ impl VoicePool {
             resolve_trigger_zone_state(ctx.project, req.inst_index, zone, auto_pos, req.locks);
 
         let sr = ctx.sample_rate;
-        let bpm = ctx.project.bpm;
+        let bpm = ctx.bpm;
         let clock_seconds = ctx.rendered_frames as f64 / sr;
         let gate_frames = req.live_key.is_none().then(|| {
             (req.gate_seconds.max(0.001) * sr)
@@ -1030,12 +1033,30 @@ impl VoicePool {
     }
 
     /// Apply continuous (non-Step) Rack, Zone, Module, and Cable modulation lanes
-    /// to every active voice while respecting trigger-time parameter lock bitmasks.
-    pub(super) fn update_continuous_controls(&mut self, project: &ScoreWindow, auto_pos: f64) {
+    /// to every active voice while respecting trigger-time parameter lock bitmasks,
+    /// and propagate per-step tempo changes cleanly into active tempo-synced modules.
+    pub(super) fn update_continuous_controls(
+        &mut self,
+        project: &ScoreWindow,
+        auto_pos: f64,
+        bpm: f64,
+    ) {
         let dirty = self.controls_dirty;
         self.controls_dirty = false;
+        let bpm_changed = (bpm - self.last_bpm).abs() > 1e-9 || !self.last_bpm.is_finite();
+        if bpm_changed {
+            self.last_bpm = bpm;
+        }
         if self.active_voice_count == 0 {
             return;
+        }
+        if bpm_changed {
+            for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+                let voice = &mut self.voices[slot_u16 as usize];
+                if voice.active {
+                    voice.modular.set_bpm(bpm);
+                }
+            }
         }
 
         let mut active_tracks_mask = 0u32;
@@ -1182,7 +1203,7 @@ impl VoicePool {
                                 zone,
                                 z_pan,
                                 eff_rack_tune,
-                                project.bpm,
+                                bpm,
                             );
                         }
                     } else {

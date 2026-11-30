@@ -1,10 +1,13 @@
-//! Performing: launching parts over the arrangement, live mute and solo,
-//! staging, and live edits on the single performance clock.
+//! Performing: launching nodes over the arrangement, live mute and solo,
+//! live parameter values, staging, and live edits on the single performance clock.
 use super::{Action, App, KeyCode, KeyEvent, Mode, Outcome};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::live::{beats_until, position_label, Change, Landed, StagedChange};
-use cadence_core::material::{Boundary, Edit, EditTiming, Id, LanePart, Project};
+use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
+use cadence_core::material::{
+    Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, Project, MAX_LITERAL_STEPS,
+};
 use cadence_core::mixer::{ChannelRef, LiveFlags};
+use cadence_core::params::ParamAddress;
 use cadence_core::runtime::MidiMessage;
 use std::sync::Arc;
 
@@ -12,6 +15,17 @@ use std::sync::Arc;
 pub const LANE_KEYS: [char; 10] = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
 /// Keys that move the song to a section in Jam and on Alt, in section order.
 pub const SECTION_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+
+/// Keep landed/cancelled status lines readable when many changes fire on the same boundary:
+/// up to 3 labels render verbatim; 4+ collapse to the first 2 plus `+{remaining} more`.
+fn summarize_change_labels(labels: &[String]) -> String {
+    if labels.len() <= 3 {
+        labels.join(" · ")
+    } else {
+        let remaining = labels.len() - 2;
+        format!("{} · {} · +{remaining} more", labels[0], labels[1])
+    }
+}
 
 impl App {
     /// Lanes strictly in the active bank (`10` per bank).
@@ -64,7 +78,7 @@ impl App {
     }
 
     /// Ordered live-launch quantization choices: standard musical grid boundaries plus
-    /// `Boundary::Cycle { pattern }` for every pattern in the current project.
+    /// `Boundary::Cycle { node }` for every named/shared node in the current project.
     pub(crate) fn live_boundary_choices(&self) -> Vec<Boundary> {
         let mut choices = vec![
             Boundary::Now,
@@ -78,8 +92,11 @@ impl App {
         if matches!(current, Boundary::Bars { .. }) && !choices.contains(&current) {
             choices.push(current);
         }
-        for pat in &self.doc.project().patterns {
-            choices.push(Boundary::Cycle { pattern: pat.id });
+        let project = self.doc.project();
+        for node in &project.nodes {
+            if !project.is_inline_node(node.id) || current == (Boundary::Cycle { node: node.id }) {
+                choices.push(Boundary::Cycle { node: node.id });
+            }
         }
         choices
     }
@@ -146,6 +163,19 @@ impl App {
         Ok(())
     }
 
+    /// Format a transport step as its musical `bar.beat.step` song position,
+    /// matching the transport header (raw step during solo audition, timeline-mapped
+    /// song position otherwise).
+    pub(crate) fn transport_step_position_label(&self, transport_step: u64) -> String {
+        let step = if self.is_solo_auditioning() {
+            transport_step
+        } else {
+            let clamped = transport_step.max(self.live.heard_segment().from);
+            self.song_position(clamped)
+        };
+        position_label_in(step, &self.project().bar_map())
+    }
+
     pub(super) fn record_landed(&mut self, landed: Vec<Landed>) {
         if landed.is_empty() {
             return;
@@ -155,10 +185,11 @@ impl App {
             take.record(&landed);
             self.takes.saved = false;
         }
+        let landed_at = landed.last().map_or(0, |l| l.at);
         self.status = format!(
             "Landed at {} · {}",
-            position_label(landed.last().map_or(0, |l| l.at)),
-            labels.join(" · ")
+            self.transport_step_position_label(landed_at),
+            summarize_change_labels(&labels)
         );
     }
 
@@ -208,24 +239,28 @@ impl App {
     }
 
     /// Propagate a live-flag change. Lane mutes/solos land on the boundary when
-    /// playing; channel mutes/solos affect the static mixer and take effect now.
+    /// playing; channel mutes/solos affect the static mixer and take effect now
+    /// without landing pending launches, lane flags, or timeline remaps.
+    /// Returns `Some(pending_id)` when a lane-flag change remains queued for a future boundary.
     fn live_flags_changed(
         &mut self,
         previous: &LiveFlags,
         boundary: Boundary,
         label: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
+        let mut pending_id = None;
         if !previous.mixer_compatible(self.doc.flags()) {
-            let landed = self.live.land_all();
-            self.record_landed(landed);
-            self.live.reset_heard(self.doc.project(), self.doc.flags());
+            self.live.apply_channel_flags(self.doc.flags());
             if let Some(take) = self.takes.active.as_mut() {
-                take.record_flags(self.live.next_step, self.doc.flags().clone(), label);
+                take.record_flags(self.live.next_step, self.live.heard_flags().clone(), label);
                 self.takes.saved = false;
             }
-        } else {
+        }
+        let lane_changed = previous.muted_lanes != self.doc.flags().muted_lanes
+            || previous.solo_lanes != self.doc.flags().solo_lanes;
+        if lane_changed {
             let at = self.live.boundary(self.doc.project(), boundary)?;
-            self.live.enqueue(
+            let id = self.live.enqueue(
                 at,
                 Change::Flags {
                     flags: self.doc.flags().clone(),
@@ -233,9 +268,13 @@ impl App {
                 label.to_string(),
             );
             let landed = self.live.land_due();
+            if self.live.pending.iter().any(|p| p.id == id) {
+                pending_id = Some(id);
+            }
             self.record_landed(landed);
         }
-        self.refresh_audio()
+        self.refresh_audio()?;
+        Ok(pending_id)
     }
 
     /// Lane and channel mute/solo are live state: saved as how you left them,
@@ -248,8 +287,11 @@ impl App {
         }
         self.live.sequence += 1;
         let boundary = self.doc.project().timing.launch;
-        self.live_flags_changed(&previous, boundary, &label)?;
-        self.status = self.describe_landing(&label);
+        let pending_id = self.live_flags_changed(&previous, boundary, &label)?;
+        self.status = match pending_id {
+            Some(id) => self.describe_landing(&label, id),
+            None => label,
+        };
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -352,17 +394,366 @@ impl App {
         self.set_live_flags(next, label)
     }
 
-    pub(super) fn describe_landing(&self, label: &str) -> String {
-        let Some(pending) = self.live.pending.last() else {
-            return label.to_string();
+    /// Give any valid parameter address (Sound or Score, written or driven) a live value
+    /// in normalized `0.0..=1.0`, or release it back to its written/driven value with `None`.
+    ///
+    /// A live value is heard at once in place of the written or driven value. It is a
+    /// performance gesture, not an edit: the song is not changed, there is nothing to undo,
+    /// and an armed take records it.
+    pub(crate) fn set_live_value(
+        &mut self,
+        target: ParamAddress,
+        value: Option<f32>,
+        label: String,
+    ) -> Result<Outcome> {
+        self.doc.project().validate_address(target)?;
+        if let Some(value) = value {
+            ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "A live value is within 0.0..=1.0 (or 0%..=100%)"
+            );
+        }
+        if value.is_none() && self.live.live_value(target).is_none() {
+            self.status = "That parameter has no live value".into();
+            return Ok(Outcome::default());
+        }
+        let landed = self.live.set_live_value(target, value, label.clone());
+        if let Some(take) = self.takes.active.as_mut() {
+            take.record(&[landed]);
+            self.takes.saved = false;
+        }
+        self.refresh_audio()?;
+        self.status = label;
+        Ok(Outcome {
+            changed: true,
+            ..Outcome::default()
+        })
+    }
+
+    /// Ride or release any valid parameter address (Sound or Score, written or driven).
+    pub(crate) fn apply_live_value(
+        &mut self,
+        target: ParamAddress,
+        value: Option<f32>,
+    ) -> Result<Outcome> {
+        self.doc.project().validate_address(target)?;
+        let name = self
+            .doc
+            .project()
+            .driver(target)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| self.param_label(target));
+        match value {
+            Some(value) => self.ride(target, &name, value),
+            None => match self.release_live_value(target, &name)? {
+                Some(released) => Ok(released),
+                None => {
+                    self.status = if self.doc.project().driver(target).is_some() {
+                        format!("{name} already follows its curve")
+                    } else {
+                        format!("{name} has no live value")
+                    };
+                    Ok(Outcome::default())
+                }
+            },
+        }
+    }
+
+    /// Release every live value, returning each parameter to its written or driven value.
+    pub(crate) fn release_live_values(&mut self) -> Result<Outcome> {
+        let targets: Vec<ParamAddress> = self
+            .live
+            .live_values()
+            .iter()
+            .map(|(target, _)| *target)
+            .collect();
+        if targets.is_empty() {
+            self.status = "No live values to release".into();
+            return Ok(Outcome::default());
+        }
+        let count = targets.len();
+        for target in targets {
+            let landed = self.live.set_live_value(target, None, String::new());
+            if let Some(take) = self.takes.active.as_mut() {
+                take.record(&[landed]);
+                self.takes.saved = false;
+            }
+        }
+        self.refresh_audio()?;
+        self.status = format!(
+            "Released {count} live value{} · written/driven values play again",
+            if count == 1 { "" } else { "s" }
+        );
+        Ok(Outcome {
+            changed: true,
+            ..Outcome::default()
+        })
+    }
+
+    /// Keep one active live value into the document as one undoable edit, then release it.
+    ///
+    /// - If a `Modulation` curve drives `target` and `!flatten`: inserts/updates a held
+    ///   `ValuePoint` breakpoint at the current song step (modulo the curve's period),
+    ///   freezing non-literal curve sources first if needed.
+    /// - If a `Modulation` curve drives `target` and `flatten`: removes the `Modulation`
+    ///   and writes the live value as the target's constant.
+    /// - Otherwise: writes the live value as the target's constant.
+    pub(crate) fn keep_live_value(
+        &mut self,
+        target: ParamAddress,
+        flatten: bool,
+    ) -> Result<Outcome> {
+        let value = self
+            .live
+            .live_value(target)
+            .with_context(|| format!("No live value is active on {}", self.param_label(target)))?;
+        self.keep_live_value_entries(vec![(target, value)], flatten)
+    }
+
+    /// Keep all active live values into the document as one undoable edit, then release them.
+    pub(crate) fn keep_all_live_values(&mut self, flatten: bool) -> Result<Outcome> {
+        let entries: Vec<(ParamAddress, f32)> = self.live.live_values().to_vec();
+        if entries.is_empty() {
+            self.status = "No live values to keep".into();
+            return Ok(Outcome::default());
+        }
+        self.keep_live_value_entries(entries, flatten)
+    }
+
+    fn keep_live_value_entries(
+        &mut self,
+        entries: Vec<(ParamAddress, f32)>,
+        flatten: bool,
+    ) -> Result<Outcome> {
+        let song_step = if self.transport.playing {
+            self.song_step_heard()
+        } else {
+            u64::from(self.arrange_ui.step)
         };
+        let freeze_needed = if flatten {
+            0
+        } else {
+            let project = self.doc.project();
+            entries
+                .iter()
+                .filter(|&&(target, _)| {
+                    project
+                        .driver(target)
+                        .and_then(|d| project.node(d.node))
+                        .is_some_and(|n| !matches!(n.body, NodeBody::Values { .. }))
+                })
+                .count()
+        };
+        let mut fresh_ids = if freeze_needed > 0 {
+            self.doc.fresh_ids(freeze_needed)?.into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        let mut edits = Vec::new();
+        let mut labels = Vec::new();
+        let mut used_node_names: Vec<String> = self
+            .doc
+            .project()
+            .nodes
+            .iter()
+            .filter_map(|n| n.name_str().map(str::to_string))
+            .collect();
+        let project = self.doc.project();
+
+        for &(target, norm) in &entries {
+            project.validate_address(target)?;
+            let drivers: Vec<Modulation> = project
+                .modulations
+                .iter()
+                .filter(|m| m.target == target)
+                .cloned()
+                .collect();
+            let param_label = self.param_label(target);
+            let formatted = self.format_param_normalized_value(target, norm);
+
+            if !drivers.is_empty() && !flatten {
+                let driver = &drivers[0];
+                let curve_node = project
+                    .node(driver.node)
+                    .context("Modulation curve node missing")?;
+                match &curve_node.body {
+                    NodeBody::Values { period, .. } => {
+                        let period_u64 = u64::from((*period).max(1));
+                        let step = (song_step % period_u64) as u32;
+                        edits.push(Edit::SetValue {
+                            node: curve_node.id,
+                            step,
+                            value: Some(norm),
+                        });
+                        labels.push(format!(
+                            "Kept {param_label} = {formatted} at step {} on {}",
+                            step + 1,
+                            curve_node.display_name()
+                        ));
+                    }
+                    _ => {
+                        let period = project.node_period(curve_node.id)?;
+                        ensure!(
+                            period >= 1 && period <= MAX_LITERAL_STEPS as u64,
+                            "Cannot insert breakpoint into derived curve '{}' (period {period}); pass flatten=true to write constant",
+                            curve_node.display_name()
+                        );
+                        let frozen_id = fresh_ids.next().context("Object ID pool exhausted")?;
+                        let frozen_name = crate::unique_name(
+                            &format!("{} kept", curve_node.display_name()),
+                            used_node_names.iter().map(String::as_str),
+                            Some(120),
+                        );
+                        used_node_names.push(frozen_name.clone());
+                        let step = (song_step % period) as u32;
+                        edits.push(Edit::FreezeNode {
+                            source: curve_node.id,
+                            id: frozen_id,
+                            name: Some(frozen_name.clone()),
+                            start: 0,
+                            length: period as usize,
+                        });
+                        edits.push(Edit::PutModulation {
+                            modulation: Modulation {
+                                node: frozen_id,
+                                ..driver.clone()
+                            },
+                        });
+                        edits.push(Edit::SetValue {
+                            node: frozen_id,
+                            step,
+                            value: Some(norm),
+                        });
+                        labels.push(format!(
+                            "Kept {param_label} = {formatted} at step {} on {frozen_name}",
+                            step + 1
+                        ));
+                    }
+                }
+            } else {
+                if flatten {
+                    for driver in &drivers {
+                        edits.push(Edit::RemoveModulation { id: driver.id });
+                    }
+                }
+                match target {
+                    ParamAddress::Macro { index } => {
+                        edits.push(Edit::SetMacroValue { index, value: norm });
+                    }
+                    other => {
+                        let (native, _, _) = self.resolve_param_normalized_display(other, norm)?;
+                        edits.push(Edit::SetParam {
+                            address: other,
+                            value: native,
+                        });
+                    }
+                }
+                if flatten && !drivers.is_empty() {
+                    labels.push(format!("Flattened {param_label} → {formatted}"));
+                } else {
+                    labels.push(format!("Kept {param_label} → {formatted}"));
+                }
+            }
+        }
+
+        let summary = if labels.len() == 1 {
+            labels.remove(0)
+        } else {
+            format!(
+                "Kept {} live values{}",
+                entries.len(),
+                if flatten { " (flattened)" } else { "" }
+            )
+        };
+        let out = self.commit(edits, summary.clone())?;
+        for &(target, _) in &entries {
+            if self.live.live_value(target).is_some() {
+                let landed = self.live.set_live_value(target, None, String::new());
+                if let Some(take) = self.takes.active.as_mut() {
+                    take.record(&[landed]);
+                    self.takes.saved = false;
+                }
+            }
+        }
+        self.refresh_audio()?;
+        self.status = summary;
+        Ok(out)
+    }
+
+    /// What drives `target` at the position being heard, or at the cursor when stopped.
+    pub(crate) fn driven_now(&self, target: ParamAddress) -> Option<crate::view::Driven> {
+        let query_time = if self.transport.playing {
+            self.song_step_heard()
+        } else {
+            self.arrange_ui.step as u64
+        };
+        self.driven_value_at(target, query_time as f64)
+    }
+
+    /// Set any valid parameter address live by hand: `name` is how the status line calls it.
+    pub(crate) fn ride(&mut self, target: ParamAddress, name: &str, value: f32) -> Result<Outcome> {
+        self.doc.project().validate_address(target)?;
+        let formatted = self.format_param_normalized_value(target, value);
+        let label = match self.driven_now(target) {
+            Some(driven) => format!(
+                "{name} live at {formatted} over {} · e + Bksp releases",
+                driven.curve
+            ),
+            None => format!("{name} live at {formatted} · e + Bksp releases"),
+        };
+        self.set_live_value(target, Some(value), label)
+    }
+
+    /// Nudge a parameter live by hand from where it is now (live value, active curve/section
+    /// value, or written value), using parameter-native fine/coarse increments.
+    pub(crate) fn nudge_live_value(
+        &mut self,
+        target: ParamAddress,
+        name: &str,
+        direction: i8,
+        coarse: bool,
+    ) -> Result<Outcome> {
+        self.doc.project().validate_address(target)?;
+        let current = self
+            .live
+            .live_value(target)
+            .or_else(|| self.driven_now(target).map(|driven| driven.value))
+            .or_else(|| self.read_param_normalized(target))
+            .unwrap_or(0.0);
+        let next =
+            self.param_native_nudge_normalized(target, current, i32::from(direction), coarse);
+        self.ride(target, name, next)
+    }
+
+    /// Release the live value of `target` if it has one. `None` when it has none, so the
+    /// caller's reset means what it meant before.
+    pub(crate) fn release_live_value(
+        &mut self,
+        target: ParamAddress,
+        name: &str,
+    ) -> Result<Option<Outcome>> {
+        if self.live.live_value(target).is_none() {
+            return Ok(None);
+        }
+        let label = match self.driven_now(target) {
+            Some(driven) => format!("{name} released · follows {}", driven.curve),
+            None => format!("{name} released · restored written value"),
+        };
+        self.set_live_value(target, None, label).map(Some)
+    }
+
+    pub(super) fn describe_landing(&self, label: &str, pending_id: u64) -> String {
         if !self.transport.playing {
             return label.to_string();
         }
+        let Some(pending) = self.live.pending.iter().find(|p| p.id == pending_id) else {
+            return label.to_string();
+        };
+        let bar_map = self.project().bar_map();
         format!(
             "{label} · lands at {} (in {} beats)",
-            position_label(pending.at),
-            beats_until(self.live.next_step, pending.at)
+            self.transport_step_position_label(pending.at),
+            beats_until_in(self.live.next_step, pending.at, &bar_map)
         )
     }
 
@@ -386,9 +777,12 @@ impl App {
             _ => (target.saturating_sub(1), target, true),
         };
         let mut out = self.observe_transport(step, next, playing, false);
-        if self.live.base != self.live.next_step.saturating_sub(1) / 16 * 16
-            && self.refresh_audio().is_ok()
-        {
+        let bar_start = self
+            .doc
+            .project()
+            .bar_map()
+            .snap_bar_down(self.live.next_step.saturating_sub(1));
+        if self.live.base != bar_start && self.refresh_audio().is_ok() {
             out.changed = true;
         }
         out
@@ -397,23 +791,24 @@ impl App {
     pub(super) fn launch(
         &mut self,
         lane: Id,
-        part: LanePart,
+        entry: Launchable,
         at: Option<Boundary>,
     ) -> Result<Outcome> {
         ensure!(self.lane(lane).is_some(), "Lane missing");
-        ensure!(self.part(part.part).is_some(), "Part missing");
+        ensure!(self.node(entry.node).is_some(), "Node missing");
         if self.staging.is_some() {
-            return self.stage(StagedChange::Launch { lane, part });
+            return self.stage(StagedChange::Launch { lane, entry });
         }
-        let label = self.lane_part_label(lane, part.part);
+        let label = self.lane_launch_label(lane, entry.node);
         let boundary = at.unwrap_or(self.doc.project().timing.launch);
         let at = self.live.boundary(self.doc.project(), boundary)?;
-        self.live
-            .enqueue(at, Change::Launch { lane, part }, label.clone());
+        let pending_id = self
+            .live
+            .enqueue(at, Change::Launch { lane, entry }, label.clone());
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label);
+        self.status = self.describe_landing(&label, pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -436,12 +831,13 @@ impl App {
             self.doc.project(),
             at.unwrap_or(self.doc.project().timing.launch),
         )?;
-        self.live
+        let pending_id = self
+            .live
             .enqueue(at, Change::Release { lane }, label.clone());
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label);
+        self.status = self.describe_landing(&label, pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -489,12 +885,13 @@ impl App {
             self.doc.project(),
             at.unwrap_or(self.doc.project().timing.launch),
         )?;
-        self.live
+        let pending_id = self
+            .live
             .enqueue(at, Change::ReleaseAll, "release all".into());
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing("Release all");
+        self.status = self.describe_landing("Release all", pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -517,19 +914,19 @@ impl App {
     }
 
     /// Toggle a lane: release it if it plays (or is about to), otherwise relaunch
-    /// its last part, or its first.
+    /// its last launchable node, or its first.
     pub(super) fn toggle_lane(&mut self, lane: Id, at: Option<Boundary>) -> Result<Outcome> {
         let expected = self.live.expected();
         if expected.iter().any(|a| a.lane == lane) {
             return self.release_lane(lane, at);
         }
-        let part = self
+        let entry = self
             .live
-            .last_part(lane)
-            .filter(|p| self.part(p.part).is_some())
-            .or_else(|| self.lane(lane).and_then(|l| l.parts.first().copied()))
-            .context("This lane has no parts; press a in Bank Parts (gb) to add one")?;
-        self.launch(lane, part, at)
+            .last_launch(lane)
+            .filter(|e| self.node(e.node).is_some())
+            .or_else(|| self.lane(lane).and_then(|l| l.launch.first().copied()))
+            .context("This lane has no launch slots; press a in Bank (gb) to add one")?;
+        self.launch(lane, entry, at)
     }
 
     pub(super) fn cancel_pending(&mut self, all: bool) -> Result<Outcome> {
@@ -570,7 +967,7 @@ impl App {
             self.sync_flags_from_live()?;
         }
         self.refresh_audio()?;
-        self.status = format!("Cancelled {}", labels.join(" · "));
+        self.status = format!("Cancelled {}", summarize_change_labels(&labels));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -584,10 +981,12 @@ impl App {
         let has_section_jump = changes
             .iter()
             .any(|c| matches!(c, StagedChange::JumpSection { .. }));
+        let mut exited_solo_audition = false;
         if has_section_jump && self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
             out.live_notes_off.extend(stopped.live_notes_off);
             out.changed |= stopped.changed;
+            exited_solo_audition = true;
         }
 
         let at = self.live.boundary(self.doc.project(), boundary)?;
@@ -617,13 +1016,13 @@ impl App {
         let mut landed_section_start: Option<u32> = None;
         for change in &changes {
             match change {
-                StagedChange::Launch { lane, part } => {
-                    let label = self.lane_part_label(*lane, part.part);
+                StagedChange::Launch { lane, entry } => {
+                    let label = self.lane_launch_label(*lane, entry.node);
                     self.live.enqueue(
                         at,
                         Change::Launch {
                             lane: *lane,
-                            part: *part,
+                            entry: *entry,
                         },
                         label,
                     );
@@ -636,20 +1035,12 @@ impl App {
                         .enqueue(at, Change::Release { lane: *lane }, label);
                 }
                 StagedChange::JumpSection { section } => {
-                    if let Some(sec) = self
-                        .doc
-                        .project()
-                        .sections
-                        .iter()
-                        .find(|s| s.id == *section)
-                        .cloned()
-                    {
+                    if let Some(sec) = self.next_instance_of(*section) {
                         let looping = self.playing_loop().is_some();
                         let start = u64::from(sec.start_step);
                         let len = u64::from(sec.length_steps);
                         if looping {
-                            self.transport.loop_region =
-                                Some((sec.start_step, sec.start_step + sec.length_steps));
+                            self.transport.loop_region = Some(sec.region());
                         }
                         let segment = cadence_core::timeline::Segment::new(
                             at,
@@ -671,6 +1062,10 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         if !self.transport.playing {
+            if exited_solo_audition {
+                out.transport
+                    .push(cadence_core::runtime::TransportIntent::Play { playing: false });
+            }
             if let Some(start_step) = landed_section_start {
                 self.arrange_ui.step = start_step;
                 self.select_at_cursor();
@@ -683,10 +1078,11 @@ impl App {
         }
         self.refresh_audio()?;
         self.status = if self.transport.playing {
+            let bar_map = self.project().bar_map();
             format!(
                 "The staged change lands at {} (in {} beats)",
-                position_label(at),
-                beats_until(self.live.next_step, at)
+                self.transport_step_position_label(at),
+                beats_until_in(self.live.next_step, at, &bar_map)
             )
         } else {
             "Applied the staged change".into()
@@ -840,25 +1236,28 @@ impl App {
         }
     }
 
-    pub(super) fn add_lane_part(&mut self, lane: Id, entry: LanePart) -> Result<Outcome> {
+    pub(super) fn add_launchable(&mut self, lane: Id, entry: Launchable) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let part_name = self.part(entry.part).context("Part missing")?.name.clone();
+        let node_name = self
+            .node(entry.node)
+            .context("Node missing")?
+            .display_name();
         let out = self.commit(
-            vec![Edit::AddLanePart { lane, entry }],
-            format!("Part {part_name} added to {lane_name}"),
+            vec![Edit::AddLaunchable { lane, entry }],
+            format!("Added {node_name} to {lane_name} launch slots"),
         )?;
         self.selected_lane = Some(lane);
         Ok(out)
     }
 
-    pub(super) fn drop_lane_part(&mut self, lane: Id, part: Id) -> Result<Outcome> {
+    pub(super) fn drop_launchable(&mut self, lane: Id, node: Id) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let part_name = self
-            .part(part)
-            .map_or_else(|| format!("#{part}"), |p| p.name.clone());
+        let node_name = self
+            .node(node)
+            .map_or_else(|| format!("#{node}"), |n| n.display_name());
         self.commit(
-            vec![Edit::DropLanePart { lane, part }],
-            format!("Dropped {part_name} from {lane_name}"),
+            vec![Edit::DropLaunchable { lane, node }],
+            format!("Dropped {node_name} from {lane_name}"),
         )
     }
 
@@ -995,7 +1394,7 @@ impl App {
         self.takes.saved = true;
         self.status = format!(
             "Saved take: {} bars, {} changes → {}",
-            take.steps().div_ceil(16),
+            take.bars(),
             take.events.len(),
             target.display()
         );
@@ -1021,7 +1420,7 @@ impl App {
             .with_context(|| format!("Reading take {}", resolved.display()))?;
         let take = cadence_core::take::Take::from_jsonl_bytes(&bytes, true)
             .with_context(|| format!("Parsing take {}", resolved.display()))?;
-        let bars = take.steps().div_ceil(16).max(1);
+        let bars = take.bars();
         let events = take.events.len();
         self.takes.active = None;
         self.takes.last = Some(take);
@@ -1048,13 +1447,17 @@ impl App {
             "next_step": self.transport.next_step,
             "sequence": live.sequence,
             "active": live.active(),
+            "live_values": live.live_values().iter().map(|(target, value)| serde_json::json!({
+                "target": target,
+                "value": value,
+            })).collect::<Vec<_>>(),
             "pending": live.pending.iter().map(|p| serde_json::json!({
                 "id": p.id,
                 "at": p.at,
                 "label": p.label,
             })).collect::<Vec<_>>(),
             "audition": live.audition.map(|a| serde_json::json!({
-                "pattern": a.pattern,
+                "node": a.node,
                 "instrument": a.instrument,
                 "anchor": a.anchor,
                 "length": a.length,
@@ -1071,52 +1474,139 @@ impl App {
 
     /// A short, specific label for a single edit.
     pub(super) fn describe_edit(&self, edit: &Edit) -> String {
-        let pattern = |id: Id| {
+        let node = |id: Id| {
             self.doc
                 .project()
-                .pattern(id)
-                .map_or_else(|| format!("pattern {id}"), |p| p.name.clone())
+                .node(id)
+                .map_or_else(|| format!("node {id}"), |n| n.display_name())
         };
         match edit {
             Edit::SetValue {
-                pattern: id,
+                node: id,
                 step,
                 value,
             } => match value {
-                Some(value) => format!("{} step {} → {value}", pattern(*id), step + 1),
-                None => format!("{} step {} cleared", pattern(*id), step + 1),
+                Some(value) => format!("{} step {} → {value}", node(*id), step + 1),
+                None => format!("{} step {} cleared", node(*id), step + 1),
             },
-            Edit::SetNote {
-                pattern: id, step, ..
-            } => {
-                format!("{} step {} note", pattern(*id), step + 1)
+            Edit::SetNote { node: id, step, .. } => {
+                format!("{} step {} note", node(*id), step + 1)
             }
             Edit::SetRhythm {
-                pattern: id,
+                node: id,
                 step,
                 active,
             } => format!(
                 "{} step {} {}",
-                pattern(*id),
+                node(*id),
                 step + 1,
                 if *active { "on" } else { "off" }
             ),
-            Edit::PutPattern { pattern: p } => format!("Edited {}", p.name),
-            Edit::PutPart { part } => format!("Edited part {}", part.name),
-            Edit::AddLanePart { .. } => "Added part to lane".into(),
-            Edit::DropLanePart { .. } => "Dropped part from lane".into(),
+            Edit::PutNode { node: n } => format!("Edited {}", n.display_name()),
+            Edit::RenameNode { id, name } => match name {
+                Some(next) => format!("Renamed {} → {next}", node(*id)),
+                None => format!("Cleared name on {}", node(*id)),
+            },
+            Edit::SetVariationStep {
+                node: id,
+                step,
+                events,
+            } => match events {
+                Some(_) => format!("{} variation step {}", node(*id), step + 1),
+                None => format!("{} variation step {} reverted", node(*id), step + 1),
+            },
+            Edit::SetNodeBypass { node: id, bypassed } => format!(
+                "{} {}",
+                node(*id),
+                if *bypassed { "bypassed" } else { "active" }
+            ),
+            Edit::AddLaunchable { .. } => "Added launch slot to lane".into(),
+            Edit::DropLaunchable { .. } => "Dropped launch slot from lane".into(),
+            Edit::SetException {
+                placement,
+                step,
+                events,
+            } => {
+                let lane = self
+                    .placement(*placement)
+                    .map_or_else(|| format!("placement {placement}"), |(l, _)| l.name.clone());
+                match events {
+                    Some(_) => format!("{lane} step {} changed in this placement only", step + 1),
+                    None => format!("{lane} step {} follows its node again", step + 1),
+                }
+            }
+            Edit::PutPlacement { lane, .. } => format!(
+                "Edited placement on {}",
+                self.lane(*lane)
+                    .map_or_else(|| format!("lane {lane}"), |l| l.name.clone())
+            ),
+            Edit::RemovePlacement { .. } => "Removed placement".into(),
+            Edit::PutLane { lane } => format!("Edited lane {}", lane.name),
+            Edit::PutSection { section } => format!("Edited section {}", section.name),
+            Edit::PutInstance { instance } => format!(
+                "Placed {} at bar {}",
+                self.doc
+                    .project()
+                    .section(instance.section)
+                    .map_or("section", |section| section.name.as_str()),
+                self.doc
+                    .project()
+                    .bar_map()
+                    .bar_at_step(u64::from(instance.start_step))
+                    .bar
+                    + 1
+            ),
+            Edit::RemoveInstance { .. } => "Took a section off the song".into(),
+            Edit::SetSectionValue {
+                section,
+                address,
+                value,
+            } => {
+                let sec = self
+                    .doc
+                    .project()
+                    .section(*section)
+                    .map_or_else(|| format!("section {section}"), |s| s.name.clone());
+                match value {
+                    Some(_) => format!("Pinned {} in {sec}", self.param_label(*address)),
+                    None => format!("Cleared {} in {sec}", self.param_label(*address)),
+                }
+            }
+            Edit::SetInstanceValue { address, value, .. } => match value {
+                Some(_) => format!("Pinned {} on section instance", self.param_label(*address)),
+                None => format!("Cleared {} on section instance", self.param_label(*address)),
+            },
             Edit::SetTempo { bpm } => format!("Tempo {bpm:.1} BPM"),
+            Edit::SetTimeSignature { time_signature } => {
+                format!("Time signature {}", time_signature.label())
+            }
+            Edit::SetKey { root_midi, scale } => format!(
+                "Key {} {}",
+                cadence_core::music::note_name(*root_midi),
+                cadence_core::music::scale_label(scale)
+            ),
+            Edit::SetBars { bars } => format!("Song length {bars} bars"),
+            Edit::RenameProject { title } => format!("Song title {title}"),
+            Edit::SetHarmony { node: curve } => match curve {
+                Some(id) => format!("Every lane follows {}", node(*id)),
+                None => "No song harmony".into(),
+            },
+            Edit::SetFeel { amount } => match amount {
+                Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
+                None => "Song feel is straight".into(),
+            },
             Edit::SetLiveTiming { .. } => "Live timing".into(),
-            _ => "Edited musical definition".into(),
+            _ => "Edited the project".into(),
         }
     }
 
-    /// `Lane ▶ Part` for a lane part launch.
-    pub fn lane_part_label(&self, lane: Id, part: Id) -> String {
+    /// `Lane ▶ Node` for a lane node launch.
+    pub fn lane_launch_label(&self, lane: Id, node: Id) -> String {
         format!(
             "{} ▶ {}",
             self.lane(lane).map_or("?", |l| l.name.as_str()),
-            self.part(part).map_or("?", |b| b.name.as_str())
+            self.node(node)
+                .map_or_else(|| "?".to_string(), |n| n.display_name())
         )
     }
 
@@ -1174,207 +1664,6 @@ impl App {
             ..Outcome::default()
         }
     }
-
-    /// Ex commands for live performance.
-    pub(super) fn execute_live_verb(
-        &mut self,
-        verb: crate::commands::LiveVerb,
-        args: &[String],
-    ) -> Result<Outcome> {
-        use crate::commands::LiveVerb;
-        match verb {
-            LiveVerb::Launch => self.launch_command(args),
-            LiveVerb::Release => self.release_command(args),
-            LiveVerb::Stage => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-                None | Some("start") => self.apply(Action::Stage),
-                Some("fire") => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                }),
-                Some("discard" | "cancel") => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Discard,
-                }),
-                Some(_) => Err(anyhow::anyhow!("Usage: :stage [start|fire|discard]")),
-            },
-            LiveVerb::Unstage => self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            }),
-            LiveVerb::Undo => self.apply(Action::Undo),
-            LiveVerb::Redo => self.apply(Action::Redo),
-            LiveVerb::Cancel => self.apply(Action::CancelPending {
-                all: args.first().is_some_and(|a| a == "all"),
-            }),
-            LiveVerb::Quantize => self.quantize_command(args),
-            LiveVerb::Tolerance => {
-                let steps: u32 = args
-                    .first()
-                    .context("Usage: :tolerance STEPS")?
-                    .parse()
-                    .context("Tolerance is a whole number of steps")?;
-                let mut timing = self.doc.project().timing;
-                timing.late_tolerance_steps = steps;
-                self.apply(Action::Edit {
-                    edit: Edit::SetLiveTiming { timing },
-                })
-            }
-            LiveVerb::Advance => {
-                let steps = parse_duration(&args.join(" "))?;
-                self.apply(Action::Advance { steps })
-            }
-            LiveVerb::Take => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-                Some("arm" | "on") => self.apply(Action::SetTakeArmed { armed: true }),
-                Some("disarm" | "off") => self.apply(Action::SetTakeArmed { armed: false }),
-                Some("toggle") => self.apply(Action::ToggleTakeArmed),
-                Some("discard" | "clear") => self.apply(Action::DiscardTake),
-                Some("save") => self.apply(Action::SaveTake {
-                    path: args.get(1).map(std::path::PathBuf::from),
-                }),
-                Some("load" | "open") => {
-                    let path = args.get(1).context("Usage: :take load PATH.take.jsonl")?;
-                    self.apply(Action::LoadTake {
-                        path: std::path::PathBuf::from(path),
-                    })
-                }
-                _ => Err(anyhow::anyhow!(
-                    "Usage: :take arm|disarm|toggle|discard|save [NAME|PATH]|load PATH"
-                )),
-            },
-            LiveVerb::Keep => match args {
-                [] => self.keep_all_overrides(),
-                [a, b] => {
-                    let start: usize = a.parse().context("Usage: :keep START_BAR END_BAR")?;
-                    let end: usize = b.parse().context("Usage: :keep START_BAR END_BAR")?;
-                    self.apply(Action::KeepRange {
-                        start_bar: start,
-                        end_bar: end,
-                    })
-                }
-                _ => Err(anyhow::anyhow!("Usage: :keep [START_BAR END_BAR]")),
-            },
-        }
-    }
-
-    fn lane_named(&self, name: &str) -> Result<Id> {
-        self.doc
-            .project()
-            .lanes
-            .iter()
-            .find(|l| l.name.eq_ignore_ascii_case(name))
-            .map(|l| l.id)
-            .with_context(|| format!("No lane named {name}"))
-    }
-
-    /// `at BOUNDARY` (or a bare boundary) after a command's own arguments.
-    fn parse_at(&self, args: &[String]) -> Result<Option<Boundary>> {
-        let words: Vec<&str> = args
-            .iter()
-            .map(String::as_str)
-            .skip_while(|w| w.eq_ignore_ascii_case("at"))
-            .collect();
-        if words.is_empty() {
-            return Ok(None);
-        }
-        Boundary::parse(&words.join(" "), self.doc.project()).map(Some)
-    }
-
-    fn release_command(&mut self, args: &[String]) -> Result<Outcome> {
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            None => self.apply(Action::ReleaseAll { at: None }),
-            Some("all") => {
-                let at = self.parse_at(&args[1..])?;
-                self.apply(Action::ReleaseAll { at })
-            }
-            Some("at") => {
-                let at = self.parse_at(args)?;
-                self.apply(Action::ReleaseAll { at })
-            }
-            Some(_) => {
-                let lane = self.lane_named(&args[0])?;
-                let at = self.parse_at(&args[1..])?;
-                self.apply(Action::Release { lane, at })
-            }
-        }
-    }
-
-    fn launch_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let lane = self.lane_named(
-            args.first()
-                .context("Usage: :launch LANE [PART] [at BOUNDARY]")?,
-        )?;
-        let lane_obj = self.lane(lane).context("Lane missing")?;
-        let (part, rest) = match args.get(1) {
-            None => (
-                *lane_obj.parts.first().context("Lane has no parts")?,
-                &args[1..],
-            ),
-            Some(arg) if arg.eq_ignore_ascii_case("at") => (
-                *lane_obj.parts.first().context("Lane has no parts")?,
-                &args[1..],
-            ),
-            Some(arg) => {
-                if let Ok(n) = arg.parse::<usize>() {
-                    ensure!(n > 0, "Part indices start at 1");
-                    let entry = *lane_obj
-                        .parts
-                        .get(n - 1)
-                        .with_context(|| format!("Lane has no part {n}"))?;
-                    (entry, &args[2..])
-                } else if let Ok(part_id) = self.part_id(arg) {
-                    let entry = lane_obj
-                        .parts
-                        .iter()
-                        .copied()
-                        .find(|p| p.part == part_id)
-                        .unwrap_or(LanePart {
-                            part: part_id,
-                            phase: cadence_core::material::PhaseMode::Song,
-                            offset_steps: 0,
-                        });
-                    (entry, &args[2..])
-                } else {
-                    (
-                        *lane_obj.parts.first().context("Lane has no parts")?,
-                        &args[1..],
-                    )
-                }
-            }
-        };
-        let at = self.parse_at(rest)?;
-        self.apply(Action::Launch { lane, part, at })
-    }
-
-    fn quantize_command(&mut self, args: &[String]) -> Result<Outcome> {
-        let mut timing = self.doc.project().timing;
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("edits") => {
-                timing.edits = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
-                    Some("now") => EditTiming::Now,
-                    Some("launch") => EditTiming::Launch,
-                    _ => bail!("Usage: :quantize edits now|launch"),
-                }
-            }
-            Some("launch") => {
-                timing.launch = Boundary::parse(&args[1..].join(" "), self.doc.project())?;
-            }
-            Some(_) => {
-                timing.launch = Boundary::parse(&args.join(" "), self.doc.project())?;
-            }
-            None => {
-                self.status = format!(
-                    "Launch timing {} · edits {} · late tolerance {} steps",
-                    timing.launch.label(self.doc.project()),
-                    match timing.edits {
-                        EditTiming::Now => "now",
-                        EditTiming::Launch => "follow launch timing",
-                    },
-                    timing.late_tolerance_steps
-                );
-                return Ok(Outcome::default());
-            }
-        }
-        self.apply(Action::Edit {
-            edit: Edit::SetLiveTiming { timing },
-        })
-    }
 }
 
 /// How a staged change finishes.
@@ -1385,8 +1674,8 @@ pub enum StageChoice {
     Discard,
 }
 
-/// `16`, `16 steps`, `2 bars`, `3 beats`.
-pub fn parse_duration(text: &str) -> Result<u64> {
+/// `16`, `16 steps`, `2 bars`, `3 beats` evaluated against `meter`.
+pub fn parse_duration_in(text: &str, meter: cadence_core::music::TimeSignature) -> Result<u64> {
     let text = text.trim().to_ascii_lowercase();
     let (number, unit) = text
         .split_once(char::is_whitespace)
@@ -1400,9 +1689,468 @@ pub fn parse_duration(text: &str) -> Result<u64> {
         .with_context(|| format!("{text} is not a duration; use N steps, beats or bars"))?;
     let per = match unit {
         "" | "s" | "step" | "steps" => 1,
-        "beat" | "beats" => 4,
-        "bar" | "bars" | "b" => 16,
+        "beat" | "beats" => meter.steps_per_beat() as u64,
+        "bar" | "bars" | "b" => meter.steps_per_bar() as u64,
         other => bail!("Unknown duration unit {other}"),
     };
     Ok(count * per)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::DeckView;
+    use crate::DeckKind;
+    use cadence_core::material::{NodeType, ValueUnit};
+    use cadence_core::params::{ConductorSlotParam, ParamAddress, VoiceSlotParam};
+    use cadence_core::runtime::AudioSnapshot;
+
+    fn demo_norm_values_node(project: &Project) -> Id {
+        project
+            .nodes
+            .iter()
+            .find(|n| project.node_type(n.id).ok() == Some(NodeType::Values(ValueUnit::Normalized)))
+            .expect("demo normalized values node")
+            .id
+    }
+
+    /// The demo with M1 bound to the Saw's cutoff and driven by the demo's contour curve.
+    fn app_with_a_driven_macro() -> (App, ParamAddress) {
+        use cadence_core::rack::{ModuleKind, ModuleParam};
+
+        let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
+        let saw = app
+            .project()
+            .instruments
+            .iter()
+            .find(|i| i.name == "Saw")
+            .expect("demo Saw instrument");
+        let saw_id = saw.id;
+        let zone_id = saw.rack.zones[0].id;
+        let filter_mod_id = saw.rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            .expect("Saw filter module")
+            .id;
+        let curve_id = demo_norm_values_node(app.project());
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: ParamAddress::Module {
+                instrument: saw_id,
+                zone: zone_id,
+                module: filter_mod_id,
+                param: ModuleParam::Cutoff,
+            },
+            min: 0.0,
+            max: 1.0,
+        })
+        .unwrap();
+        let target = ParamAddress::Macro { index: 0 };
+        app.apply(Action::AddModulation {
+            name: "Sweep".into(),
+            target,
+            node: curve_id,
+        })
+        .unwrap();
+        (app, target)
+    }
+
+    /// The cutoff values the engine is given for the Saw, one per step of the window.
+    fn cutoff_lane(app: &App) -> Vec<f32> {
+        let lanes = &app.audio_score.mod_lanes;
+        assert_eq!(lanes.len(), 1, "only the Saw's cutoff is driven");
+        lanes[0].values.clone()
+    }
+
+    fn macro_slot(app: &App, slot: usize) -> crate::view::MacroSlotView {
+        let frame = app.frame_view(&AudioSnapshot::default(), "test");
+        frame
+            .decks
+            .iter()
+            .find_map(|deck| match &deck.view {
+                DeckView::Macros(macros) => Some(macros.slots[slot].clone()),
+                _ => None,
+            })
+            .expect("the Macros deck is open")
+    }
+
+    #[test]
+    fn riding_a_driven_macro_is_heard_at_once_and_does_not_edit_the_song() {
+        let (mut app, target) = app_with_a_driven_macro();
+        let curve = cutoff_lane(&app);
+        assert!(
+            curve.iter().any(|v| (v - curve[0]).abs() > 1e-3),
+            "the curve moves the cutoff"
+        );
+        let revision = app.revision();
+        let written = app.project().macro_control(0).unwrap().value;
+
+        // Riding the macro is heard at once on every step, over the curve.
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.3),
+        })
+        .unwrap();
+        assert!(cutoff_lane(&app).iter().all(|v| (v - 0.3).abs() < 1e-6));
+        assert_eq!(app.live.live_value(target), Some(0.3));
+        assert!(app.status.contains("live at 30%"), "{}", app.status);
+
+        // The song is untouched: nothing was written and there is nothing to undo.
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.project().macro_control(0).unwrap().value, written);
+
+        // The Macros deck and the top bar say a live value is playing.
+        app.open_deck(DeckKind::Macros).unwrap();
+        let slot = macro_slot(&app, 0);
+        assert!(slot.live_value);
+        assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
+        let frame = app.frame_view(&AudioSnapshot::default(), "test");
+        assert_eq!(frame.chrome.live_values, 1);
+
+        // Nudging in Edit mode moves by parameter-native Macro step (1%), and Backspace releases.
+        app.press_keys(["e", "l"]).unwrap();
+        assert!((app.live.live_value(target).unwrap() - 0.31).abs() < 1e-6);
+        app.press_keys(["Backspace", "Esc"]).unwrap();
+        assert_eq!(app.live.live_value(target), None);
+        assert_eq!(cutoff_lane(&app), curve);
+        assert!(!macro_slot(&app, 0).live_value);
+        assert_eq!(app.revision(), revision);
+    }
+
+    #[test]
+    fn a_nudge_starts_from_where_the_curve_has_the_parameter() {
+        let (mut app, target) = app_with_a_driven_macro();
+        let now = app.driven_now(target).unwrap();
+        assert!(!now.live);
+        app.open_deck(DeckKind::Macros).unwrap();
+        app.press_keys(["e", "l", "Esc"]).unwrap();
+        let expected = app.param_native_nudge_normalized(target, now.value, 1, false);
+        assert!((app.live.live_value(target).unwrap() - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_values_ride_sound_and_score_targets_and_keep_into_curves_or_constants() {
+        let (mut app, macro_target) = app_with_a_driven_macro();
+        let curve_id = app
+            .project()
+            .driver(macro_target)
+            .expect("macro driver")
+            .node;
+
+        // Ride a driven macro and verify live_state_json.
+        app.apply(Action::LiveValue {
+            target: macro_target,
+            value: Some(0.4),
+        })
+        .unwrap();
+        assert_eq!(app.live.live_value(macro_target), Some(0.4));
+        let reported = &app.live_state_json()["live_values"][0];
+        assert_eq!(
+            reported["target"],
+            serde_json::json!({ "kind": "macro", "index": 0 })
+        );
+        assert!((reported["value"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+
+        // Non-destructive Keep inserts a breakpoint on the driving curve and releases live value.
+        app.apply(Action::KeepLiveValue {
+            target: macro_target,
+            flatten: false,
+        })
+        .unwrap();
+        assert_eq!(app.live.live_value(macro_target), None);
+        assert!(app.project().driver(macro_target).is_some());
+        assert!((app.project().value_at(curve_id, 0.0).unwrap() - 0.4).abs() < 1e-5);
+
+        // Flattening Keep removes the driving modulation, writes the constant, and releases.
+        app.apply(Action::LiveValue {
+            target: macro_target,
+            value: Some(0.65),
+        })
+        .unwrap();
+        app.apply(Action::KeepLiveValue {
+            target: macro_target,
+            flatten: true,
+        })
+        .unwrap();
+        assert_eq!(app.live.live_value(macro_target), None);
+        assert!(app.project().driver(macro_target).is_none());
+        assert!((app.project().macro_control(0).unwrap().value - 0.65).abs() < 1e-6);
+
+        // Score addresses (Song feel, Lane transpose) can also be ridden live and kept.
+        let lane0 = app.project().lanes[0].id;
+        let lane_tr = ParamAddress::Lane {
+            lane: lane0,
+            slot: VoiceSlotParam::Transpose,
+        };
+        let song_feel = ParamAddress::Song {
+            slot: ConductorSlotParam::Feel,
+        };
+        let rev = app.revision();
+        let tr_norm = VoiceSlotParam::Transpose.normalize(12.0);
+        let feel_norm = ConductorSlotParam::Feel.normalize(0.25);
+        app.apply(Action::LiveValue {
+            target: lane_tr,
+            value: Some(tr_norm),
+        })
+        .unwrap();
+        app.apply(Action::LiveValue {
+            target: song_feel,
+            value: Some(feel_norm),
+        })
+        .unwrap();
+        assert_eq!(app.revision(), rev, "live score values do not mutate song");
+        assert_eq!(app.live.live_values().len(), 2);
+
+        app.apply(Action::KeepAllLiveValues { flatten: false })
+            .unwrap();
+        assert!(app.live.live_values().is_empty());
+        assert_eq!(app.lane(lane0).unwrap().voice.transpose, Some(12));
+        assert!((app.project().feel.unwrap() - 0.25).abs() < 1e-4);
+
+        // Missing entities are rejected cleanly.
+        assert!(app
+            .apply(Action::LiveValue {
+                target: ParamAddress::Macro { index: 5 },
+                value: Some(0.5),
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn a_parameter_a_curve_writes_directly_is_ridden_from_its_own_control() {
+        use cadence_core::mixer::{ChannelParam, ChannelRef};
+        let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
+        let channel = app.project().mixer.channels[0].clone();
+        let curve_id = demo_norm_values_node(app.project());
+        let address = ParamAddress::Channel {
+            channel: ChannelRef::Channel(channel.id),
+            param: ChannelParam::Pan,
+        };
+        app.apply(Action::AddModulation {
+            name: "Drift".into(),
+            target: address,
+            node: curve_id,
+        })
+        .unwrap();
+        let target = app
+            .driven_target(address)
+            .expect("the curve writes the pan");
+        let written = app.channel(channel.id).unwrap().strip.pan;
+        let revision = app.revision();
+        let now = app.driven_now(target).unwrap().value;
+
+        // The nudge that would edit the pan rides it instead, by parameter-native pan step.
+        app.nudge_param(address, 1, true, false).unwrap();
+        let expected = app.param_native_nudge_normalized(address, now, 1, true);
+        let ridden = app.live.live_value(target).expect("a live value");
+        assert!((ridden - expected).abs() < 1e-5, "{ridden} vs {expected}");
+        assert_eq!(app.channel(channel.id).unwrap().strip.pan, written);
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.evaluate_live_param_at(address, 0.0), Some(ridden));
+        assert!(app
+            .param_driver_pills(address)
+            .contains(&"LIVE".to_string()));
+
+        // Reset releases it; a second reset is the ordinary reset to the default.
+        app.reset_param_default(address).unwrap();
+        assert_eq!(app.live.live_value(target), None);
+        assert_eq!(app.revision(), revision);
+        assert!(!app
+            .param_driver_pills(address)
+            .contains(&"LIVE".to_string()));
+
+        // A channel's gain curve scales its fader, so the fader stays an ordinary edit.
+        let gain = ParamAddress::Channel {
+            channel: ChannelRef::Channel(app.project().mixer.channels[0].id),
+            param: ChannelParam::Gain,
+        };
+        assert_eq!(app.driven_target(gain), None);
+    }
+
+    #[test]
+    fn an_armed_take_records_live_values() {
+        use cadence_core::take::TakeChange;
+        let (mut app, target) = app_with_a_driven_macro();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(8);
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.25),
+        })
+        .unwrap();
+        app.advance(8);
+        app.apply(Action::LiveValue {
+            target,
+            value: None,
+        })
+        .unwrap();
+        let take = app.takes.active.as_ref().expect("a take is recording");
+        let ridden: Vec<_> = take
+            .events()
+            .iter()
+            .filter_map(|event| match &event.change {
+                TakeChange::LiveValue { target: t, value } if *t == target => {
+                    Some((event.at, *value))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ridden.len(), 2, "{ridden:?}");
+        assert_eq!(ridden[0].1, Some(0.25));
+        assert_eq!(ridden[1].1, None);
+        assert!(ridden[1].0 > ridden[0].0);
+    }
+
+    #[test]
+    fn immediate_landing_does_not_report_unrelated_pending_item_step() {
+        let mut project = Project::demo();
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 4;
+        let lane0 = project.lanes[0].id;
+        let lane1 = project.lanes[1].id;
+        let node0 = project.lanes[0].placements[0].node;
+        let node1 = project.lanes[1].placements[0].node;
+        let mut app = App::new_in_memory(project, "landing-id.json".into()).unwrap();
+
+        app.apply(Action::Play { playing: true }).unwrap();
+        // Step 18: 2 steps past bar 1 (within 4-step late tolerance of bar 1),
+        // while the next 2-bar boundary lies ahead at step 32 (outside tolerance of step 0).
+        app.advance(18);
+
+        // Queue a future 2-bar launch on lane0 (remains pending at step 32).
+        app.apply(Action::Launch {
+            lane: lane0,
+            entry: Launchable::new(node0),
+            at: Some(Boundary::Bars { count: 2 }),
+        })
+        .unwrap();
+        assert!(app.status.contains("lands at"), "{}", app.status);
+        assert_eq!(app.live.pending.len(), 1);
+
+        // Trigger a Bar launch on lane1: late tolerance snaps it to step 16 (< next_step = 18),
+        // so `land_due()` lands it immediately while lane0 stays pending at step 32.
+        app.apply(Action::Launch {
+            lane: lane1,
+            entry: Launchable::new(node1),
+            at: Some(Boundary::Bar),
+        })
+        .unwrap();
+        assert!(
+            !app.status.contains("lands at"),
+            "immediate landing must not report earlier unrelated pending item: {}",
+            app.status
+        );
+        assert_eq!(app.live.pending.len(), 1);
+    }
+
+    #[test]
+    fn record_landed_and_describe_landing_report_song_position_after_cue_and_loop() {
+        let mut project = Project::demo();
+        project.bars = 164;
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 0;
+        let lane_id = project.lanes[0].id;
+        let node_id = project.lanes[0].placements[0].node;
+        let mut app = App::new_in_memory(project, "landed-song-bar.json".into()).unwrap();
+
+        // Advance 34 bars of transport from bar 1, then schedule a loop over bars 137-144.
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(34 * 16 - 4);
+        app.apply(Action::SetLoopRegion {
+            start_step: 136 * 16,
+            length_steps: 8 * 16,
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("lands at 137.1.1"),
+            "pending loop should report song position 137.1.1, got: {}",
+            app.status
+        );
+        app.advance(5);
+        assert!(
+            app.status.contains("Landed at 137.1.1 · Looping bars 137–144"),
+            "landed loop must report song bar 137.1.1 (not raw elapsed transport bar 035.1.1), got: {}",
+            app.status
+        );
+        assert_eq!(app.song_step_heard() / 16 + 1, 137);
+
+        // Launching a lane node while playing inside bars 137-144 also reports song position (138.1.1).
+        app.apply(Action::Launch {
+            lane: lane_id,
+            entry: Launchable::new(node_id),
+            at: Some(Boundary::Bar),
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("lands at 138.1.1"),
+            "pending launch inside loop should report 138.1.1, got: {}",
+            app.status
+        );
+        app.advance(16);
+        assert!(
+            app.status.contains("Landed at 138.1.1"),
+            "landed launch inside loop must report song position 138.1.1, got: {}",
+            app.status
+        );
+
+        // Late-tolerance snap right after cueing mid-bar to bar 137 clamps to segment start
+        // rather than falling back to the end of the song.
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(1);
+        app.apply(Action::CueSong {
+            step: 136 * 16,
+            play: true,
+        })
+        .unwrap();
+        assert_eq!(app.live.heard_segment().from, 1);
+        assert_eq!(app.transport_step_position_label(0), "137.1.1");
+        app.record_landed(vec![Landed {
+            at: 0,
+            change: Change::ReleaseAll,
+            label: "release all".into(),
+        }]);
+        assert_eq!(app.status, "Landed at 137.1.1 · release all");
+    }
+
+    #[test]
+    fn record_landed_keeps_up_to_three_labels_verbatim_and_summarizes_larger_batches() {
+        let mut app = App::new_in_memory(Project::demo(), "landed-summary.json".into()).unwrap();
+        let make_batch = |count: usize| -> Vec<Landed> {
+            (1..=count)
+                .map(|i| Landed {
+                    at: 16,
+                    change: Change::ReleaseAll,
+                    label: format!("Edit step {i}"),
+                })
+                .collect()
+        };
+
+        app.record_landed(make_batch(3));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · Edit step 3"
+        );
+
+        app.record_landed(make_batch(4));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +2 more"
+        );
+
+        app.record_landed(make_batch(16));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +14 more"
+        );
+        assert!(
+            app.status.len() < 80,
+            "summarized landed status must stay compact, got {} chars: {}",
+            app.status.len(),
+            app.status
+        );
+    }
 }

@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrangement Space · Cadence</title>
+<style>body { margin: 0; } [hidden] { display: none !important; }</style>
+<style>
+/* Layout: one working surface. The scene sits left with its controls underneath; the trace of the selected block sits right; everything stacks to one column on a phone. */
+:root {
+  color-scheme: dark;
+  --bg: #0b1019; --surface: #111827; --raised: #18223a; --line: #243049; --line-strong: #44557a;
+  --fg: #dbe4f5; --muted: #8a96b1; --accent: #ffd978; --live: #a97bff; --plane: #7896d2;
+  --kick: #f0616d; --hats: #f29e4c; --bass: #e07cd0; --pad: #6cb6ff; --lead: #4fd6be; --arp: #9ece6a; --cond: #c8d3f5;
+  --font-ui: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-body: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f3f5fa; --surface: #ffffff; --raised: #eaeef7; --line: #d5dcea; --line-strong: #97a5c2;
+    --fg: #172033; --muted: #5c6885; --accent: #9a5b00; --live: #6b3fd4; --plane: #5a78b8;
+    --kick: #c8323f; --hats: #b8640a; --bass: #a23b90; --pad: #1f6fc2; --lead: #0b8a77; --arp: #4b8418; --cond: #36415f;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f5fa; --surface: #ffffff; --raised: #eaeef7; --line: #d5dcea; --line-strong: #97a5c2;
+  --fg: #172033; --muted: #5c6885; --accent: #9a5b00; --live: #6b3fd4; --plane: #5a78b8;
+  --kick: #c8323f; --hats: #b8640a; --bass: #a23b90; --pad: #1f6fc2; --lead: #0b8a77; --arp: #4b8418; --cond: #36415f;
+}
+
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.5; }
+.wrap {
+  max-width: 1320px; margin: 0 auto; padding-block: 22px 44px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 16px;
+}
+.eyebrow { font: 500 11px var(--font-ui); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0; }
+h1 { font: 700 22px/1.2 var(--font-ui); letter-spacing: .01em; margin: 4px 0 6px; text-wrap: balance; }
+.lede { margin: 0; max-width: 68ch; color: var(--fg); }
+.lede b { font-weight: 600; }
+
+.work { display: grid; grid-template-columns: minmax(0, 1fr) 348px; gap: 16px; align-items: start; }
+@media (max-width: 940px) { .work { grid-template-columns: minmax(0, 1fr); } }
+
+.stage { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin: 0; min-width: 0; }
+#scene { display: block; width: 100%; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
+#scene.dragging { cursor: grabbing; }
+figcaption { padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 12px 22px; padding: 12px 14px; border-top: 1px solid var(--line); align-items: center; }
+.ctl { display: flex; align-items: center; gap: 8px; font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.ctl output { color: var(--fg); min-width: 5.5ch; font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0; }
+.ctl input[type="range"] { width: 120px; accent-color: var(--accent); }
+.ctl.wide input[type="range"] { width: 200px; }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; }
+.seg button { font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; background: transparent; color: var(--fg); border: 0; padding: 6px 10px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button:hover { background: var(--raised); }
+.seg button[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
+.ctxrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ctxrow .k { font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.check { display: inline-flex; align-items: center; gap: 6px; font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); cursor: pointer; }
+.check input { accent-color: var(--accent); }
+button:focus-visible, input:focus-visible, .row-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.moves { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; border-top: 1px solid var(--line); align-items: center; }
+.moves .label { font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 6px; }
+.chip { font: 500 12px var(--font-ui); background: transparent; color: var(--fg); border: 1px solid var(--line-strong); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+.chip:hover { background: var(--raised); }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#moveSay { flex-basis: 100%; margin: 4px 0 0; color: var(--muted); font-size: 13px; min-height: 1.5em; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.panel section { padding: 12px 14px; }
+.panel section + section { border-top: 1px solid var(--line); }
+.panel h2 { font: 700 15px/1.3 var(--font-ui); margin: 0 0 2px; overflow-wrap: anywhere; }
+.panel h3 { font: 500 11px var(--font-ui); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.sub { color: var(--muted); font-size: 13px; margin: 0; }
+.note { margin: 8px 0 0; font-size: 13px; color: var(--accent); }
+.rows { display: grid; gap: 6px; }
+.row { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 13px; }
+.row .k { font: 500 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.row .v { min-width: 0; overflow-wrap: anywhere; }
+.row .v small { color: var(--muted); font-size: 12px; }
+.row.win .v { font-weight: 600; }
+.tag { display: inline-block; font: 500 10px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; border: 1px solid var(--line-strong); border-radius: 3px; padding: 0 5px; margin-left: 6px; color: var(--muted); }
+.tag.win { border-color: var(--accent); color: var(--accent); }
+.chain { font: 500 13px var(--font-ui); overflow-wrap: anywhere; }
+.chain .arrow { color: var(--muted); }
+.row-btn { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; width: 100%; text-align: left; background: transparent; color: var(--fg); border: 0; border-radius: 4px; padding: 4px 6px; margin: 0 -6px; cursor: pointer; font-size: 13px; font-family: var(--font-body); }
+.row-btn:hover { background: var(--raised); }
+.row-btn[aria-current="true"] { background: var(--raised); }
+.row-btn .ln { font: 500 12px var(--font-ui); }
+.row-btn .sheet { font: 500 10px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.row-btn .what { min-width: 0; overflow-wrap: anywhere; }
+.link { background: none; border: 0; padding: 0; color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; cursor: pointer; font: inherit; }
+.link:hover { text-decoration-color: var(--accent); }
+
+.below-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; min-width: 0; }
+.card h3 { font: 500 11px var(--font-ui); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.card ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.card li { max-width: 62ch; }
+.key { display: grid; gap: 6px; }
+.key div { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; align-items: center; font-size: 13px; }
+.sw { height: 14px; border-radius: 3px; border: 1.5px solid var(--lead); background: color-mix(in srgb, var(--lead) 28%, transparent); }
+.sw.cov { border-style: dashed; background: transparent; opacity: .6; }
+.sw.pill { border-radius: 999px; border-color: var(--line-strong); background: var(--raised); }
+.sw.box { border-color: var(--fg); background: var(--raised); }
+.sw.beam { border: 0; border-radius: 0; border-left: 2px solid var(--accent); background: none; margin-left: 16px; }
+
+/* Scene marks */
+.s-plane { fill: var(--plane); fill-opacity: .07; stroke: var(--line-strong); stroke-width: 1; }
+.s-grid { stroke: var(--line); stroke-width: 1; }
+.s-grid4 { stroke: var(--line-strong); stroke-width: 1; }
+.s-lanelabel { font: 500 11px var(--font-ui); fill: var(--fg); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-opacity: .8; }
+.s-small { font: 500 10px var(--font-ui); fill: var(--muted); letter-spacing: .04em; }
+.s-axis { stroke: var(--line-strong); stroke-width: 1; }
+.s-axislabel { font: 700 10px var(--font-ui); fill: var(--muted); letter-spacing: .12em; }
+.s-axiscap { font: 500 11px var(--font-ui); fill: var(--fg); }
+.tile { fill: var(--c); fill-opacity: .24; stroke: var(--c); stroke-width: 1.4; cursor: pointer; stroke-linejoin: round; }
+.tile.now { fill-opacity: .44; }
+.tile.cov { fill-opacity: .05; stroke-dasharray: 3 3; stroke-opacity: .55; }
+.tile.sel { stroke: var(--accent); stroke-width: 2.6; }
+.tile.livet { stroke: var(--live); }
+.tile.livet.sel { stroke: var(--accent); }
+.tile.ghost { fill: none; stroke: var(--line-strong); stroke-dasharray: 2 4; cursor: default; }
+.tl { font: 500 11px var(--font-ui); fill: var(--fg); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-opacity: .8; }
+.tl.dim { fill-opacity: .62; }
+.hud { font: 500 11px var(--font-ui); fill: var(--muted); }
+.hud.strong { fill: var(--fg); }
+.hud-bg { fill: var(--surface); fill-opacity: .86; stroke: var(--line); }
+.hud-line { stroke: var(--muted); stroke-width: 1.2; }
+.frame { fill: var(--plane); fill-opacity: .05; stroke: var(--line-strong); stroke-width: 1.2; }
+.frame.live { fill: none; stroke: var(--live); stroke-opacity: .5; stroke-dasharray: 6 5; }
+.frame-label { font: 700 11px var(--font-ui); fill: var(--fg); letter-spacing: .14em; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-opacity: .8; }
+.frame-label.live { fill: var(--live); }
+.post { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 2 3; }
+.post.live { stroke: var(--live); stroke-opacity: .7; }
+.stem { stroke: var(--line-strong); stroke-width: 1; stroke-opacity: .7; }
+.edge { stroke: var(--line-strong); stroke-width: 1.2; fill: none; }
+.edge.on, .stem.on { stroke: var(--accent); stroke-width: 2.2; stroke-opacity: 1; }
+.edge.also { stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 4 4; stroke-opacity: .8; }
+.node { cursor: pointer; }
+.node rect { fill: var(--raised); stroke: var(--c); stroke-width: 1.3; }
+.node.shared rect { stroke: var(--fg); stroke-width: 1.6; }
+.node.on rect { stroke: var(--accent); stroke-width: 2.4; }
+.node text { font: 500 11px var(--font-ui); fill: var(--fg); }
+.node-dot { fill: var(--c); }
+.ph { stroke: var(--accent); stroke-width: 1.4; stroke-opacity: .9; }
+.ph.faint { stroke-opacity: .35; }
+.beam { stroke: var(--accent); stroke-width: 1.6; }
+.beam-dot { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; }
+.beam-dot.none { fill: none; stroke: var(--muted); }
+.out { stroke: var(--muted); stroke-width: 1.2; fill: none; }
+.mv { stroke: var(--accent); stroke-width: 2.6; fill: none; }
+.mv-label { font: 700 12px var(--font-ui); fill: var(--accent); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
+.ah-accent { fill: var(--accent); }
+.ah-muted { fill: var(--muted); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="eyebrow">Cadence · model sketch</p>
+    <h1>The arrangement as a space</h1>
+    <p class="lede">The <b>plane</b> is what you hear: time across, voices down. <b>Above</b> it, sheets decide what plays. <b>Below</b> it, a shared graph says what each thing is made of. Drag the scene to turn it, and select a block to trace how one event gets decided.</p>
+  </header>
+
+  <div class="work">
+    <figure class="stage">
+      <svg id="scene" role="img" aria-label="A sixteen-bar song drawn in three dimensions. Six lanes and a conductor row lie on a plane. Verse and Chorus hover above it as sheets whose blocks replace the song's blocks on the same lane, and a live launch hovers above the Chorus. Beneath the plane, chains of transforms lead down to shared source patterns."></svg>
+
+      <div class="controls">
+        <div class="seg" role="group" aria-label="View">
+          <button type="button" id="viewPlane">Plane</button>
+          <button type="button" id="viewLayers">Layers</button>
+          <button type="button" id="view3d">3D</button>
+        </div>
+        <label class="ctl wide" for="playhead">Playhead <input type="range" id="playhead" min="0" max="15.75" step="0.25" value="11"> <output id="playheadOut" for="playhead">11.1</output></label>
+        <label class="ctl" for="sep">Separate <input type="range" id="sep" min="0" max="1.5" step="0.05" value="1"></label>
+        <label class="ctl" for="turn">Turn <input type="range" id="turn" min="-1.35" max="1.35" step="0.01" value="-0.42"></label>
+        <label class="ctl" for="tilt">Tilt <input type="range" id="tilt" min="0.02" max="1.5708" step="0.01" value="0.38"></label>
+        <label class="check" for="showAbove"><input type="checkbox" id="showAbove" checked> Sheets above</label>
+        <label class="check" for="showBelow"><input type="checkbox" id="showBelow" checked> Graph below</label>
+      </div>
+
+      <div class="moves" id="moves">
+        <span class="label">Moves</span>
+        <p id="moveSay">Every operation is a move in this space. Pick one to see where it acts on the selected block.</p>
+      </div>
+
+      <figcaption>A 16-bar example. The kick and the arp are placed on the song itself, so they show through both sections. The Chorus replaces the last four bars of kick, its lead starts half a bar early as a pickup, and a live launch sits over three bars of that lead.</figcaption>
+    </figure>
+
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+
+  <div class="below-grid">
+    <div class="card">
+      <h3>Reading the marks</h3>
+      <div class="key">
+        <div><span class="sw"></span><span>A block is a placement: a lane, a span and a pointer.</span></div>
+        <div><span class="sw cov"></span><span>Dashed means a higher sheet covers it on that lane.</span></div>
+        <div><span class="sw pill"></span><span>A pill is a transform in the chain beneath a block.</span></div>
+        <div><span class="sw box"></span><span>A box is a source. “×3” means three things point at it.</span></div>
+        <div><span class="sw beam"></span><span>At the playhead, a beam marks the sheet that wins on each lane.</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>The two rules</h3>
+      <ul>
+        <li><b>Content, by sheet.</b> On one lane the highest sheet that says anything wins. Where it says nothing, the sheet below shows through.</li>
+        <li><b>Context, two ways.</b> Key, tempo and harmony come from the conductor by time, for every lane. Feel and the rest come from whatever the block belongs to.</li>
+        <li><b>Own, follow or anchor.</b> A block in a section reads that section's context for its whole span, so the Chorus lead's pickup is in the Chorus's key. A block on the song follows by time. Either can be switched: select the Chorus lead or the arp and try it.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Still open</h3>
+      <ul>
+        <li>A jump or loop to the Chorus starts at its origin, so the pickup before it is skipped. Should there be a pre-roll?</li>
+        <li>A kit as several lanes, as here, or as one lane with a stack. Both work; which becomes the habit?</li>
+        <li>Does anchoring to a section cover feel as well as key and harmony? Here it covers everything except tempo.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var LZ = 1.45;
+  var LANES = [
+    { id: "cond", name: "Conductor" },
+    { id: "kick", name: "Kick", inst: "909 kit", follows: false },
+    { id: "hats", name: "Hats", inst: "909 kit", follows: false },
+    { id: "bass", name: "Bass", inst: "Sub bass", follows: true },
+    { id: "pad", name: "Pad", inst: "Warm pad", follows: true },
+    { id: "lead", name: "Lead", inst: "Pulse lead", follows: true },
+    { id: "arp", name: "Arp", inst: "Pluck", follows: true }
+  ];
+  var GROUPS = {
+    song: { name: "Song", level: 0, cond: { key: "D minor", tempo: "124 BPM", harmony: "harmA" }, feel: "swing 18%" },
+    verse: { name: "Verse", level: 1, start: 0, end: 8, cond: {}, feel: null },
+    chorus: { name: "Chorus", level: 1, start: 8, end: 16, cond: { key: "F major", tempo: "128 BPM", harmony: "harmB" }, feel: "straight" },
+    live: { name: "Live", level: 2, cond: {}, feel: null }
+  };
+  var P = [
+    { id: "kick", lane: "kick", g: "song", s: 0, e: 16, top: "beat", label: "Beat", ax: 4.5 },
+    { id: "arp", lane: "arp", g: "song", s: 4, e: 12, top: "arpup", label: "Arp" },
+    { id: "v_hats", lane: "hats", g: "verse", s: 0, e: 8, top: "hats", label: "Hats" },
+    { id: "v_bass", lane: "bass", g: "verse", s: 0, e: 8, top: "basscell", label: "Bass line" },
+    { id: "v_pad", lane: "pad", g: "verse", s: 0, e: 8, top: "chordcell", label: "Chords" },
+    { id: "v_lead", lane: "lead", g: "verse", s: 2, e: 8, top: "motif", label: "Motif" },
+    { id: "c_kick", lane: "kick", g: "chorus", s: 12, e: 16, top: "ratchet", label: "Kick fill" },
+    { id: "c_hats", lane: "hats", g: "chorus", s: 8, e: 16, top: "chance", label: "Hats, thinned" },
+    { id: "c_bass", lane: "bass", g: "chorus", s: 8, e: 16, top: "basscell", label: "Bass line" },
+    { id: "c_pad", lane: "pad", g: "chorus", s: 8, e: 16, top: "chordcell", label: "Chords" },
+    { id: "c_lead", lane: "lead", g: "chorus", s: 7.5, e: 16, top: "every", label: "Motif + answer", ax: 14.3, pickup: true },
+    { id: "live", lane: "lead", g: "live", parent: "chorus", s: 10, e: 13, top: "up12", label: "Motif +12" }
+  ];
+  var COND = [
+    { id: "cond_song", g: "song", s: 0, e: 16, text: "D minor · 124 · Harmony A", ref: "harmA", ax: 2.5 },
+    { id: "cond_chorus", g: "chorus", s: 8, e: 16, text: "F major · 128 · Harmony B", ref: "harmB", ax: 13.5 }
+  ];
+  var N = {
+    beat: { label: "Beat", kind: "src" }, hats: { label: "Hats", kind: "src" },
+    basscell: { label: "Bass cell", kind: "src" }, chordcell: { label: "Chord cell", kind: "src" },
+    motif: { label: "Motif", kind: "src" },
+    harmA: { label: "Harmony A", kind: "src" }, harmB: { label: "Harmony B", kind: "src" },
+    ratchet: { label: "ratchet ×2", kind: "xf", src: "beat" },
+    fast: { label: "fast ×3", kind: "xf", src: "hats" },
+    chance: { label: "chance 30%", kind: "xf", src: "fast" },
+    every: { label: "every 4: reverse", kind: "xf", src: "motif" },
+    up12: { label: "transpose +12", kind: "xf", src: "motif" },
+    arpup: { label: "arp up", kind: "xf", src: "chordcell" }
+  };
+  // x (bars), depth level 1..3, lane the node sits under
+  var NPOS = {
+    beat: [4.5, 3, "kick"], hats: [7, 3, "hats"], basscell: [9, 3, "bass"], chordcell: [6, 3, "pad"],
+    motif: [10.5, 3, "lead"], harmA: [2.5, 3, "cond"], harmB: [13.5, 3, "cond"],
+    ratchet: [14, 1, "kick"], chance: [12, 1, "hats"], fast: [12, 2, "hats"],
+    every: [14.3, 1, "lead"], up12: [11.5, 2, "lead"], arpup: [8, 1, "arp"]
+  };
+  var YL = { sec: 2.6, live: 4.7, d: [0, -1.9, -3.3, -4.8] };
+  var MOVES = [
+    { id: "place", name: "Place", say: "Place: surface a node at a coordinate on a written sheet." },
+    { id: "launch", name: "Launch", say: "Launch: surface a node on the live sheet, over whatever is written." },
+    { id: "keep", name: "Keep", say: "Keep: press the live sheet down into the arrangement." },
+    { id: "release", name: "Release", say: "Release: lift the live sheet off, and what is written shows through again." },
+    { id: "group", name: "Group", say: "Group: add a sheet over a span. That is a section, and it can be placed again." },
+    { id: "wrap", name: "Wrap", say: "Wrap: add a link to the chain beneath a placement." },
+    { id: "name", name: "Name", say: "Name: push a node down so other things can point at it." },
+    { id: "vary", name: "Vary", say: "Vary: a new node that defers to the old one except where it differs." },
+    { id: "freeze", name: "Freeze", say: "Freeze: pull the computed result up into literal notes and cut the roots." }
+  ];
+
+  var byId = {};
+  P.forEach(function (p) { byId[p.id] = p; });
+  var st = { yaw: -0.42, pitch: 0.38, sep: 1, t: 11, sel: "live", move: null, above: true, below: true, W: 900, H: 600 };
+  var svg = document.getElementById("scene");
+  var panel = document.getElementById("panel");
+  var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); }
+  function laneIdx(id) { for (var i = 0; i < LANES.length; i++) if (LANES[i].id === id) return i; return 0; }
+  function laneOf(id) { return LANES[laneIdx(id)]; }
+  function ZL(i) { return i * LZ; }
+  function level(p) { return GROUPS[p.g].level; }
+  function yOfLevel(lv) { return (lv === 0 ? 0 : lv === 1 ? YL.sec : YL.live) * st.sep; }
+  function yOfDepth(d) { return YL.d[d] * st.sep; }
+  function anchorX(p) { return p.ax != null ? p.ax : (p.s + p.e) / 2; }
+  function barText(t) { return (Math.floor(t) + 1) + "." + (Math.floor((t % 1) * 4) + 1); }
+
+  function chainOf(id) { var out = []; while (id) { out.push(id); id = N[id].src; } return out; }
+  function reaching(nodeId) { return P.filter(function (p) { return chainOf(p.top).indexOf(nodeId) >= 0; }); }
+  function pointers(nodeId) {
+    var n = 0;
+    P.forEach(function (p) { if (p.top === nodeId) n++; });
+    Object.keys(N).forEach(function (k) { if (N[k].src === nodeId) n++; });
+    COND.forEach(function (c) { if (c.ref === nodeId) n++; });
+    return n;
+  }
+  function stackAt(lane, t) {
+    return P.filter(function (p) { return p.lane === lane && t >= p.s && t < p.e; })
+      .sort(function (a, b) { return level(b) - level(a); });
+  }
+  function winner(lane, t) { return stackAt(lane, t)[0] || null; }
+  function sectionAt(t) { return t < 8 ? "verse" : "chorus"; }
+  function conductor(slot, t) {
+    var sec = sectionAt(t);
+    if (GROUPS[sec].cond[slot]) return { v: GROUPS[sec].cond[slot], from: sec };
+    return { v: GROUPS.song.cond[slot], from: "song" };
+  }
+  function feelOf(p) {
+    var g = p.g === "live" ? p.parent : p.g;
+    if (GROUPS[g].feel) return { v: GROUPS[g].feel, from: g };
+    return { v: GROUPS.song.feel, from: "song" };
+  }
+  var CTX = {};
+  function spansContexts(p) { return p.s < 8 && p.e > 8; }
+  function inSection(p) { return p.g === "verse" || p.g === "chorus"; }
+  // items in a section read their own section's context; items on the song follow by time
+  function ctxOf(p) { return CTX[p.id] || (inSection(p) ? "own" : "follow"); }
+  function conductorFor(p, slot, t) {
+    var m = ctxOf(p);
+    if (m === "follow" || slot === "tempo" || p.g === "live") { var c = conductor(slot, t); c.how = "by time"; return c; }
+    var g = m === "own" ? p.g : m;
+    return { v: GROUPS[g].cond[slot] || GROUPS.song.cond[slot], from: g, how: m === "own" ? "own" : "anchored" };
+  }
+  function feelFor(p) {
+    var m = ctxOf(p);
+    if (m === "verse" || m === "chorus") return { v: GROUPS[m].feel || GROUPS.song.feel, from: m, how: "anchored" };
+    var f = feelOf(p); f.how = "by membership"; return f;
+  }
+  function segments(p) {
+    var lv = level(p), cuts = [];
+    P.forEach(function (o) {
+      if (o !== p && o.lane === p.lane && level(o) > lv && o.e > p.s && o.s < p.e) cuts.push([Math.max(o.s, p.s), Math.min(o.e, p.e)]);
+    });
+    cuts.sort(function (a, b) { return a[0] - b[0]; });
+    var segs = [], cur = p.s;
+    cuts.forEach(function (c) {
+      if (c[0] > cur) segs.push({ s: cur, e: c[0], cov: false });
+      if (c[1] > cur) { segs.push({ s: Math.max(c[0], cur), e: c[1], cov: true }); cur = c[1]; }
+    });
+    if (cur < p.e) segs.push({ s: cur, e: p.e, cov: false });
+    return segs;
+  }
+
+  /* ---------- scene ---------- */
+  function build() {
+    var W = st.W, H = st.H, narrow = W < 560;
+    var cy = Math.cos(st.yaw), sy = Math.sin(st.yaw), cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
+    var zmin = -0.6, zmax = ZL(6) + 0.6;
+    var ySec = yOfLevel(1), yLive = yOfLevel(2);
+    var fadeBelow = st.below ? clamp((1.47 - st.pitch) / 0.3, 0, 1) * clamp(st.sep * 2.2, 0, 1) : 0;
+    var showAbove = st.above;
+    function raw(x, y, z) {
+      var X = x - 8, Z = z - 3 * LZ;
+      var x1 = X * cy + Z * sy, z1 = -X * sy + Z * cy;
+      return [x1, y * cp - z1 * sp, y * sp + z1 * cp];
+    }
+    // fit whatever is visible into the frame, at any angle
+    var fit = [[-0.4, 0, zmin], [16.9, 0, zmin], [16.9, 0, zmax + 0.8], [-0.4, 0, zmax + 0.8]];
+    if (showAbove) [ySec, yLive].forEach(function (yy) {
+      fit.push([0, yy, zmin - 0.7], [16, yy, zmin - 0.7], [16, yy, zmax], [0, yy, zmax]);
+    });
+    if (fadeBelow > 0.02) Object.keys(NPOS).forEach(function (id) {
+      var n = NPOS[id], zz = ZL(laneIdx(n[2]));
+      fit.push([n[0] - 1.5, yOfDepth(n[1]) - 0.6, zz], [n[0] + 1.5, yOfDepth(n[1]) - 0.6, zz]);
+    });
+    var fx0 = 1e9, fx1 = -1e9, fy0 = 1e9, fy1 = -1e9;
+    fit.forEach(function (f) {
+      var r = raw(f[0], f[1], f[2]);
+      fx0 = Math.min(fx0, r[0]); fx1 = Math.max(fx1, r[0]); fy0 = Math.min(fy0, r[1]); fy1 = Math.max(fy1, r[1]);
+    });
+    var padL = 78, padR = narrow ? 14 : 138, padT = 30, padB = 24;
+    var S = Math.min((W - padL - padR) / (fx1 - fx0), (H - padT - padB) / (fy1 - fy0), 46);
+    var ox = padL + ((W - padL - padR) - (fx1 - fx0) * S) / 2 - fx0 * S;
+    var oy = padT + ((H - padT - padB) - (fy1 - fy0) * S) / 2 + fy1 * S;
+    function q(x, y, z) { var r = raw(x, y, z); return [ox + r[0] * S, oy - r[1] * S, r[2]]; }
+
+    function pts(a) { return a.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" "); }
+    function line(a, b, cls, extra) {
+      return '<line x1="' + a[0].toFixed(1) + '" y1="' + a[1].toFixed(1) + '" x2="' + b[0].toFixed(1) + '" y2="' + b[1].toFixed(1) + '" class="' + cls + '"' + (extra || "") + "/>";
+    }
+    function over(r, list) {
+      for (var i = 0; i < list.length; i++) { var o2 = list[i]; if (r[0] < o2[2] && r[2] > o2[0] && r[1] < o2[3] && r[3] > o2[1]) return true; }
+      return false;
+    }
+    // labels are collected, then placed by priority so they never sit on top of each other
+    var labels = [], occupied = [];
+    function want(p, cls, str, anchor, prio) { labels.push({ x: p[0], y: p[1], cls: cls, str: str, a: anchor || "middle", prio: prio }); }
+
+    var sel = byId[st.sel];
+    var path = chainOf(sel.top);
+    var te = (st.t >= sel.s && st.t < sel.e) ? st.t : sel.s;
+    var harmNow = conductorFor(sel, "harmony", te).v;
+    var selFollows = laneOf(sel.lane).follows;
+    var o = [];
+    o.push('<defs><marker id="ahA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-accent"/></marker>' +
+      '<marker id="ahM" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-muted"/></marker></defs>');
+
+    // node boxes: project, then nudge apart on screen
+    var NP = {}, nodeRects = [];
+    Object.keys(N).map(function (id) {
+      var n = NPOS[id];
+      return { id: id, p: q(n[0], yOfDepth(n[1]), ZL(laneIdx(n[2]))) };
+    }).sort(function (a, b) { return a.p[1] - b.p[1]; }).forEach(function (it) {
+      var n = N[it.id], cnt = pointers(it.id);
+      var on = path.indexOf(it.id) >= 0 || (selFollows && it.id === harmNow);
+      var dot = narrow && !on && n.kind === "xf";
+      var label = n.label + (cnt > 1 ? "  ×" + cnt : "");
+      var w = dot ? 8 : label.length * 6.7 + 14, h = dot ? 8 : 20, x = it.p[0], y = it.p[1], tries = 0;
+      function rr() { return [x - w / 2 - 2, y - h / 2 - 2, x + w / 2 + 2, y + h / 2 + 2]; }
+      while (tries < 30 && over(rr(), nodeRects)) { y += 6; tries++; }
+      y = Math.min(y, H - 14);
+      nodeRects.push(rr());
+      NP[it.id] = { x: x, y: y, w: w, h: h, label: label, depth: it.p[2], cnt: cnt, on: on, dot: dot };
+    });
+    function nodePt(id) { return [NP[id].x, NP[id].y]; }
+
+    /* below the plane: the shared graph */
+    if (fadeBelow > 0.02) {
+      o.push('<g opacity="' + fadeBelow.toFixed(2) + '">');
+      Object.keys(N).forEach(function (id) {
+        if (!N[id].src) return;
+        var on = path.indexOf(id) >= 0 && path.indexOf(N[id].src) >= 0;
+        o.push(line(nodePt(id), nodePt(N[id].src), "edge" + (on ? " on" : "")));
+      });
+      P.forEach(function (p) {
+        var z = ZL(laneIdx(p.lane)), on = p === sel;
+        var also = !on && path.indexOf(p.top) >= 0;
+        o.push(line(q(anchorX(p), 0, z), nodePt(p.top), "edge" + (on ? " on" : also ? " also" : "")));
+      });
+      COND.forEach(function (cd) {
+        var on = selFollows && cd.ref === harmNow;
+        o.push(line(q(cd.ax, 0, 0), nodePt(cd.ref), "edge" + (on ? " also" : "")));
+      });
+      Object.keys(NP).sort(function (a, b) { return NP[a].depth - NP[b].depth; }).forEach(function (id) {
+        var n = N[id], b = NP[id], ln = NPOS[id][2];
+        if (b.dot) {
+          o.push('<circle data-n="' + id + '" class="node-dot" style="--c:var(--' + ln + ')" cx="' + b.x.toFixed(1) + '" cy="' + b.y.toFixed(1) + '" r="4"/>');
+          return;
+        }
+        o.push('<g data-n="' + id + '" class="node ' + n.kind + (b.on ? " on" : "") + (b.cnt > 1 ? " shared" : "") + '" style="--c:var(--' + ln + ')">' +
+          '<rect x="' + (b.x - b.w / 2).toFixed(1) + '" y="' + (b.y - b.h / 2).toFixed(1) + '" width="' + b.w.toFixed(1) + '" height="' + b.h + '" rx="' + (n.kind === "xf" ? 10 : 3) + '"/>' +
+          '<text x="' + b.x.toFixed(1) + '" y="' + (b.y + 3.8).toFixed(1) + '" text-anchor="middle">' + esc(b.label) + "</text></g>");
+      });
+      o.push("</g>");
+      if (fadeBelow > 0.5) nodeRects.forEach(function (r) { occupied.push(r); });
+    }
+
+    /* the plane: the song sheet */
+    o.push('<polygon class="s-plane" points="' + pts([q(0, 0, zmin), q(16, 0, zmin), q(16, 0, zmax), q(0, 0, zmax)]) + '"/>');
+    for (var b = 0; b <= 16; b++) o.push(line(q(b, 0, zmin), q(b, 0, zmax), b % 4 === 0 ? "s-grid4" : "s-grid"));
+    for (var i = 0; i <= 6; i++) o.push(line(q(0, 0, ZL(i) + LZ / 2 - 0.125), q(16, 0, ZL(i) + LZ / 2 - 0.125), "s-grid"));
+    [0, 4, 8, 12].forEach(function (bb) { want(q(bb + 0.5, 0, zmax + 0.5), "s-small", "bar " + (bb + 1), "middle", 30); });
+    LANES.forEach(function (l, i) { want(q(-0.35, 0, ZL(i)), "s-lanelabel", l.name, "end", 70); });
+    want(q(0.25, 0, zmin - 0.45), "frame-label", "SONG", "start", 97);
+    if (!narrow) {
+      // instruments at the right edge: two lanes can feed one
+      var instZ = {};
+      LANES.forEach(function (l, i) { if (!l.inst) return; (instZ[l.inst] = instZ[l.inst] || []).push(ZL(i)); });
+      Object.keys(instZ).forEach(function (name) {
+        var zs = instZ[name], mid = zs.reduce(function (a, v) { return a + v; }, 0) / zs.length;
+        zs.forEach(function (z) { o.push(line(q(16.1, 0, z), q(17.25, 0, mid), "out", ' marker-end="url(#ahM)"')); });
+        want(q(17.5, 0, mid), "s-small", name + (zs.length > 1 ? " (merged)" : ""), "start", 55);
+      });
+    }
+
+    function drawTile(p) {
+      var lv = level(p), y = yOfLevel(lv), z = ZL(laneIdx(p.lane));
+      var isSel = p === sel, isNow = winner(p.lane, st.t) === p;
+      segments(p).forEach(function (sg) {
+        var poly = [q(sg.s, y, z - 0.4), q(sg.e, y, z - 0.4), q(sg.e, y, z + 0.4), q(sg.s, y, z + 0.4)];
+        o.push('<polygon data-p="' + p.id + '" class="tile' + (sg.cov ? " cov" : "") + (isSel ? " sel" : "") + (isNow && !sg.cov ? " now" : "") + (p.g === "live" ? " livet" : "") + '" style="--c:var(--' + p.lane + ')" points="' + pts(poly) + '"/>');
+      });
+      var a = q(p.s, y, z), e2 = q(p.e, y, z), len = Math.hypot(e2[0] - a[0], e2[1] - a[1]);
+      var str = (p.g === "live" ? "LIVE · " : "") + p.label;
+      if (isSel || len > str.length * 6.7 + 6) want(q((p.s + p.e) / 2, y, z), "tl" + (isSel || isNow ? "" : " dim"), str, "middle", isSel ? 96 : isNow ? 80 : 40 + lv * 10);
+    }
+    function condTile(s, e, y, cls) {
+      o.push('<polygon class="tile' + cls + '" style="--c:var(--cond);cursor:default" points="' + pts([q(s, y, -0.4), q(e, y, -0.4), q(e, y, 0.4), q(s, y, 0.4)]) + '"/>');
+    }
+    function condLabel(s, e, y, str, live) {
+      var a = q(s, y, 0), e2 = q(e, y, 0);
+      if (Math.hypot(e2[0] - a[0], e2[1] - a[1]) > str.length * 6.7 + 6) want(q((s + e) / 2, y, 0), "tl" + (live ? "" : " dim"), str, "middle", live ? 78 : 45);
+    }
+    // the song's conductor row; a section that sets its own values covers it for that span
+    condTile(0, 8, 0, st.t < 8 ? " now" : "");
+    condTile(8, 16, 0, showAbove ? " cov" : (st.t >= 8 ? " now" : ""));
+    condLabel(0, 8, 0, COND[0].text, st.t < 8);
+    P.filter(function (p) { return level(p) === 0; }).forEach(drawTile);
+    o.push(line(q(st.t, 0, zmin), q(st.t, 0, zmax), "ph"));
+
+    /* above the plane: section sheets, then the live sheet */
+    if (showAbove) {
+      ["verse", "chorus"].forEach(function (g) {
+        var G = GROUPS[g];
+        [[G.start, zmin], [G.end, zmin], [G.end, zmax], [G.start, zmax]].forEach(function (cn) {
+          o.push(line(q(cn[0], 0, cn[1]), q(cn[0], ySec, cn[1]), "post"));
+        });
+      });
+      P.filter(function (p) { return level(p) === 1; }).forEach(function (p) {
+        var z = ZL(laneIdx(p.lane));
+        o.push(line(q(anchorX(p), 0, z), q(anchorX(p), ySec, z), "stem" + (p === sel ? " on" : "")));
+      });
+      o.push(line(q(COND[1].ax, 0, 0), q(COND[1].ax, ySec, 0), "stem"));
+      ["verse", "chorus"].forEach(function (g) {
+        var G = GROUPS[g];
+        o.push('<polygon class="frame" points="' + pts([q(G.start, ySec, zmin), q(G.end, ySec, zmin), q(G.end, ySec, zmax), q(G.start, ySec, zmax)]) + '"/>');
+        want(q(G.start + 0.25, ySec, zmin - 0.45), "frame-label", G.name.toUpperCase(), "start", 97);
+      });
+      // the Verse sets no conductor values of its own
+      o.push('<polygon class="tile ghost" points="' + pts([q(0, ySec, -0.4), q(8, ySec, -0.4), q(8, ySec, 0.4), q(0, ySec, 0.4)]) + '"/>');
+      condLabel(0, 8, ySec, "inherits the song's", false);
+      condTile(8, 16, ySec, st.t >= 8 ? " now" : "");
+      condLabel(8, 16, ySec, COND[1].text, st.t >= 8);
+      P.filter(function (p) { return level(p) === 1; }).forEach(drawTile);
+      o.push(line(q(st.t, ySec, zmin), q(st.t, ySec, zmax), "ph faint"));
+
+      var lv = byId.live, lz = ZL(laneIdx(lv.lane));
+      [[lv.s, lz - 0.4], [lv.e, lz - 0.4], [lv.e, lz + 0.4], [lv.s, lz + 0.4]].forEach(function (cn) {
+        o.push(line(q(cn[0], ySec, cn[1]), q(cn[0], yLive, cn[1]), "post live"));
+      });
+      o.push(line(q(anchorX(lv), ySec, lz), q(anchorX(lv), yLive, lz), "stem" + (lv === sel ? " on" : "")));
+      o.push('<polygon class="frame live" points="' + pts([q(0, yLive, zmin), q(16, yLive, zmin), q(16, yLive, zmax), q(0, yLive, zmax)]) + '"/>');
+      want(q(0.25, yLive, zmin - 0.45), "frame-label live", "LIVE", "start", 97);
+      drawTile(lv);
+    }
+
+    /* playhead: which sheet wins on each lane right now */
+    LANES.forEach(function (l, i) {
+      if (l.id === "cond") return;
+      var z = ZL(i);
+      var w = stackAt(l.id, st.t).filter(function (p) { return showAbove || level(p) === 0; })[0];
+      if (!w) {
+        var pp = q(st.t, 0, z);
+        o.push('<circle class="beam-dot none" cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="4" pointer-events="none"/>');
+        return;
+      }
+      var y = yOfLevel(level(w));
+      if (level(w) > 0) o.push(line(q(st.t, 0, z), q(st.t, y, z), "beam"));
+      var d = q(st.t, y, z);
+      o.push('<circle class="beam-dot" cx="' + d[0].toFixed(1) + '" cy="' + d[1].toFixed(1) + '" r="4.5" pointer-events="none"/>');
+    });
+
+    /* labels, highest priority first; a label that would collide is left out */
+    labels.sort(function (a, b) { return b.prio - a.prio; }).forEach(function (L) {
+      var w = L.str.length * 6.7 + 6;
+      var x = L.a === "start" ? L.x - 3 : L.a === "end" ? L.x - w + 3 : L.x - w / 2;
+      var r = [x, L.y - 8, x + w, L.y + 8];
+      if (L.prio < 95 && over(r, occupied)) return;
+      occupied.push(r);
+      o.push('<text x="' + L.x.toFixed(1) + '" y="' + (L.y + 3.8).toFixed(1) + '" class="' + L.cls + '" text-anchor="' + L.a + '" pointer-events="none">' + esc(L.str) + "</text>");
+    });
+
+    /* a move, drawn where it acts */
+    if (st.move) {
+      var mz = ZL(laneIdx(sel.lane)), cx = anchorX(sel), yT = yOfLevel(level(sel));
+      var np = NPOS[sel.top], nW = [np[0], yOfDepth(np[1]), ZL(laneIdx(np[2]))];
+      var lvp = byId.live, lcx = anchorX(lvp), lzz = ZL(laneIdx(lvp.lane));
+      var A = null, B = null;
+      if (st.move === "place" || st.move === "freeze") { A = nW; B = [cx, yT, mz]; }
+      else if (st.move === "launch") { A = [cx, 0, mz]; B = [cx, yLive, mz]; }
+      else if (st.move === "keep") { A = [lcx, yLive, lzz]; B = [lcx, ySec, lzz]; }
+      else if (st.move === "release") { A = [lcx, yLive, lzz]; B = [lcx, yLive + 1.5 * Math.max(st.sep, 0.4), lzz]; }
+      else if (st.move === "group") { A = [8, ySec, zmax + 0.35]; B = [16, ySec, zmax + 0.35]; }
+      else if (st.move === "wrap") { var ym = nW[1] / 2; A = [cx + 2.4, ym, mz]; B = [cx + 0.15, ym, mz]; }
+      else if (st.move === "name") { A = nW; B = [nW[0], yOfDepth(3) - (np[1] === 3 ? 1.1 * st.sep : 0), nW[2]]; }
+      else if (st.move === "vary") { A = nW; B = [nW[0] + 2.8, nW[1], nW[2]]; }
+      if (A) {
+        var pa2 = q(A[0], A[1], A[2]), pb2 = q(B[0], B[1], B[2]);
+        o.push(line(pa2, pb2, "mv", ' marker-end="url(#ahA)"'));
+        o.push('<text x="' + pb2[0].toFixed(1) + '" y="' + (pb2[1] - 10).toFixed(1) + '" class="mv-label" text-anchor="middle" pointer-events="none">' + esc(st.move) + "</text>");
+      }
+    }
+
+    /* which way is which */
+    if (!narrow) {
+      o.push('<g pointer-events="none"><rect x="10" y="10" width="204" height="64" rx="4" class="hud-bg"/>' +
+        line([24, 22], [24, 62], "hud-line", ' marker-start="url(#ahM)" marker-end="url(#ahM)"') +
+        '<text x="36" y="26" class="hud">above: who decides</text>' +
+        '<text x="36" y="46" class="hud strong">the plane: what you hear</text>' +
+        '<text x="36" y="66" class="hud">below: what it is made of</text></g>');
+    }
+    return o.join("");
+  }
+
+  /* ---------- trace panel ---------- */
+  function sheetName(p) { return GROUPS[p.g].name; }
+  function tracePanel() {
+    var p = byId[st.sel], lane = laneOf(p.lane);
+    var inside = st.t >= p.s && st.t < p.e;
+    var te = inside ? st.t : p.s;
+    var stack = stackAt(p.lane, te), win = stack[0];
+    var h = [];
+    h.push("<section><h2>" + esc(lane.name) + " · " + esc(p.label) + "</h2>");
+    h.push('<p class="sub">' + esc(sheetName(p)) + " sheet · bars " + barText(p.s) + " to " + barText(p.e - 0.25) + (p.pickup ? " · starts half a bar before the Chorus" : "") + "</p>");
+    if (!inside) h.push('<p class="note">The playhead is outside this block, so the trace below is for its first bar.</p>');
+    else if (win !== p) h.push('<p class="note">Covered here by “' + esc(win.label) + "” on the " + esc(sheetName(win)) + " sheet.</p>");
+    if (spansContexts(p) && p.g !== "live") {
+      var mode = ctxOf(p);
+      h.push('<div class="ctxrow"><span class="k">Context</span><div class="seg" role="group" aria-label="How this block inherits context">' +
+        (inSection(p) ? [["own", "Own: " + GROUPS[p.g].name], ["follow", "Follow"]]
+          : [["follow", "Follow"], ["verse", "Anchor: Verse"], ["chorus", "Anchor: Chorus"]]).map(function (o3) {
+          return '<button type="button" data-ctx="' + o3[0] + '" aria-pressed="' + (mode === o3[0] ? "true" : "false") + '">' + o3[1] + "</button>";
+        }).join("") + "</div></div>");
+    }
+    h.push("</section>");
+
+    h.push('<section><h3>Above · who decides at bar ' + barText(te) + '</h3><div class="rows">');
+    [["Live", 2], [GROUPS[sectionAt(te)].name, 1], ["Song", 0]].forEach(function (rw) {
+      var hit = stack.filter(function (s) { return level(s) === rw[1]; })[0];
+      h.push('<div class="row' + (hit && hit === win ? " win" : "") + '"><span class="k">' + esc(rw[0]) + '</span><span class="v">' +
+        (hit ? esc(hit.label) + (hit === win ? '<span class="tag win">plays</span>' : '<span class="tag">covered</span>')
+          : "<small>says nothing, so the sheet below shows through</small>") + "</span></div>");
+    });
+    h.push("</div></section>");
+
+    var chain = chainOf(p.top).slice().reverse();
+    h.push('<section><h3>Below · what it is made of</h3><p class="chain">' + chain.map(function (id) { return esc(N[id].label); }).join(' <span class="arrow">→</span> ') + "</p>");
+    var shared = chain.filter(function (id) { return reaching(id).length > 1; })[0];
+    if (shared) {
+      var others = reaching(shared).filter(function (o2) { return o2 !== p; });
+      h.push('<p class="sub" style="margin-top:6px">“' + esc(N[shared].label) + "” is also under " + others.map(function (o2) {
+        return '<button type="button" class="link" data-sel="' + o2.id + '">' + esc(sheetName(o2)) + " " + esc(laneOf(o2.lane).name.toLowerCase()) + "</button>";
+      }).join(", ") + ".</p>");
+    }
+    h.push("</section>");
+
+    var key = conductorFor(p, "key", te), tempo = conductorFor(p, "tempo", te), harm = conductorFor(p, "harmony", te), feel = feelFor(p);
+    function byTime(c2) {
+      if (c2.how === "anchored") return "<small>anchored to the " + esc(GROUPS[c2.from].name) + "</small>";
+      if (c2.how === "own") return "<small>from the " + esc(GROUPS[c2.from].name) + " it belongs to</small>";
+      return "<small>from the " + esc(GROUPS[c2.from].name) + ", by time</small>";
+    }
+    h.push('<section><h3>Context it hears at bar ' + barText(te) + '</h3><div class="rows">');
+    h.push('<div class="row"><span class="k">Key</span><span class="v">' + (lane.follows ? esc(key.v) + " " + byTime(key) : "<small>ignored: this lane plays fixed pitches</small>") + "</span></div>");
+    h.push('<div class="row"><span class="k">Harmony</span><span class="v">' + (lane.follows ? esc(N[harm.v].label) + " " + byTime(harm) : "<small>ignored: this lane plays fixed pitches</small>") + "</span></div>");
+    h.push('<div class="row"><span class="k">Tempo</span><span class="v">' + esc(tempo.v) + " " + byTime(tempo) + "</span></div>");
+    h.push('<div class="row"><span class="k">Feel</span><span class="v">' + esc(feel.v) + " <small>" + (feel.how === "anchored" ? "anchored to the " + esc(GROUPS[feel.from].name)
+      : "from the " + esc(GROUPS[feel.from].name) + (p.g === "live" ? ", the section under it" : ", by membership")) + "</small></span></div>");
+    var mates = LANES.filter(function (l) { return l.inst === lane.inst && l.id !== lane.id; });
+    h.push('<div class="row"><span class="k">Emits to</span><span class="v">' + esc(lane.inst) + (mates.length ? " <small>merged with the " + esc(mates[0].name) + " lane</small>" : " <small>from the lane</small>") + "</span></div>");
+    h.push("</div></section>");
+
+    h.push('<section><h3>At the playhead · bar ' + barText(st.t) + "</h3>");
+    LANES.forEach(function (l) {
+      if (l.id === "cond") return;
+      var w = winner(l.id, st.t);
+      if (w) h.push('<button type="button" class="row-btn" data-sel="' + w.id + '"' + (w === p ? ' aria-current="true"' : "") + '><span class="ln">' + esc(l.name) + '</span><span class="what">' + esc(w.label) + '</span><span class="sheet">' + esc(sheetName(w)) + "</span></button>");
+      else h.push('<div class="row-btn" style="cursor:default"><span class="ln">' + esc(l.name) + '</span><span class="what"><small style="color:var(--muted)">silent</small></span><span class="sheet"></span></div>');
+    });
+    h.push("</section>");
+    panel.innerHTML = h.join("");
+  }
+
+  /* ---------- wiring ---------- */
+  var raf = 0, queued = false;
+  function render() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () {
+      queued = false;
+      svg.setAttribute("viewBox", "0 0 " + st.W + " " + st.H);
+      svg.innerHTML = build();
+      tracePanel();
+    });
+  }
+  function $(id) { return document.getElementById(id); }
+  function syncInputs() {
+    $("turn").value = st.yaw; $("tilt").value = st.pitch;
+    $("playheadOut").textContent = barText(st.t);
+  }
+  function flyTo(v) {
+    cancelAnimationFrame(raf);
+    if (reduced) { st.yaw = v.yaw; st.pitch = v.pitch; syncInputs(); render(); return; }
+    var from = { yaw: st.yaw, pitch: st.pitch }, t0 = performance.now();
+    (function step(now) {
+      var k = clamp((now - t0) / 480, 0, 1), e = k * k * (3 - 2 * k);
+      st.yaw = from.yaw + (v.yaw - from.yaw) * e;
+      st.pitch = from.pitch + (v.pitch - from.pitch) * e;
+      syncInputs(); render();
+      if (k < 1) raf = requestAnimationFrame(step);
+    })(t0);
+  }
+  $("viewPlane").addEventListener("click", function () { flyTo({ yaw: 0, pitch: Math.PI / 2 }); });
+  $("viewLayers").addEventListener("click", function () { flyTo({ yaw: 0, pitch: 0.16 }); });
+  $("view3d").addEventListener("click", function () { flyTo({ yaw: -0.42, pitch: 0.38 }); });
+  $("playhead").addEventListener("input", function (e) { st.t = parseFloat(e.target.value); syncInputs(); render(); });
+  $("sep").addEventListener("input", function (e) { st.sep = parseFloat(e.target.value); render(); });
+  $("turn").addEventListener("input", function (e) { cancelAnimationFrame(raf); st.yaw = parseFloat(e.target.value); render(); });
+  $("tilt").addEventListener("input", function (e) { cancelAnimationFrame(raf); st.pitch = parseFloat(e.target.value); render(); });
+  $("showAbove").addEventListener("change", function (e) { st.above = e.target.checked; render(); });
+  $("showBelow").addEventListener("change", function (e) { st.below = e.target.checked; render(); });
+
+  var movesEl = $("moves"), sayEl = $("moveSay");
+  MOVES.forEach(function (m) {
+    var bt = document.createElement("button");
+    bt.type = "button"; bt.className = "chip"; bt.id = "move-" + m.id; bt.textContent = m.name;
+    bt.setAttribute("aria-pressed", "false");
+    bt.addEventListener("click", function () {
+      st.move = st.move === m.id ? null : m.id;
+      Array.prototype.forEach.call(movesEl.querySelectorAll(".chip"), function (c2) { c2.setAttribute("aria-pressed", c2 === bt && st.move ? "true" : "false"); });
+      sayEl.textContent = st.move ? m.say : "Every operation is a move in this space. Pick one to see where it acts on the selected block.";
+      render();
+    });
+    movesEl.insertBefore(bt, sayEl);
+  });
+
+  panel.addEventListener("click", function (e) {
+    var bt = e.target.closest("[data-sel]");
+    if (bt) { st.sel = bt.getAttribute("data-sel"); render(); return; }
+    var cx2 = e.target.closest("[data-ctx]");
+    if (cx2) { CTX[st.sel] = cx2.getAttribute("data-ctx"); render(); }
+  });
+
+  var drag = null;
+  svg.addEventListener("pointerdown", function (e) {
+    drag = { x: e.clientX, y: e.clientY, yaw: st.yaw, pitch: st.pitch, moved: false };
+    try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  svg.addEventListener("pointermove", function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 5) { drag.moved = true; svg.classList.add("dragging"); }
+    if (drag.moved) {
+      cancelAnimationFrame(raf);
+      st.yaw = clamp(drag.yaw + dx * 0.008, -1.35, 1.35);
+      st.pitch = clamp(drag.pitch + dy * 0.008, 0.02, Math.PI / 2);
+      syncInputs(); render();
+    }
+  });
+  function endDrag(e) {
+    if (drag && !drag.moved && e.type === "pointerup") {
+      var el = document.elementFromPoint(e.clientX, e.clientY);
+      var tp = el && el.closest ? el.closest("[data-p]") : null;
+      var nd = el && el.closest ? el.closest("[data-n]") : null;
+      if (tp) { st.sel = tp.getAttribute("data-p"); render(); }
+      else if (nd) {
+        var list = reaching(nd.getAttribute("data-n"));
+        if (list.length) { st.sel = list[(list.indexOf(byId[st.sel]) + 1) % list.length].id; render(); }
+      }
+    }
+    drag = null; svg.classList.remove("dragging");
+  }
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
+
+  function measure() {
+    var w = Math.max(300, Math.round(svg.clientWidth || svg.getBoundingClientRect().width || 900));
+    st.W = w; st.H = Math.round(clamp(w * 0.72, 340, 660));
+    svg.style.height = st.H + "px";
+    render();
+  }
+  if (window.ResizeObserver) new ResizeObserver(measure).observe(svg.parentNode);
+  window.addEventListener("resize", measure);
+  syncInputs();
+  measure();
+})();
+</script>
+</body>
+</html>

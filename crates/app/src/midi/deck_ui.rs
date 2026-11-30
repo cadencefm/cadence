@@ -1,10 +1,10 @@
-//! MIDI Controller Deck (`gd` / `Ctrl+d`) key handling and `:midi ...` Ex commands.
+//! MIDI Controller Deck (`gd` / `Ctrl+d`) key handling and deck UI.
 //!
 //! Layout contract (`docs/spec/decks-and-interaction.md` §4B & §4D):
 //! - `DEVICE & PROFILE` vertical group (rows `0..5`: `IN`, `OUT`, `Profile`, `Pads`, `Pickup`)
 //!   directly above `MAPPINGS` (`5..5 + len`).
 //! - `j`/`k` walks smoothly across both groups; `w`/`b` jumps between groups; bare `h`/`l` is no-op.
-//! - `Alt+h`/`l` & `,`/`.` cycle values; `Alt+Backspace` resets; `Enter` opens port/profile/mode
+//! - `e` enters `Mode::Edit` (`h`/`l` cycle values, `Backspace` resets); `Enter` opens port/profile/mode
 //!   picker (or toggles Pickup / arms MIDI Learn on mapping rows).
 //! - Global `t` (Transport prefix), `i`, and `Backspace` are never shadowed on `gd`.
 use super::MidiDeckRow;
@@ -119,7 +119,7 @@ impl App {
         self.apply_builtin_midi_profile(&prof.id, false)
     }
 
-    /// Clear all user-learned MIDI mappings (called after `Mode::Confirm` or `:midi clear`).
+    /// Clear all user-learned MIDI mappings (called after `Mode::Confirm`).
     pub(crate) fn clear_user_midi_mappings(&mut self) -> Outcome {
         let count = self.config.midi_mappings.len();
         self.config.midi_mappings.clear();
@@ -165,7 +165,7 @@ impl App {
         self.status = format!("Mapping mode → {mode_label}");
     }
 
-    /// Tier 3 (`Alt+h`/`l`) & Tier 4 (`,`/`.`) adjustment for the focused MIDI Deck row.
+    /// `Mode::Edit` (`h`/`l`) value adjustment for the focused MIDI Deck row.
     pub(crate) fn adjust_midi_deck_row(&mut self, dir: isize) -> Result<Outcome> {
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
         self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
@@ -194,7 +194,7 @@ impl App {
         }
     }
 
-    /// Universal reset (`Alt+Backspace`) for the focused MIDI Deck row.
+    /// Universal reset (`Backspace` in `Mode::Edit`) for the focused MIDI Deck row.
     pub(crate) fn reset_midi_deck_row(&mut self) -> Result<Outcome> {
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
         self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
@@ -241,206 +241,108 @@ impl App {
         }
     }
 
-    /// Handle keyboard controls when the MIDI Controller Deck (`gd`) has focus.
-    pub(crate) fn handle_midi_deck_key(
-        &mut self,
-        key: KeyEvent,
-        count: usize,
-    ) -> Option<Result<Outcome>> {
+    pub(crate) fn step_midi_deck_cursor(&mut self, delta: isize) {
+        let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
+        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
+        self.midi.cursor = if delta < 0 {
+            self.midi.cursor.saturating_sub(delta.unsigned_abs())
+        } else {
+            (self.midi.cursor + delta as usize).min(total.saturating_sub(1))
+        };
+    }
+
+    pub(crate) fn jump_midi_deck_group(&mut self) {
         let mappings = self.effective_midi_mappings();
         let total = MidiDeckRow::COUNT + mappings.len();
         self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-
-        match key.code {
-            // Tier 1 vertical navigation across DEVICE & PROFILE (0..5) and MAPPINGS (5..)
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.midi.cursor = (self.midi.cursor + count).min(total.saturating_sub(1));
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.midi.cursor = self.midi.cursor.saturating_sub(count);
-                Some(Ok(Outcome::default()))
-            }
-            // Bare h/l strictly no-op on 1-axis vertical inspector deck
-            KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => {
-                Some(Ok(Outcome::default()))
-            }
-            // Group jump between DEVICE & PROFILE (0) and MAPPINGS (5)
-            KeyCode::Char('w' | 'b') => {
-                if !mappings.is_empty() {
-                    self.midi.cursor = if self.midi.cursor < MidiDeckRow::COUNT {
-                        MidiDeckRow::COUNT
-                    } else {
-                        0
-                    };
-                } else {
-                    self.midi.cursor = 0;
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Enter => Some(self.activate_midi_deck_row()),
-            KeyCode::Char('a') => Some(self.open_midi_add_mapping_picker()),
-            KeyCode::Char('p' | 'P') => {
-                let dir = if key.code == KeyCode::Char('P') {
-                    -1
-                } else {
-                    1
-                };
-                let next_id = MidiProfile::cycle_builtin_id(&self.config.midi_profile, dir);
-                Some(Ok(self.request_switch_midi_profile(next_id)))
-            }
-            KeyCode::Char('r') => {
-                self.status = "Rescanning OS MIDI ports…".into();
-                Some(Ok(Outcome {
-                    midi_rescan: true,
-                    ..Outcome::default()
-                }))
-            }
-            KeyCode::Char('v') => {
-                let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
-                    self.status = "Select a mapping row to toggle invert".into();
-                    return Some(Ok(Outcome::default()));
-                };
-                if let Some((mut mapping, is_user)) = mappings.get(map_idx).cloned() {
-                    mapping.invert = !mapping.invert;
-                    let inv = mapping.invert;
-                    if is_user {
-                        if let Some(um) = self
-                            .config
-                            .midi_mappings
-                            .iter_mut()
-                            .find(|m| m.id == mapping.id)
-                        {
-                            um.invert = inv;
-                        }
-                    } else {
-                        mapping.id = self.next_midi_mapping_id();
-                        self.config.midi_mappings.push(mapping);
-                    }
-                    self.settings_ui.config_dirty = true;
-                    self.maybe_persist_config();
-                    self.status = format!("Mapping invert → {}", if inv { "On" } else { "Off" });
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('x') => {
-                let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
-                    self.status =
-                        "Select a user mapping row to delete · X clears all user mappings".into();
-                    return Some(Ok(Outcome::default()));
-                };
-                if let Some((mapping, is_user)) = mappings.get(map_idx) {
-                    if *is_user {
-                        let id = mapping.id;
-                        let label = mapping.label.clone();
-                        self.config.midi_mappings.retain(|m| m.id != id);
-                        self.settings_ui.config_dirty = true;
-                        self.maybe_persist_config();
-                        let next_total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                        self.midi.cursor = self.midi.cursor.min(next_total.saturating_sub(1));
-                        self.status = format!("Removed user mapping: {label}");
-                    } else {
-                        self.status =
-                            "Built-in profile mapping · press Enter to re-learn or switch Profile"
-                                .into();
-                    }
-                }
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char('X') => {
-                if self.config.midi_mappings.is_empty() {
-                    self.status = "No user MIDI mappings to clear".into();
-                } else {
-                    self.input.mode = Mode::Confirm(ConfirmAction::ClearMidiMappings);
-                    self.status = format!(
-                        "Clear {} user MIDI mapping(s)? y / Enter confirm · Esc cancel",
-                        self.config.midi_mappings.len()
-                    );
-                }
-                Some(Ok(Outcome::default()))
-            }
-            // Do NOT shadow global `t` (Transport), `i`, or `Backspace` (cancel pending / back).
-            _ => None,
+        if !mappings.is_empty() {
+            self.midi.cursor = if self.midi.cursor < MidiDeckRow::COUNT {
+                MidiDeckRow::COUNT
+            } else {
+                0
+            };
+        } else {
+            self.midi.cursor = 0;
         }
     }
 
-    /// `:midi ...` command handler.
-    pub(crate) fn execute_midi_command(&mut self, args: &[String]) -> Result<Outcome> {
-        match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-            None | Some("deck" | "open") => {
-                self.open_devices_deck(DevicesTab::Midi);
+    pub(crate) fn cycle_midi_profile(&mut self, dir: isize) -> Outcome {
+        let next_id = MidiProfile::cycle_builtin_id(&self.config.midi_profile, dir);
+        self.request_switch_midi_profile(next_id)
+    }
+
+    pub(crate) fn rescan_midi_ports(&mut self) -> Outcome {
+        self.status = "Rescanning OS MIDI ports…".into();
+        Outcome {
+            midi_rescan: true,
+            ..Outcome::default()
+        }
+    }
+
+    pub(crate) fn toggle_focused_midi_mapping_invert(&mut self) {
+        let mappings = self.effective_midi_mappings();
+        let total = MidiDeckRow::COUNT + mappings.len();
+        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
+        let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
+            self.status = "Select a mapping row to toggle invert".into();
+            return;
+        };
+        if let Some((mut mapping, is_user)) = mappings.get(map_idx).cloned() {
+            mapping.invert = !mapping.invert;
+            let inv = mapping.invert;
+            if is_user {
+                if let Some(um) = self
+                    .config
+                    .midi_mappings
+                    .iter_mut()
+                    .find(|m| m.id == mapping.id)
+                {
+                    um.invert = inv;
+                }
+            } else {
+                mapping.id = self.next_midi_mapping_id();
+                self.config.midi_mappings.push(mapping);
+            }
+            self.settings_ui.config_dirty = true;
+            self.maybe_persist_config();
+            self.status = format!("Mapping invert → {}", if inv { "On" } else { "Off" });
+        }
+    }
+
+    pub(crate) fn delete_focused_midi_mapping(&mut self) {
+        let mappings = self.effective_midi_mappings();
+        let total = MidiDeckRow::COUNT + mappings.len();
+        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
+        let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
+            self.status = "Select a user mapping row to delete · X clears all user mappings".into();
+            return;
+        };
+        if let Some((mapping, is_user)) = mappings.get(map_idx) {
+            if *is_user {
+                let id = mapping.id;
+                let label = mapping.label.clone();
+                self.config.midi_mappings.retain(|m| m.id != id);
+                self.settings_ui.config_dirty = true;
+                self.maybe_persist_config();
+                let next_total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
+                self.midi.cursor = self.midi.cursor.min(next_total.saturating_sub(1));
+                self.status = format!("Removed user mapping: {label}");
+            } else {
                 self.status =
-                    "Devices · MIDI · H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/learn · a add · Ctrl+s save"
-                        .into();
-                Ok(Outcome::default())
+                    "Built-in profile mapping · press Enter to re-learn or switch Profile".into();
             }
-            Some("learn") => Ok(self.toggle_midi_learn()),
-            Some("unlearn") => Ok(self.unlearn_midi_target(None)),
-            Some("rec" | "record") => Ok(self.toggle_midi_record()),
-            Some("rescan") => {
-                self.status = "Rescanning OS MIDI ports…".into();
-                Ok(Outcome {
-                    midi_rescan: true,
-                    ..Outcome::default()
-                })
-            }
-            Some("profile") => {
-                let id = args
-                    .get(1)
-                    .context("Usage: :midi profile generic|standard_cc|minilab3_daw")?;
-                let normalized = id.trim().to_ascii_lowercase();
-                ensure!(
-                    matches!(
-                        normalized.as_str(),
-                        "generic"
-                            | "standard_cc"
-                            | "standard"
-                            | "minilab3"
-                            | "minilab3_daw"
-                            | "minilab_3"
-                            | "arturia_minilab3"
-                    ),
-                    "Unknown MIDI profile '{id}'; use generic, standard_cc, or minilab3_daw"
-                );
-                Ok(self.apply_builtin_midi_profile(&normalized, false))
-            }
-            Some("profile-save") => {
-                let path = PathBuf::from(
-                    args.get(1)
-                        .context("Usage: :midi profile-save PATH.json")?,
-                );
-                self.save_active_midi_profile(&path)?;
-                Ok(Outcome::default())
-            }
-            Some("profile-load") => {
-                let path = PathBuf::from(
-                    args.get(1)
-                        .context("Usage: :midi profile-load PATH.json")?,
-                );
-                self.load_midi_profile_from_path(&path)
-            }
-            Some("pads") => {
-                let mode = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
-                    Some("notes" | "kits" | "drums") => MidiPadMode::Notes,
-                    Some("sections" | "sec") => MidiPadMode::Sections,
-                    Some("mutes" | "mute") => MidiPadMode::Mutes,
-                    _ => bail!("Usage: :midi pads notes|sections|mutes"),
-                };
-                Ok(self.set_midi_pad_mode_choice(mode))
-            }
-            Some("pickup") => {
-                let on = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
-                    Some("on" | "true" | "1") => true,
-                    Some("off" | "false" | "0") => false,
-                    None => !self.config.midi_pickup,
-                    _ => bail!("Usage: :midi pickup [on|off]"),
-                };
-                Ok(self.set_midi_pickup_choice(on))
-            }
-            Some("clear") => Ok(self.clear_user_midi_mappings()),
-            Some(other) => bail!(
-                "Unknown :midi subcommand '{other}' · try learn|unlearn|rec|profile|pads|pickup|rescan|clear"
-            ),
+        }
+    }
+
+    pub(crate) fn request_clear_midi_mappings(&mut self) {
+        if self.config.midi_mappings.is_empty() {
+            self.status = "No user MIDI mappings to clear".into();
+        } else {
+            self.input.mode = Mode::Confirm(ConfirmAction::ClearMidiMappings);
+            self.status = format!(
+                "Clear {} user MIDI mapping(s)? y / Enter confirm · Esc cancel",
+                self.config.midi_mappings.len()
+            );
         }
     }
 }

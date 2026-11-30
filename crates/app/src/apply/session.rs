@@ -22,6 +22,61 @@ impl App {
         }
     }
 
+    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
+        self.reload_presets_with_status();
+        Outcome {
+            changed: true,
+            ..Outcome::default()
+        }
+    }
+
+    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
+        self.save_portable_bundle_to(&dir)?;
+        Ok(Outcome::default())
+    }
+
+    pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
+        let normalized = profile.trim().to_ascii_lowercase();
+        ensure!(
+            matches!(
+                normalized.as_str(),
+                "generic"
+                    | "standard_cc"
+                    | "standard"
+                    | "minilab3"
+                    | "minilab3_daw"
+                    | "minilab_3"
+                    | "arturia_minilab3"
+            ),
+            "Unknown MIDI profile '{profile}'; use generic, standard_cc, or minilab3_daw"
+        );
+        Ok(self.apply_builtin_midi_profile(&normalized, false))
+    }
+
+    pub(super) fn apply_configure_audio_input(
+        &mut self,
+        device: Option<Option<String>>,
+        mode: Option<cadence_core::runtime::AudioInputMode>,
+        latency_ms: Option<f32>,
+        monitor: Option<cadence_core::runtime::InputMonitorMode>,
+    ) -> Result<Outcome> {
+        let mut out = Outcome::default();
+        if let Some(dev) = device {
+            out.merge(self.set_audio_input_choice(dev));
+        }
+        if let Some(m) = mode {
+            out.merge(self.set_audio_input_mode_choice(m));
+        }
+        if let Some(ms) = latency_ms {
+            ensure!(ms.is_finite(), "Recording latency trim must be finite");
+            out.merge(self.set_audio_latency_trim_ms(ms));
+        }
+        if let Some(mon) = monitor {
+            out.merge(self.set_audio_input_monitor_choice(mon));
+        }
+        Ok(out)
+    }
+
     pub(super) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
         self.save_project(&path)?;
         self.doc.mark_saved();
@@ -96,14 +151,16 @@ impl App {
 
     pub(super) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
         self.ensure_samples_ready()?;
-        let bars = bars.unwrap_or(self.doc.project().bars as u32);
+        let project = self.doc.project();
+        let bars = bars.unwrap_or(project.bars as u32);
+        let steps = project.bar_map().bar_start(bars as usize);
         self.status = format!("Rendered {}", path.display());
         Ok(Outcome {
             export: Some(ExportRequest {
                 path,
                 bars,
                 start_step: 0,
-                steps: u64::from(bars) * 16,
+                steps,
                 sample_rate: 48_000,
                 mode: ExportMode::MasterWav,
                 use_take: false,
@@ -126,6 +183,7 @@ impl App {
             "status": self.status,
             "dirty": self.doc.dirty(),
             "bpm": self.doc.project().bpm,
+            "time_signature": self.doc.project().time_signature.label(),
             "project": self.doc.project(),
             "flags": self.doc.flags(),
             "selection": {
@@ -133,10 +191,9 @@ impl App {
                 "arrange_view": self.arrange_ui.view,
                 "arrange_step": self.arrange_ui.step,
                 "event": self.selected_arrangement_event().map(|n| n.key),
-                "pattern": self.selected_pattern,
+                "node": self.selected_node,
                 "lane": self.selected_lane,
                 "placement": self.selected_placement,
-                "part": self.selected_part,
                 "instrument": self.selected_instrument,
                 "channel": self.selected_channel,
                 "scope": self.scope,
@@ -151,7 +208,7 @@ impl App {
             "ready": self.ready(),
             "sample_issues": self.assets.issues,
             "required_sample_issues": self.required_sample_issues(),
-            "audition": self.audition_pattern(),
+            "audition": self.audition_node(),
             "follow": self.follow_mode(),
             "live": self.live_state_json(),
         })
@@ -170,6 +227,7 @@ impl App {
             "playing": self.transport.playing,
             "step": self.transport.step,
             "bpm": self.doc.project().bpm,
+            "time_signature": self.doc.project().time_signature.label(),
             "status": self.status,
             "message": self.status,
             "dirty": self.doc.dirty(),

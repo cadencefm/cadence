@@ -3,17 +3,20 @@ use super::*;
 
 mod alt;
 mod decks;
+mod edit;
 mod forms;
 mod insert;
 mod jam;
 mod keyboard;
 mod manipulate;
 mod normal;
+mod overlays;
 mod parse;
 mod prefixes;
 mod route;
 
-pub use parse::{normalize_shifted_key, parse_key_sequence};
+pub(crate) use keyboard::midi_note;
+pub use parse::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 
 /// What the keyboard is doing: the mode, a pending count, held notes and the
 /// performance focus. Session state, never saved or undone.

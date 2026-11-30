@@ -1,6 +1,6 @@
 //! Headless Metal/wgpu GPU documentation screenshot generator (1440×860).
 //!
-//! Renders all 18 flagship documentation screenshots from the real MIT showcase
+//! Renders all 19 flagship documentation screenshots from the real MIT showcase
 //! projects (`examples/demo/project.json` — Afterglow,
 //! `examples/iron-circuit/project.json` — Iron Circuit, and
 //! `examples/fivefold-live/project.json` + `takes/set.take.jsonl` — Fivefold Live),
@@ -12,9 +12,9 @@
 //! oscilloscope traces).
 //!
 //! Usage:
-//! - Write all 18 PNGs to `docs/screenshots/`:
+//! - Write all 19 PNGs to `docs/screenshots/`:
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots`
-//! - Verify all 18 scenes render cleanly without modifying `docs/screenshots/`:
+//! - Verify all 19 scenes render cleanly without modifying `docs/screenshots/`:
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots -- --check`
 use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, InstrumentVisualView,
@@ -25,7 +25,7 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::ideal_waveform;
 use cadence_core::material::{
-    Boundary, Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
+    Boundary, Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, DriveMode};
@@ -73,6 +73,30 @@ fn load_mit_project_app(rel_path: &str) -> App {
         "{rel_path} must resolve all MIT repo-relative samples cleanly"
     );
     app
+}
+
+fn open_instrument_by_name(app: &mut App, name: &str) {
+    let id = app
+        .project()
+        .instruments
+        .iter()
+        .find(|inst| inst.name == name)
+        .unwrap_or_else(|| panic!("instrument '{name}' missing"))
+        .id;
+    app.open_instrument(id)
+        .unwrap_or_else(|e| panic!("failed to open instrument '{name}': {e:#}"));
+}
+
+fn open_node_by_name(app: &mut App, name: &str) {
+    let id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|node| node.name_str() == Some(name))
+        .unwrap_or_else(|| panic!("node '{name}' missing"))
+        .id;
+    app.apply(Action::SelectNode { node: id })
+        .unwrap_or_else(|e| panic!("failed to select node '{name}': {e:#}"));
 }
 
 /// Select a lively 256-sample oscilloscope trace from the rendered 32-bit float
@@ -364,18 +388,19 @@ fn main() {
     let dark = Theme::cadence_dark();
     let light = Theme::studio_light();
     let neon = Theme::from_id(ThemeId::MidnightNeon);
-    let mut rendered: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(18);
+    let mut rendered: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(19);
 
     // -------------------------------------------------------------------------
     // 1. 01-arrange.png — Afterglow (Dark): Arrange + Bank + 32-bit Float Output (Drop 1)
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         app.arrange_ui.zoom = 1.0;
         let step = 404; // Bar 26.2.1 — heart of Drop 1
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap(); // Enable Follow so Arrange tracks Drop 1 playhead cleanly
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -408,7 +433,8 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
-        app.press_keys("gGzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gGzz")])
+            .unwrap();
 
         // Select the `Rhythm` Group bus in MIXER / FX so TR-808, TR-909, nested
         // Percussion -> Rhythm -> Master DAG, FX inserts, and Macros all illuminate together.
@@ -467,14 +493,14 @@ fn main() {
         let arp_ch = find_ch(&project, "Arp");
         let bell_ch = find_ch(&project, "Bell");
 
-        let gain_pat = next_id;
+        let gain_node = next_id;
         next_id += 1;
         let gain_mod = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: gain_pat,
-            name: "Drop Ride".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            gain_node,
+            "Drop Ride",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 64,
                 mode: ValueMode::Ramp,
@@ -493,13 +519,14 @@ fn main() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: gain_mod,
             name: "Chords Ride".into(),
-            pattern: gain_pat,
-            target: ModulationTarget::ChannelGain {
+            node: gain_node,
+            target: ParamAddress::Channel {
                 channel: ChannelRef::Channel(chords_ch),
+                param: ChannelParam::Gain,
             },
         });
 
@@ -507,14 +534,14 @@ fn main() {
             (arp_ch, "Arp Drift", 0.22_f32, 0.72_f32),
             (bell_ch, "Bell Drift", 0.78_f32, 0.28_f32),
         ] {
-            let pat_id = next_id;
+            let node_id = next_id;
             next_id += 1;
             let mod_id = next_id;
             next_id += 1;
-            project.patterns.push(Pattern {
-                id: pat_id,
-                name: name.into(),
-                kind: PatternKind::Values {
+            project.nodes.push(Node::named(
+                node_id,
+                name,
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 64,
                     mode: ValueMode::Ramp,
@@ -530,13 +557,14 @@ fn main() {
                         },
                     ],
                 },
-            });
+            ));
             project.modulations.push(Modulation {
                 id: mod_id,
                 name: name.into(),
-                pattern: pat_id,
-                target: ModulationTarget::ChannelPan {
+                node: node_id,
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Pan,
                 },
             });
         }
@@ -552,7 +580,8 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.press_keys("gmzz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gmzz")])
+            .unwrap();
         app.selected_channel = ChannelRef::Master;
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
@@ -590,10 +619,14 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
-        app.execute_command("instrument TR-808").unwrap();
-        app.execute_command("zone select CH").unwrap();
+        open_instrument_by_name(&mut app, "TR-808");
+        app.apply(Action::ZoneSelect {
+            instrument: None,
+            zone: "CH".into(),
+        })
+        .unwrap();
         app.rack_ui.tab = RackTab::Zones;
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
         let zone_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -646,10 +679,10 @@ fn main() {
             0.40,
             &afterglow_scopes,
         );
-        app.execute_command("instrument \"Anthem Lead\"").unwrap();
+        open_instrument_by_name(&mut app, "Anthem Lead");
         app.rack_ui.tab = RackTab::Panel;
         app.rack_ui.panel_slot = 0;
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
         let cutoff_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -712,9 +745,9 @@ fn main() {
             .find(|d| d.name == "Pad Gate")
             .expect("Pad Gate rhythmic Filter insert in Iron Circuit")
             .id;
-        app.execute_command(&format!("fx {pad_gate_id}")).unwrap();
+        app.open_effect(pad_gate_id).unwrap();
         if !app.layout().zoomed() {
-            app.press_keys("zz").unwrap();
+            app.press_keys(["z", "z"]).unwrap();
         }
         app.control_cursor = 1; // Focus Cutoff (live-modulated parameter)
 
@@ -756,7 +789,8 @@ fn main() {
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
         // Select M6 Pad Gate — M6 has Hz->kHz, oct, ms, INV badge + live MOD sweep!
-        app.press_keys("gk6zz").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gk6zz")])
+            .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -781,11 +815,11 @@ fn main() {
     }
 
     // -------------------------------------------------------------------------
-    // 8. 08-pattern-mini.png — Afterglow (Dark): Pattern Deck Bell Mini (:mini, gp, zz)
+    // 8. 08-pattern-substeps.png — Afterglow (Dark): Pattern Deck Sub-Step Edit (`Bell Shimmer`)
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        let step = 518; // Breakdown Bar 33 where Bell Mini plays
+        let step = 518; // Breakdown Bar 33 where Bell Shimmer plays
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -794,8 +828,11 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.execute_command("open \"Bell Mini\"").unwrap();
-        app.press_keys("gpzz").unwrap();
+        open_node_by_name(&mut app, "Bell Shimmer");
+        app.press_keys([cadence_app::KeyStep::text("gpzz")])
+            .unwrap();
+        // Focus the fractional `+0.50s` sub-step hit on step 4 (0-based step 3) in Mode::Edit.
+        app.press_keys(["l", "l", "l", "e", "v"]).unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let pv = fv
@@ -805,14 +842,14 @@ fn main() {
                 DeckView::Pattern(p) => Some(p),
                 _ => None,
             })
-            .expect("PatternDeckView for Bell Mini");
-        assert_eq!(pv.name, "Bell Mini");
+            .expect("PatternDeckView for Bell Shimmer");
+        assert_eq!(pv.name, "Bell Shimmer");
         assert!(
             matches!(pv.content, PatternContentView::Notes { .. }),
-            "Bell Mini must project evaluated fractional sub-step notes"
+            "Bell Shimmer must project evaluated fractional sub-step notes"
         );
-        let px = render_and_verify(&mut gpu, "08-pattern-mini.png", &fv, &dark, write_pngs);
-        rendered.push(("08-pattern-mini.png", px));
+        let px = render_and_verify(&mut gpu, "08-pattern-substeps.png", &fv, &dark, write_pngs);
+        rendered.push(("08-pattern-substeps.png", px));
     }
 
     // -------------------------------------------------------------------------
@@ -820,12 +857,13 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
 
-        // Launch a live override on Bell (`Mini Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
+        // Launch a live override on Bell (`Bell Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
         // where Bell has open arrangement space so the hatched LIVE override bar reads crisply!
         app.observe_transport(384, 385, true, false);
         if let Some(bell_lane) = app
@@ -835,10 +873,10 @@ fn main() {
             .find(|l| l.name == "Bell")
             .cloned()
         {
-            if let Some(&bell_part) = bell_lane.parts.first() {
+            if let Some(&bell_launch) = bell_lane.launch.first() {
                 app.apply(Action::Launch {
                     lane: bell_lane.id,
-                    part: bell_part,
+                    entry: bell_launch,
                     at: Some(Boundary::Now),
                 })
                 .unwrap();
@@ -854,7 +892,7 @@ fn main() {
         );
         // Enter Jam Mode (`gj`), open floating Lead Lane-Layer card (`q`), and hold an
         // F-minor triad (F4=65, Ab4=68, C5=72) so white & black keys glow on the 13-key HUD!
-        app.press_keys("gjq").unwrap();
+        app.press_keys(["g", "j", "q"]).unwrap();
         for note in [65_u8, 68, 72] {
             app.handle_midi(MidiMessage::NoteOn {
                 channel: 0,
@@ -881,10 +919,11 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.config.theme = ThemeId::StudioLight;
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap(); // Follow on so Drop 1 + playhead are centered
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead are centered
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -895,7 +934,7 @@ fn main() {
         );
         // Open Mixer unzoomed (`gm`) and focus Drums (Page 1) so all 12 strips render side-by-side
         // beneath Arrange and directly above the 32-bit float Master Output monitor!
-        app.press_keys("gm").unwrap();
+        app.press_keys(["g", "m"]).unwrap();
         let drums_id = app
             .project()
             .mixer
@@ -1058,10 +1097,10 @@ fn main() {
         let library = SampleLibrary::from_roots(&[], Some(&iron_path));
         let mut app = App::new_with_library(project, iron_path, library).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Acid 303\"").unwrap();
+        open_instrument_by_name(&mut app, "Acid 303");
         app.rack_ui.tab = RackTab::Patchbay;
         app.rack_ui.patchbay_cable_id = Some(fb_cable_id);
-        app.press_keys("zz").unwrap();
+        app.press_keys(["z", "z"]).unwrap();
 
         let mut snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
@@ -1164,8 +1203,8 @@ fn main() {
         app.config.audio_input_mode = AudioInputMode::Stereo;
         app.config.audio_input_monitor = InputMonitorMode::Auto;
         app.config.audio_input_latency_ms = 2.5;
-        app.execute_command("audio").unwrap();
-        app.press_keys("zz").unwrap();
+        app.open_devices_tab(DevicesTab::Audio);
+        app.press_keys(["z", "z"]).unwrap();
         // Focus Input Monitor row cleanly inside AUDIO INPUT & RECORDING.
         app.devices.cursor = 6;
 
@@ -1239,7 +1278,10 @@ fn main() {
         app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
         app.config.midi_pad_mode = MidiPadMode::Sections;
         app.config.midi_pickup = true;
-        app.execute_command("midi profile minilab3_daw").unwrap();
+        app.apply(Action::SetMidiProfile {
+            profile: "minilab3_daw".into(),
+        })
+        .unwrap();
         app.config.midi_mappings.push(MidiMapping::new(
             701,
             MidiSource::Cc {
@@ -1275,8 +1317,8 @@ fn main() {
             velocity: 108,
         })
         .unwrap();
-        app.execute_command("midi").unwrap();
-        app.press_keys("zz").unwrap();
+        app.open_devices_tab(DevicesTab::Midi);
+        app.press_keys(["z", "z"]).unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1308,9 +1350,10 @@ fn main() {
         app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Acid 303\"").unwrap();
+        open_instrument_by_name(&mut app, "Acid 303");
         app.rack_ui.tab = RackTab::Panel;
-        app.press_keys("zzPj").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("zzPj")])
+            .unwrap();
 
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
@@ -1329,16 +1372,18 @@ fn main() {
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap();
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, false, false);
-        app.press_keys("gt").unwrap();
+        app.press_keys(["g", "t"]).unwrap();
         // Scrub to Bar 14 (Hands Build Eighths), start Visual mark (`v`), extend through Bar 17
         // (capturing Hands Build Eighths -> Build Sixteenths + Lift/Noise -> Prism drop!).
-        app.press_keys("0").unwrap();
+        app.press_keys(["0"]).unwrap();
         for _ in 0..13 {
-            app.press_keys("l").unwrap();
+            app.press_keys(["l"]).unwrap();
         }
-        app.press_keys("vlll").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("vlll")])
+            .unwrap();
 
         let snap = AudioSnapshot {
             playing: false,
@@ -1360,12 +1405,14 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap();
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.press_keys(":filter").unwrap();
+        app.press_keys([cadence_app::KeyStep::text(":filter")])
+            .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1388,12 +1435,13 @@ fn main() {
         app.config.theme = ThemeId::MidnightNeon;
         app.config.sample_dirs = vec!["~/Music/Studio Samples".into()];
         app.config.preset_dirs = vec!["~/.config/cadence/presets".into()];
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui.step = step as u32;
-        app.press_keys("tf").unwrap();
+        app.select_at_cursor();
+        app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.press_keys("g,").unwrap();
+        app.press_keys(["g", ","]).unwrap();
         app.settings_ui.cursor = 0; // Highlight GPU Theme: Midnight Neon
 
         let snap = snapshot_from_telemetry(
@@ -1467,9 +1515,10 @@ fn main() {
 
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.execute_command("instrument \"Brass Pad\"").unwrap();
+        app.open_instrument(inst_id).unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
-        app.press_keys("gwzz0ww").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("gwzz0ww")])
+            .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1502,8 +1551,72 @@ fn main() {
         rendered.push(("18-sample-deck.png", px));
     }
 
-    // Confirm all 18 rendered screenshots are unique frames.
-    assert_eq!(rendered.len(), 18);
+    // -------------------------------------------------------------------------
+    // 19. 19-composition-graph.png — Afterglow (Dark): Zoomed Composition Graph (gG, v, zz)
+    // -------------------------------------------------------------------------
+    {
+        let mut app = load_mit_project_app("examples/demo/project.json");
+        let step = 404; // Bar 26.2.1 — heart of Drop 1
+        app.observe_transport(step, step + 1, true, false);
+        let snap = snapshot_from_telemetry(
+            &afterglow_telemetry,
+            app.project(),
+            step,
+            0.35,
+            &afterglow_scopes,
+        );
+        app.press_keys([cadence_app::KeyStep::text("gGvzz")])
+            .unwrap();
+
+        // Select the harmony so every chain that follows it lights up across the lanes.
+        let view = |app: &App| {
+            app.frame_view(&snap, AUDIO_STATUS)
+                .decks
+                .iter()
+                .find_map(|d| match &d.view {
+                    DeckView::Composition(view) => Some(view.clone()),
+                    _ => None,
+                })
+                .expect("the Graph deck shows the Composition Graph")
+        };
+        let graph = view(&app);
+        let (col, row) = graph
+            .columns
+            .iter()
+            .enumerate()
+            .find_map(|(col, column)| {
+                column
+                    .nodes
+                    .iter()
+                    .position(|node| node.name == "Harmony")
+                    .map(|row| (col, row))
+            })
+            .expect("Afterglow has a Harmony node");
+        app.view_state.composition_col = col;
+        app.view_state.composition_row = row;
+        let lit = view(&app);
+        assert!(
+            lit.columns
+                .iter()
+                .find(|column| column.title == "LANES")
+                .is_some_and(|lanes| lanes.nodes.iter().filter(|node| node.in_path).count() >= 3),
+            "the harmony reaches at least three lanes"
+        );
+        assert!(
+            lit.columns
+                .iter()
+                .flat_map(|column| &column.nodes)
+                .any(|node| node.sounding),
+            "what plays in Drop 1 is lit"
+        );
+
+        let fv = app.frame_view(&snap, AUDIO_STATUS);
+        let px = render_and_verify(&mut gpu, "19-composition-graph.png", &fv, &dark, write_pngs);
+        rendered.push(("19-composition-graph.png", px));
+    }
+
+    // Confirm all 19 rendered screenshots are unique frames.
+    assert_eq!(rendered.len(), 19);
     for (i, (name_a, px_a)) in rendered.iter().enumerate() {
         for (name_b, px_b) in &rendered[i + 1..] {
             assert_ne!(

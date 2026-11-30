@@ -1,5 +1,5 @@
 //! Session viewport following never changes the musical editing coordinates.
-use super::{App, EditScope, KeyCode, KeyEvent, Workspace};
+use super::{App, EditScope, KeyCode, KeyEvent, Mode, Workspace};
 use cadence_core::follow::{arrange_page, FollowMode, FollowPage};
 use cadence_core::material::{Edit, Id, Project, MAX_BARS};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
@@ -21,7 +21,7 @@ impl App {
     fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
         if let Some(aud) = self.live.audition.filter(|a| a.solo) {
             return PlaybackClock::Audition {
-                pattern: aud.pattern,
+                node: aud.node,
                 step: observed_step.saturating_sub(aud.anchor) as f64,
                 length: aud.length,
             };
@@ -36,18 +36,18 @@ impl App {
 
     /// The frontend supplies the engine's observed clock, including while paused.
     pub fn playback_request(&self, observed_step: u64) -> Option<PlaybackRequest> {
-        self.playback_request_of(self.selected_pattern, self.scope, observed_step)
+        self.playback_request_of(self.selected_node, self.scope, observed_step)
     }
 
-    /// Where playback is in one Pattern deck's pattern and scope.
+    /// Where playback is in one Pattern deck's node and scope.
     pub fn playback_request_of(
         &self,
-        pattern: Option<Id>,
+        node: Option<Id>,
         scope: EditScope,
         observed_step: u64,
     ) -> Option<PlaybackRequest> {
         Some(PlaybackRequest {
-            pattern: pattern?,
+            node: node?,
             scope: match scope {
                 EditScope::Definition => PlaybackScope::Definition,
                 EditScope::Placement(id) => PlaybackScope::Placement(id),
@@ -58,30 +58,25 @@ impl App {
     }
 
     pub fn pattern_view_page(&self, observed_step: u64) -> Option<FollowPage> {
-        self.pattern_page_of(
-            self.selected_pattern,
-            self.scope,
-            self.cursor,
-            observed_step,
-        )
+        self.pattern_page_of(self.selected_node, self.scope, self.cursor, observed_step)
     }
 
     /// The page one Pattern deck shows, following playback when it may.
     pub fn pattern_page_of(
         &self,
-        pattern: Option<Id>,
+        node: Option<Id>,
         scope: EditScope,
         cursor: usize,
         observed_step: u64,
     ) -> Option<FollowPage> {
-        let length = self.length_of(pattern, scope).max(1);
+        let length = self.length_of(node, scope).max(1);
         let page_steps = self.pattern_visible_steps(length);
         self.follow
             .pattern_page_live_sized(
                 self.doc.project(),
                 self.doc.flags(),
                 self.live_projection(observed_step),
-                self.playback_request_of(pattern, scope, observed_step)?,
+                self.playback_request_of(node, scope, observed_step)?,
                 cursor,
                 page_steps,
             )
@@ -90,6 +85,7 @@ impl App {
 
     pub fn arrange_view_page(&self, observed_step: u64, visible_bars: usize) -> FollowPage {
         let prev = self.arrange_ui.viewport_start_step.get();
+        let bar_map = self.doc.project().bar_map();
         let page = arrange_page(
             self.follow.mode(),
             self.playback_clock(observed_step),
@@ -97,6 +93,7 @@ impl App {
             Some(prev),
             visible_bars.clamp(1, MAX_BARS),
             self.doc.project().bars,
+            &bar_map,
         )
         .expect("validated project and observed integer transport");
         self.arrange_ui.viewport_start_step.set(page.start);
@@ -127,7 +124,7 @@ impl App {
                     let horizon = self.doc.project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
                     let snapped = if self.arrange_ui.view == crate::ArrangeView::Placements {
-                        (heard / 16) * 16
+                        self.doc.project().bar_map().snap_bar_down(u64::from(heard)) as u32
                     } else {
                         heard
                     };
@@ -150,7 +147,7 @@ impl App {
 
     /// Editing and moving suspend Follow, except in Jam: there the keyboard is
     /// an instrument, so the view keeps following the performance, even through
-    /// an edit typed on the command line.
+    /// a typed Action.
     pub(super) fn suspend_follow(&mut self) {
         if self.follow.active() && !self.is_jam() {
             self.follow.suspend();
@@ -162,63 +159,73 @@ impl App {
         let Some(ws) = self.focused_canvas() else {
             return;
         };
-        let alt = key.modifiers.contains(crate::KeyModifiers::ALT);
-        let relative_nav = !alt
-            && (matches!(
+        if ws == Workspace::Mixer || key.modifiers.contains(crate::KeyModifiers::ALT) {
+            return;
+        }
+        if self.input.mode == Mode::Edit {
+            let edit_nav = matches!(key.code, KeyCode::Char('w' | 'b' | '{' | '}'))
+                && ws == Workspace::Pattern;
+            let edit_sculpt = matches!(
                 key.code,
-                KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'L')
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-            ) || (matches!(key.code, KeyCode::Char('w' | 'b'))
-                && (ws == Workspace::Pattern || self.evaluated_arrange_canvas())));
-        let absolute_nav =
-            !alt && matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
-        let alt_edit = alt
-            && matches!(
-                key.code,
-                KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'J' | 'K' | 'L')
-                    | KeyCode::Left
+                KeyCode::Char(
+                    'h' | 'j'
+                        | 'k'
+                        | 'l'
+                        | 'H'
+                        | 'J'
+                        | 'K'
+                        | 'L'
+                        | ','
+                        | '.'
+                        | '<'
+                        | '>'
+                        | 'x'
+                        | 'X'
+                        | 'i'
+                        | 'o'
+                        | 'm'
+                        | 'c'
+                        | 'C'
+                        | '['
+                        | ']'
+                        | '#'
+                        | 'd'
+                        | ';'
+                ) | KeyCode::Left
                     | KeyCode::Right
                     | KeyCode::Up
                     | KeyCode::Down
                     | KeyCode::Backspace
+                    | KeyCode::Enter
             );
+            if edit_nav {
+                self.seed_cursor_from_playhead();
+                self.suspend_follow();
+            } else if edit_sculpt {
+                self.suspend_follow();
+            }
+            return;
+        }
+        let relative_nav = matches!(
+            key.code,
+            KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'L' | '{' | '}')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        ) || (matches!(key.code, KeyCode::Char('w' | 'b'))
+            && (ws == Workspace::Pattern || self.evaluated_arrange_canvas()));
+        let absolute_nav = matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
         let editing = match ws {
             Workspace::Pattern => {
-                alt_edit
-                    || matches!(
-                        key.code,
-                        KeyCode::Char(
-                            ',' | '.'
-                                | '<'
-                                | '>'
-                                | 'x'
-                                | 'X'
-                                | 'i'
-                                | 'o'
-                                | 'm'
-                                | 'c'
-                                | 'C'
-                                | '['
-                                | ']'
-                                | '#'
-                                | ';'
-                        )
-                    )
-                    || (key.code == KeyCode::Backspace
-                        && matches!(self.scope, EditScope::Placement(_)))
+                matches!(key.code, KeyCode::Char('x' | 'X' | 'i' | ';'))
                     || (self.value_canvas() && key.code == KeyCode::Enter)
             }
-            Workspace::Arrange => {
-                alt_edit || matches!(key.code, KeyCode::Char(',' | '.' | '<' | '>'))
-            }
-            Workspace::Mixer => false,
+            Workspace::Arrange | Workspace::Mixer => false,
         };
-        if ws != Workspace::Mixer && (relative_nav || absolute_nav || editing) {
+        if relative_nav || absolute_nav || editing {
             if relative_nav {
                 self.seed_cursor_from_playhead();
             }
@@ -230,22 +237,21 @@ impl App {
 /// Sound and mixer parameter edits remain playable while following. Material,
 /// timing, and source association edits return the viewport to its editing page.
 pub(super) fn material_changed(before: &Project, after: &Project) -> bool {
-    before.patterns != after.patterns
+    before.nodes != after.nodes
         || before.bars != after.bars
         || before.root_midi != after.root_midi
         || before.scale != after.scale
+        || before.harmony != after.harmony
+        || before.feel != after.feel
         || before.lanes.len() != after.lanes.len()
-        || before
-            .lanes
-            .iter()
-            .zip(&after.lanes)
-            .any(|(a, b)| a.id != b.id || a.placements != b.placements)
-        || before.parts.len() != after.parts.len()
-        || before
-            .parts
-            .iter()
-            .zip(&after.parts)
-            .any(|(a, b)| a.id != b.id || a.pattern != b.pattern)
+        || before.lanes.iter().zip(&after.lanes).any(|(a, b)| {
+            a.id != b.id
+                || a.instrument != b.instrument
+                || a.voice != b.voice
+                || a.placements != b.placements
+        })
+        || before.sections != after.sections
+        || before.instances != after.instances
 }
 
 pub(super) fn points_edited(edits: &[Edit]) -> bool {
@@ -256,7 +262,9 @@ pub(super) fn points_edited(edits: &[Edit]) -> bool {
                 | Edit::SetRhythm { .. }
                 | Edit::SetValue { .. }
                 | Edit::SetException { .. }
-                | Edit::ResizePattern { .. }
+                | Edit::SetVariationStep { .. }
+                | Edit::SetNodeBypass { .. }
+                | Edit::ResizeNode { .. }
         )
     })
 }

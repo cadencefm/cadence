@@ -1,6 +1,6 @@
 //! Create / Workflow / Pattern Authoring draft, Value Input, and Confirm modal overlays.
-use super::{overlay_frame, scroll_window_centered};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::overlay_frame;
+use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::authoring::{DraftField, DraftInput, DraftView};
 use cadence_app::ValueInputView;
@@ -22,7 +22,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
         (l, Rect::new(r.x + 12.0, r.y, (r.w - 12.0).max(0.0), r.h))
     };
 
-    // Left field list (vertically scrolled around the active field so deep nested PlacedPart drafts never clip).
+    // Left field list (vertically scrolled around the active field so deep nested PlacedLane drafts never clip).
     if !left.is_empty() {
         dl.rounded(left, theme.surface.recessed, theme.radii.pill);
         dl.push_clip(left);
@@ -38,7 +38,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
             (left, None)
         };
         let visible = ((list_rect.h - 8.0) / row_h).floor().max(1.0) as usize;
-        let first = scroll_window_centered(active_idx, total, visible);
+        let first = centered_window_start(active_idx, total, visible);
         for (vis_i, field) in draft.fields.iter().skip(first).take(visible).enumerate() {
             let y = list_rect.y + 4.0 + vis_i as f32 * row_h;
             let r = Rect::new(list_rect.x + 4.0, y, list_rect.w - 8.0, row_h - 2.0);
@@ -177,7 +177,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 TextAlign::Left,
             );
 
-            let first = scroll_window_centered(sel, draft.candidates.len(), visible);
+            let first = centered_window_start(sel, draft.candidates.len(), visible);
             for (idx, cand) in draft
                 .candidates
                 .iter()
@@ -261,9 +261,19 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
             TextAlign::Left,
         );
     }
+    let supports_commit =
+        !draft.fields.is_empty() || draft.hints.iter().any(|&(k, _)| k == "Ctrl+Enter");
+    let footer_legend = if supports_commit {
+        "Enter accept  ·  Ctrl+Enter commit  ·  Shift+Tab back  ·  Esc cancel"
+    } else {
+        "Enter open  ·  Esc cancel"
+    };
+    let max_footer_chars = ((footer.w - 4.0) / theme.char_width(theme.font.small))
+        .floor()
+        .max(16.0) as usize;
     dl.text(
         Rect::new(footer.x, footer.bottom() - 20.0, footer.w, 20.0),
-        "Enter accept  ·  Shift+Tab back  ·  Esc cancel",
+        trim_label(footer_legend, max_footer_chars),
         theme.font.small,
         true,
         theme.accent.warning_key,
@@ -428,4 +438,100 @@ pub(super) fn draw_confirm(
         TextAlign::Left,
     );
     dl.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::authoring::{DraftCandidate, DraftFieldView};
+
+    fn sample_draft(with_fields: bool) -> DraftView {
+        DraftView {
+            title: if with_fields {
+                "NEW PLACED LANE".into()
+            } else {
+                "NEW · choose an object".into()
+            },
+            fields: if with_fields {
+                vec![DraftFieldView {
+                    label: "Name".into(),
+                    value: "Lead".into(),
+                    active: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            field: DraftField::Name,
+            field_label: if with_fields {
+                "Name".into()
+            } else {
+                "Create".into()
+            },
+            input: if with_fields {
+                DraftInput::Text
+            } else {
+                DraftInput::Choice
+            },
+            text: "Lead".into(),
+            replace_on_type: true,
+            query: String::new(),
+            searching: false,
+            candidates: vec![DraftCandidate {
+                id: None,
+                key: Some('p'),
+                label: "Placed lane".into(),
+                detail: "Node + Instrument + Lane".into(),
+            }],
+            selected: Some(0),
+            summary: "Summary".into(),
+            preview: Vec::new(),
+            error: None,
+            hints: if with_fields {
+                vec![
+                    ("Enter", "accept"),
+                    ("Ctrl+Enter", "commit"),
+                    ("Shift+Tab", "back"),
+                    ("Esc", "cancel"),
+                ]
+            } else {
+                vec![("Enter", "open"), ("Esc", "cancel")]
+            },
+        }
+    }
+
+    #[test]
+    fn authoring_modal_footer_includes_ctrl_enter_commit_for_forms_only() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(40.0, 40.0, 780.0, 440.0);
+
+        // Workflow / Authoring draft shows `Ctrl+Enter commit` in the yellow footer.
+        let mut form_dl = DisplayList::new(1000.0, 600.0, 1.0);
+        draw_authoring(&mut form_dl, rect, &sample_draft(true), &theme);
+        assert_eq!(form_dl.current_clip(), form_dl.viewport);
+        assert!(
+            form_dl.base.texts.iter().any(|t| {
+                t.color == theme.accent.warning_key && t.text.contains("Ctrl+Enter commit")
+            }),
+            "form footer must advertise Ctrl+Enter commit"
+        );
+
+        // Initial `NEW · choose an object` chooser omits `Ctrl+Enter commit`.
+        let mut chooser_dl = DisplayList::new(1000.0, 600.0, 1.0);
+        draw_authoring(&mut chooser_dl, rect, &sample_draft(false), &theme);
+        assert_eq!(chooser_dl.current_clip(), chooser_dl.viewport);
+        assert!(
+            !chooser_dl
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Ctrl+Enter")),
+            "initial object chooser must not advertise Ctrl+Enter commit"
+        );
+        assert!(
+            chooser_dl.base.texts.iter().any(|t| {
+                t.color == theme.accent.warning_key && t.text == "Enter open  ·  Esc cancel"
+            }),
+            "initial object chooser footer must list Enter open · Esc cancel"
+        );
+    }
 }

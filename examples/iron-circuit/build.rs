@@ -5,20 +5,20 @@
 //!
 //! Showcases Cadence capabilities musically:
 //! - Unified modular `RackPatch` instruments together: dual drum kits (`TR-808` + `TR-909` with
-//!   per-zone/module P-locks & continuous modulations), standalone sampler (`Electro Stab`
+//!   per-note `TransformOp::Control` locks & continuous modulations), standalone sampler (`Electro Stab`
 //!   using `../../examples/demo/samples/brass-pad.wav`), and 3 sculpted modular synth Racks
 //!   (`Acid 303` with native `AcidLowPass` velocity accent, `Fold Bass`, `Gate Pad`).
 //! - Nested `Group -> Group` DAG routing:
 //!   `808 Kit` + `909 Kit` -> `Percussion` Group -> `Rhythm` Group (joined by `Fold Bass`) -> `Master`,
-//!   plus `Acid 303` + `Electro Stab` + `Gate Pad` -> `Synths` Group (sidechain `Duck` off `808 Kick`).
+//!   plus `Acid 303` + `Electro Stab` + `Gate Pad` -> `Synths` Group (sidechain `Duck` off `808 Kick` lane).
 //! - All 8 native FX & modes: `Drive(HardClip)` on `Acid 303`, `Drive(Fold)` on `Fold Bass`,
-//!   `Drive(Tape)` on `Percussion` & `Master`, rhythmic `Filter` (`FilterEnv` custom pattern) on
+//!   `Drive(Tape)` on `Percussion` & `Master`, rhythmic `Filter` (`FilterEnv` custom node) on
 //!   `Gate Pad`, `Delay(Stereo)` 3/16 (`Dub Tape`) + `Delay(PingPong)` 6/16 (`PingPong`) + `Reverb`
 //!   (`Room`), `Chorus`, `Compressor`, `Eq`, and `Master` `Limiter` (`-0.8 dBFS`).
 //! - All 8 assignable Project Macros (`M1..M8`) populated (with inverted bindings on `M6` & `M8`)
-//!   plus automated `ModulationTarget::Send` dub throws on phrasing turnarounds.
-//! - Retained pattern algebra: `AddDegrees`, `Mask`, `Euclidean`, `Ratchet`, `Swing`, `Mini`,
-//!   `SeededValues`, `RangeFold`, `Every`, `Stack`, `Shape`, and `Ramp` modulation curves.
+//!   plus automated `ParamAddress::Send` dub throws on phrasing turnarounds.
+//! - Retained node algebra: `Follow`, `Mask`, `Euclidean`, `Ratchet`, `Swing`, `Velocity`,
+//!   `Control`, `SeededValues`, `RangeFold`, `Every`, `Stack`, `Shape`, and `Ramp` modulation curves.
 //!
 //! Run from the repository root:
 //! ```bash
@@ -28,18 +28,19 @@
 use anyhow::{ensure, Result};
 use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
+use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, Id, InstrumentInstance, Lane, LanePart, LiveFlags, LiveTiming,
-    MacroBinding, MacroControl, MixerGraph, Modulation, ModulationTarget, ParameterLink, Part,
-    Pattern, PatternKind, PhaseMode, Placement, Project, Section, ValuePoint, ValueUnit, VERSION,
+    write_document_json, Id, InstrumentInstance, Lane, Launchable, LiveFlags, LiveTiming,
+    MixerGraph, Modulation, Node, NodeBody, Placement, Project, Section, SectionInstance,
+    TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch,
     CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind,
     EffectParam, EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
 };
-use cadence_core::music::{midi_to_degree, ChordTone, EndRule, Step};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, OutModule, PanelPin, PatchCable,
@@ -53,7 +54,7 @@ use std::path::PathBuf;
 const ROOT_MIDI: u8 = 45; // A2 (110 Hz)
 const SCALE_A_MINOR: [i8; 7] = [0, 2, 3, 5, 7, 8, 10]; // A natural minor
 
-// Stable module & cable IDs inside Iron Circuit Racks referenced by Links, Macros & Modulations.
+// Stable module & cable IDs inside Iron Circuit Racks referenced by Controls, Macros & Modulations.
 const KIT_SAMPLER_MOD: u16 = 1;
 const KIT_FILTER_MOD: u16 = 2;
 const ACID_FILTER_MOD: u16 = 2;
@@ -90,61 +91,51 @@ fn fx(id: Id, name: &str, kind: EffectKind) -> EffectDevice {
     }
 }
 
-fn step_note(degree: i16, velocity: f32, gate: f32) -> Step {
-    Step {
-        active: true,
-        degree,
-        accidental: 0,
-        velocity,
-        gate,
-        ..Step::default()
-    }
+fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
-fn chord_step(degrees: &[i16], velocity: f32, gate: f32) -> Step {
-    let mut s = step_note(degrees[0], velocity, gate);
-    s.chord = degrees[1..]
-        .iter()
-        .map(|&d| ChordTone {
-            degree: d,
-            accidental: 0,
-            velocity,
-            gate,
-        })
-        .collect();
-    s
+fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
+    note_ev(step, degrees[0], velocity, gate).with_chord(
+        degrees[1..]
+            .iter()
+            .map(|&d| ChordTone {
+                pitch: Pitch::degree(d),
+                velocity,
+                gate,
+            })
+            .collect(),
+    )
 }
 
-/// Convert exact drum MIDI note (e.g. `drum_midi::BD = 36`) into a scale-relative `Step`
-/// in A natural minor (`root_midi = 45`).
-fn drum_step(midi: u8, velocity: f32) -> Step {
-    let (degree, accidental) = midi_to_degree(ROOT_MIDI, &SCALE_A_MINOR, midi, 0);
-    Step {
-        active: true,
-        degree,
-        accidental,
-        velocity,
-        gate: 0.75,
-        ..Step::default()
-    }
+/// A kit hit on a fixed MIDI note (e.g. `drum_midi::BD = 36`), whatever the song key.
+fn drum_ev(step: u32, midi: u8, velocity: f32) -> NoteEvent {
+    NoteEvent::midi(step, midi)
+        .with_velocity(velocity)
+        .with_gate(0.75)
+}
+
+/// A kit hit on a fixed MIDI note with an explicit gate length.
+fn drum_ev_gate(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::midi(step, midi)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
 /// Stack multiple simultaneous drum hits on a single step (same kit).
-fn drum_chord(hits: &[(u8, f32)]) -> Step {
-    let mut s = drum_step(hits[0].0, hits[0].1);
-    s.chord = hits[1..]
-        .iter()
-        .map(|&(midi, velocity)| {
-            let (degree, accidental) = midi_to_degree(ROOT_MIDI, &SCALE_A_MINOR, midi, 0);
-            ChordTone {
-                degree,
-                accidental,
+fn drum_chord_ev(step: u32, hits: &[(u8, f32)]) -> NoteEvent {
+    drum_ev(step, hits[0].0, hits[0].1).with_chord(
+        hits[1..]
+            .iter()
+            .map(|&(midi, velocity)| ChordTone {
+                pitch: Pitch::Midi(midi),
                 velocity,
                 gate: 0.75,
-            }
-        })
-        .collect();
-    s
+            })
+            .collect(),
+    )
 }
 
 fn rhythm_from_str(pattern: &str) -> Vec<bool> {
@@ -398,7 +389,28 @@ fn tr808_kit() -> RackPatch {
         tune_semitones: 0.0,
         cutoff_hz: 20_000.0,
         resonance: 0.0,
-        panel_pins: Vec::new(),
+        panel_pins: vec![
+            PanelPin::zone(ZONE_808_LC, ZoneParam::Pan, "LC Pan"),
+            PanelPin::zone(ZONE_808_HC, ZoneParam::Pan, "HC Pan"),
+            PanelPin::module(
+                ZONE_808_CP,
+                KIT_FILTER_MOD,
+                ModuleParam::Cutoff,
+                "CP Cutoff",
+            ),
+            PanelPin::module(
+                ZONE_808_CB,
+                KIT_SAMPLER_MOD,
+                ModuleParam::CoarseTune,
+                "CB Tune",
+            ),
+            PanelPin::module(
+                ZONE_808_CB,
+                KIT_FILTER_MOD,
+                ModuleParam::Cutoff,
+                "CB Cutoff",
+            ),
+        ],
     }
 }
 
@@ -575,7 +587,21 @@ fn tr909_kit() -> RackPatch {
         tune_semitones: 0.0,
         cutoff_hz: 16_000.0,
         resonance: 0.04,
-        panel_pins: Vec::new(),
+        panel_pins: vec![
+            PanelPin::zone(ZONE_909_OH, ZoneParam::Pan, "OH Pan"),
+            PanelPin::module(
+                ZONE_909_OH,
+                KIT_FILTER_MOD,
+                ModuleParam::Cutoff,
+                "OH Cutoff",
+            ),
+            PanelPin::module(
+                ZONE_909_CH,
+                KIT_FILTER_MOD,
+                ModuleParam::Cutoff,
+                "CH Cutoff",
+            ),
+        ],
     }
 }
 
@@ -978,7 +1004,7 @@ fn gate_pad_rack() -> RackPatch {
 fn build_iron_circuit() -> Result<Project> {
     let ids = IdGen::new();
 
-    // ─── 1. Pattern IDs needed ahead of mixer (Filter env_pattern_id) ───
+    // ─── 1. Pattern IDs needed ahead of mixer (Filter env_node_id) ───
     let pat_pad_gate_groove = ids.next();
 
     // ─── 2. Mixer Architecture: Nested Group -> Group DAG + 3 Returns + Master ───
@@ -1353,7 +1379,7 @@ fn build_iron_circuit() -> Result<Project> {
                 drive: 0.16,
                 mix: 1.0,
                 env_pattern: 0,
-                env_pattern_id: Some(pat_pad_gate_groove),
+                env_node_id: Some(pat_pad_gate_groove),
                 env_amount: 2.35,
                 env_decay_ms: 170.0,
             }),
@@ -1491,1708 +1517,1257 @@ fn build_iron_circuit() -> Result<Project> {
         },
     ];
 
-    // ─── 4. Retained Patterns (Small Cells -> Composed Pattern Algebra) ───
-    let mut patterns = Vec::new();
+    // ─── 4. Retained Nodes (Named Shared Cells + Unnamed Single-Consumer Chains) ───
+    struct NodeList(Vec<Node>);
+    impl NodeList {
+        fn named(&mut self, id: Id, name: &str, body: NodeBody) -> Id {
+            self.0.push(Node::named(id, name, body));
+            id
+        }
+        fn inline(&mut self, id: Id, body: NodeBody) -> Id {
+            self.0.push(Node::new(id, body));
+            id
+        }
+    }
+    let mut nl = NodeList(Vec::new());
+    let apply = |op: TransformOp, main: Id, side: Vec<Id>| NodeBody::Apply {
+        op,
+        bypassed: false,
+        main,
+        side,
+    };
+    let value_points = |pairs: &[(u32, f32)]| -> Vec<ValuePoint> {
+        pairs
+            .iter()
+            .map(|&(step, value)| ValuePoint { step, value })
+            .collect()
+    };
 
-    // 4a. Custom rhythmic FilterEnv trigger groove for `Gate Pad` (`env_pattern_id`)
+    // 4a. Custom rhythmic FilterEnv trigger groove for `Gate Pad` (`env_node_id`)
     // Syncopated 16-step electro gate: X . x X . x X . x . X x . X x .
     let gate_vels: [f32; 16] = [
         1.0, 0.0, 0.72, 0.92, 0.0, 0.68, 1.0, 0.0, 0.80, 0.0, 0.95, 0.62, 0.0, 0.86, 0.70, 0.0,
     ];
-    let gate_steps: Vec<Step> = gate_vels
-        .iter()
-        .map(|&v| {
-            if v > 0.0 {
-                step_note(1, v, 0.5)
-            } else {
-                Step::default()
-            }
-        })
-        .collect();
-    patterns.push(Pattern {
-        id: pat_pad_gate_groove,
-        name: "Pad Gate Groove".into(),
-        kind: PatternKind::Notes { steps: gate_steps },
-    });
+    nl.named(
+        pat_pad_gate_groove,
+        "Pad Gate Groove",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: gate_vels
+                .iter()
+                .enumerate()
+                .filter(|(_, &v)| v > 0.0)
+                .map(|(s, &v)| note_ev(s as u32, 1, v, 0.5))
+                .collect(),
+        },
+    );
 
-    // 4b. Master 4-bar A-minor electro harmony: Am (0) -> Am (0) -> F (-2) -> G (-1) -> E (-3)
-    let pat_harmony = ids.next();
-    patterns.push(Pattern {
-        id: pat_harmony,
-        name: "Circuit Harmony".into(),
-        kind: PatternKind::Values {
+    // 4b. Master 4-bar A-minor electro harmony: Am (0) -> F (-2) -> G (-1) -> E (-3)
+    let node_harmony = nl.named(
+        ids.next(),
+        "Circuit Harmony",
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 64,
             mode: ValueMode::Hold,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.0,
-                },
-                ValuePoint {
-                    step: 32,
-                    value: -2.0,
-                },
-                ValuePoint {
-                    step: 48,
-                    value: -1.0,
-                },
-                ValuePoint {
-                    step: 56,
-                    value: -3.0,
-                },
-            ],
+            points: value_points(&[(0, 0.0), (32, -2.0), (48, -1.0), (56, -3.0)]),
         },
-    });
+    );
 
     // ─── 4c. TR-808 Kick (Lane 1, drives Sidechain Duck on Synths!) ───
-    // Classic syncopated Detroit electro kick: steps 0, 6, 10 (plus 14 on bar-4 turnaround via Every)
-    let pat_808_kick_main = ids.next();
-    let mut k_main = vec![Step::default(); 16];
-    k_main[0] = drum_step(drum_midi::BD, 1.0);
-    k_main[6] = drum_step(drum_midi::BD, 0.92);
-    k_main[10] = drum_step(drum_midi::BD, 0.98);
-    patterns.push(Pattern {
-        id: pat_808_kick_main,
-        name: "808 Kick Main".into(),
-        kind: PatternKind::Notes { steps: k_main },
-    });
-
-    let pat_808_kick_turn = ids.next();
-    let mut k_turn = vec![Step::default(); 16];
-    k_turn[0] = drum_step(drum_midi::BD, 1.0);
-    k_turn[6] = drum_step(drum_midi::BD, 0.92);
-    k_turn[10] = drum_step(drum_midi::BD, 0.96);
-    k_turn[14] = drum_step(drum_midi::BD, 0.86);
-    patterns.push(Pattern {
-        id: pat_808_kick_turn,
-        name: "808 Kick Turn".into(),
-        kind: PatternKind::Notes { steps: k_turn },
-    });
-
-    let pat_808_kick = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_kick,
-        name: "808 Kick Groove".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: pat_808_kick_main,
-            alt: pat_808_kick_turn,
+    let node_808_kick_main = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(0, drum_midi::BD, 1.0),
+                drum_ev(6, drum_midi::BD, 0.92),
+                drum_ev(10, drum_midi::BD, 0.98),
+            ],
         },
-    });
-
-    let pat_808_kick_end = ids.next();
-    let mut k_end = vec![Step::default(); 16];
-    k_end[0] = drum_step(drum_midi::BD, 0.96);
-    patterns.push(Pattern {
-        id: pat_808_kick_end,
-        name: "808 Kick Fin".into(),
-        kind: PatternKind::Notes { steps: k_end },
-    });
-
-    // ─── 4d. TR-808 Perc (Lane 2 — strictly non-kick steps 1,2,3,4,5,7,8,9,11,12,13,15!) ───
-    // Backbeat Snare + Clap (steps 4 & 12) + turnaround snare ratchet on step 15!
-    let pat_808_backbeat = ids.next();
-    let mut bb = vec![Step::default(); 16];
-    bb[4] = drum_chord(&[(drum_midi::SD, 0.94), (drum_midi::CP, 0.82)]);
-    bb[12] = drum_chord(&[(drum_midi::SD, 0.98), (drum_midi::CP, 0.88)]);
-    patterns.push(Pattern {
-        id: pat_808_backbeat,
-        name: "808 Snare Clap".into(),
-        kind: PatternKind::Notes { steps: bb },
-    });
-
-    let pat_808_fill_hit = ids.next();
-    let mut fh = vec![Step::default(); 16];
-    fh[15] = drum_step(drum_midi::SD, 0.78);
-    patterns.push(Pattern {
-        id: pat_808_fill_hit,
-        name: "808 Fill Seed".into(),
-        kind: PatternKind::Notes { steps: fh },
-    });
-    let pat_808_fill_ratchet = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_fill_ratchet,
-        name: "808 Snare Ratchet".into(),
-        kind: PatternKind::Ratchet {
-            source: pat_808_fill_hit,
-            count: 2,
+    );
+    let node_808_kick_turn = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(0, drum_midi::BD, 1.0),
+                drum_ev(6, drum_midi::BD, 0.92),
+                drum_ev(10, drum_midi::BD, 0.96),
+                drum_ev(14, drum_midi::BD, 0.86),
+            ],
         },
-    });
-    let pat_808_backbeat_fill = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_backbeat_fill,
-        name: "808 Backbeat Fill".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_808_backbeat, pat_808_fill_ratchet],
+    );
+    let node_808_kick = nl.named(
+        ids.next(),
+        "808 Kick Groove",
+        apply(
+            TransformOp::Every { interval: 4 },
+            node_808_kick_main,
+            vec![node_808_kick_turn],
+        ),
+    );
+    let node_808_kick_end_raw = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![drum_ev(0, drum_midi::BD, 0.96)],
         },
-    });
-    let pat_808_snare_every = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_snare_every,
-        name: "808 Snare Every4".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: pat_808_backbeat,
-            alt: pat_808_backbeat_fill,
-        },
-    });
+    );
+    let node_808_kick_end = nl.named(
+        ids.next(),
+        "808 Kick Fin",
+        apply(
+            TransformOp::Velocity { scale: 0.96 },
+            node_808_kick_end_raw,
+            vec![],
+        ),
+    );
 
-    // Boot 808 hats (steps 2, 3, 5, 7, 8, 9, 11, 13, 15 — never colliding with kick 0, 6, 10, 14!)
-    let pat_808_boot_hats = ids.next();
-    let mut bh = vec![Step::default(); 16];
-    for (s, midi, vel) in [
-        (2, drum_midi::CH, 0.72),
-        (3, drum_midi::CH, 0.56),
-        (5, drum_midi::CH, 0.62),
-        (7, drum_midi::OH, 0.76),
-        (8, drum_midi::CH, 0.78), // chokes OH!
-        (9, drum_midi::CH, 0.58),
-        (11, drum_midi::CH, 0.68),
-        (13, drum_midi::CH, 0.60),
-        (15, drum_midi::MA, 0.64),
-    ] {
-        bh[s] = drum_step(midi, vel);
-    }
-    patterns.push(Pattern {
-        id: pat_808_boot_hats,
-        name: "808 Boot Hats".into(),
-        kind: PatternKind::Notes { steps: bh },
-    });
+    // ─── 4d. TR-808 Perc (Lane 2 — strictly non-kick steps, with per-note Control locks!) ───
+    let node_808_backbeat = nl.named(
+        ids.next(),
+        "808 Snare Clap",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_chord_ev(4, &[(drum_midi::SD, 0.94), (drum_midi::CP, 0.82)]),
+                drum_chord_ev(12, &[(drum_midi::SD, 0.98), (drum_midi::CP, 0.88)]),
+            ],
+        },
+    );
+    let node_808_fill_hit = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![drum_ev(15, drum_midi::SD, 0.78)],
+        },
+    );
+    let node_808_fill_ratchet = nl.inline(
+        ids.next(),
+        apply(TransformOp::Ratchet { count: 2 }, node_808_fill_hit, vec![]),
+    );
+    let node_808_backbeat_fill = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_808_backbeat,
+            vec![node_808_fill_ratchet],
+        ),
+    );
+    let node_808_snare_every = nl.named(
+        ids.next(),
+        "808 Snare Every4",
+        apply(
+            TransformOp::Every { interval: 4 },
+            node_808_backbeat,
+            vec![node_808_backbeat_fill],
+        ),
+    );
 
-    // Swung 808 Congas + Clave + Rimshot via inline Mini-notation (exact MIDI notes, non-kick steps!)
-    // b2=47(LC), c3=48(MC), c#3=49(HC), d3=50(CL), f2=41(RS)
-    let pat_808_conga_mini = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_conga_mini,
-        name: "808 Conga Mini".into(),
-        kind: PatternKind::Mini {
-            code: "~ ~ b2 ~ ~ c3 ~ f2 c#3! ~ ~ b2 ~ d3 ~ c3".into(),
-            steps: 16,
+    let node_808_boot_hats = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [
+                (2, drum_midi::CH, 0.72),
+                (3, drum_midi::CH, 0.56),
+                (5, drum_midi::CH, 0.62),
+                (7, drum_midi::OH, 0.76),
+                (8, drum_midi::CH, 0.78),
+                (9, drum_midi::CH, 0.58),
+                (11, drum_midi::CH, 0.68),
+                (13, drum_midi::CH, 0.60),
+                (15, drum_midi::MA, 0.64),
+            ]
+            .into_iter()
+            .map(|(s, midi, vel)| drum_ev(s, midi, vel))
+            .collect(),
         },
-    });
-    let pat_808_conga_swung = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_conga_swung,
-        name: "808 Conga Swing".into(),
-        kind: PatternKind::Swing {
-            source: pat_808_conga_mini,
-            amount: 0.14,
-        },
-    });
+    );
 
-    // Syncopated 808 Cowbell via Euclidean(5, 16, 2) masked safely off kick steps!
-    let pat_808_cb_stream = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_cb_stream,
-        name: "808 Cowbell Tone".into(),
-        kind: PatternKind::Notes {
-            steps: vec![drum_step(drum_midi::CB_OR_CR, 0.80); 16],
+    // Swung 808 Congas + Clave + Rimshot (absolute MIDI drum hits, non-kick steps!)
+    let node_808_conga_notes = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev_gate(2, drum_midi::LC, 0.80, 0.85),
+                drum_ev_gate(5, drum_midi::MC, 0.80, 0.85),
+                drum_ev_gate(7, drum_midi::RS, 0.80, 0.85),
+                drum_ev_gate(8, drum_midi::HC, 0.98, 0.85),
+                drum_ev_gate(11, drum_midi::LC, 0.80, 0.85),
+                drum_ev_gate(13, drum_midi::CL, 0.80, 0.85),
+                drum_ev_gate(15, drum_midi::MC, 0.80, 0.85),
+            ],
         },
-    });
-    let pat_808_cb_euc = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_cb_euc,
-        name: "Euclid 5/16 CB".into(),
-        kind: PatternKind::Euclidean {
+    );
+    let node_808_conga_swung = nl.named(
+        ids.next(),
+        "808 Conga Swing",
+        apply(
+            TransformOp::Swing { amount: 0.14 },
+            node_808_conga_notes,
+            vec![],
+        ),
+    );
+
+    // Syncopated 808 Cowbell via Euclidean(5, 16, 1) masked safely off kick steps!
+    let node_808_cb_stream = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .map(|s| drum_ev(s, drum_midi::CB_OR_CR, 0.80))
+                .collect(),
+        },
+    );
+    let node_808_cb_euc = nl.inline(
+        ids.next(),
+        NodeBody::Euclidean {
             pulses: 5,
             steps: 16,
-            rotation: 1, // steps 1, 5, 8, 11, 14 -> wait: let's mask off step 14 too!
+            rotation: 1,
         },
-    });
-    let pat_808_cb_raw = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_cb_raw,
-        name: "808 CB Euclid".into(),
-        kind: PatternKind::Mask {
-            notes: pat_808_cb_stream,
-            rhythm: pat_808_cb_euc,
-        },
-    });
-    let pat_non_kick_mask = ids.next();
-    patterns.push(Pattern {
-        id: pat_non_kick_mask,
-        name: "Non-Kick Mask".into(),
-        kind: PatternKind::Rhythm {
-            // Excludes 0, 6, 10, 14 so 808 Perc NEVER collides with 808 Kick!
+    );
+    let node_808_cb_raw = nl.inline(
+        ids.next(),
+        apply(TransformOp::Mask, node_808_cb_stream, vec![node_808_cb_euc]),
+    );
+    let node_non_kick_mask = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str(".xxx xx.x xx.x xx.x"),
         },
-    });
-    let pat_808_cb = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_cb,
-        name: "808 Cowbell Sync".into(),
-        kind: PatternKind::Mask {
-            notes: pat_808_cb_raw,
-            rhythm: pat_non_kick_mask,
-        },
-    });
+    );
+    let node_808_cb = nl.inline(
+        ids.next(),
+        apply(TransformOp::Mask, node_808_cb_raw, vec![node_non_kick_mask]),
+    );
 
-    // Composed 808 Perc variants via Stack:
-    let pat_808_boot = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_boot,
-        name: "808 Boot Break".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_808_snare_every, pat_808_boot_hats],
-        },
-    });
-
-    let pat_808_full_perc = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_full_perc,
-        name: "808 Full Perc".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_808_snare_every, pat_808_conga_swung],
-        },
-    });
-
-    let pat_808_overload_perc = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_overload_perc,
-        name: "808 Overload Perc".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_808_snare_every, pat_808_conga_swung, pat_808_cb],
-        },
-    });
-
-    // Voltage Drop stripped 808 percussion (no kick, hypnotic congas + cowbell + claves + maracas)
-    let pat_808_drop_mini = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_drop_mini,
-        name: "808 Drop Perc".into(),
-        kind: PatternKind::Mini {
-            code: "b2 ~ g#2 d3 ~ c3 g#2 ~ c#3! d#3 b2 ~ d3 g#2 c3 ~".into(),
-            steps: 16,
-        },
-    });
-    let pat_808_drop_swung = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_drop_swung,
-        name: "808 Drop Swung".into(),
-        kind: PatternKind::Swing {
-            source: pat_808_drop_mini,
-            amount: 0.14,
-        },
-    });
-
-    // Per-Zone P-lock modulation patterns for TR-808 (Congas panning + Clap filter!)
-    let pat_808_lc_pan = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_lc_pan,
-        name: "808 LC Pan Seed".into(),
-        kind: PatternKind::SeededValues {
+    // Per-note Control curves for TR-808 (`LC Pan`, `HC Pan`, `CP Cutoff`)
+    let node_808_lc_pan = nl.named(
+        ids.next(),
+        "808 LC Pan Seed",
+        NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 16,
             seed: 808,
             min: ZoneParam::Pan.normalize(-0.72),
             max: ZoneParam::Pan.normalize(0.44),
         },
-    });
-
-    let pat_808_hc_pan = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_hc_pan,
-        name: "808 HC Pan Wave".into(),
-        kind: PatternKind::Values {
+    );
+    let node_808_hc_pan = nl.named(
+        ids.next(),
+        "808 HC Pan Wave",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ZoneParam::Pan.normalize(0.68),
-                },
-                ValuePoint {
-                    step: 8,
-                    value: ZoneParam::Pan.normalize(-0.44),
-                },
-                ValuePoint {
-                    step: 15,
-                    value: ZoneParam::Pan.normalize(0.60),
-                },
-            ],
+            points: value_points(&[
+                (0, ZoneParam::Pan.normalize(0.68)),
+                (8, ZoneParam::Pan.normalize(-0.44)),
+                (15, ZoneParam::Pan.normalize(0.60)),
+            ]),
         },
-    });
-
-    let pat_808_cp_cutoff = ids.next();
-    patterns.push(Pattern {
-        id: pat_808_cp_cutoff,
-        name: "808 CP Filter".into(),
-        kind: PatternKind::Values {
+    );
+    let node_808_cp_cutoff = nl.named(
+        ids.next(),
+        "808 CP Filter",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 32,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ModuleParam::Cutoff.normalize(3200.0),
+            points: value_points(&[
+                (0, ModuleParam::Cutoff.normalize(3200.0)),
+                (16, ModuleParam::Cutoff.normalize(15_000.0)),
+                (31, ModuleParam::Cutoff.normalize(4200.0)),
+            ]),
+        },
+    );
+
+    let wrap_808_controls = |nl: &mut NodeList, source: Id, name: &str, vel_scale: f32| -> Id {
+        let base = if (vel_scale - 1.0).abs() > 1e-4 {
+            nl.inline(
+                ids.next(),
+                apply(TransformOp::Velocity { scale: vel_scale }, source, vec![]),
+            )
+        } else {
+            source
+        };
+        let c1 = nl.inline(
+            ids.next(),
+            apply(
+                TransformOp::Control {
+                    target: "LC Pan".into(),
                 },
-                ValuePoint {
-                    step: 16,
-                    value: ModuleParam::Cutoff.normalize(15_000.0),
+                base,
+                vec![node_808_lc_pan],
+            ),
+        );
+        let c2 = nl.inline(
+            ids.next(),
+            apply(
+                TransformOp::Control {
+                    target: "HC Pan".into(),
                 },
-                ValuePoint {
-                    step: 31,
-                    value: ModuleParam::Cutoff.normalize(4200.0),
+                c1,
+                vec![node_808_hc_pan],
+            ),
+        );
+        nl.named(
+            ids.next(),
+            name,
+            apply(
+                TransformOp::Control {
+                    target: "CP Cutoff".into(),
                 },
+                c2,
+                vec![node_808_cp_cutoff],
+            ),
+        )
+    };
+
+    let node_808_boot_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_808_snare_every,
+            vec![node_808_boot_hats],
+        ),
+    );
+    let node_808_boot = wrap_808_controls(&mut nl, node_808_boot_raw, "808 Boot Break", 0.96);
+
+    let node_808_perc_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_808_snare_every,
+            vec![node_808_conga_swung],
+        ),
+    );
+    let node_808_perc = wrap_808_controls(&mut nl, node_808_perc_raw, "808 Perc Groove", 0.96);
+
+    let node_808_overload_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_808_snare_every,
+            vec![node_808_conga_swung, node_808_cb],
+        ),
+    );
+    let node_808_overload = wrap_808_controls(&mut nl, node_808_overload_raw, "808 Overload", 1.0);
+
+    // Voltage Drop stripped 808 percussion (hypnotic congas + cowbell + claves + maracas)
+    let node_808_drop_notes = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev_gate(0, drum_midi::LC, 0.80, 0.85),
+                drum_ev_gate(2, drum_midi::CB_OR_CR, 0.80, 0.85),
+                drum_ev_gate(3, drum_midi::CL, 0.80, 0.85),
+                drum_ev_gate(5, drum_midi::MC, 0.80, 0.85),
+                drum_ev_gate(6, drum_midi::CB_OR_CR, 0.80, 0.85),
+                drum_ev_gate(8, drum_midi::HC, 0.98, 0.85),
+                drum_ev_gate(9, drum_midi::MA, 0.80, 0.85),
+                drum_ev_gate(10, drum_midi::LC, 0.80, 0.85),
+                drum_ev_gate(12, drum_midi::CL, 0.80, 0.85),
+                drum_ev_gate(13, drum_midi::CB_OR_CR, 0.80, 0.85),
+                drum_ev_gate(14, drum_midi::MC, 0.80, 0.85),
             ],
         },
-    });
+    );
+    let node_808_drop_swung = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Swing { amount: 0.14 },
+            node_808_drop_notes,
+            vec![],
+        ),
+    );
+    let node_808_drop = wrap_808_controls(&mut nl, node_808_drop_swung, "808 Voltage Drop", 1.0);
 
-    // ─── 4e. TR-909 Crisp Top Kit (Lane 3 — single lane, stacked cleanly!) ───
-    // 16th closed/open hats with velocity Shape + Swing(0.14)
-    let pat_909_hats_base = ids.next();
-    let mut h9 = vec![drum_step(drum_midi::CH, 0.80); 16];
-    h9[2] = drum_step(drum_midi::OH, 0.84); // open hat choked by step 3 CH!
-    h9[10] = drum_step(drum_midi::OH, 0.88); // open hat choked by step 11 CH!
-    h9[14] = drum_step(drum_midi::OH, 0.82); // open hat choked by step 15 CH!
-    patterns.push(Pattern {
-        id: pat_909_hats_base,
-        name: "909 Hats Grid".into(),
-        kind: PatternKind::Notes { steps: h9 },
-    });
-
-    let pat_909_hat_vel = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_hat_vel,
-        name: "909 Hat Accent".into(),
-        kind: PatternKind::Values {
+    // ─── 4e. TR-909 Crisp Top Kit (Lane 3 — with per-note `OH Pan` Control lock!) ───
+    let node_909_hats_base = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .map(|s| match s {
+                    2 => drum_ev(s, drum_midi::OH, 0.84),
+                    10 => drum_ev(s, drum_midi::OH, 0.88),
+                    14 => drum_ev(s, drum_midi::OH, 0.82),
+                    _ => drum_ev(s, drum_midi::CH, 0.80),
+                })
+                .collect(),
+        },
+    );
+    let node_909_hat_vel = nl.inline(
+        ids.next(),
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.78,
-                },
-                ValuePoint {
-                    step: 1,
-                    value: 0.44,
-                },
-                ValuePoint {
-                    step: 2,
-                    value: 0.86,
-                },
-                ValuePoint {
-                    step: 3,
-                    value: 0.52,
-                },
-                ValuePoint {
-                    step: 4,
-                    value: 0.72,
-                },
-                ValuePoint {
-                    step: 5,
-                    value: 0.42,
-                },
-                ValuePoint {
-                    step: 6,
-                    value: 0.82,
-                },
-                ValuePoint {
-                    step: 7,
-                    value: 0.48,
-                },
-                ValuePoint {
-                    step: 8,
-                    value: 0.76,
-                },
-                ValuePoint {
-                    step: 9,
-                    value: 0.44,
-                },
-                ValuePoint {
-                    step: 10,
-                    value: 0.90,
-                },
-                ValuePoint {
-                    step: 11,
-                    value: 0.54,
-                },
-                ValuePoint {
-                    step: 12,
-                    value: 0.74,
-                },
-                ValuePoint {
-                    step: 13,
-                    value: 0.46,
-                },
-                ValuePoint {
-                    step: 14,
-                    value: 0.84,
-                },
-                ValuePoint {
-                    step: 15,
-                    value: 0.56,
-                },
+            points: value_points(&[
+                (0, 0.78),
+                (1, 0.44),
+                (2, 0.86),
+                (3, 0.52),
+                (4, 0.72),
+                (5, 0.42),
+                (6, 0.82),
+                (7, 0.48),
+                (8, 0.76),
+                (9, 0.44),
+                (10, 0.90),
+                (11, 0.54),
+                (12, 0.74),
+                (13, 0.46),
+                (14, 0.84),
+                (15, 0.56),
+            ]),
+        },
+    );
+    let node_909_hats_shaped = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Shape,
+            node_909_hats_base,
+            vec![node_909_hat_vel],
+        ),
+    );
+    let node_909_hats_swung = nl.named(
+        ids.next(),
+        "909 Hats Groove",
+        apply(
+            TransformOp::Swing { amount: 0.14 },
+            node_909_hats_shaped,
+            vec![],
+        ),
+    );
+
+    let node_909_snare = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(4, drum_midi::SD, 0.72),
+                drum_ev(9, drum_midi::RS, 0.56),
+                drum_ev(12, drum_midi::SD, 0.76),
             ],
         },
-    });
-    let pat_909_hats_shaped = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_hats_shaped,
-        name: "909 Hats Shaped".into(),
-        kind: PatternKind::Shape {
-            source: pat_909_hats_base,
-            velocity: pat_909_hat_vel,
-            gate: None,
+    );
+    let node_909_fill = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                drum_ev(4, drum_midi::SD, 0.74),
+                drum_chord_ev(12, &[(drum_midi::SD, 0.82), (drum_midi::CP, 0.70)]),
+                drum_ev(13, drum_midi::HT, 0.72),
+                drum_ev(14, drum_midi::MT, 0.78),
+                drum_ev(15, drum_midi::LT, 0.82),
+            ],
         },
-    });
-    let pat_909_hats_swung = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_hats_swung,
-        name: "909 Hats Groove".into(),
-        kind: PatternKind::Swing {
-            source: pat_909_hats_shaped,
-            amount: 0.14,
-        },
-    });
+    );
+    let node_909_snare_every = nl.named(
+        ids.next(),
+        "909 Snare Every4",
+        apply(
+            TransformOp::Every { interval: 4 },
+            node_909_snare,
+            vec![node_909_fill],
+        ),
+    );
 
-    // Crisp 909 Snare + Rim backbeat layer
-    let pat_909_snare = ids.next();
-    let mut s9 = vec![Step::default(); 16];
-    s9[4] = drum_step(drum_midi::SD, 0.72);
-    s9[12] = drum_step(drum_midi::SD, 0.76);
-    s9[9] = drum_step(drum_midi::RS, 0.56);
-    patterns.push(Pattern {
-        id: pat_909_snare,
-        name: "909 Snare Layer".into(),
-        kind: PatternKind::Notes { steps: s9 },
-    });
-
-    // 909 Bar-4 Tom/Snare Fill
-    let pat_909_fill = ids.next();
-    let mut f9 = vec![Step::default(); 16];
-    f9[4] = drum_step(drum_midi::SD, 0.74);
-    f9[12] = drum_chord(&[(drum_midi::SD, 0.82), (drum_midi::CP, 0.70)]);
-    f9[13] = drum_step(drum_midi::HT, 0.72);
-    f9[14] = drum_step(drum_midi::MT, 0.78);
-    f9[15] = drum_step(drum_midi::LT, 0.82);
-    patterns.push(Pattern {
-        id: pat_909_fill,
-        name: "909 Tom Fill".into(),
-        kind: PatternKind::Notes { steps: f9 },
-    });
-    let pat_909_snare_every = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_snare_every,
-        name: "909 Snare Every4".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: pat_909_snare,
-            alt: pat_909_fill,
+    let node_909_oh_pan = nl.named(
+        ids.next(),
+        "909 OH Pan",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Ramp,
+            points: value_points(&[
+                (0, ZoneParam::Pan.normalize(-0.28)),
+                (8, ZoneParam::Pan.normalize(0.44)),
+                (15, ZoneParam::Pan.normalize(-0.20)),
+            ]),
         },
-    });
+    );
 
-    // 909 Circuit Groove (Hats + Snare)
-    let pat_909_groove = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_groove,
-        name: "909 Circuit Groove".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_909_hats_swung, pat_909_snare_every],
-        },
-    });
+    let node_909_groove_stack = nl.named(
+        ids.next(),
+        "909 Circuit Groove",
+        apply(
+            TransformOp::Stack,
+            node_909_hats_swung,
+            vec![node_909_snare_every],
+        ),
+    );
+    let node_909_groove_vel = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Velocity { scale: 0.94 },
+            node_909_groove_stack,
+            vec![],
+        ),
+    );
+    let node_909_groove = nl.named(
+        ids.next(),
+        "909 Groove",
+        apply(
+            TransformOp::Control {
+                target: "OH Pan".into(),
+            },
+            node_909_groove_vel,
+            vec![node_909_oh_pan],
+        ),
+    );
 
     // 909 Ride Euclidean(7, 16, 0) for Overload climax!
-    let pat_909_ride_stream = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_ride_stream,
-        name: "909 Ride Tone".into(),
-        kind: PatternKind::Notes {
-            steps: vec![drum_step(drum_midi::CY_OR_RD, 0.72); 16],
+    let node_909_ride_stream = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .map(|s| drum_ev(s, drum_midi::CY_OR_RD, 0.72))
+                .collect(),
         },
-    });
-    let pat_909_ride_euc = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_ride_euc,
-        name: "Euclid 7/16 Ride".into(),
-        kind: PatternKind::Euclidean {
+    );
+    let node_909_ride_euc = nl.inline(
+        ids.next(),
+        NodeBody::Euclidean {
             pulses: 7,
             steps: 16,
             rotation: 0,
         },
-    });
-    let pat_909_ride = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_ride,
-        name: "909 Ride Euclid".into(),
-        kind: PatternKind::Mask {
-            notes: pat_909_ride_stream,
-            rhythm: pat_909_ride_euc,
-        },
-    });
-    let pat_909_overload = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_overload,
-        name: "909 Overload".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_909_hats_swung, pat_909_snare_every, pat_909_ride],
-        },
-    });
+    );
+    let node_909_ride = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Mask,
+            node_909_ride_stream,
+            vec![node_909_ride_euc],
+        ),
+    );
+    let node_909_overload_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_909_hats_swung,
+            vec![node_909_snare_every, node_909_ride],
+        ),
+    );
+    let node_909_overload_vel = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Velocity { scale: 0.98 },
+            node_909_overload_raw,
+            vec![],
+        ),
+    );
+    let node_909_overload = nl.named(
+        ids.next(),
+        "909 Overload",
+        apply(
+            TransformOp::Control {
+                target: "OH Pan".into(),
+            },
+            node_909_overload_vel,
+            vec![node_909_oh_pan],
+        ),
+    );
 
-    // 909 Section Crash (1-bar hit stacked with groove on drop bars!)
-    let pat_909_crash_hit = ids.next();
-    let mut cr = vec![Step::default(); 16];
-    cr[0] = drum_step(drum_midi::CB_OR_CR, 0.86);
-    patterns.push(Pattern {
-        id: pat_909_crash_hit,
-        name: "909 Crash".into(),
-        kind: PatternKind::Notes { steps: cr },
-    });
-    let pat_909_drop_hit = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_drop_hit,
-        name: "909 Crash + Groove".into(),
-        kind: PatternKind::Stack {
-            parts: vec![pat_909_crash_hit, pat_909_groove],
+    // 909 Section Crash (shared by Drop Crash and Crash Fin!)
+    let node_909_crash_hit = nl.named(
+        ids.next(),
+        "909 Crash",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![drum_ev(0, drum_midi::CB_OR_CR, 0.86)],
         },
-    });
+    );
+    let node_909_crash_stack = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Stack,
+            node_909_crash_hit,
+            vec![node_909_groove_stack],
+        ),
+    );
+    let node_909_crash_vel = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Velocity { scale: 0.96 },
+            node_909_crash_stack,
+            vec![],
+        ),
+    );
+    let node_909_drop_crash = nl.named(
+        ids.next(),
+        "909 Drop Crash",
+        apply(
+            TransformOp::Control {
+                target: "OH Pan".into(),
+            },
+            node_909_crash_vel,
+            vec![node_909_oh_pan],
+        ),
+    );
+    let node_909_fin = nl.named(
+        ids.next(),
+        "909 Crash Fin",
+        apply(
+            TransformOp::Velocity { scale: 0.82 },
+            node_909_crash_hit,
+            vec![],
+        ),
+    );
 
     // 909 Voltage Drop soft ticking hats + Bar 40 Ratchet Snare Roll riser!
-    let pat_909_tick = ids.next();
-    let mut t9 = vec![Step::default(); 16];
-    for (s, v) in [
-        (0, 0.56),
-        (4, 0.48),
-        (8, 0.56),
-        (10, 0.62),
-        (12, 0.48),
-        (14, 0.52),
-    ] {
-        t9[s] = drum_step(
-            if s == 10 {
-                drum_midi::OH
-            } else {
-                drum_midi::CH
-            },
-            v,
-        );
-    }
-    patterns.push(Pattern {
-        id: pat_909_tick,
-        name: "909 Breakdown Tick".into(),
-        kind: PatternKind::Notes { steps: t9 },
-    });
-
-    let pat_909_riser_seed = ids.next();
-    let mut r9 = vec![Step::default(); 16];
-    for s in [0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15] {
-        let vel = 0.45 + (s as f32 / 15.0) * 0.52;
-        r9[s] = drum_step(drum_midi::SD, vel);
-    }
-    patterns.push(Pattern {
-        id: pat_909_riser_seed,
-        name: "909 Build Seed".into(),
-        kind: PatternKind::Notes { steps: r9 },
-    });
-    let pat_909_riser_ratchet = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_riser_ratchet,
-        name: "909 Snare Roll".into(),
-        kind: PatternKind::Ratchet {
-            source: pat_909_riser_seed,
-            count: 2,
+    let node_909_tick_raw = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [
+                (0, 0.56),
+                (4, 0.48),
+                (8, 0.56),
+                (10, 0.62),
+                (12, 0.48),
+                (14, 0.52),
+            ]
+            .into_iter()
+            .map(|(s, v)| {
+                drum_ev(
+                    s,
+                    if s == 10 {
+                        drum_midi::OH
+                    } else {
+                        drum_midi::CH
+                    },
+                    v,
+                )
+            })
+            .collect(),
         },
-    });
+    );
+    let node_909_tick = nl.named(
+        ids.next(),
+        "909 Breakdown Tick",
+        apply(
+            TransformOp::Velocity { scale: 0.80 },
+            node_909_tick_raw,
+            vec![],
+        ),
+    );
 
-    // Per-Zone P-lock for TR-909 OH Pan
-    let pat_909_oh_pan = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_oh_pan,
-        name: "909 OH Pan".into(),
-        kind: PatternKind::Values {
-            unit: ValueUnit::Normalized,
-            period: 16,
-            mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ZoneParam::Pan.normalize(-0.28),
-                },
-                ValuePoint {
-                    step: 8,
-                    value: ZoneParam::Pan.normalize(0.44),
-                },
-                ValuePoint {
-                    step: 15,
-                    value: ZoneParam::Pan.normalize(-0.20),
-                },
+    let node_909_riser_seed = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: [0u32, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+                .into_iter()
+                .map(|s| {
+                    let vel = 0.45 + (s as f32 / 15.0) * 0.52;
+                    drum_ev(s, drum_midi::SD, vel)
+                })
+                .collect(),
+        },
+    );
+    let node_909_riser_ratchet = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Ratchet { count: 2 },
+            node_909_riser_seed,
+            vec![],
+        ),
+    );
+    let node_909_riser = nl.named(
+        ids.next(),
+        "909 Snare Roll",
+        apply(
+            TransformOp::Velocity { scale: 0.92 },
+            node_909_riser_ratchet,
+            vec![],
+        ),
+    );
+
+    // ─── 4f. Fold Bass (Lane 4: West-Coast Electro Funk -> Follow + RangeFold!) ───
+    let node_fold_cell = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 32,
+            events: vec![
+                // Bar 1: syncopated pocket around 808 kicks (0, 6, 10)
+                note_ev(0, 1, 0.88, 1.5),
+                note_ev(3, 1, 0.78, 1.4),
+                note_ev(6, 3, 0.86, 1.2),
+                note_ev(8, 1, 0.82, 1.4),
+                note_ev(11, 0, 0.80, 1.2),
+                note_ev(14, 5, 0.90, 1.5),
+                // Bar 2: call-and-response bounce
+                note_ev(16, 1, 0.88, 1.5),
+                note_ev(19, 1, 0.76, 1.4),
+                note_ev(22, 4, 0.86, 1.2),
+                note_ev(24, 3, 0.84, 1.2),
+                note_ev(26, 1, 0.90, 1.5),
+                note_ev(28, 0, 0.78, 1.2),
+                note_ev(30, 1, 0.86, 1.3),
             ],
         },
-    });
-
-    // ─── 4f. Fold Bass (Lane 4: West-Coast Electro Funk -> AddDegrees + RangeFold!) ───
-    let pat_fold_cell = ids.next();
-    let mut fb = vec![Step::default(); 32];
-    // Bar 1: syncopated pocket around 808 kicks (0, 6, 10)
-    fb[0] = step_note(1, 0.88, 1.5);
-    fb[3] = step_note(1, 0.78, 1.4);
-    fb[6] = step_note(3, 0.86, 1.2);
-    fb[8] = step_note(1, 0.82, 1.4);
-    fb[11] = step_note(0, 0.80, 1.2); // G
-    fb[14] = step_note(5, 0.90, 1.5); // E (folded cleanly!)
-                                      // Bar 2: call-and-response bounce
-    fb[16] = step_note(1, 0.88, 1.5);
-    fb[19] = step_note(1, 0.76, 1.4);
-    fb[22] = step_note(4, 0.86, 1.2); // D
-    fb[24] = step_note(3, 0.84, 1.2); // C
-    fb[26] = step_note(1, 0.90, 1.5); // A
-    fb[28] = step_note(0, 0.78, 1.2); // G
-    fb[30] = step_note(1, 0.86, 1.3); // A
-    patterns.push(Pattern {
-        id: pat_fold_cell,
-        name: "Fold Bass Cell".into(),
-        kind: PatternKind::Notes { steps: fb },
-    });
-
-    let pat_fold_harm = ids.next();
-    patterns.push(Pattern {
-        id: pat_fold_harm,
-        name: "Fold Bass Harm".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_fold_cell,
-            values: pat_harmony,
-        },
-    });
-
-    // RangeFold cleanly into A1..A2 (MIDI 33..45) for chest-thumping electro sub!
-    let pat_fold_groove = ids.next();
-    patterns.push(Pattern {
-        id: pat_fold_groove,
-        name: "Fold Bass Groove".into(),
-        kind: PatternKind::RangeFold {
-            source: pat_fold_harm,
-            low_midi: 33,
-            high_midi: 45,
-        },
-    });
-
-    // Sparse Boot teaser mask (Bars 5-8)
-    let pat_fold_teaser_mask = ids.next();
-    patterns.push(Pattern {
-        id: pat_fold_teaser_mask,
-        name: "Bass Teaser Mask".into(),
-        kind: PatternKind::Rhythm {
+    );
+    let node_fold_harm = nl.inline(
+        ids.next(),
+        apply(TransformOp::Follow, node_fold_cell, vec![node_harmony]),
+    );
+    let node_fold_groove = nl.named(
+        ids.next(),
+        "Fold Bass Groove",
+        apply(
+            TransformOp::RangeFold {
+                low_midi: 33,
+                high_midi: 45,
+            },
+            node_fold_harm,
+            vec![],
+        ),
+    );
+    let node_fold_main = nl.named(
+        ids.next(),
+        "Fold Bass",
+        apply(
+            TransformOp::Velocity { scale: 0.96 },
+            node_fold_groove,
+            vec![],
+        ),
+    );
+    let node_fold_teaser_mask = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x..x ..x. .... ...."),
         },
-    });
-    let pat_fold_teaser = ids.next();
-    patterns.push(Pattern {
-        id: pat_fold_teaser,
-        name: "Fold Bass Teaser".into(),
-        kind: PatternKind::Mask {
-            notes: pat_fold_groove,
-            rhythm: pat_fold_teaser_mask,
+    );
+    let node_fold_teaser_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Mask,
+            node_fold_groove,
+            vec![node_fold_teaser_mask],
+        ),
+    );
+    let node_fold_teaser = nl.named(
+        ids.next(),
+        "Fold Bass Teaser",
+        apply(
+            TransformOp::Velocity { scale: 0.86 },
+            node_fold_teaser_raw,
+            vec![],
+        ),
+    );
+
+    // ─── 4g. Acid 303 (Lane 5: Native Accents > 0.85 + Mono Legato Slides!) ───
+    let node_303_main = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                note_ev(0, 1, 0.96, 0.65),
+                note_ev(1, 1, 0.70, 0.55),
+                note_ev(2, 8, 0.96, 1.35),
+                note_ev(3, 7, 0.72, 0.65),
+                note_ev(5, 5, 0.74, 0.60),
+                note_ev(6, 3, 0.96, 1.35),
+                note_ev(7, 4, 0.72, 0.65),
+                note_ev(8, 1, 0.76, 0.60),
+                note_ev(10, 0, 0.95, 0.65),
+                note_ev(11, 1, 0.72, 1.30),
+                note_ev(12, 3, 0.75, 0.65),
+                note_ev(13, 5, 0.98, 0.60),
+                note_ev(14, 7, 0.74, 1.35),
+                note_ev(15, 5, 0.70, 0.55),
+            ],
         },
-    });
-
-    // ─── 4g. Acid 303 (Lane 5: Squelchy Native Accents > 0.85 + Mono Legato Slides!) ───
-    // Main 16-step hypnotic Analord/UR acid motif in A minor (root_midi = 45 = A2):
-    let pat_303_main = ids.next();
-    let mut a1 = vec![Step::default(); 16];
-    a1[0] = step_note(1, 0.96, 0.65); // A2 ACCENT!
-    a1[1] = step_note(1, 0.70, 0.55); // A2
-    a1[2] = step_note(8, 0.96, 1.35); // A3 ACCENT + SLIDE ->
-    a1[3] = step_note(7, 0.72, 0.65); // G3 (slide landing)
-    a1[5] = step_note(5, 0.74, 0.60); // E3
-    a1[6] = step_note(3, 0.96, 1.35); // C3 ACCENT + SLIDE ->
-    a1[7] = step_note(4, 0.72, 0.65); // D3 (slide landing)
-    a1[8] = step_note(1, 0.76, 0.60); // A2
-    a1[10] = step_note(0, 0.95, 0.65); // G2 ACCENT!
-    a1[11] = step_note(1, 0.72, 1.30); // A2 SLIDE ->
-    a1[12] = step_note(3, 0.75, 0.65); // C3
-    a1[13] = step_note(5, 0.98, 0.60); // E3 SCREAMING ACCENT!
-    a1[14] = step_note(7, 0.74, 1.35); // G3 SLIDE ->
-    a1[15] = step_note(5, 0.70, 0.55); // E3
-    patterns.push(Pattern {
-        id: pat_303_main,
-        name: "303 Acid Motif".into(),
-        kind: PatternKind::Notes { steps: a1 },
-    });
-
-    // Bar-4 turnaround variation (climbs higher for phrasing punctuation)
-    let pat_303_var = ids.next();
-    let mut a2 = vec![Step::default(); 16];
-    a2[0] = step_note(1, 0.96, 0.65); // A2 ACCENT!
-    a2[2] = step_note(8, 0.96, 1.35); // A3 ACCENT + SLIDE ->
-    a2[3] = step_note(10, 0.76, 0.65); // C4
-    a2[5] = step_note(8, 0.74, 0.60); // A3
-    a2[6] = step_note(6, 0.96, 1.35); // F3 ACCENT + SLIDE ->
-    a2[7] = step_note(5, 0.74, 0.65); // E3
-    a2[8] = step_note(4, 0.76, 0.60); // D3
-    a2[10] = step_note(5, 0.96, 1.30); // E3 ACCENT + SLIDE ->
-    a2[11] = step_note(7, 0.74, 0.65); // G3
-    a2[12] = step_note(8, 0.98, 1.35); // A3 ACCENT + SLIDE ->
-    a2[13] = step_note(7, 0.74, 0.60); // G3
-    a2[14] = step_note(5, 0.95, 0.65); // E3 ACCENT!
-    a2[15] = step_note(3, 0.70, 0.55); // C3
-    patterns.push(Pattern {
-        id: pat_303_var,
-        name: "303 Acid Turn".into(),
-        kind: PatternKind::Notes { steps: a2 },
-    });
-
-    let pat_303_line = ids.next();
-    patterns.push(Pattern {
-        id: pat_303_line,
-        name: "303 Acid Line".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: pat_303_main,
-            alt: pat_303_var,
+    );
+    let node_303_var = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                note_ev(0, 1, 0.96, 0.65),
+                note_ev(2, 8, 0.96, 1.35),
+                note_ev(3, 10, 0.76, 0.65),
+                note_ev(5, 8, 0.74, 0.60),
+                note_ev(6, 6, 0.96, 1.35),
+                note_ev(7, 5, 0.74, 0.65),
+                note_ev(8, 4, 0.76, 0.60),
+                note_ev(10, 5, 0.96, 1.30),
+                note_ev(11, 7, 0.74, 0.65),
+                note_ev(12, 8, 0.98, 1.35),
+                note_ev(13, 7, 0.74, 0.60),
+                note_ev(14, 5, 0.95, 0.65),
+                note_ev(15, 3, 0.70, 0.55),
+            ],
         },
-    });
-
-    // Overload Peak Acid: gnarly meaty TB-303 register (A2..E4) with ONE fiery E4 climax accent!
-    let pat_303_peak_cell = ids.next();
-    let mut a3 = vec![Step::default(); 16];
-    a3[0] = step_note(1, 0.98, 0.65); // A2 ACCENT!
-    a3[1] = step_note(8, 0.72, 0.55); // A3 octave bounce
-    a3[2] = step_note(10, 0.98, 1.35); // C4 ACCENT + SLIDE ->
-    a3[3] = step_note(8, 0.74, 0.65); // A3
-    a3[5] = step_note(5, 0.76, 0.60); // E3
-    a3[6] = step_note(7, 0.96, 1.35); // G3 ACCENT + SLIDE ->
-    a3[7] = step_note(8, 0.74, 0.65); // A3
-    a3[8] = step_note(3, 0.76, 0.60); // C3
-    a3[10] = step_note(5, 0.96, 1.35); // E3 ACCENT + SLIDE ->
-    a3[11] = step_note(7, 0.74, 0.65); // G3
-    a3[12] = step_note(8, 0.76, 0.60); // A3
-    a3[13] = step_note(12, 0.98, 1.35); // E4 CLIMAX ACCENT + SLIDE ->
-    a3[14] = step_note(10, 0.74, 0.65); // C4
-    a3[15] = step_note(8, 0.70, 0.55); // A3
-    patterns.push(Pattern {
-        id: pat_303_peak_cell,
-        name: "303 Overload Cell".into(),
-        kind: PatternKind::Notes { steps: a3 },
-    });
-    let pat_303_peak = ids.next();
-    patterns.push(Pattern {
-        id: pat_303_peak,
-        name: "303 Overload Line".into(),
-        kind: PatternKind::Every {
-            interval: 2,
-            base: pat_303_line,
-            alt: pat_303_peak_cell,
+    );
+    let node_303_line = nl.named(
+        ids.next(),
+        "Acid 303 Line",
+        apply(
+            TransformOp::Every { interval: 4 },
+            node_303_main,
+            vec![node_303_var],
+        ),
+    );
+    let node_303_peak_cell = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                note_ev(0, 1, 0.98, 0.65),
+                note_ev(1, 8, 0.72, 0.55),
+                note_ev(2, 10, 0.98, 1.35),
+                note_ev(3, 8, 0.74, 0.65),
+                note_ev(5, 5, 0.76, 0.60),
+                note_ev(6, 7, 0.96, 1.35),
+                note_ev(7, 8, 0.74, 0.65),
+                note_ev(8, 3, 0.76, 0.60),
+                note_ev(10, 5, 0.96, 1.35),
+                note_ev(11, 7, 0.74, 0.65),
+                note_ev(12, 8, 0.76, 0.60),
+                note_ev(13, 12, 0.98, 1.35),
+                note_ev(14, 10, 0.74, 0.65),
+                note_ev(15, 8, 0.70, 0.55),
+            ],
         },
-    });
-
-    // Final bar-47 resolving acid root accent
-    let pat_303_fin = ids.next();
-    let mut a_fin = vec![Step::default(); 16];
-    a_fin[0] = step_note(1, 0.98, 2.5);
-    patterns.push(Pattern {
-        id: pat_303_fin,
-        name: "303 Final Accent".into(),
-        kind: PatternKind::Notes { steps: a_fin },
-    });
-
-    // ─── 4h. Electro Stab (Lane 6: Sampler brass-pad.wav -> AddDegrees + Mask!) ───
-    let pat_stab_chord = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_chord,
-        name: "Stab Voicing".into(),
-        kind: PatternKind::Notes {
-            // Am7 voicing around A3..G4 (MIDI 57..67) — right around brass-pad.wav root C4 (60)!
-            steps: vec![chord_step(&[8, 10, 12, 14], 0.86, 1.8); 16],
+    );
+    let node_303_peak = nl.named(
+        ids.next(),
+        "Acid 303 Overload",
+        apply(
+            TransformOp::Every { interval: 2 },
+            node_303_line,
+            vec![node_303_peak_cell],
+        ),
+    );
+    let node_303_fin = nl.named(
+        ids.next(),
+        "Acid 303 Fin",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![note_ev(0, 1, 0.98, 2.5)],
         },
-    });
-    let pat_stab_harm = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_harm,
-        name: "Stab Progression".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_stab_chord,
-            values: pat_harmony,
+    );
+
+    // ─── 4h. Electro Stab (Lane 6: Sampler brass-pad.wav -> Follow + Mask!) ───
+    let node_stab_chord = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: (0..16u32)
+                .map(|s| chord_ev(s, &[8, 10, 12, 14], 0.86, 1.8))
+                .collect(),
         },
-    });
-    let pat_stab_rhy_sparse = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_rhy_sparse,
-        name: "Stab Dub Rhythm".into(),
-        kind: PatternKind::Rhythm {
-            // Classic dubby electro chord hit on beat 1 and offbeat 11
+    );
+    let node_stab_harm = nl.named(
+        ids.next(),
+        "Stab Progression",
+        apply(TransformOp::Follow, node_stab_chord, vec![node_harmony]),
+    );
+    let node_stab_rhy_sparse = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x... .... ...x ...."),
         },
-    });
-    let pat_stab_sparse = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_sparse,
-        name: "Electro Stab Dub".into(),
-        kind: PatternKind::Mask {
-            notes: pat_stab_harm,
-            rhythm: pat_stab_rhy_sparse,
-        },
-    });
-    let pat_stab_rhy_drive = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_rhy_drive,
-        name: "Stab Drive Rhythm".into(),
-        kind: PatternKind::Rhythm {
+    );
+    let node_stab_sparse_raw = nl.inline(
+        ids.next(),
+        apply(
+            TransformOp::Mask,
+            node_stab_harm,
+            vec![node_stab_rhy_sparse],
+        ),
+    );
+    let node_stab_dub = nl.named(
+        ids.next(),
+        "Electro Stab Dub",
+        apply(
+            TransformOp::Velocity { scale: 0.84 },
+            node_stab_sparse_raw,
+            vec![],
+        ),
+    );
+    let node_stab_rhy_drive = nl.inline(
+        ids.next(),
+        NodeBody::Rhythm {
             steps: rhythm_from_str("x... ..x. ...x ..x."),
         },
-    });
-    let pat_stab_drive = ids.next();
-    patterns.push(Pattern {
-        id: pat_stab_drive,
-        name: "Electro Stab Drive".into(),
-        kind: PatternKind::Mask {
-            notes: pat_stab_harm,
-            rhythm: pat_stab_rhy_drive,
+    );
+    let node_stab_drive_raw = nl.inline(
+        ids.next(),
+        apply(TransformOp::Mask, node_stab_harm, vec![node_stab_rhy_drive]),
+    );
+    let node_stab_drive = nl.named(
+        ids.next(),
+        "Electro Stab Drive",
+        apply(
+            TransformOp::Velocity { scale: 0.90 },
+            node_stab_drive_raw,
+            vec![],
+        ),
+    );
+    let node_stab_fin_raw = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![chord_ev(0, &[8, 10, 12, 14], 0.88, 3.0)],
         },
-    });
-    let pat_stab_fin = ids.next();
-    let mut s_fin = vec![Step::default(); 16];
-    s_fin[0] = chord_step(&[8, 10, 12, 14], 0.88, 3.0);
-    patterns.push(Pattern {
-        id: pat_stab_fin,
-        name: "Electro Stab Fin".into(),
-        kind: PatternKind::Notes { steps: s_fin },
-    });
+    );
+    let node_stab_fin = nl.named(
+        ids.next(),
+        "Electro Stab Fin",
+        apply(
+            TransformOp::Velocity { scale: 0.86 },
+            node_stab_fin_raw,
+            vec![],
+        ),
+    );
 
     // ─── 4i. Gate Pad (Lane 7: Lush sustained Am9 progression gated by FilterEnv!) ───
-    let pat_pad_cell = ids.next();
-    let mut pc = vec![Step::default(); 16];
-    pc[0] = chord_step(&[8, 10, 12, 14, 16], 0.80, 15.6);
-    patterns.push(Pattern {
-        id: pat_pad_cell,
-        name: "Pad Minor9 Cell".into(),
-        kind: PatternKind::Notes { steps: pc },
-    });
-    let pat_pad_chords = ids.next();
-    patterns.push(Pattern {
-        id: pat_pad_chords,
-        name: "Gate Pad Chords".into(),
-        kind: PatternKind::AddDegrees {
-            notes: pat_pad_cell,
-            values: pat_harmony,
+    let node_pad_cell = nl.inline(
+        ids.next(),
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![chord_ev(0, &[8, 10, 12, 14, 16], 0.80, 15.6)],
         },
-    });
+    );
+    let node_pad_chords = nl.named(
+        ids.next(),
+        "Gate Pad Chords",
+        apply(TransformOp::Follow, node_pad_cell, vec![node_harmony]),
+    );
 
     // ─── 5. Automation & Macro Curves (48 bars = 768 steps, Ramp interpolation!) ───
-    // M1 Acid Squelch arc across 48 bars
-    let pat_m1_curve = ids.next();
-    patterns.push(Pattern {
-        id: pat_m1_curve,
-        name: "M1 Acid Squelch Curve".into(),
-        kind: PatternKind::Values {
+    let node_m1_curve = nl.named(
+        ids.next(),
+        "M1 Acid Squelch Curve",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.16,
-                },
-                ValuePoint {
-                    step: 192,
-                    value: 0.16,
-                }, // Bar 13: 303 teaser starts dark
-                ValuePoint {
-                    step: 254,
-                    value: 0.46,
-                }, // Bar 16 end: rises into Acid Line
-                ValuePoint {
-                    step: 256,
-                    value: 0.42,
-                }, // Bar 17: Acid Line opens
-                ValuePoint {
-                    step: 368,
-                    value: 0.68,
-                }, // Bar 24: rising squelch
-                ValuePoint {
-                    step: 384,
-                    value: 0.76,
-                }, // Bar 25: Overload kicks in hot!
-                ValuePoint {
-                    step: 496,
-                    value: 0.90,
-                }, // Bar 32: peak scream
-                ValuePoint {
-                    step: 512,
-                    value: 0.14,
-                }, // Bar 33: Voltage Drop dives deep
-                ValuePoint {
-                    step: 576,
-                    value: 0.20,
-                }, // Bar 37: 303 returns dark
-                ValuePoint {
-                    step: 638,
-                    value: 0.84,
-                }, // Bar 40 end: huge riser!
-                ValuePoint {
-                    step: 640,
-                    value: 0.88,
-                }, // Bar 41: Surge & Out climax!
-                ValuePoint {
-                    step: 704,
-                    value: 0.72,
-                }, // Bar 45: final groove coast
-                ValuePoint {
-                    step: 736,
-                    value: 0.50,
-                }, // Bar 47: final impact
-                ValuePoint {
-                    step: 767,
-                    value: 0.25,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.16),
+                (192, 0.16),
+                (254, 0.46),
+                (256, 0.42),
+                (368, 0.68),
+                (384, 0.76),
+                (496, 0.90),
+                (512, 0.14),
+                (576, 0.20),
+                (638, 0.84),
+                (640, 0.88),
+                (704, 0.72),
+                (736, 0.50),
+                (767, 0.25),
+            ]),
         },
-    });
-
-    // M2 Fold Grit arc across 48 bars
-    let pat_m2_curve = ids.next();
-    patterns.push(Pattern {
-        id: pat_m2_curve,
-        name: "M2 Fold Grit Curve".into(),
-        kind: PatternKind::Values {
+    );
+    let node_m2_curve = nl.named(
+        ids.next(),
+        "M2 Fold Grit Curve",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.22,
-                },
-                ValuePoint {
-                    step: 128,
-                    value: 0.42,
-                }, // Bar 9: Circuit enters funky
-                ValuePoint {
-                    step: 256,
-                    value: 0.54,
-                }, // Bar 17: Acid Line
-                ValuePoint {
-                    step: 384,
-                    value: 0.74,
-                }, // Bar 25: Overload snarling fold!
-                ValuePoint {
-                    step: 510,
-                    value: 0.82,
-                },
-                ValuePoint {
-                    step: 512,
-                    value: 0.30,
-                }, // Bar 33: Voltage Drop rest
-                ValuePoint {
-                    step: 640,
-                    value: 0.78,
-                }, // Bar 41: Surge return
-                ValuePoint {
-                    step: 720,
-                    value: 0.48,
-                },
-                ValuePoint {
-                    step: 767,
-                    value: 0.32,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.22),
+                (128, 0.42),
+                (256, 0.54),
+                (384, 0.74),
+                (510, 0.82),
+                (512, 0.30),
+                (640, 0.78),
+                (720, 0.48),
+                (767, 0.32),
+            ]),
         },
-    });
-
-    // M3 Dub Throw turnaround spikes (drops cleanly to 0.0 at step 740 for < -35 dBFS tail!)
-    let pat_m3_curve = ids.next();
-    patterns.push(Pattern {
-        id: pat_m3_curve,
-        name: "M3 Dub Throw Curve".into(),
-        kind: PatternKind::Values {
+    );
+    let node_m3_curve = nl.named(
+        ids.next(),
+        "M3 Dub Throw Curve",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.14,
-                },
-                ValuePoint {
-                    step: 112,
-                    value: 0.14,
-                },
-                ValuePoint {
-                    step: 120,
-                    value: 0.86,
-                }, // Bar 8 turnaround throw!
-                ValuePoint {
-                    step: 128,
-                    value: 0.12,
-                },
-                ValuePoint {
-                    step: 240,
-                    value: 0.12,
-                },
-                ValuePoint {
-                    step: 248,
-                    value: 0.88,
-                }, // Bar 16 turnaround throw!
-                ValuePoint {
-                    step: 256,
-                    value: 0.14,
-                },
-                ValuePoint {
-                    step: 368,
-                    value: 0.16,
-                },
-                ValuePoint {
-                    step: 376,
-                    value: 0.90,
-                }, // Bar 24 into Overload!
-                ValuePoint {
-                    step: 384,
-                    value: 0.18,
-                },
-                ValuePoint {
-                    step: 496,
-                    value: 0.22,
-                },
-                ValuePoint {
-                    step: 504,
-                    value: 0.96,
-                }, // Bar 32 huge throw into Voltage Drop!
-                ValuePoint {
-                    step: 514,
-                    value: 0.34,
-                }, // Lush breakdown echoes
-                ValuePoint {
-                    step: 620,
-                    value: 0.26,
-                },
-                ValuePoint {
-                    step: 630,
-                    value: 0.88,
-                }, // Bar 40 throw into Surge!
-                ValuePoint {
-                    step: 640,
-                    value: 0.18,
-                },
-                ValuePoint {
-                    step: 716,
-                    value: 0.20,
-                },
-                ValuePoint {
-                    step: 724,
-                    value: 0.82,
-                }, // Bar 46 final dub throw!
-                ValuePoint {
-                    step: 734,
-                    value: 0.12,
-                },
-                ValuePoint {
-                    step: 740,
-                    value: 0.0,
-                }, // Clean silence for final tail!
-                ValuePoint {
-                    step: 767,
-                    value: 0.0,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.14),
+                (112, 0.14),
+                (120, 0.86),
+                (128, 0.12),
+                (240, 0.12),
+                (248, 0.88),
+                (256, 0.14),
+                (368, 0.16),
+                (376, 0.90),
+                (384, 0.18),
+                (496, 0.22),
+                (504, 0.96),
+                (514, 0.34),
+                (620, 0.26),
+                (630, 0.88),
+                (640, 0.18),
+                (716, 0.20),
+                (724, 0.82),
+                (734, 0.12),
+                (740, 0.0),
+                (767, 0.0),
+            ]),
         },
-    });
-
-    // M4 808 Pitch curve (tuned cowbell + conga cutoff modulation, dramatic in Voltage Drop!)
-    let pat_m4_curve = ids.next();
-    patterns.push(Pattern {
-        id: pat_m4_curve,
-        name: "M4 808 Pitch Curve".into(),
-        kind: PatternKind::Values {
+    );
+    let node_m4_curve = nl.named(
+        ids.next(),
+        "M4 808 Pitch Curve",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.50,
-                },
-                ValuePoint {
-                    step: 384,
-                    value: 0.50,
-                },
-                ValuePoint {
-                    step: 448,
-                    value: 0.68,
-                }, // Overload bright cowbell lift
-                ValuePoint {
-                    step: 512,
-                    value: 0.26,
-                }, // Voltage Drop low hypnotic tuning
-                ValuePoint {
-                    step: 576,
-                    value: 0.78,
-                }, // Swells bright through breakdown
-                ValuePoint {
-                    step: 640,
-                    value: 0.52,
-                }, // Surge centered punch
-                ValuePoint {
-                    step: 767,
-                    value: 0.50,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.50),
+                (384, 0.50),
+                (448, 0.68),
+                (512, 0.26),
+                (576, 0.78),
+                (640, 0.52),
+                (767, 0.50),
+            ]),
         },
-    });
-
-    // M6 Pad Gate curve (swirling FilterEnv depth/cutoff + INVERTED resonance!)
-    let pat_m6_curve = ids.next();
-    patterns.push(Pattern {
-        id: pat_m6_curve,
-        name: "M6 Pad Gate Curve".into(),
-        kind: PatternKind::Values {
+    );
+    let node_m6_curve = nl.named(
+        ids.next(),
+        "M6 Pad Gate Curve",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.38,
-                },
-                ValuePoint {
-                    step: 256,
-                    value: 0.36,
-                }, // Acid Line: tight rhythmic chop
-                ValuePoint {
-                    step: 384,
-                    value: 0.54,
-                }, // Overload: brighter pulse
-                ValuePoint {
-                    step: 512,
-                    value: 0.30,
-                }, // Voltage Drop starts intimate
-                ValuePoint {
-                    step: 592,
-                    value: 0.88,
-                }, // Blooms wide & resonant-smooth!
-                ValuePoint {
-                    step: 640,
-                    value: 0.66,
-                }, // Surge & Out driving shimmer
-                ValuePoint {
-                    step: 736,
-                    value: 0.28,
-                },
-                ValuePoint {
-                    step: 767,
-                    value: 0.20,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.38),
+                (256, 0.36),
+                (384, 0.54),
+                (512, 0.30),
+                (592, 0.88),
+                (640, 0.66),
+                (736, 0.28),
+                (767, 0.20),
+            ]),
         },
-    });
-
-    // Direct ModulationTarget::Send curve on Acid 303 -> PingPong (phrasing turnarounds!)
-    let pat_303_pp_send = ids.next();
-    patterns.push(Pattern {
-        id: pat_303_pp_send,
-        name: "303 PingPong Throws".into(),
-        kind: PatternKind::Values {
+    );
+    let node_303_pp_send = nl.named(
+        ids.next(),
+        "303 PingPong Throws",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 768,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.14,
-                },
-                ValuePoint {
-                    step: 312,
-                    value: 0.16,
-                },
-                ValuePoint {
-                    step: 318,
-                    value: 0.68,
-                }, // Bar 20 Acid Line turnaround
-                ValuePoint {
-                    step: 324,
-                    value: 0.16,
-                },
-                ValuePoint {
-                    step: 440,
-                    value: 0.18,
-                },
-                ValuePoint {
-                    step: 446,
-                    value: 0.74,
-                }, // Bar 28 Overload throw
-                ValuePoint {
-                    step: 452,
-                    value: 0.20,
-                },
-                ValuePoint {
-                    step: 500,
-                    value: 0.22,
-                },
-                ValuePoint {
-                    step: 506,
-                    value: 0.82,
-                }, // Bar 32 into Voltage Drop!
-                ValuePoint {
-                    step: 516,
-                    value: 0.38,
-                },
-                ValuePoint {
-                    step: 632,
-                    value: 0.64,
-                }, // Bar 40 riser trail
-                ValuePoint {
-                    step: 640,
-                    value: 0.18,
-                },
-                ValuePoint {
-                    step: 720,
-                    value: 0.72,
-                }, // Bar 46 final acid echo
-                ValuePoint {
-                    step: 734,
-                    value: 0.10,
-                },
-                ValuePoint {
-                    step: 740,
-                    value: 0.0,
-                },
-                ValuePoint {
-                    step: 767,
-                    value: 0.0,
-                },
-            ],
+            points: value_points(&[
+                (0, 0.14),
+                (312, 0.16),
+                (318, 0.68),
+                (324, 0.16),
+                (440, 0.18),
+                (446, 0.74),
+                (452, 0.20),
+                (500, 0.22),
+                (506, 0.82),
+                (516, 0.38),
+                (632, 0.64),
+                (640, 0.18),
+                (720, 0.72),
+                (734, 0.10),
+                (740, 0.0),
+                (767, 0.0),
+            ]),
         },
-    });
-
-    // Direct continuous per-zone Modulation on TR-909 OH (zone 10) Cutoff!
-    let pat_909_oh_cutoff = ids.next();
-    patterns.push(Pattern {
-        id: pat_909_oh_cutoff,
-        name: "909 OH Filter Sweep".into(),
-        kind: PatternKind::Values {
+    );
+    let node_909_oh_cutoff = nl.named(
+        ids.next(),
+        "909 OH Filter Sweep",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 64,
             mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: ModuleParam::Cutoff.normalize(6500.0),
-                },
-                ValuePoint {
-                    step: 32,
-                    value: ModuleParam::Cutoff.normalize(18_500.0),
-                },
-                ValuePoint {
-                    step: 63,
-                    value: ModuleParam::Cutoff.normalize(7200.0),
-                },
-            ],
+            points: value_points(&[
+                (0, ModuleParam::Cutoff.normalize(6500.0)),
+                (32, ModuleParam::Cutoff.normalize(18_500.0)),
+                (63, ModuleParam::Cutoff.normalize(7200.0)),
+            ]),
         },
-    });
+    );
 
-    // ─── 6. Parts (Connecting Patterns -> Instruments + ZoneParam P-Locks) ───
-    let part_808_kick = ids.next();
-    let part_808_kick_end = ids.next();
-    let part_808_boot = ids.next();
-    let part_808_perc = ids.next();
-    let part_808_overload = ids.next();
-    let part_808_drop = ids.next();
-    let part_909_groove = ids.next();
-    let part_909_crash = ids.next();
-    let part_909_overload = ids.next();
-    let part_909_tick = ids.next();
-    let part_909_riser = ids.next();
-    let part_909_fin = ids.next();
-    let part_fold_teaser = ids.next();
-    let part_fold_main = ids.next();
-    let part_303_line = ids.next();
-    let part_303_peak = ids.next();
-    let part_303_fin = ids.next();
-    let part_stab_dub = ids.next();
-    let part_stab_drive = ids.next();
-    let part_stab_fin = ids.next();
-    let part_pad = ids.next();
-
-    let zone_links_808 = vec![
-        ParameterLink {
-            target: InstrumentParam::Zone {
-                zone: ZONE_808_LC, // LC
-                param: ZoneParam::Pan,
-            },
-            pattern: pat_808_lc_pan,
-        },
-        ParameterLink {
-            target: InstrumentParam::Zone {
-                zone: ZONE_808_HC, // HC
-                param: ZoneParam::Pan,
-            },
-            pattern: pat_808_hc_pan,
-        },
-        ParameterLink {
-            target: InstrumentParam::Module {
-                zone: ZONE_808_CP, // CP
-                module: KIT_FILTER_MOD,
-                param: ModuleParam::Cutoff,
-            },
-            pattern: pat_808_cp_cutoff,
-        },
-    ];
-
-    let zone_links_909 = vec![ParameterLink {
-        target: InstrumentParam::Zone {
-            zone: ZONE_909_OH, // OH
-            param: ZoneParam::Pan,
-        },
-        pattern: pat_909_oh_pan,
-    }];
-
-    let parts = vec![
-        Part {
-            id: part_808_kick,
-            name: "808 Kick".into(),
-            pattern: pat_808_kick,
-            instrument: inst_808_kick,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_808_kick_end,
-            name: "808 Kick Fin".into(),
-            pattern: pat_808_kick_end,
-            instrument: inst_808_kick,
-            transpose: 0,
-            velocity_scale: 0.96,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_808_boot,
-            name: "808 Boot Break".into(),
-            pattern: pat_808_boot,
-            instrument: inst_808,
-            transpose: 0,
-            velocity_scale: 0.96,
-            parameter_links: zone_links_808.clone(),
-        },
-        Part {
-            id: part_808_perc,
-            name: "808 Perc Groove".into(),
-            pattern: pat_808_full_perc,
-            instrument: inst_808,
-            transpose: 0,
-            velocity_scale: 0.96,
-            parameter_links: zone_links_808.clone(),
-        },
-        Part {
-            id: part_808_overload,
-            name: "808 Overload".into(),
-            pattern: pat_808_overload_perc,
-            instrument: inst_808,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: zone_links_808.clone(),
-        },
-        Part {
-            id: part_808_drop,
-            name: "808 Voltage Drop".into(),
-            pattern: pat_808_drop_swung,
-            instrument: inst_808,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: zone_links_808,
-        },
-        Part {
-            id: part_909_groove,
-            name: "909 Groove".into(),
-            pattern: pat_909_groove,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.94,
-            parameter_links: zone_links_909.clone(),
-        },
-        Part {
-            id: part_909_crash,
-            name: "909 Drop Crash".into(),
-            pattern: pat_909_drop_hit,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.96,
-            parameter_links: zone_links_909.clone(),
-        },
-        Part {
-            id: part_909_overload,
-            name: "909 Overload".into(),
-            pattern: pat_909_overload,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.98,
-            parameter_links: zone_links_909,
-        },
-        Part {
-            id: part_909_tick,
-            name: "909 Breakdown Tick".into(),
-            pattern: pat_909_tick,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.80,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_909_riser,
-            name: "909 Snare Roll".into(),
-            pattern: pat_909_riser_ratchet,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.92,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_909_fin,
-            name: "909 Crash Fin".into(),
-            pattern: pat_909_crash_hit,
-            instrument: inst_909,
-            transpose: 0,
-            velocity_scale: 0.82,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_fold_teaser,
-            name: "Fold Bass Teaser".into(),
-            pattern: pat_fold_teaser,
-            instrument: inst_fold,
-            transpose: 0,
-            velocity_scale: 0.86,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_fold_main,
-            name: "Fold Bass".into(),
-            pattern: pat_fold_groove,
-            instrument: inst_fold,
-            transpose: 0,
-            velocity_scale: 0.96,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_303_line,
-            name: "Acid 303 Line".into(),
-            pattern: pat_303_line,
-            instrument: inst_303,
-            transpose: 0,
-            velocity_scale: 1.0, // Preserves exact >= 0.95 native AcidLowPass accents!
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_303_peak,
-            name: "Acid 303 Overload".into(),
-            pattern: pat_303_peak,
-            instrument: inst_303,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_303_fin,
-            name: "Acid 303 Fin".into(),
-            pattern: pat_303_fin,
-            instrument: inst_303,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_stab_dub,
-            name: "Electro Stab Dub".into(),
-            pattern: pat_stab_sparse,
-            instrument: inst_stab,
-            transpose: 0,
-            velocity_scale: 0.84,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_stab_drive,
-            name: "Electro Stab Drive".into(),
-            pattern: pat_stab_drive,
-            instrument: inst_stab,
-            transpose: 0,
-            velocity_scale: 0.90,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_stab_fin,
-            name: "Electro Stab Fin".into(),
-            pattern: pat_stab_fin,
-            instrument: inst_stab,
-            transpose: 0,
-            velocity_scale: 0.86,
-            parameter_links: Vec::new(),
-        },
-        Part {
-            id: part_pad,
-            name: "Gate Pad".into(),
-            pattern: pat_pad_chords,
-            instrument: inst_pad,
-            transpose: 0,
-            velocity_scale: 0.84,
-            parameter_links: Vec::new(),
-        },
-    ];
-
-    // ─── 7. 48-Bar Arrangement (6 Sections × 8 Bars) ───
-    let place = |part: Id, start_bar: u32, bars: u32| Placement {
-        id: ids.next(),
-        part,
-        start_step: start_bar * 16,
-        length_steps: bars * 16,
-        phase: PhaseMode::Song,
-        offset_steps: 0,
-        exceptions: Vec::new(),
+    // ─── 6. 48-Bar Arrangement (6 Sections × 8 Bars, 7 Lanes Owning Instruments) ───
+    let place = |node: Id, start_bar: u32, bars: u32| {
+        Placement::new(ids.next(), node, (start_bar * 16) as i32, bars * 16)
     };
-    let lp = |part: Id| LanePart {
-        part,
-        phase: PhaseMode::Song,
-        offset_steps: 0,
-    };
+    let lane_808_kick = ids.next();
 
     let lanes = vec![
         Lane {
-            id: ids.next(),
+            id: lane_808_kick,
             name: "808 Kick".into(),
-            parts: vec![lp(part_808_kick), lp(part_808_kick_end)],
+            instrument: inst_808_kick,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_808_kick),
+                Launchable::new(node_808_kick_end),
+            ],
             placements: vec![
-                place(part_808_kick, 0, 32), // Boot, Circuit, Acid Line, Overload
-                // Bars 32..40 (Voltage Drop): Kick drops out completely!
-                place(part_808_kick, 40, 6), // Surge & Out bars 41..46
-                place(part_808_kick_end, 46, 1), // Bar 47 beat 1 crisp final hit!
+                place(node_808_kick, 0, 32),     // Boot, Circuit, Acid Line, Overload
+                place(node_808_kick, 40, 6),     // Surge & Out bars 41..46
+                place(node_808_kick_end, 46, 1), // Bar 47 beat 1 crisp final hit!
             ],
         },
         Lane {
             id: ids.next(),
             name: "808 Perc".into(),
-            parts: vec![
-                lp(part_808_boot),
-                lp(part_808_perc),
-                lp(part_808_overload),
-                lp(part_808_drop),
+            instrument: inst_808,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_808_boot),
+                Launchable::new(node_808_perc),
+                Launchable::new(node_808_overload),
+                Launchable::new(node_808_drop),
             ],
             placements: vec![
-                place(part_808_boot, 0, 4),      // Bars 1..4: tight 808 electro break
-                place(part_808_perc, 4, 20),     // Bars 5..24: congas + snare/clap lock in
-                place(part_808_overload, 24, 8), // Bars 25..32: full 808 + cowbell climax
-                place(part_808_drop, 32, 8),     // Bars 33..40: hypnotic tuned congas/cowbell
-                place(part_808_overload, 40, 6), // Bars 41..46: final surge
+                place(node_808_boot, 0, 4),      // Bars 1..4: tight 808 electro break
+                place(node_808_perc, 4, 20),     // Bars 5..24: congas + snare/clap lock in
+                place(node_808_overload, 24, 8), // Bars 25..32: full 808 + cowbell climax
+                place(node_808_drop, 32, 8),     // Bars 33..40: hypnotic tuned congas/cowbell
+                place(node_808_overload, 40, 6), // Bars 41..46: final surge
             ],
         },
         Lane {
             id: ids.next(),
             name: "909 Kit".into(),
-            parts: vec![
-                lp(part_909_groove),
-                lp(part_909_crash),
-                lp(part_909_overload),
-                lp(part_909_tick),
-                lp(part_909_riser),
-                lp(part_909_fin),
+            instrument: inst_909,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_909_groove),
+                Launchable::new(node_909_drop_crash),
+                Launchable::new(node_909_overload),
+                Launchable::new(node_909_tick),
+                Launchable::new(node_909_riser),
+                Launchable::new(node_909_fin),
             ],
             placements: vec![
-                place(part_909_crash, 8, 1),     // Bar 9: Circuit drop crash + groove!
-                place(part_909_groove, 9, 7),    // Bars 10..16: crisp 909 hats/snare
-                place(part_909_crash, 16, 1),    // Bar 17: Acid Line entry crash
-                place(part_909_groove, 17, 7),   // Bars 18..24
-                place(part_909_crash, 24, 1),    // Bar 25: Overload drop crash
-                place(part_909_groove, 25, 3),   // Bars 26..28
-                place(part_909_overload, 28, 4), // Bars 29..32: 909 Ride driving climax!
-                place(part_909_tick, 32, 7),     // Bars 33..39: minimal breakdown pulse
-                place(part_909_riser, 39, 1),    // Bar 40: snare roll riser!
-                place(part_909_crash, 40, 1),    // Bar 41: Surge drop crash
-                place(part_909_overload, 41, 3), // Bars 42..44: peak ride surge
-                place(part_909_groove, 44, 2),   // Bars 45..46: tight breakdown lead-out
-                place(part_909_fin, 46, 1),      // Bar 47 beat 1: crisp crash tail
+                place(node_909_drop_crash, 8, 1), // Bar 9: Circuit drop crash + groove!
+                place(node_909_groove, 9, 7),     // Bars 10..16: crisp 909 hats/snare
+                place(node_909_drop_crash, 16, 1), // Bar 17: Acid Line entry crash
+                place(node_909_groove, 17, 7),    // Bars 18..24
+                place(node_909_drop_crash, 24, 1), // Bar 25: Overload drop crash
+                place(node_909_groove, 25, 3),    // Bars 26..28
+                place(node_909_overload, 28, 4),  // Bars 29..32: 909 Ride driving climax!
+                place(node_909_tick, 32, 7),      // Bars 33..39: minimal breakdown pulse
+                place(node_909_riser, 39, 1),     // Bar 40: snare roll riser!
+                place(node_909_drop_crash, 40, 1), // Bar 41: Surge drop crash
+                place(node_909_overload, 41, 3),  // Bars 42..44: peak ride surge
+                place(node_909_groove, 44, 2),    // Bars 45..46: tight breakdown lead-out
+                place(node_909_fin, 46, 1),       // Bar 47 beat 1: crisp crash tail
             ],
         },
         Lane {
             id: ids.next(),
             name: "Fold Bass".into(),
-            parts: vec![lp(part_fold_teaser), lp(part_fold_main)],
+            instrument: inst_fold,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_fold_teaser),
+                Launchable::new(node_fold_main),
+            ],
             placements: vec![
-                place(part_fold_teaser, 4, 4), // Bars 5..8: bass teaser
-                place(part_fold_main, 8, 24),  // Bars 9..32: full West-Coast funk
-                // Voltage Drop (bars 33..40): bass rests!
-                place(part_fold_main, 40, 4), // Bars 41..44: final bass surge
+                place(node_fold_teaser, 4, 4), // Bars 5..8: bass teaser
+                place(node_fold_main, 8, 24),  // Bars 9..32: full West-Coast funk
+                place(node_fold_main, 40, 4),  // Bars 41..44: final bass surge
             ],
         },
         Lane {
             id: ids.next(),
             name: "Acid 303".into(),
-            parts: vec![lp(part_303_line), lp(part_303_peak), lp(part_303_fin)],
+            instrument: inst_303,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_303_line),
+                Launchable::new(node_303_peak),
+                Launchable::new(node_303_fin),
+            ],
             placements: vec![
-                place(part_303_line, 12, 12), // Bars 13..16 teaser -> Bars 17..24 Acid Line!
-                place(part_303_peak, 24, 8),  // Bars 25..32: Overload screaming acid!
-                place(part_303_line, 36, 4),  // Bars 37..40: Voltage Drop rising tension
-                place(part_303_peak, 40, 6),  // Bars 41..46: Surge climax
-                place(part_303_fin, 46, 1),   // Bar 47 beat 1: final resolving acid hit
+                place(node_303_line, 12, 12), // Bars 13..16 teaser -> Bars 17..24 Acid Line!
+                place(node_303_peak, 24, 8),  // Bars 25..32: Overload screaming acid!
+                place(node_303_line, 36, 4),  // Bars 37..40: Voltage Drop rising tension
+                place(node_303_peak, 40, 6),  // Bars 41..46: Surge climax
+                place(node_303_fin, 46, 1),   // Bar 47 beat 1: final resolving acid hit
             ],
         },
         Lane {
             id: ids.next(),
             name: "Electro Stab".into(),
-            parts: vec![lp(part_stab_dub), lp(part_stab_drive), lp(part_stab_fin)],
+            instrument: inst_stab,
+            voice: VoiceSlots::default(),
+            launch: vec![
+                Launchable::new(node_stab_dub),
+                Launchable::new(node_stab_drive),
+                Launchable::new(node_stab_fin),
+            ],
             placements: vec![
-                place(part_stab_dub, 0, 8),    // Bars 1..8: Boot dub stabs
-                place(part_stab_drive, 8, 8),  // Bars 9..16: Circuit call-and-response
-                place(part_stab_dub, 16, 8),   // Bars 17..24: space for Acid 303
-                place(part_stab_drive, 24, 8), // Bars 25..32: Overload full drive
-                place(part_stab_dub, 32, 8),   // Bars 33..40: Voltage Drop dub echoes
-                place(part_stab_drive, 40, 4), // Bars 41..44: Surge
-                place(part_stab_dub, 44, 2),   // Bars 45..46: dub breakdown
-                place(part_stab_fin, 46, 1),   // Bar 47 beat 1: final chord stab
+                place(node_stab_dub, 0, 8),    // Bars 1..8: Boot dub stabs
+                place(node_stab_drive, 8, 8),  // Bars 9..16: Circuit call-and-response
+                place(node_stab_dub, 16, 8),   // Bars 17..24: space for Acid 303
+                place(node_stab_drive, 24, 8), // Bars 25..32: Overload full drive
+                place(node_stab_dub, 32, 8),   // Bars 33..40: Voltage Drop dub echoes
+                place(node_stab_drive, 40, 4), // Bars 41..44: Surge
+                place(node_stab_dub, 44, 2),   // Bars 45..46: dub breakdown
+                place(node_stab_fin, 46, 1),   // Bar 47 beat 1: final chord stab
             ],
         },
         Lane {
             id: ids.next(),
             name: "Gate Pad".into(),
-            parts: vec![lp(part_pad)],
+            instrument: inst_pad,
+            voice: VoiceSlots {
+                transpose: None,
+                dynamics: Some(0.84),
+                feel: None,
+            },
+            launch: vec![Launchable::new(node_pad_chords)],
             placements: vec![
-                place(part_pad, 16, 28), // Bars 17..44: Acid Line -> Overload -> Voltage Drop -> Surge!
+                place(node_pad_chords, 16, 28), // Bars 17..44: Acid Line -> Overload -> Voltage Drop -> Surge!
             ],
         },
     ];
 
-    let sections = vec![
-        Section {
-            id: ids.next(),
-            name: "Boot".into(),
-            start_step: 0,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Circuit".into(),
-            start_step: 8 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Acid Line".into(),
-            start_step: 16 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Overload".into(),
-            start_step: 24 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Voltage Drop".into(),
-            start_step: 32 * 16,
-            length_steps: 8 * 16,
-        },
-        Section {
-            id: ids.next(),
-            name: "Surge & Out".into(),
-            start_step: 40 * 16,
-            length_steps: 8 * 16,
-        },
+    // Each section with the step it is placed at.
+    let placed: Vec<(Section, u32)> = vec![
+        (Section::new(ids.next(), "Boot", 8 * 16), 0),
+        (Section::new(ids.next(), "Circuit", 8 * 16), 8 * 16),
+        (Section::new(ids.next(), "Acid Line", 8 * 16), 16 * 16),
+        (Section::new(ids.next(), "Overload", 8 * 16), 24 * 16),
+        (Section::new(ids.next(), "Voltage Drop", 8 * 16), 32 * 16),
+        (Section::new(ids.next(), "Surge & Out", 8 * 16), 40 * 16),
     ];
+    let instances: Vec<SectionInstance> = placed
+        .iter()
+        .enumerate()
+        .map(|(index, (section, start_step))| {
+            SectionInstance::new(index as u64 + 1, section.id, *start_step)
+        })
+        .collect();
+    let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
-    // ─── 8. Sidechain Ducking (808 Kick -> Synths Group) ───
+    // ─── 8. Sidechain Ducking (808 Kick Lane -> Synths Group) ───
     let ducks = vec![Duck {
         id: ids.next(),
         name: "808 -> Synths".into(),
-        source_part: part_808_kick,
+        source_lane: lane_808_kick,
         target: ChannelRef::Channel(ch_synths_grp),
         depth: 0.42,
         recovery_ms: 118.0,
@@ -3533,86 +3108,93 @@ fn build_iron_circuit() -> Result<Project> {
         },
     ];
 
-    // ─── 10. Song Modulations (Automated Macros + Direct Send & Per-Zone Curves) ───
+    // ─── 10. Song Modulations (Unified ParamAddress: Macros + Direct Send & Per-Zone Curves) ───
     let modulations = vec![
         Modulation {
             id: ids.next(),
             name: "M1 Acid Squelch".into(),
-            target: ModulationTarget::Macro { index: 0 },
-            pattern: pat_m1_curve,
+            target: ParamAddress::Macro { index: 0 },
+            node: node_m1_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M2 Fold Grit".into(),
-            target: ModulationTarget::Macro { index: 1 },
-            pattern: pat_m2_curve,
+            target: ParamAddress::Macro { index: 1 },
+            node: node_m2_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M3 Dub Throw".into(),
-            target: ModulationTarget::Macro { index: 2 },
-            pattern: pat_m3_curve,
+            target: ParamAddress::Macro { index: 2 },
+            node: node_m3_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M4 808 Pitch".into(),
-            target: ModulationTarget::Macro { index: 3 },
-            pattern: pat_m4_curve,
+            target: ParamAddress::Macro { index: 3 },
+            node: node_m4_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M6 Pad Gate".into(),
-            target: ModulationTarget::Macro { index: 5 },
-            pattern: pat_m6_curve,
+            target: ParamAddress::Macro { index: 5 },
+            node: node_m6_curve,
         },
         Modulation {
             id: ids.next(),
             name: "303 PingPong Dub".into(),
-            target: ModulationTarget::Send {
+            target: ParamAddress::Send {
                 channel: ChannelRef::Channel(ch_303),
                 target: ch_pp_ret,
             },
-            pattern: pat_303_pp_send,
+            node: node_303_pp_send,
         },
         Modulation {
             id: ids.next(),
             name: "909 OH Filter".into(),
-            target: ModulationTarget::Instrument {
+            target: ParamAddress::Module {
                 instrument: inst_909,
-                parameter: InstrumentParam::Module {
-                    zone: ZONE_909_OH, // OH
-                    module: KIT_FILTER_MOD,
-                    param: ModuleParam::Cutoff,
-                },
+                zone: ZONE_909_OH,
+                module: KIT_FILTER_MOD,
+                param: ModuleParam::Cutoff,
             },
-            pattern: pat_909_oh_cutoff,
+            node: node_909_oh_cutoff,
         },
     ];
 
-    Ok(Project {
+    let project = Project {
         version: VERSION,
         title: "Iron Circuit".into(),
         bpm: 132.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: SCALE_A_MINOR.to_vec(),
         bars: 48,
-        patterns,
+        harmony: None,
+        feel: None,
+        nodes: nl.0,
         instruments,
-        parts,
         lanes,
         sections,
+        instances,
         mixer,
         ducks,
         modulations,
         macros,
         timing: LiveTiming::default(),
         end: EndRule::Stop,
-    })
+    };
+    project.validate()?;
+    let control_warnings = project.check_control_warnings();
+    ensure!(
+        control_warnings.is_empty(),
+        "Unexpected control warnings: {control_warnings:?}"
+    );
+    Ok(project)
 }
 
 fn main() -> Result<()> {
     let project = build_iron_circuit()?;
-    project.validate()?;
 
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/iron-circuit");
     std::fs::create_dir_all(&out_dir)?;
@@ -3634,8 +3216,9 @@ fn main() -> Result<()> {
             .iter()
             .map(|c| c.inserts.len())
             .sum::<usize>();
+    let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Built {} ({} bytes · {} bars @ {:.0} BPM · {} channels · {} FX · {} instruments · {} patterns · {} macros · {} samples) -> {}",
+        "Built {} ({} bytes · {} bars @ {:.0} BPM · {} channels · {} FX · {} instruments · {} nodes ({} named) · {} lanes · {} macros · {} samples) -> {}",
         project.title,
         json.len(),
         project.bars,
@@ -3643,7 +3226,9 @@ fn main() -> Result<()> {
         project.mixer.channels.len(),
         total_fx,
         project.instruments.len(),
-        project.patterns.len(),
+        project.nodes.len(),
+        named_nodes,
+        project.lanes.len(),
         project.macros.len(),
         samples.bank.len(),
         out_path.display()
@@ -3663,10 +3248,10 @@ fn main() -> Result<()> {
             rep.output.full_scale_samples
         );
         let frames_per_step = (f64::from(sr) * 60.0 / project.bpm) / 4.0;
-        for sec in &project.sections {
-            let f0 = ((sec.start_step as f64) * frames_per_step).round() as usize;
-            let f1 =
-                (((sec.start_step + sec.length_steps) as f64) * frames_per_step).round() as usize;
+        for (instance, sec) in project.form() {
+            let f0 = ((instance.start_step as f64) * frames_per_step).round() as usize;
+            let f1 = (((instance.start_step + sec.length_steps) as f64) * frames_per_step).round()
+                as usize;
             let slice = &pcm[f0.min(pcm.len())..f1.min(pcm.len())];
             let mut pk = 0.0_f64;
             let mut sq = 0.0_f64;
@@ -3680,8 +3265,8 @@ fn main() -> Result<()> {
             println!(
                 "  Section {:14} (bars {:2}..={:2}): peak={:+6.2} dBFS  RMS={:+6.2} dBFS",
                 sec.name,
-                sec.start_step / 16 + 1,
-                (sec.start_step + sec.length_steps) / 16,
+                instance.start_step / 16 + 1,
+                (instance.start_step + sec.length_steps) / 16,
                 lin_to_db_f64(pk),
                 lin_to_db_f64(rms),
             );

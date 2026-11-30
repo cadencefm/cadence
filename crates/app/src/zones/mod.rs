@@ -47,7 +47,7 @@ impl ZoneControl {
             Self::SamplePath => None,
             Self::Name => Some("1–32 printable characters"),
             Self::LowMidi | Self::HighMidi => Some("MIDI 0–127 or note name (e.g. C2, F#3)"),
-            Self::LowVel | Self::HighVel => Some("0..1 or 0%..100%"),
+            Self::LowVel | Self::HighVel => Some("0–100%"),
             Self::ChokeGroup => Some("none / off / 0, or group 1..8"),
         }
     }

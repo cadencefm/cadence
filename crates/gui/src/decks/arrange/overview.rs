@@ -1,6 +1,10 @@
 //! Multi-lane evaluated pitch-band overview for the GPU Arrange deck.
-use super::{draw_lane_meter_pill, draw_vertical_time_grid, TimelineGeom};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use super::{
+    compute_overview_scroll, draw_folded_badge, draw_gutter_scrollbar, draw_lane_meter_pill,
+    draw_lane_name_and_voice_hint, draw_shared_instrument_bracket, draw_vertical_time_grid,
+    TimelineGeom,
+};
+use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::{ArrangeDeckView, ArrangeEvaluatedView};
 
@@ -15,10 +19,10 @@ pub(super) fn draw_overview(
     if view.lanes.is_empty() {
         return;
     }
-    let row_h = (body.h / view.lanes.len() as f32).clamp(24.0, 72.0);
-    let visible = (body.h / row_h).floor().max(1.0) as usize;
-    let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
-    let first = sel_row.saturating_sub(visible / 2);
+    let scroll = compute_overview_scroll(view, body);
+    let row_h = scroll.row_h;
+    let visible = scroll.visible_rows;
+    let first = scroll.first_row;
 
     let cx0 = geom.step_to_x(f64::from(view.cursor_step));
     let cx1 = geom.step_to_x(f64::from(view.cursor_step + 1));
@@ -49,28 +53,55 @@ pub(super) fn draw_overview(
             theme.border.hairline,
         );
 
+        // Shared-instrument bracket along the gutter's left edge (matching Placements view).
+        draw_shared_instrument_bracket(
+            dl,
+            body.x,
+            y,
+            row_h,
+            lane.shares_instrument_above,
+            lane.shares_instrument_below,
+            theme,
+        );
+
         let meter_reserve = if view.show_lane_meters { 13.0 } else { 0.0 };
         let live_badge_w = if lane.override_info.is_some() {
             34.0
         } else {
             0.0
         };
-        let name_w = (geom.gutter_w - 14.0 - live_badge_w - meter_reserve).max(20.0);
-        let max_name = (name_w / theme.char_width(theme.font.small)) as usize;
-        dl.text(
+        let fold_badge_w = lane
+            .folded_count
+            .map_or(0.0, |n| if n >= 10 { 28.0 } else { 24.0 });
+        let fold_reserve = if fold_badge_w > 0.0 {
+            fold_badge_w + 4.0
+        } else {
+            0.0
+        };
+        let name_w = (geom.gutter_w - 14.0 - live_badge_w - fold_reserve - meter_reserve).max(20.0);
+        let name_col = if lane.selected {
+            lane_col
+        } else if lane.muted {
+            theme.text.muted
+        } else {
+            theme.text.primary
+        };
+        draw_lane_name_and_voice_hint(
+            dl,
             Rect::new(body.x + 8.0, y, name_w, row_h),
-            trim_label(&lane.name, max_name),
-            theme.font.small,
+            &lane.name,
+            lane.voice_hint.as_deref(),
             lane.selected,
-            if lane.selected {
-                lane_col
-            } else if lane.muted {
-                theme.text.muted
-            } else {
-                theme.text.primary
-            },
-            TextAlign::Left,
+            name_col,
+            theme,
         );
+        if let Some(count) = lane.folded_count {
+            let fold_x = body.x + geom.gutter_w - 6.0 - meter_reserve - live_badge_w - fold_badge_w;
+            if fold_x >= body.x + 24.0 {
+                let fold_rect = Rect::new(fold_x, y + (row_h - 15.0) * 0.5, fold_badge_w, 15.0);
+                draw_folded_badge(dl, fold_rect, count, lane.selected, theme);
+            }
+        }
         if lane.override_info.is_some() {
             let lr = Rect::new(
                 body.x + geom.gutter_w - 36.0 - meter_reserve,
@@ -227,5 +258,129 @@ pub(super) fn draw_overview(
             }
         }
         dl.pop_clip();
+    }
+
+    draw_gutter_scrollbar(dl, body, geom, scroll, view.focused, theme);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::{ArrangeEvalNote, ArrangeLaneRow};
+    use cadence_app::ArrangeView;
+
+    #[test]
+    fn overview_renders_shared_instrument_bracket_and_folded_badge_with_balanced_clips() {
+        let theme = Theme::cadence_dark();
+        let body = Rect::new(0.0, 0.0, 960.0, 160.0);
+        let geom = TimelineGeom {
+            gutter_w: 168.0,
+            timeline_x: 172.0,
+            timeline_w: 788.0,
+            start_step: 0.0,
+            span_steps: 128.0,
+        };
+        let make_lane =
+            |id: u64, index: usize, name: &str, above: bool, below: bool, folded: Option<usize>| {
+                ArrangeLaneRow {
+                    id,
+                    index,
+                    name: name.into(),
+                    voice_hint: (index == 0).then(|| "swing 18%".into()),
+                    key_char: None,
+                    shares_instrument_above: above,
+                    shares_instrument_below: below,
+                    folded_count: folded,
+                    selected: index == 0,
+                    muted: false,
+                    solo: false,
+                    staged_mute: None,
+                    staged_solo: None,
+                    meter_peak: None,
+                    meter_hot: false,
+                    meter_clipped: false,
+                    placements: Vec::new(),
+                    override_info: None,
+                    pending: Vec::new(),
+                    staged: Vec::new(),
+                }
+            };
+        let view = ArrangeDeckView {
+            mode: ArrangeView::Overview,
+            zoom: 1.0,
+            song_bars: 8,
+            page_start_step: 0,
+            page_steps: 128,
+            bars: (0..8)
+                .map(|i| cadence_app::view::ArrangeBarView {
+                    bar_number: i + 1,
+                    start_step: (i * 16) as u32,
+                    length_steps: 16,
+                    steps_per_beat: 4,
+                    meter_change: None,
+                })
+                .collect(),
+            cursor_step: 0,
+            selected_lane: Some(1),
+            playhead_step: None,
+            solo_audition: false,
+            playing: false,
+            focused: true,
+            jam_active: false,
+            show_lane_meters: false,
+            playing_loop: None,
+            loop_region: None,
+            staging_active: false,
+            staged_boundary_step: None,
+            sections: Vec::new(),
+            pending_edit_bars: Vec::new(),
+            lanes: vec![
+                make_lane(1, 0, "Kick", false, true, None),
+                make_lane(2, 1, "Hats", true, false, None),
+                make_lane(3, 2, "Synth", false, false, Some(2)),
+            ],
+            evaluated: None,
+        };
+        let eval = ArrangeEvaluatedView {
+            notes: vec![ArrangeEvalNote {
+                step: 0,
+                offset: 0.0,
+                gate: 0.75,
+                midi: 60,
+                note_name: "C4".into(),
+                velocity: 0.8,
+                lane_id: 3,
+                lane_index: 2,
+                local_exception: false,
+                live_override: false,
+                selected: false,
+                channel_muted: false,
+            }],
+            pitch_range: (48, 72),
+            root_pc: 0,
+            scale_pcs: [true; 12],
+            provenance: None,
+        };
+
+        let mut dl = DisplayList::new(960.0, 200.0, 1.0);
+        draw_overview(&mut dl, body, &view, &eval, geom, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+
+        // Bracket quads along x = body.x + 1.0 (vertical bars + top/bottom caps).
+        let expected_col = theme.text.secondary.to_linear();
+        let bracket_quads = dl
+            .base
+            .quads
+            .iter()
+            .filter(|q| (q.rect[0] - (body.x + 1.0)).abs() < 0.01 && q.color_top == expected_col)
+            .count();
+        assert!(
+            bracket_quads >= 4,
+            "Overview must draw shared-instrument bracket vertical bars + caps, got {bracket_quads}"
+        );
+        assert!(
+            dl.base.texts.iter().any(|t| t.text == "×2"),
+            "Overview must draw folded `×2` badge on folded shared-instrument row"
+        );
     }
 }

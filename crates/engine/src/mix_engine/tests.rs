@@ -122,7 +122,7 @@ fn audio_channel_gain_pan_group_routing_and_master_metering() {
     score.mixer.channel_mut(3).unwrap().strip.gain = 0.8;
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
 
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[0] = [1.0, 1.0];
@@ -151,7 +151,7 @@ fn channel_mute_solo_and_return_wet_only_isolation() {
         .set_channel_solo(ChannelRef::Channel(1), true)
         .unwrap();
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
 
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[0] = [0.4, 0.4];
@@ -167,7 +167,7 @@ fn channel_mute_solo_and_return_wet_only_isolation() {
         .set_channel_solo(ChannelRef::Channel(4), true)
         .unwrap();
     mix.adopt(&score, true);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let wet = settle(&mut mix, sources);
     close(wet[0], 0.2);
 }
@@ -178,20 +178,20 @@ fn sidechain_ducking_attenuates_target_channel_and_recovers() {
     score.mixer.ducks.push(Duck {
         id: 1,
         name: "Kick Pump".into(),
-        source_part: 7,
+        source_lane: 7,
         target: ChannelRef::Channel(2),
         depth: 0.8,
         recovery_ms: 80.0,
     });
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[1] = [1.0, 1.0];
 
     let before = settle(&mut mix, sources);
     close(before[0], 1.0);
 
-    mix.trigger_part(7);
+    mix.trigger_lane(7);
     let mut min_out = 1.0_f32;
     for _ in 0..400 {
         let s = mix.process(&sources, [0.0; 2], [0.0; 2]);
@@ -236,16 +236,16 @@ fn mixer_automation_ramps_channel_gain_and_device_parameters() {
         ],
     });
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 2.0, 2.0);
+    mix.update_controls(&score, 2.0, 2.0, score.bpm);
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[0] = [1.0, 1.0];
     let out = settle(&mut mix, sources);
     close(out[0], cadence_core::dsp::norm_to_channel_gain(0.5));
     // At step 3.0 (norm = 0.75 unity detent) -> exact 1.0; at step 4.0 (norm = 1.0) -> +6.02 dB (2.0).
-    mix.update_controls(&score, 3.0, 3.0);
+    mix.update_controls(&score, 3.0, 3.0, score.bpm);
     let out_unity = settle(&mut mix, sources);
     close(out_unity[0], 1.0);
-    mix.update_controls(&score, 4.0, 4.0);
+    mix.update_controls(&score, 4.0, 4.0, score.bpm);
     let out_boost = settle(&mut mix, sources);
     close(out_boost[0], cadence_core::dsp::MAX_CHANNEL_GAIN);
 }
@@ -284,12 +284,12 @@ fn reverb_delay_eq_chorus_and_drive_inserts_process_audio_cleanly() {
     score.mixer.channel_mut(1).unwrap().inserts = vec![eq, chorus, drive, verb];
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
 
     let mut stereo_diff = 0.0_f64;
     let mut peak = 0.0_f32;
     assert_no_heap_operations(|| {
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
         for i in 0..4800 {
             let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
             if i < 2400 {
@@ -361,7 +361,7 @@ fn filter_and_compressor_inserts_process_with_zero_allocations() {
         for i in 0..4800 {
             if i % 64 == 0 {
                 let pos = (i as f64 / 4800.0) * 4.0;
-                mix.update_controls(&score, pos, pos);
+                mix.update_controls(&score, pos, pos, score.bpm);
             }
             let x = (std::f64::consts::TAU * 220.0 * i as f64 / RATE as f64).sin() as f32 * 0.8;
             let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
@@ -392,7 +392,7 @@ fn limiter_insert_processes_zero_alloc_enforces_ceiling_and_reports_gr_meter() {
     let mut peak = 0.0_f32;
     let mut max_gr = 0.0_f32;
     assert_no_heap_operations(|| {
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
         for i in 0..4800 {
             let x = (std::f64::consts::TAU * 330.0 * i as f64 / RATE as f64).sin() as f32 * 0.9;
             let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
@@ -435,7 +435,7 @@ fn prepared_effect_handoff_topological_groups_muted_return_solo_preview_and_pdc(
     let mut retired = Vec::with_capacity(MAX_EFFECT_DEVICES);
     assert_no_heap_operations(|| {
         mix.adopt_prepared(&score, false, &mut prepared, &mut retired);
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
     });
     assert_eq!(mix.allocated_effect_count(), 1);
     assert!(retired.is_empty());
@@ -455,7 +455,7 @@ fn prepared_effect_handoff_topological_groups_muted_return_solo_preview_and_pdc(
     chained.mixer.channel_mut(11).unwrap().strip.gain = 0.5;
     chained.mixer.channel_mut(10).unwrap().strip.gain = 0.5;
     let mut cmix = MixerEngine::new(&chained, RATE);
-    cmix.update_controls(&chained, 0.0, 0.0);
+    cmix.update_controls(&chained, 0.0, 0.0, chained.bpm);
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[0] = [0.8, 0.8];
     let out = settle(&mut cmix, sources);
@@ -474,7 +474,7 @@ fn prepared_effect_handoff_topological_groups_muted_return_solo_preview_and_pdc(
         .set_channel_muted(ChannelRef::Channel(4), true)
         .unwrap();
     let mut mmix = MixerEngine::new(&mscore, RATE);
-    mmix.update_controls(&mscore, 0.0, 0.0);
+    mmix.update_controls(&mscore, 0.0, 0.0, mscore.bpm);
     let dry_out = settle(&mut mmix, sources);
     close(dry_out[0], 0.8);
 
@@ -484,7 +484,7 @@ fn prepared_effect_handoff_topological_groups_muted_return_solo_preview_and_pdc(
         .set_channel_muted(ChannelRef::Master, true)
         .unwrap();
     mmix.adopt(&mscore, false);
-    mmix.update_controls(&mscore, 0.0, 0.0);
+    mmix.update_controls(&mscore, 0.0, 0.0, mscore.bpm);
     let audition_out = mmix.process(&sources, [0.35, -0.35], [0.0; 2]);
     close(audition_out[0], 0.35);
     close(audition_out[1], -0.35);
@@ -498,7 +498,7 @@ fn prepared_effect_handoff_topological_groups_muted_return_solo_preview_and_pdc(
         .inserts
         .push(EffectDevice::limiter(55));
     let mut pmix = MixerEngine::new(&pdc_score, RATE);
-    pmix.update_controls(&pdc_score, 0.0, 0.0);
+    pmix.update_controls(&pdc_score, 0.0, 0.0, pdc_score.bpm);
     pmix.snap_smoothers();
     let mut peak_ch1 = None;
     let mut peak_ch2 = None;
@@ -534,7 +534,7 @@ fn float_metering_distinguishes_hot_headroom_from_digital_clipping_and_holds_gr(
     let mut score = stereo_score();
     score.mixer.channel_mut(1).unwrap().strip.gain = 0.4; // attenuates +4 dBFS -> ~0.634 (-4 dBFS)
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
 
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
@@ -593,7 +593,7 @@ fn float_metering_distinguishes_hot_headroom_from_digital_clipping_and_holds_gr(
         }),
     });
     let mut lmix = MixerEngine::new(&lim_score, RATE);
-    lmix.update_controls(&lim_score, 0.0, 0.0);
+    lmix.update_controls(&lim_score, 0.0, 0.0, lim_score.bpm);
     lmix.snap_smoothers();
 
     for i in 0..4800 {
@@ -669,7 +669,7 @@ fn float_metering_distinguishes_hot_headroom_from_digital_clipping_and_holds_gr(
     // 3. Master post-fader > 1.0 sets `clipped = true` on Master (while internal channel remains `clipped = false`).
     let clip_score = stereo_score();
     let mut cmix = MixerEngine::new(&clip_score, RATE);
-    cmix.update_controls(&clip_score, 0.0, 0.0);
+    cmix.update_controls(&clip_score, 0.0, 0.0, clip_score.bpm);
     cmix.snap_smoothers();
     let mut hot_src = [[0.0; 2]; MAX_INSTRUMENTS];
     hot_src[0] = [hot_lin, hot_lin];
@@ -685,7 +685,7 @@ fn float_metering_distinguishes_hot_headroom_from_digital_clipping_and_holds_gr(
     // 4. Non-finite input sets `clipped = true` while keeping output finite.
     let nan_score = stereo_score();
     let mut nmix = MixerEngine::new(&nan_score, RATE);
-    nmix.update_controls(&nan_score, 0.0, 0.0);
+    nmix.update_controls(&nan_score, 0.0, 0.0, nan_score.bpm);
     let mut nan_src = [[0.0; 2]; MAX_INSTRUMENTS];
     nan_src[0] = [f32::NAN, 0.25];
     let nan_out = nmix.process(&nan_src, [0.0; 2], [0.0; 2]);
@@ -738,7 +738,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     p.validate().unwrap();
     let score = p.compile().unwrap();
     let mut engine = MixerEngine::new(&score, RATE);
-    engine.update_controls(&score, 0.0, 0.0);
+    engine.update_controls(&score, 0.0, 0.0, score.bpm);
     engine.snap_smoothers();
 
     // 1. Chained gain: 1.0 * 0.5 (Group A) * 0.5 (Group B) = 0.25 with zero heap ops!
@@ -761,7 +761,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
         .set_channel_muted(ChannelRef::Channel(4), true)
         .unwrap();
     engine.adopt(&muted_score, true);
-    engine.update_controls(&muted_score, 0.0, 0.0);
+    engine.update_controls(&muted_score, 0.0, 0.0, muted_score.bpm);
     engine.snap_smoothers();
     src[0] = [0.8, 0.8];
     src[1] = [0.3, 0.3];
@@ -776,7 +776,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
         .set_channel_solo(ChannelRef::Channel(4), true)
         .unwrap();
     engine.adopt(&solo_score, true);
-    engine.update_controls(&solo_score, 0.0, 0.0);
+    engine.update_controls(&solo_score, 0.0, 0.0, solo_score.bpm);
     engine.snap_smoothers();
     let solo_out = settle(&mut engine, src);
     close(solo_out[0], 0.2);
@@ -802,7 +802,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     }
     let pdc_score = pdc_proj.compile().unwrap();
     let mut pdc_eng = MixerEngine::new(&pdc_score, RATE);
-    pdc_eng.update_controls(&pdc_score, 0.0, 0.0);
+    pdc_eng.update_controls(&pdc_score, 0.0, 0.0, pdc_score.bpm);
     pdc_eng.snap_smoothers();
 
     let mut ch1_peak_idx = None;
@@ -821,7 +821,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     }
     // Reset and measure ch2 (direct path, compensated by PDC!) impulse arrival frame
     let mut pdc_eng2 = MixerEngine::new(&pdc_score, RATE);
-    pdc_eng2.update_controls(&pdc_score, 0.0, 0.0);
+    pdc_eng2.update_controls(&pdc_score, 0.0, 0.0, pdc_score.bpm);
     pdc_eng2.snap_smoothers();
     for i in 0..(lookahead * 4) {
         let mut s = [[0.0; 2]; MAX_INSTRUMENTS];
@@ -905,7 +905,7 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
     assert_no_heap_operations(|| {
         for block in 0..4 {
             let step = f64::from(block);
-            mix.update_controls(&score, step, step);
+            mix.update_controls(&score, step, step, score.bpm);
             for i in 0..128 {
                 let x = ((block * 128 + i) as f32 * 0.04).sin() * 0.35;
                 sources[0] = [x, x * 0.5];
@@ -920,9 +920,7 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
 fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     use cadence_core::dsp::{db_to_lin, norm_to_channel_gain, MAX_CHANNEL_GAIN};
     use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-    };
+    use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::params::{ParamAddress, ValueMode};
 
     // 1. +6 dB boost doubles internal 32-bit float bus cleanly: Audio & Group are `hot` (never `clipped`),
@@ -935,7 +933,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     score.validate().unwrap();
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
     sources[0] = [0.8, 0.8];
     let out_tamed = settle(&mut mix, sources);
@@ -961,7 +959,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     // Push Master to unity -> Master post-fader 1.6 > 1.0 fires `clipped`!
     score.mixer.master.strip.gain = 1.0;
     mix.adopt(&score, true);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let out_hot = settle(&mut mix, sources);
     close(out_hot[0], 1.6);
     assert!(meter(&mix, ChannelRef::Master).clipped);
@@ -988,14 +986,14 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     });
     let mut scaled_mix = MixerEngine::new(&scaled_score, RATE);
     sources[0] = [1.0, 1.0];
-    scaled_mix.update_controls(&scaled_score, 0.0, 0.0);
+    scaled_mix.update_controls(&scaled_score, 0.0, 0.0, scaled_score.bpm);
     let y_hi = settle(&mut scaled_mix, sources);
     assert!(
         y_hi[0] > 1.25,
         "boosted +3 dB * 0.9 must exceed 1.0 without clamping"
     );
     close(y_hi[0], boost_3db * 0.9);
-    scaled_mix.update_controls(&scaled_score, 4.0, 4.0);
+    scaled_mix.update_controls(&scaled_score, 4.0, 4.0, scaled_score.bpm);
     let y_lo = settle(&mut scaled_mix, sources);
     close(y_lo[0], boost_3db * 0.5);
 
@@ -1016,10 +1014,10 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     let target_ch = 1;
     let ch_ref = ChannelRef::Channel(target_ch);
     let ramp_id = proj.max_id() + 1;
-    proj.patterns.push(Pattern {
-        id: ramp_id,
-        name: "FaderBoostRamp".into(),
-        kind: PatternKind::Values {
+    proj.nodes.push(Node::named(
+        ramp_id,
+        "FaderBoostRamp",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -1034,7 +1032,7 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
                 },
             ],
         },
-    });
+    ));
     proj.macros.push(MacroControl {
         index: 0,
         name: "Boost".into(),
@@ -1052,8 +1050,8 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     proj.modulations.push(Modulation {
         id: mod_id,
         name: "M1 Boost".into(),
-        target: ModulationTarget::Macro { index: 0 },
-        pattern: ramp_id,
+        target: ParamAddress::Macro { index: 0 },
+        node: ramp_id,
     });
     let macro_score = proj.compile().unwrap();
     let mut macro_mix = MixerEngine::new(&macro_score, RATE);
@@ -1069,11 +1067,11 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     let mut out_mid = [0.0; 2];
     let mut out_peak = [0.0; 2];
     assert_no_heap_operations(|| {
-        macro_mix.update_controls(&macro_score, 6.0, 6.0);
+        macro_mix.update_controls(&macro_score, 6.0, 6.0, macro_score.bpm);
         for _ in 0..4000 {
             out_mid = macro_mix.process(&macro_sources, [0.0; 2], [0.0; 2]);
         }
-        macro_mix.update_controls(&macro_score, 8.0, 8.0);
+        macro_mix.update_controls(&macro_score, 8.0, 8.0, macro_score.bpm);
         for _ in 0..4000 {
             out_peak = macro_mix.process(&macro_sources, [0.0; 2], [0.0; 2]);
         }
@@ -1179,7 +1177,7 @@ fn adopt_effect_kind_hot_swap_across_all_eight_effects_performs_zero_heap_ops() 
     assert_no_heap_operations(|| {
         for (score, prepared, retired) in &mut swaps {
             mix.adopt_prepared(score, false, prepared, retired);
-            mix.update_controls(score, 0.0, 0.0);
+            mix.update_controls(score, 0.0, 0.0, score.bpm);
             for _ in 0..128 {
                 let y = mix.process(&sources, [0.0; 2], [0.0; 2]);
                 assert!(y[0].is_finite() && y[1].is_finite());
@@ -1208,7 +1206,7 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
         score.validate().unwrap();
 
         let mut mix = MixerEngine::new(&score, sr);
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
         mix.snap_smoothers();
 
         // Cached pan weights must match pan_stereo_balance immediately after snap_smoothers.
@@ -1232,7 +1230,7 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
         score.mixer.channel_mut(1).unwrap().strip.pan = 0.0;
         score.mixer.channel_mut(1).unwrap().sends[0].amount = 0.0;
         mix.adopt(&score, false);
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
         let settle_frames = (f64::from(sr) * 0.15) as usize;
         for _ in 0..settle_frames {
             let _ = mix.process(&sources, [0.0; 2], [0.0; 2]);
@@ -1292,14 +1290,14 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
         score.validate().unwrap();
 
         let mut wet_mix = MixerEngine::new(&score, sr);
-        wet_mix.update_controls(&score, 0.0, 0.0);
+        wet_mix.update_controls(&score, 0.0, 0.0, score.bpm);
         wet_mix.snap_smoothers();
         assert_eq!(wet_mix.total_output_latency_frames(), lookahead);
 
         let mut ret_ch1_frame = None;
         let mut ret_ch2_frame = None;
         assert_no_heap_operations(|| {
-            wet_mix.update_controls(&score, 0.0, 0.0);
+            wet_mix.update_controls(&score, 0.0, 0.0, score.bpm);
             for frame in 0..(lookahead * 3) {
                 let mut s = [[0.0; 2]; MAX_INSTRUMENTS];
                 if frame == 0 {
@@ -1363,7 +1361,7 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
         full_score.validate().unwrap();
 
         let mut full_mix = MixerEngine::new(&full_score, sr);
-        full_mix.update_controls(&full_score, 0.0, 0.0);
+        full_mix.update_controls(&full_score, 0.0, 0.0, full_score.bpm);
         full_mix.snap_smoothers();
         assert_eq!(full_mix.total_output_latency_frames(), lookahead * 2);
 
@@ -1372,7 +1370,7 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
         assert_no_heap_operations(|| {
             // Re-running adopt(false) and update_controls must preserve send.pdc_delay and pdc_lines.
             full_mix.adopt(&full_score, false);
-            full_mix.update_controls(&full_score, 0.0, 0.0);
+            full_mix.update_controls(&full_score, 0.0, 0.0, full_score.bpm);
             for frame in 0..(lookahead * 4) {
                 let mut s = [[0.0; 2]; MAX_INSTRUMENTS];
                 if frame == 0 {
@@ -1431,7 +1429,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         score.mixer.ducks.push(Duck {
             id: 1,
             name: "Kick Pump".into(),
-            source_part: 7,
+            source_lane: 7,
             target: ChannelRef::Channel(2),
             depth: 0.8,
             recovery_ms: 80.0,
@@ -1439,7 +1437,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         score.validate().unwrap();
 
         let mut mix = MixerEngine::new(&score, sr);
-        mix.update_controls(&score, 0.0, 0.0);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
         mix.snap_smoothers();
         assert_eq!(mix.total_output_latency_frames(), lookahead);
 
@@ -1454,7 +1452,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         let mut first_duck_frame = None;
         let mut min_duck_level = 1.0_f32;
         assert_no_heap_operations(|| {
-            mix.trigger_part(7);
+            mix.trigger_lane(7);
             for frame in 0..(lookahead * 3) {
                 let mut s = steady;
                 if frame == 0 {
@@ -1510,7 +1508,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         master_score.mixer.ducks.push(Duck {
             id: 2,
             name: "Master Pump".into(),
-            source_part: 9,
+            source_lane: 9,
             target: ChannelRef::Master,
             depth: 0.75,
             recovery_ms: 80.0,
@@ -1518,7 +1516,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         master_score.validate().unwrap();
 
         let mut mmix = MixerEngine::new(&master_score, sr);
-        mmix.update_controls(&master_score, 0.0, 0.0);
+        mmix.update_controls(&master_score, 0.0, 0.0, master_score.bpm);
         mmix.snap_smoothers();
         assert_eq!(mmix.total_output_latency_frames(), lookahead * 2);
 
@@ -1527,7 +1525,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
         }
         let mut master_kick_frame = None;
         let mut master_duck_frame = None;
-        mmix.trigger_part(9);
+        mmix.trigger_lane(9);
         for frame in 0..(lookahead * 4) {
             let mut s = steady;
             if frame == 0 {
@@ -1549,7 +1547,7 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
 
         // 3. Overflowing pending ring (>4 queued triggers) drops oldest without panic, and reset() clears pending.
         for _ in 0..8 {
-            mmix.trigger_part(9);
+            mmix.trigger_lane(9);
         }
         mmix.reset();
         for _ in 0..(lookahead * 5) {
@@ -1566,7 +1564,7 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
 
     let mut score = stereo_score();
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
 
     let mut sources = [[0.0; 2]; MAX_INSTRUMENTS];
@@ -1645,7 +1643,7 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
         .set_channel_muted(ChannelRef::Master, true)
         .unwrap();
     mix.adopt(&score, false);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.clear_meters(None);
     sources[0] = [0.8, 0.8];
     let muted_clean = mix.process(&sources, [0.35, -0.25], [0.25, 0.15]);
@@ -1685,7 +1683,7 @@ fn master_metering_observes_final_output_with_preview_monitor_and_mute() {
         }),
     });
     let mut lmix = MixerEngine::new(&lim_score, RATE);
-    lmix.update_controls(&lim_score, 0.0, 0.0);
+    lmix.update_controls(&lim_score, 0.0, 0.0, lim_score.bpm);
     lmix.snap_smoothers();
     let lookahead = limiter_lookahead_frames(f64::from(RATE));
     sources[0] = [0.9, 0.9];
@@ -1742,7 +1740,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
         .unwrap();
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
 
     // 1. Muted channel receiving signal still reports live input meter peaks while outputting 0.0.
@@ -1768,7 +1766,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
         .set_channel_muted(ChannelRef::Channel(1), false)
         .unwrap();
     mix.adopt(&score, false);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     for _ in 0..8 {
         mix.process_block(&src_block, 1, &[], &[], &mut out);
     }
@@ -1779,7 +1777,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
         .set_channel_muted(ChannelRef::Channel(1), true)
         .unwrap();
     mix.adopt(&score, false);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     // Drain ~4s while muted (more than enough for 0.4s reverb + 0.5-fb delay).
     let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS];
     for _ in 0..((RATE as usize * 4) / AUDIO_SUB_BLOCK_FRAMES) {
@@ -1794,7 +1792,7 @@ fn muted_channel_preserves_input_metering_drains_inserts_and_wakes_cleanly() {
         .set_channel_muted(ChannelRef::Channel(1), false)
         .unwrap();
     mix.adopt(&score, false);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.process_block(&silent, 0, &[], &[], &mut out);
     let max_stale = out
         .iter()
@@ -1845,7 +1843,7 @@ fn silent_channel_sleeping_preserves_delay_reverb_limiter_tails_and_gr_stats() {
     });
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
 
     // Feed a short loud burst on channel 1, then feed silence for 5 seconds.
@@ -1927,7 +1925,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     }];
 
     let mut mix = MixerEngine::new(&score, RATE);
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
 
     // Excite Reverb (Ch1) and Delay (Ch2) so both carry active tails.
@@ -1957,7 +1955,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
         "replaced live effect must be moved into pre-sized retired sink"
     );
 
-    mix.update_controls(&score, 0.0, 0.0);
+    mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.clear_meters(None);
 
     let rev_slot = mix

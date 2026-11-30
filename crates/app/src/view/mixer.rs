@@ -1,7 +1,6 @@
 //! Semantic Mixer deck view: channels, trim/pan, M/S, live stereo meters, routing, sends, FX, ducks.
 use super::format_db;
 use crate::App;
-use cadence_core::material::ModulationTarget;
 use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectDevice, EffectKind};
 use cadence_core::params::{format_pan, ParamAddress};
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
@@ -162,17 +161,18 @@ pub struct MixerChannelView {
     pub send_controlled: Vec<bool>,
     pub inserts: Vec<(String, bool)>,
     pub ducks: Vec<String>,
-    /// 1:1 with `ducks`: `(depth, recovery_ms, source_part_name)` for the vertical detail stack.
+    /// 1:1 with `ducks`: `(depth, recovery_ms, source_lane_name)` for the vertical detail stack.
     pub duck_details: Vec<(f32, f32, String)>,
     pub level_modulators: Vec<String>,
-    /// Live automated gain scale (`0.0..=1.0`) when `ModulationTarget::ChannelGain` is active.
+    /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamAddress::Channel { Gain }`
+    /// modulation is active.
     pub automated_gain_scale: Option<f32>,
     /// Live effective automated gain (`strip.gain * gain_scale`) when modulated.
     pub effective_gain: Option<f32>,
     /// Formatted dB string for `effective_gain` when modulated.
     pub effective_gain_db: Option<String>,
     pub pan_modulators: Vec<String>,
-    /// Live automated pan (`-1.0..=1.0`) when `ModulationTarget::ChannelPan` is active.
+    /// Live automated pan (`-1.0..=1.0`) when `ParamAddress::Channel { Pan }` is driven.
     pub effective_pan: Option<f32>,
     /// Formatted pan string for `effective_pan` when modulated.
     pub effective_pan_label: Option<String>,
@@ -271,21 +271,19 @@ impl App {
                         ),
                     };
 
-                let mut level_modulators: Vec<String> = project
-                    .modulations
-                    .iter()
-                    .filter(|m| {
-                        matches!(m.target, ModulationTarget::ChannelGain { channel } if channel == ch)
-                    })
-                    .map(|m| {
-                        self.pattern(m.pattern)
-                            .map_or_else(|| "missing".into(), |p| p.name.clone())
-                    })
-                    .collect();
                 let gain_addr = ParamAddress::Channel {
                     channel: ch,
                     param: ChannelParam::Gain,
                 };
+                let mut level_modulators: Vec<String> = project
+                    .modulations
+                    .iter()
+                    .filter(|m| m.target == gain_addr)
+                    .map(|m| {
+                        self.node(m.node)
+                            .map_or_else(|| "missing".into(), |n| n.display_name())
+                    })
+                    .collect();
                 level_modulators.extend(self.macro_modulator_labels(gain_addr));
                 let macro_gain = self
                     .evaluate_live_param_at(gain_addr, query_time)
@@ -303,21 +301,19 @@ impl App {
                 };
                 let effective_gain_db = effective_gain.map(format_db);
 
-                let mut pan_modulators: Vec<String> = project
-                    .modulations
-                    .iter()
-                    .filter(|m| {
-                        matches!(m.target, ModulationTarget::ChannelPan { channel } if channel == ch)
-                    })
-                    .map(|m| {
-                        self.pattern(m.pattern)
-                            .map_or_else(|| "missing".into(), |p| p.name.clone())
-                    })
-                    .collect();
                 let pan_addr = ParamAddress::Channel {
                     channel: ch,
                     param: ChannelParam::Pan,
                 };
+                let mut pan_modulators: Vec<String> = project
+                    .modulations
+                    .iter()
+                    .filter(|m| m.target == pan_addr)
+                    .map(|m| {
+                        self.node(m.node)
+                            .map_or_else(|| "missing".into(), |n| n.display_name())
+                    })
+                    .collect();
                 pan_modulators.extend(self.macro_modulator_labels(pan_addr));
                 let effective_pan = self
                     .evaluate_live_param_at(pan_addr, query_time)
@@ -329,8 +325,8 @@ impl App {
                 for d in project.ducks.iter().filter(|d| d.target == ch) {
                     ducks.push(d.name.clone());
                     let src_name = self
-                        .part(d.source_part)
-                        .map_or("Missing", |p| p.name.as_str())
+                        .lane(d.source_lane)
+                        .map_or("Missing", |l| l.name.as_str())
                         .to_string();
                     duck_details.push((d.depth, d.recovery_ms, src_name));
                 }
@@ -458,11 +454,9 @@ impl App {
 mod tests {
     use crate::view::DeckView;
     use crate::App;
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-    };
-    use cadence_core::mixer::ChannelRef;
-    use cadence_core::params::ValueMode;
+    use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
+    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
@@ -470,11 +464,11 @@ mod tests {
         let mut project = Project::demo();
         let target_ch = project.mixer.channels[0].id;
         project.mixer.channels[0].strip.gain = 0.8;
-        let pat_id = project.patterns.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        project.patterns.push(Pattern {
-            id: pat_id,
-            name: "Fade In".into(),
-            kind: PatternKind::Values {
+        let pat_id = project.max_id() + 1;
+        project.nodes.push(Node::named(
+            pat_id,
+            "Fade In",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Ramp,
@@ -489,19 +483,20 @@ mod tests {
                     },
                 ],
             },
-        });
-        let mod_id = project.modulations.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        ));
+        let mod_id = project.max_id() + 1;
         project.modulations.push(Modulation {
             id: mod_id,
             name: "Ch0 Fade".into(),
-            pattern: pat_id,
-            target: ModulationTarget::ChannelGain {
+            node: pat_id,
+            target: ParamAddress::Channel {
                 channel: ChannelRef::Channel(target_ch),
+                param: ChannelParam::Gain,
             },
         });
 
         let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
 
         let snap_mid = AudioSnapshot {
             playing: true,
@@ -556,10 +551,10 @@ mod tests {
         let boost = db_to_lin(3.5);
         project.mixer.channels[0].strip.gain = boost;
         let pat_id = project.max_id() + 1;
-        project.patterns.push(Pattern {
-            id: pat_id,
-            name: "Scale90".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            pat_id,
+            "Scale90",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -568,13 +563,16 @@ mod tests {
                     value: 0.9,
                 }],
             },
-        });
+        ));
         let mod_id = project.max_id() + 2;
         project.modulations.push(Modulation {
             id: mod_id,
             name: "Ch0 Scale".into(),
-            pattern: pat_id,
-            target: ModulationTarget::ChannelGain { channel: ch0_ref },
+            node: pat_id,
+            target: ParamAddress::Channel {
+                channel: ch0_ref,
+                param: ChannelParam::Gain,
+            },
         });
 
         // ch1: static Macro driving ChannelParam::Gain to norm 1.0 (+6.02 dB = 2.0) without ChannelGain scale.
@@ -593,7 +591,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "headroom.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 2,
@@ -686,7 +684,7 @@ mod tests {
         }
 
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
-        app.press_keys("gm").unwrap();
+        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
         app.view_state.mixer_page_size = 5;
         app.view_state.mixer_detail_rows = 3;
         app.selected_channel = ChannelRef::Channel(ch0_id);
@@ -705,11 +703,11 @@ mod tests {
 
         // Step down into channel 0 detail slots past 3 visible rows -> detail_scroll advances cleanly.
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.press_keys("jjjjjj").unwrap(); // Fader -> Pan -> FX0 -> FX1 -> FX2 -> FX3 -> OUT (row 4)
+        app.press_keys([crate::KeyStep::text("jjjjjj")]).unwrap(); // Fader -> Pan -> FX0 -> FX1 -> FX2 -> FX3 -> OUT (row 4)
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Jump straight to Master with `$`: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.press_keys("$").unwrap();
+        app.press_keys(["$"]).unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
             m_master.channels[m_master.selected_index].role,
@@ -719,14 +717,14 @@ mod tests {
         assert_eq!(m_master.detail_scroll, 0);
 
         // Press `h` from Master: lands on last non-Master strip and slides bank to the right end!
-        app.press_keys("h").unwrap();
+        app.press_keys(["h"]).unwrap();
         let m_end = get_mixer(&app);
         let bank_len = m_end.channels.len() - 1;
         assert_eq!(m_end.selected_index, bank_len - 1);
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Jump back to start (`0`) -> bank_scroll returns cleanly to 0.
-        app.press_keys("0").unwrap();
+        app.press_keys(["0"]).unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);
         assert_eq!(m_start.bank_scroll, 0);

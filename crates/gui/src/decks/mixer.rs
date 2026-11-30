@@ -960,13 +960,13 @@ fn draw_detail_stack(
     };
     let footer_left = format!("Level: {mods} · Pan: {pan_mods}");
     let row_hint = match focused_slot {
-        MixerSlot::Fader | MixerSlot::Pan => {
-            "j/k row · Alt+h/l adjust · Enter exact · C clear clip"
+        MixerSlot::Fader | MixerSlot::Pan => "j/k row · e edit · Enter exact · C clear clip",
+        MixerSlot::Insert(_) => {
+            "Enter open · e edit (J/K reorder) · b byp · r ren · v move · x del"
         }
-        MixerSlot::Insert(_) => "Enter open · Alt+j/k reorder · b byp · r ren · v move · x del",
-        MixerSlot::Send(_) => "Alt+h/l adjust · Enter exact · M learn · x del",
-        MixerSlot::Output => "Enter route bus · Alt+h/l cycle",
-        MixerSlot::Duck(_) => "Alt+h/l depth · Enter exact · r edit duck · x del",
+        MixerSlot::Send(_) => "e edit · Enter exact · M learn · x del",
+        MixerSlot::Output => "Enter route bus · e edit",
+        MixerSlot::Duck(_) => "e edit · Enter exact · r edit duck · x del",
     };
     let footer_cw = theme.char_width(theme.font.small - 0.5);
     let show_hint = detail_area.w >= 540.0;

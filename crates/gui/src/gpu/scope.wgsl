@@ -1,6 +1,8 @@
 // Antialiased GPU polyline & translucent fill shader for oscilloscopes,
 // synth waveforms, filter curves, ADSR envelopes, sampler peaks, and value curves.
-// Outputs dual-target MRT: main surface + selective phosphor emissive target.
+// Supports both direct main rendering and half-res selective phosphor emissive passes.
+
+const EMISSIVE_ENCODE_SCALE: f32 = 0.5;
 
 struct Globals {
     viewport: vec2<f32>,
@@ -26,11 +28,6 @@ struct VsOut {
     @location(3) emissive: f32,
 }
 
-struct FsOut {
-    @location(0) main: vec4<f32>,
-    @location(1) emissive: vec4<f32>,
-}
-
 @vertex
 fn vs_main(v: CurveIn) -> VsOut {
     let ndc = vec2<f32>(
@@ -46,7 +43,7 @@ fn vs_main(v: CurveIn) -> VsOut {
     return out;
 }
 
-fn shade(in: VsOut) -> FsOut {
+fn shade_rgba(in: VsOut) -> vec4<f32> {
     var cov = 1.0;
     if in.half_width > 0.0 {
         let dist_px = abs(in.edge) * in.half_width;
@@ -56,18 +53,20 @@ fn shade(in: VsOut) -> FsOut {
         }
     }
     let alpha = in.color.a * cov;
-    var out: FsOut;
-    out.main = vec4<f32>(in.color.rgb, alpha);
-    out.emissive = vec4<f32>(in.color.rgb * (in.emissive * alpha), alpha);
-    return out;
+    return vec4<f32>(in.color.rgb, alpha);
 }
 
 @fragment
-fn fs_main(in: VsOut) -> FsOut {
-    return shade(in);
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade_rgba(in);
 }
 
 @fragment
-fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
-    return shade(in).main;
+fn fs_emissive(in: VsOut) -> @location(0) vec4<f32> {
+    let col = shade_rgba(in);
+    let emissive = max(in.emissive, 0.0);
+    return vec4<f32>(
+        col.rgb * (emissive * EMISSIVE_ENCODE_SCALE * col.a),
+        col.a,
+    );
 }

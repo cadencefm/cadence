@@ -1,56 +1,151 @@
-//! Key scripts: executable construction examples and headless replay harnesses.
-use super::replay_view_keys;
-use anyhow::{Context, Result};
-use cadence_app::App;
+//! Hybrid key and typed-action replay scripts: executable construction examples
+//! and headless replay harnesses.
+use super::{apply_outcome, replay_view_keys, settle_browser};
+use anyhow::{ensure, Context, Result};
+use cadence_app::{Action, App, KeySequence};
+use cadence_core::runtime::AudioSnapshot;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Maximum key script file size (4 MiB) to bound memory before parsing.
 const MAX_KEY_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Replay a JSONL key script through the pure `cadence-app` controller.
+/// One step in a JSONL `--key-script` replay file.
+///
+/// Each JSON object may combine typed `Action` mutations, modal `KeySequence`
+/// strokes, headless transport `advance`, and `expect` assertions.
+///
+/// Execution order per step:
+/// 1. `action` (if present)
+/// 2. `actions` (in order)
+/// 3. `keys` (if non-empty)
+/// 4. `advance` (if present)
+/// 5. `expect` assertions
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct ScriptStep {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub action: Option<Action>,
+    #[serde(default)]
+    pub actions: Vec<Action>,
+    #[serde(default)]
+    pub keys: KeySequence,
+    #[serde(default)]
+    pub expect: BTreeMap<String, serde_json::Value>,
+    /// Headless live clock: advance the transport, e.g. "2 bars" or "64 steps".
+    #[serde(default)]
+    pub advance: Option<String>,
+}
+
+/// Replay a JSONL key/action script from disk through the pure `cadence-app` controller.
 pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value> {
-    #[derive(serde::Deserialize)]
-    struct KeyStep {
-        #[serde(default)]
-        label: String,
-        keys: String,
-        #[serde(default)]
-        expect: std::collections::BTreeMap<String, serde_json::Value>,
-        /// Headless live clock: advance the transport, e.g. "2 bars".
-        #[serde(default)]
-        advance: Option<String>,
-    }
     let bytes = cadence_core::store::read_bounded(path, MAX_KEY_SCRIPT_BYTES)
         .with_context(|| format!("Reading key script {}", path.display()))?;
     let text = std::str::from_utf8(&bytes)
         .with_context(|| format!("Key script {} is not valid UTF-8", path.display()))?;
+    replay_key_script_str(app, text)
+}
+
+/// Replay JSONL key/action script text through the pure `cadence-app` controller.
+pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Value> {
     let mut count = 0;
     for (line_no, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        let step: KeyStep = serde_json::from_str(line)
+        let step: ScriptStep = serde_json::from_str(line)
             .with_context(|| format!("Key script line {}", line_no + 1))?;
-        replay_view_keys(app, &step.keys)
-            .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-        if let Some(advance) = &step.advance {
-            let steps = cadence_app::parse_duration(advance)
+        ensure!(
+            step.action.is_some()
+                || !step.actions.is_empty()
+                || !step.keys.is_empty()
+                || step.advance.is_some()
+                || !step.expect.is_empty(),
+            "Key script line {} ({}): step must specify at least one of action, actions, keys, advance, or expect",
+            line_no + 1,
+            step.label
+        );
+        let mut quit = false;
+        if let Some(action) = step.action {
+            let outcome = app
+                .apply(action)
                 .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            app.advance(steps);
+            apply_outcome(app, None, &outcome)
+                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+            settle_browser(app, false)
+                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+            quit |= outcome.quit;
+        }
+        if !quit {
+            for action in step.actions {
+                let outcome = app
+                    .apply(action)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+                apply_outcome(app, None, &outcome)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+                settle_browser(app, false)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+                if outcome.quit {
+                    quit = true;
+                    break;
+                }
+            }
+        }
+        if !quit && !step.keys.is_empty() {
+            quit |= replay_view_keys(app, &step.keys)
+                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+        }
+        if !quit {
+            if let Some(advance) = &step.advance {
+                let meter = app.project().time_signature;
+                let steps = cadence_app::parse_duration_in(advance, meter)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+                app.advance(steps);
+            }
         }
         let live = app.live_state_json();
+        let chrome = app.frame_view(&AudioSnapshot::default(), "").chrome;
+        let active_bpm = chrome.bpm;
+        let active_time_signature = chrome.time_signature;
+        let placements = app
+            .project()
+            .lanes
+            .iter()
+            .map(|l| l.placements.len())
+            .sum::<usize>()
+            + app
+                .project()
+                .sheet_items()
+                .filter(|item| !item.is_silence())
+                .count();
         let state = serde_json::json!({
-            "title":app.project().title,"patterns":app.project().patterns.len(),
-            "instruments":app.project().instruments.len(),"parts":app.project().parts.len(),
-            "lanes":app.project().lanes.len(),"placements":app.project().lanes.iter().map(|l|l.placements.len()).sum::<usize>(),
-            "channels":app.project().mixer.channels.len(),"sections":app.project().sections.len(),
-            "ducks":app.project().ducks.len(),"revision":app.revision(),"dirty":app.dirty(),"ready":app.ready(),
-            "mode":app.mode_name(),"draft_open":app.is_authoring(),"value_entry_open":app.is_value_input(),
-            "step":live["next_step"],"playing":live["playing"],
-            "active":live["active"].as_array().map_or(0, Vec::len),
-            "pending":live["pending"].as_array().map_or(0, Vec::len),
-            "lane_parts":app.project().lanes.iter().map(|l|l.parts.len()).sum::<usize>(),
-            "workspace":app.workspace(),
+            "title": app.project().title,
+            "nodes": app.project().nodes.len(),
+            "instruments": app.project().instruments.len(),
+            "lanes": app.project().lanes.len(),
+            "placements": placements,
+            "channels": app.project().mixer.channels.len(),
+            "sections": app.project().sections.len(),
+            "instances": app.project().instances.len(),
+            "ducks": app.project().ducks.len(),
+            "bpm": app.project().bpm,
+            "active_bpm": active_bpm,
+            "time_signature": app.project().time_signature.label(),
+            "active_time_signature": active_time_signature,
+            "revision": app.revision(),
+            "dirty": app.dirty(),
+            "ready": app.ready(),
+            "mode": app.mode_name(),
+            "draft_open": app.is_authoring(),
+            "value_entry_open": app.is_value_input(),
+            "step": live["next_step"],
+            "playing": live["playing"],
+            "active": live["active"].as_array().map_or(0, Vec::len),
+            "pending": live["pending"].as_array().map_or(0, Vec::len),
+            "launchables": app.project().lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
+            "workspace": app.workspace(),
+            "quit": quit,
         });
         let project = serde_json::to_value(app.project())?;
         for (key, value) in step.expect {
@@ -59,7 +154,7 @@ pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value
             } else {
                 state.get(&key)
             };
-            anyhow::ensure!(
+            ensure!(
                 actual == Some(&value),
                 "Key script line {} ({}): expected {}={}, got {:?}",
                 line_no + 1,
@@ -70,8 +165,93 @@ pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value
             );
         }
         count += 1;
+        if quit {
+            break;
+        }
     }
     Ok(
         serde_json::json!({"ok":true,"key_steps":count,"revision":app.revision(),"title":app.project().title}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::MemoryHostIo;
+    use cadence_core::material::Project;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn test_app() -> App {
+        App::new_with_host_io(
+            Project::demo(),
+            PathBuf::from("/virtual/project.json"),
+            Arc::new(MemoryHostIo::default()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_key_script_executes_action_actions_keys_advance_and_expect_in_order() {
+        let mut app = test_app();
+        let orig_bars = app.project().bars;
+        let expanded_bars = orig_bars + 4;
+        let script = format!(
+            concat!(
+                r#"{{"label":"single action","action":{{"op":"set_tempo","bpm":136.0}},"expect":{{"/bpm":136.0}}}}"#,
+                "\n",
+                r#"{{"label":"batch actions","actions":[{{"op":"set_tempo","bpm":140.0}},{{"op":"set_bars","bars":{expanded_bars}}}],"expect":{{"/bpm":140.0,"/bars":{expanded_bars}}}}}"#,
+                "\n",
+                r#"{{"label":"hybrid action + keys + advance","action":{{"op":"play","playing":true}},"keys":["g","j"],"advance":"1 bar","expect":{{"mode":"JAM","playing":true,"step":16}},"wait_ms":500}}"#,
+                "\n",
+                r#"{{"label":"keys only undo","keys":["Esc","u"],"expect":{{"mode":"NORMAL","/bars":{orig_bars}}}}}"#,
+                "\n"
+            ),
+            expanded_bars = expanded_bars,
+            orig_bars = orig_bars,
+        );
+        let summary = replay_key_script_str(&mut app, &script).unwrap();
+        assert_eq!(summary["ok"], true);
+        assert_eq!(summary["key_steps"], 4);
+        assert_eq!(app.project().bpm, 140.0);
+    }
+
+    #[test]
+    fn replay_key_script_rejects_empty_step() {
+        let mut app = test_app();
+        let err = replay_key_script_str(&mut app, r#"{"label":"noop"}"#).unwrap_err();
+        assert!(
+            err.to_string().contains("must specify at least one of"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn replay_view_keys_stops_on_quit_and_propagates_host_outcome_errors() {
+        // 1. Confirming quit via keys stops remaining keys in the sequence and skips later script lines.
+        let mut app = test_app();
+        let script = concat!(
+            r#"{"label":"confirm quit ignores trailing keys","keys":["Ctrl+c","y","g","j"],"expect":{"quit":true,"mode":"NORMAL"}}"#,
+            "\n",
+            r#"{"label":"must not execute after quit","action":{"op":"set_tempo","bpm":199.0}}"#,
+            "\n"
+        );
+        let summary = replay_key_script_str(&mut app, script).unwrap();
+        assert_eq!(summary["ok"], true);
+        assert_eq!(summary["key_steps"], 1);
+        assert_ne!(app.project().bpm, 199.0);
+
+        // 2. Triggering an interactive file dialog in headless key replay surfaces the host error
+        // instead of silently discarding `Outcome`.
+        let mut app = test_app();
+        let err = replay_key_script_str(
+            &mut app,
+            r#"{"label":"file dialog rejected headless","keys":["g","f","F"]}"#,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Interactive file dialog is unavailable in headless mode"),
+            "expected headless file dialog error, got: {err:#}"
+        );
+    }
 }

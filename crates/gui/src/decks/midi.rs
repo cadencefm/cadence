@@ -90,11 +90,9 @@ fn draw_devices_mode_bar(
     theme: &Theme,
 ) {
     let hint = match view.active_tab {
-        DevicesTab::Audio => {
-            "H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/run · r rescan"
-        }
+        DevicesTab::Audio => "H/L tab · j/k row · w/b group · e edit · Enter pick/run · r rescan",
         DevicesTab::Midi => {
-            "H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/learn · a add · r rescan"
+            "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
         }
     };
     draw_deck_tab_bar(
@@ -259,7 +257,7 @@ fn draw_audio_inspector_panel(
     dl.text(
         hint_left,
         trim_label(
-            "H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Alt+Bksp reset · Enter pick/run · r rescan · Ctrl+s save",
+            "H/L tab · j/k row · w/b group · e edit (h/l cycle, Bksp reset) · Enter pick/run · r rescan · Ctrl+s save",
             max_h,
         ),
         theme.font.small - 1.0,
@@ -1655,7 +1653,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     }
     dl.pop_clip();
 
-    // Footer action cue bar (zero :cmd leaks, 100% aligned with modeless spec).
+    // Footer action cue bar aligned with modal Edit grammar.
     let total_rows = view.device_rows.len() + view.mappings.len();
     let pos_text = format!("{}/{}", view.cursor + 1, total_rows.max(1));
     let (hint_left, pos_right) = footer.split_right(52.0);
@@ -1663,7 +1661,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     dl.text(
         hint_left,
         trim_label(
-            "H/L tab · j/k row · w/b group · Alt+h/l ,/. cycle · Enter pick/learn · a add · v inv · r rescan · x/X del/clear · Ctrl+s save",
+            "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · v inv · r rescan · x/X del/clear · Ctrl+s save",
             max_h,
         ),
         theme.font.small - 1.0,

@@ -83,21 +83,18 @@ impl App {
     pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let owner_name = self.channel_name(owner);
-        let mods = self
-            .doc
-            .project()
+        let project = self.doc.project();
+        let mods = project
             .modulations
             .iter()
             .filter(|m| {
                 matches!(
                     m.target,
-                    ModulationTarget::Effect { device: d, .. } if d == device
+                    ParamAddress::Effect { device: d, .. } if d == device
                 )
             })
             .count();
-        let macro_bindings: usize = self
-            .doc
-            .project()
+        let macro_bindings: usize = project
             .macros
             .iter()
             .map(|mac| {
@@ -140,20 +137,15 @@ impl App {
     pub(super) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let name = dev.name.clone();
-        let mut edits: Vec<Edit> = self
-            .doc
-            .project()
+        let project = self.doc.project();
+        let matches_dev = |addr: ParamAddress| matches!(addr, ParamAddress::Effect { device: target_dev, .. } if target_dev == device);
+        let mut edits: Vec<Edit> = project
             .modulations
             .iter()
-            .filter(|m| {
-                matches!(
-                    m.target,
-                    ModulationTarget::Effect { device: target_dev, .. }
-                        if target_dev == device
-                )
-            })
+            .filter(|m| matches_dev(m.target))
             .map(|m| Edit::RemoveModulation { id: m.id })
             .collect();
+        push_clear_pinned_values(project, matches_dev, &mut edits);
         edits.push(Edit::RemoveEffect { device });
         let out = self.commit(edits, format!("Deleted effect {name}"))?;
         if self.detail == Detail::Effect(device) {
@@ -284,17 +276,22 @@ impl App {
             }
         } else {
             sends.retain(|s| s.target != target);
-            for m in &self.doc.project().modulations {
-                if matches!(
-                    m.target,
-                    ModulationTarget::Send {
+            let matches_send = |addr: ParamAddress| {
+                matches!(
+                    addr,
+                    ParamAddress::Send {
                         channel: ChannelRef::Channel(ch),
                         target: send_target,
                     } if ch == channel && send_target == target
-                ) {
+                )
+            };
+            let project = self.doc.project();
+            for m in &project.modulations {
+                if matches_send(m.target) {
                     edits.push(Edit::RemoveModulation { id: m.id });
                 }
             }
+            push_clear_pinned_values(project, matches_send, &mut edits);
         }
         edits.push(Edit::UpdateChannelMeta {
             id: channel,
@@ -345,7 +342,7 @@ impl App {
         let mod_deps = project
             .modulations
             .iter()
-            .filter(|m| Self::modulation_targets_channel(&m.target, id, &insert_ids))
+            .filter(|m| Self::param_targets_channel(m.target, id, &insert_ids))
             .count();
         let duck_deps = project
             .ducks
@@ -369,18 +366,6 @@ impl App {
         Ok((ch.name.clone(), fallback_audio, deps))
     }
 
-    fn modulation_targets_channel(target: &ModulationTarget, id: Id, insert_ids: &[Id]) -> bool {
-        match *target {
-            ModulationTarget::ChannelGain { channel }
-            | ModulationTarget::ChannelPan { channel } => channel == ChannelRef::Channel(id),
-            ModulationTarget::Send { channel, target } => {
-                channel == ChannelRef::Channel(id) || target == id
-            }
-            ModulationTarget::Effect { device, .. } => insert_ids.contains(&device),
-            ModulationTarget::Instrument { .. } | ModulationTarget::Macro { .. } => false,
-        }
-    }
-
     fn param_targets_channel(addr: ParamAddress, id: Id, insert_ids: &[Id]) -> bool {
         match addr {
             ParamAddress::Channel { channel, .. } => channel == ChannelRef::Channel(id),
@@ -391,8 +376,48 @@ impl App {
             ParamAddress::Rack { .. }
             | ParamAddress::Zone { .. }
             | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => false,
+            | ParamAddress::Cable { .. }
+            | ParamAddress::Macro { .. }
+            | ParamAddress::Node { .. }
+            | ParamAddress::Lane { .. }
+            | ParamAddress::Song { .. }
+            | ParamAddress::Section { .. } => false,
         }
+    }
+
+    pub(super) fn apply_set_filter_env_source(
+        &mut self,
+        device: Id,
+        next: Option<Id>,
+    ) -> Result<Outcome> {
+        let edit = self.effect_edit(device, |d| match &mut d.kind {
+            cadence_core::mixer::EffectKind::Filter(fp) => {
+                fp.env_node_id = next;
+                Ok(())
+            }
+            _ => bail!("Only Filter effects support a rhythmic envelope source"),
+        })?;
+        let label = match next {
+            None => {
+                let count = self.assets.filter_grooves.len();
+                if count == 0 {
+                    "Env Source → Groove Bank (empty · neutral pulse)".into()
+                } else {
+                    format!(
+                        "Env Source → Groove Bank ({count} groove{})",
+                        if count == 1 { "" } else { "s" }
+                    )
+                }
+            }
+            Some(nid) => format!(
+                "Env Source → Node: {}",
+                self.node(nid)
+                    .map_or_else(|| "?".to_string(), |n| n.display_name())
+            ),
+        };
+        let out = self.commit(vec![edit], label.clone())?;
+        self.status = label;
+        Ok(out)
     }
 
     pub(crate) fn request_delete_channel(&mut self, id: Id) -> Result<Outcome> {
@@ -455,10 +480,15 @@ impl App {
             }
         }
         for m in &project.modulations {
-            if Self::modulation_targets_channel(&m.target, id, &insert_ids) {
+            if Self::param_targets_channel(m.target, id, &insert_ids) {
                 edits.push(Edit::RemoveModulation { id: m.id });
             }
         }
+        push_clear_pinned_values(
+            project,
+            |addr| Self::param_targets_channel(addr, id, &insert_ids),
+            &mut edits,
+        );
         for d in &project.ducks {
             if d.target == ChannelRef::Channel(id) {
                 edits.push(Edit::RemoveDuck { id: d.id });
@@ -482,5 +512,35 @@ impl App {
             self.control_cursor = 0;
         }
         Ok(out)
+    }
+}
+
+/// Emit `SetSectionValue` / `SetInstanceValue` clears for any pinned parameter matching `pred`.
+pub(super) fn push_clear_pinned_values(
+    project: &Project,
+    pred: impl Fn(ParamAddress) -> bool,
+    edits: &mut Vec<Edit>,
+) {
+    for section in &project.sections {
+        for &(address, _) in &section.values {
+            if pred(address) {
+                edits.push(Edit::SetSectionValue {
+                    section: section.id,
+                    address,
+                    value: None,
+                });
+            }
+        }
+    }
+    for instance in &project.instances {
+        for &(address, _) in &instance.values {
+            if pred(address) {
+                edits.push(Edit::SetInstanceValue {
+                    instance: instance.id,
+                    address,
+                    value: None,
+                });
+            }
+        }
     }
 }
