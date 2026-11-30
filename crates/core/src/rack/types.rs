@@ -1045,17 +1045,18 @@ impl RackPatch {
         self.sampler_modules().next().is_some()
     }
 
-    /// True when the rack is a kit: it carries a kit name and its zones are pads, each
-    /// answering a single key, or it has only its first, still unassigned zone. A kit is
-    /// played by fixed notes, so notes written for it are absolute by default. A multisample
-    /// spreads its zones over key ranges and is played by pitch, so it is not a kit.
+    /// True when the rack is a kit: either it has multiple pad zones each answering a single
+    /// key (even without a `kit_name`), or it carries a `kit_name` with its single initial
+    /// zone. A kit is played by fixed notes, so notes written for it are absolute by default.
+    /// A multisample spreads its zones over key ranges and is played by pitch, so it is not
+    /// a kit.
     pub fn is_kit(&self) -> bool {
-        !self.kit_name.is_empty()
-            && (self.zones.len() == 1
-                || self
-                    .zones
-                    .iter()
-                    .all(|zone| zone.low_midi == zone.high_midi))
+        (self.zones.len() > 1
+            && self
+                .zones
+                .iter()
+                .all(|zone| zone.low_midi == zone.high_midi))
+            || (!self.kit_name.is_empty() && self.zones.len() == 1)
     }
 
     /// The lowest key any zone answers, the first pad of a kit.
@@ -1894,5 +1895,76 @@ impl RackPatch {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad_zone(id: u16, name: &str, midi: u8) -> RackZone {
+        let mut zone = RackZone::blank_sample(id, name);
+        zone.low_midi = midi;
+        zone.high_midi = midi;
+        zone.root_midi = midi;
+        zone
+    }
+
+    #[test]
+    fn rack_is_kit_detects_single_key_pad_kits_with_or_without_kit_name() {
+        let unnamed_pad_kit = RackPatch {
+            kit_name: String::new(),
+            zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        };
+        assert!(
+            unnamed_pad_kit.is_kit(),
+            "multi-zone single-key pad rack must be detected as a kit even with empty kit_name"
+        );
+
+        let named_pad_kit = RackPatch {
+            kit_name: "TR-909".into(),
+            zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        };
+        assert!(named_pad_kit.is_kit());
+
+        let blank_named_kit = RackPatch {
+            kit_name: "Blank Kit".into(),
+            zones: vec![RackZone::blank_sample(1, "Pad 1")],
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        };
+        assert!(blank_named_kit.is_kit());
+
+        assert!(!RackPatch::default_synth().is_kit());
+        assert!(!RackPatch::default_sampler().is_kit());
+
+        // Multi-zone pitched multisample spans key ranges -> never treated as a fixed-key kit.
+        let mut low = RackZone::blank_sample(1, "Low");
+        low.low_midi = 0;
+        low.high_midi = 59;
+        low.root_midi = 48;
+        let mut high = RackZone::blank_sample(2, "High");
+        high.low_midi = 60;
+        high.high_midi = 127;
+        high.root_midi = 72;
+        let multisample = RackPatch {
+            kit_name: "Grand Piano".into(),
+            zones: vec![low, high],
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        };
+        assert!(!multisample.is_kit());
+
+        let empty_zones = RackPatch {
+            kit_name: "Empty".into(),
+            zones: Vec::new(),
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        };
+        assert!(!empty_zones.is_kit());
     }
 }

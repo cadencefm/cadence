@@ -1,8 +1,13 @@
-//! GPU Object decks (Placement, Part, Channel): grouped property bars.
+//! GPU Object decks (Placement, Part, Channel): grouped property bars and live preview.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
-use cadence_app::view::{ControlView, ObjectDeckView, UiModeKind};
+use cadence_app::view::{ControlView, ObjectDeckView, ObjectPreviewView, UiModeKind};
+use cadence_core::music::note_name;
+
+const OBJECT_PREVIEW_MIN_WIDTH: f32 = 640.0;
+const OBJECT_PREVIEW_GUTTER: f32 = 10.0;
 
 pub fn draw_object(
     dl: &mut DisplayList,
@@ -28,7 +33,309 @@ pub fn draw_object(
         return;
     }
     dl.push_clip(inner);
-    draw_control_list(dl, inner, &view.controls, view.control_cursor, theme);
+    if let Some(preview) = view
+        .preview
+        .as_ref()
+        .filter(|_| inner.w >= OBJECT_PREVIEW_MIN_WIDTH)
+    {
+        let left_w = ((inner.w - OBJECT_PREVIEW_GUTTER) * 0.52).floor();
+        let (left_rect, rest) = inner.split_left(left_w);
+        let (_gutter, right_rect) = rest.split_left(OBJECT_PREVIEW_GUTTER);
+        draw_control_list_with_max_cols(
+            dl,
+            left_rect,
+            &view.controls,
+            view.control_cursor,
+            1,
+            theme,
+        );
+        draw_object_preview(dl, right_rect, preview, theme);
+    } else {
+        draw_control_list(dl, inner, &view.controls, view.control_cursor, theme);
+    }
+    dl.pop_clip();
+}
+
+fn draw_object_preview(
+    dl: &mut DisplayList,
+    area: Rect,
+    preview: &ObjectPreviewView,
+    theme: &Theme,
+) {
+    if area.w < 120.0 || area.h < 44.0 {
+        return;
+    }
+    dl.panel(
+        area,
+        theme.surface.recessed,
+        theme.border.subtle,
+        theme.radii.panel,
+        1.0,
+        0.0,
+    );
+    dl.push_clip(area.inset(1.0, 1.0));
+
+    let content = area.inset(8.0, 6.0);
+    let header_h = 18.0_f32.min(content.h);
+    let (header_row, rest) = content.split_top(header_h);
+    let header_font = theme.font.small - 0.5;
+    let max_header_c = (header_row.w / theme.char_width(header_font))
+        .floor()
+        .max(4.0) as usize;
+    dl.text(
+        Rect::new(
+            header_row.x,
+            header_row.y,
+            header_row.w,
+            (header_row.h - 2.0).max(10.0),
+        ),
+        trim_label(&preview.header, max_header_c),
+        header_font,
+        true,
+        if preview.is_silence {
+            theme.text.muted
+        } else {
+            theme.accent.routing
+        },
+        TextAlign::Left,
+    );
+    dl.fill(
+        Rect::new(header_row.x, header_row.bottom() - 1.0, header_row.w, 1.0),
+        theme.border.subtle.with_alpha(0.75),
+    );
+
+    let (_, body) = rest.split_top(4.0_f32.min(rest.h));
+    if body.h < 16.0 || body.w < 40.0 {
+        dl.pop_clip();
+        return;
+    }
+
+    if preview.is_silence {
+        let card_w = (body.w - 16.0).clamp(120.0, 280.0).min(body.w);
+        let card_h = (body.h - 12.0).clamp(42.0, 80.0).min(body.h);
+        let card = Rect::new(
+            body.x + (body.w - card_w) * 0.5,
+            body.y + (body.h - card_h) * 0.5,
+            card_w,
+            card_h,
+        );
+        dl.rounded(
+            card,
+            theme.surface.canvas.with_alpha(0.85),
+            theme.radii.panel,
+        );
+        draw_dashed_rect(dl, card, theme.border.hairline, 5.0, 4.0, 1.2);
+        let card_inner = card.inset(8.0, 5.0);
+        let (title_r, hint_r) = card_inner.split_top((card_inner.h * 0.52).max(14.0));
+        dl.text(
+            title_r,
+            "⊘ SILENCE",
+            theme.font.body,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        if !preview.empty_hint.is_empty() && hint_r.h >= 12.0 {
+            let max_c = (hint_r.w / theme.char_width(theme.font.small))
+                .floor()
+                .max(4.0) as usize;
+            dl.text(
+                hint_r,
+                trim_label(&preview.empty_hint, max_c),
+                theme.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+        }
+        dl.pop_clip();
+        return;
+    }
+
+    let label_col_w = if body.w >= 180.0 { 32.0 } else { 0.0 };
+    let (pitch_col, roll_outer) = body.split_left(label_col_w);
+    let roll = if label_col_w > 0.0 {
+        let (_, r) = roll_outer.split_left(4.0_f32.min(roll_outer.w));
+        r
+    } else {
+        roll_outer
+    };
+
+    let lo = preview.min_midi;
+    let hi = preview.max_midi.max(lo.saturating_add(1));
+
+    if label_col_w > 0.0 {
+        let lbl_font = (theme.font.small - 1.5).max(8.5);
+        let lbl_h = 13.0_f32.min(pitch_col.h * 0.5);
+        dl.text(
+            Rect::new(pitch_col.x, pitch_col.y, pitch_col.w, lbl_h),
+            note_name(hi),
+            lbl_font,
+            false,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+        if pitch_col.h >= 64.0 {
+            let mid = ((u16::from(lo) + u16::from(hi)) / 2) as u8;
+            dl.text(
+                Rect::new(
+                    pitch_col.x,
+                    pitch_col.y + (pitch_col.h - lbl_h) * 0.5,
+                    pitch_col.w,
+                    lbl_h,
+                ),
+                note_name(mid),
+                lbl_font,
+                false,
+                theme.text.muted.with_alpha(0.65),
+                TextAlign::Right,
+            );
+        }
+        dl.text(
+            Rect::new(
+                pitch_col.x,
+                (pitch_col.bottom() - lbl_h).max(pitch_col.y),
+                pitch_col.w,
+                lbl_h,
+            ),
+            note_name(lo),
+            lbl_font,
+            false,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+    }
+
+    dl.panel(
+        roll,
+        theme.surface.canvas.with_alpha(0.82),
+        theme.border.subtle,
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+
+    let plot = roll.inset(1.0, 2.0);
+    if plot.w < 12.0 || plot.h < 10.0 {
+        dl.pop_clip();
+        return;
+    }
+    dl.push_clip(roll.inset(1.0, 1.0));
+
+    let total_steps = preview.total_steps.max(1);
+    let total_f = total_steps as f32;
+    let step_to_x = |s: f32| plot.x + (s / total_f) * plot.w;
+    let pitch_span = f32::from(hi - lo).max(1.0);
+    let note_h = (plot.h / (pitch_span + 1.0)).clamp(3.0, 9.0);
+    let usable_h = (plot.h - note_h).max(0.0);
+
+    // Subtle horizontal octave reference hairlines on C notes inside the visible pitch range.
+    for midi in lo..=hi {
+        if midi.is_multiple_of(12) {
+            let norm_y = 1.0 - f32::from(midi - lo) / pitch_span;
+            let gy = plot.y + norm_y * usable_h + note_h * 0.5;
+            dl.fill(
+                Rect::new(plot.x, gy, plot.w, 1.0),
+                theme.border.grid_step.with_alpha(0.50),
+            );
+        }
+    }
+
+    // Vertical beat and bar grid lines.
+    let px_per_beat = plot.w * (4.0 / total_f);
+    let px_per_bar = plot.w * (16.0 / total_f);
+    if px_per_beat >= 10.0 {
+        let mut step = 4u32;
+        while step < total_steps {
+            if !step.is_multiple_of(16) {
+                let bx = step_to_x(step as f32);
+                dl.fill(
+                    Rect::new(bx, plot.y, 1.0, plot.h),
+                    theme.border.grid_beat.with_alpha(0.55),
+                );
+            }
+            step += 4;
+        }
+    }
+    if px_per_bar >= 12.0 {
+        let mut step = 16u32;
+        while step < total_steps {
+            let bx = step_to_x(step as f32);
+            dl.fill(
+                Rect::new(bx, plot.y, 1.0, plot.h),
+                theme.border.grid_bar.with_alpha(0.85),
+            );
+            step += 16;
+        }
+    }
+
+    if preview.notes.is_empty() {
+        let max_c = (plot.w / theme.char_width(theme.font.small))
+            .floor()
+            .max(4.0) as usize;
+        dl.text(
+            plot.inset(6.0, 0.0),
+            trim_label(&preview.empty_hint, max_c),
+            theme.font.small,
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+        );
+    } else {
+        let radius = theme.radii.note.min(note_h * 0.45);
+        for note in &preview.notes {
+            let x0 = step_to_x(note.step);
+            let gate = note.gate.max(0.25);
+            let x1 = step_to_x((note.step + gate).min(total_f));
+            if x1 <= plot.x || x0 >= plot.right() {
+                continue;
+            }
+            let nw = (x1 - x0).max(3.0).min((plot.right() - x0).max(0.0));
+            if nw <= 0.5 {
+                continue;
+            }
+            let norm_y = 1.0 - f32::from(note.midi.clamp(lo, hi) - lo) / pitch_span;
+            let ny = plot.y + norm_y * usable_h;
+            let nr = Rect::new(x0, ny, nw, note_h);
+            let vel = note.velocity.clamp(0.0, 1.0);
+            let base = if note.local_exception {
+                theme.accent.modulation
+            } else {
+                theme.accent.focus
+            };
+            let sounding = preview
+                .playhead_step
+                .is_some_and(|ph| ph >= note.step && ph <= note.step + gate);
+            let fill = if sounding {
+                base.scale_rgb(1.22).with_alpha(0.95)
+            } else {
+                base.scale_rgb(0.65 + 0.35 * vel)
+                    .with_alpha(0.40 + 0.55 * vel)
+            };
+            let glow = if sounding {
+                theme.glow.active_note
+            } else if note.local_exception {
+                0.18
+            } else {
+                0.0
+            };
+            dl.rounded_glow(nr, fill, radius, glow);
+        }
+    }
+
+    if let Some(ph) = preview.playhead_step {
+        if ph.is_finite() && ph >= 0.0 && ph <= total_f {
+            let px = step_to_x(ph).clamp(plot.x, (plot.right() - 1.5).max(plot.x));
+            dl.rounded_glow(
+                Rect::new(px - 0.75, plot.y, 1.5, plot.h),
+                theme.accent.playhead,
+                0.5,
+                theme.glow.playhead,
+            );
+        }
+    }
+
+    dl.pop_clip();
     dl.pop_clip();
 }
 
@@ -71,14 +378,25 @@ pub(crate) fn control_list_preferred_height(controls: &[ControlView], width: f32
     needed_rows as f32 * row_h + 2.0
 }
 
-/// Shared keyboard-navigated parameter bar list with clear module group headers,
-/// Shared keyboard-navigated parameter bar list (with optional Quick Panel pinned badges),
-/// used by both Object and Instrument decks.
+/// Shared keyboard-navigated parameter bar list (with module group headers and optional Quick
+/// Panel pinned badges), used by Object, Instrument, and Effect decks.
 pub fn draw_control_list(
     dl: &mut DisplayList,
     area: Rect,
     controls: &[ControlView],
     cursor: usize,
+    theme: &Theme,
+) {
+    draw_control_list_with_max_cols(dl, area, controls, cursor, 2, theme);
+}
+
+/// Draw a keyboard-navigated parameter bar list capped to at most `max_cols` columns.
+pub(crate) fn draw_control_list_with_max_cols(
+    dl: &mut DisplayList,
+    area: Rect,
+    controls: &[ControlView],
+    cursor: usize,
+    max_cols: usize,
     theme: &Theme,
 ) {
     if controls.is_empty() {
@@ -116,11 +434,11 @@ pub fn draw_control_list(
         entries.push(RowEntry::Control(ctrl));
     }
 
-    let cols = control_list_columns(area.w, entries.len());
+    let cols = control_list_columns(area.w, entries.len()).min(max_cols.max(1));
     let mut row_h = 25.0_f32;
     let mut rows_per_col = (area.h / row_h).floor().max(1.0) as usize;
     let padded_total = entries.len() + usize::from(cols == 2 && multi_group);
-    if cols == 2 && padded_total > rows_per_col * cols {
+    if padded_total > rows_per_col * cols {
         let needed = padded_total.div_ceil(cols).max(1);
         let compact = (area.h / needed as f32).floor();
         if compact >= 20.0 {
@@ -559,6 +877,170 @@ mod tests {
         assert_eq!(
             col2_top.text, "ENV",
             "small split group `ENV` must be pulled intact to row 0 of column 2"
+        );
+    }
+
+    #[test]
+    fn draw_object_renders_play_and_silence_previews_with_balanced_clips() {
+        use cadence_app::layout::DeckKind;
+        use cadence_app::view::ObjectPreviewNote;
+
+        let theme = Theme::cadence_dark();
+        let controls: Vec<ControlView> = (0..8)
+            .map(|i| ControlView {
+                module: if i < 4 { "PART" } else { "CHAIN" },
+                label: format!("Row {i}"),
+                display: format!("val {i}"),
+                normalized: Some(0.5),
+                controlled: false,
+                driver_pills: Vec::new(),
+                pinned: false,
+                selected: i == 0,
+                midi_badge: None,
+                midi_learning: false,
+            })
+            .collect();
+
+        let play_view = ObjectDeckView {
+            kind: DeckKind::Part,
+            title: "PART Bass".into(),
+            controls: controls.clone(),
+            control_cursor: 0,
+            preview: Some(ObjectPreviewView {
+                header: "LIVE PREVIEW · 32 steps · 2 notes".into(),
+                total_steps: 32,
+                min_midi: 36,
+                max_midi: 60,
+                notes: vec![
+                    ObjectPreviewNote {
+                        step: 0.0,
+                        gate: 2.0,
+                        midi: 40,
+                        velocity: 0.85,
+                        local_exception: false,
+                    },
+                    ObjectPreviewNote {
+                        step: 8.0,
+                        gate: 1.5,
+                        midi: 52,
+                        velocity: 0.95,
+                        local_exception: true,
+                    },
+                ],
+                playhead_step: Some(8.5),
+                is_silence: false,
+                empty_hint: "No notes in span".into(),
+            }),
+        };
+
+        let area = Rect::new(0.0, 0.0, 1100.0, 260.0);
+        let sentinel = Rect::new(2.0, 2.0, 1096.0, 256.0);
+        let mut dl = DisplayList::new(1100.0, 260.0, 1.0);
+        dl.push_clip(sentinel);
+        draw_object(&mut dl, area, &play_view, true, UiModeKind::Normal, &theme);
+        assert_eq!(
+            dl.current_clip(),
+            sentinel,
+            "draw_object must preserve clip stack balance for play preview"
+        );
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("LIVE PREVIEW · 32 steps · 2 notes")),
+            "expected preview header text, got: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| *t == note_name(60)) && texts.iter().any(|t| *t == note_name(36)),
+            "expected min/max pitch margin labels, got: {texts:?}"
+        );
+        assert!(
+            dl.base.emissive_count > 0,
+            "expected emissive playhead / active note quad in preview"
+        );
+        // Controls stay strictly in a single left column even on wide 1100px viewports.
+        assert!(
+            dl.base
+                .texts
+                .iter()
+                .filter(|t| t.text.starts_with("Row "))
+                .all(|t| t.rect.x < 100.0),
+            "left control list must remain single-column alongside preview card"
+        );
+
+        let silence_view = ObjectDeckView {
+            kind: DeckKind::Placement,
+            title: "SILENCE · Drums · B05 · every Chorus".into(),
+            controls: controls.clone(),
+            control_cursor: 0,
+            preview: Some(ObjectPreviewView {
+                header: "SILENCE · 16 steps · blocks lower sheets".into(),
+                total_steps: 16,
+                min_midi: 48,
+                max_midi: 72,
+                notes: Vec::new(),
+                playhead_step: None,
+                is_silence: true,
+                empty_hint: "Blocks lower sheets on Drums".into(),
+            }),
+        };
+        let mut dl_silence = DisplayList::new(1100.0, 260.0, 1.0);
+        dl_silence.push_clip(sentinel);
+        draw_object(
+            &mut dl_silence,
+            area,
+            &silence_view,
+            true,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(
+            dl_silence.current_clip(),
+            sentinel,
+            "draw_object must preserve clip stack balance for silence preview"
+        );
+        let silence_texts: Vec<&str> = dl_silence
+            .base
+            .texts
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect();
+        assert!(
+            silence_texts.contains(&"⊘ SILENCE"),
+            "expected centered silence badge, got: {silence_texts:?}"
+        );
+        assert!(
+            silence_texts
+                .iter()
+                .any(|t| t.contains("Blocks lower sheets on Drums")),
+            "expected silence empty hint, got: {silence_texts:?}"
+        );
+        assert!(
+            dl_silence.base.quads.len() > 20,
+            "expected framed panel and dashed silence card quads"
+        );
+
+        // Narrow viewport (< 640px) skips preview cleanly with balanced clip stack.
+        let narrow = Rect::new(0.0, 0.0, 500.0, 220.0);
+        let narrow_sentinel = Rect::new(1.0, 1.0, 498.0, 218.0);
+        let mut dl_narrow = DisplayList::new(500.0, 220.0, 1.0);
+        dl_narrow.push_clip(narrow_sentinel);
+        draw_object(
+            &mut dl_narrow,
+            narrow,
+            &play_view,
+            false,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl_narrow.current_clip(), narrow_sentinel);
+        assert!(
+            !dl_narrow
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.contains("LIVE PREVIEW")),
+            "narrow viewport must keep full width for controls without preview"
         );
     }
 }

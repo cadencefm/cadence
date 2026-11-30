@@ -272,6 +272,23 @@ impl Performance {
         self.sequence += 1;
     }
 
+    /// Apply channel mute/solo state immediately onto heard flags and onto any queued
+    /// `Change::Flags` without disturbing lane flags or landing pending launches/timeline remaps.
+    pub fn apply_channel_flags(&mut self, flags: &LiveFlags) {
+        fn copy_channel_flags(dst: &mut LiveFlags, src: &LiveFlags) {
+            dst.muted_channels = src.muted_channels.clone();
+            dst.solo_channels = src.solo_channels.clone();
+            dst.master_muted = src.master_muted;
+        }
+        copy_channel_flags(&mut self.state.flags, flags);
+        for pending in &mut self.pending {
+            if let Change::Flags { flags: queued } = &mut pending.change {
+                copy_channel_flags(queued, flags);
+            }
+        }
+        self.sequence += 1;
+    }
+
     /// The step a change made now lands on.
     pub fn boundary(&self, project: &Project, boundary: Boundary) -> Result<u64> {
         if !self.playing {
@@ -661,5 +678,82 @@ mod tests {
         assert_eq!(rewound_window.start, 0);
         assert!(rewound_window.contains(0));
         assert!(!perf.needs_extension());
+    }
+
+    #[test]
+    fn apply_channel_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
+        use crate::mixer::ChannelRef;
+
+        let project = Project::demo();
+        let lane0 = project.lanes[0].id;
+        let lane1 = project.lanes[1].id;
+        let part0 = project.parts[0].id;
+        let ch0 = project.mixer.channels[0].id;
+
+        let mut initial_flags = LiveFlags::default();
+        initial_flags.set_lane_muted(lane0, true);
+        let mut perf = Performance::new_with_flags(&project, initial_flags);
+        perf.playing = true;
+        perf.next_step = 4;
+
+        // Queue a bar-boundary lane launch, a section timeline remap, and a lane-mute flag change.
+        perf.enqueue(
+            16,
+            Change::Launch {
+                lane: lane0,
+                part: LanePart::new(part0),
+            },
+            "launch".into(),
+        );
+        let jump_seg = Segment::new(16, 64, None, project.end);
+        perf.enqueue(
+            16,
+            Change::Timeline { segment: jump_seg },
+            "jump section".into(),
+        );
+        let mut queued_flags = perf.heard_flags().clone();
+        queued_flags.set_lane_muted(lane1, true);
+        perf.enqueue(
+            16,
+            Change::Flags {
+                flags: queued_flags.clone(),
+            },
+            "mute lane 1".into(),
+        );
+
+        let seq_before = perf.sequence;
+        let mut channel_update = queued_flags.clone();
+        channel_update
+            .set_channel_muted(ChannelRef::Channel(ch0), true)
+            .unwrap();
+        channel_update
+            .set_channel_muted(ChannelRef::Master, true)
+            .unwrap();
+        perf.apply_channel_flags(&channel_update);
+
+        assert_eq!(perf.sequence, seq_before + 1);
+        // Channel mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        assert!(perf.heard_flags().lane_muted(lane0));
+        assert!(
+            !perf.heard_flags().lane_muted(lane1),
+            "pending lane mute must not leak early onto heard flags"
+        );
+        // Pending launch, timeline remap, and lane flags remain queued untouched.
+        assert_eq!(perf.pending.len(), 3);
+        assert!(perf.active().is_empty());
+        assert_eq!(perf.heard_segment().song, 0);
+
+        // Once transport crosses step 16, pending changes land and keep the channel mutes intact.
+        perf.next_step = 17;
+        let landed = perf.land_due();
+        assert_eq!(landed.len(), 3);
+        assert!(perf.pending.is_empty());
+        assert_eq!(perf.active().len(), 1);
+        assert_eq!(perf.heard_segment(), jump_seg);
+        assert!(perf.heard_flags().lane_muted(lane1));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
+        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
     }
 }

@@ -1,9 +1,9 @@
 //! Pattern type/mode queries, step/value evaluation, previewing, and pitch conversion.
 
 use super::{
-    Id, Lane, LiveFlags, Part, PatternKind, PatternType, PatternValue, Placement, PlacementSample,
-    PreviewStep, Project, Section, SectionInstance, ValuePoint, ValueUnit, MAX_DEPTH,
-    MAX_LITERAL_STEPS, SWING_AMOUNT,
+    Id, InstanceAt, Lane, LiveFlags, Part, Pattern, PatternKind, PatternType, PatternValue,
+    Placement, PlacementSample, PreviewStep, Project, Section, SectionInstance, ValuePoint,
+    ValueUnit, MAX_DEPTH, MAX_LITERAL_STEPS, SWING_AMOUNT,
 };
 use crate::evaluate::EvaluatedEvent;
 use crate::music::{self, Step};
@@ -165,20 +165,21 @@ impl Project {
         self.sections.iter().find(|section| section.id == id)
     }
 
-    /// The instance whose section sets something at `song_step`, with that section.
-    fn conducting_section(
-        &self,
-        song_step: u64,
-        sets: impl Fn(&Section) -> bool,
-    ) -> Option<(&SectionInstance, &Section)> {
-        self.instance_at(song_step)
-            .filter(|(_, section)| sets(section))
-    }
-
     /// The key at a song step: the covering section's, otherwise the song's.
     pub fn key_at(&self, song_step: u64) -> (u8, &[i8]) {
-        self.conducting_section(song_step, |section| section.key.is_some())
-            .and_then(|(_, section)| section.key.as_ref())
+        self.key_for(song_step, None)
+    }
+
+    /// The key for an item at `song_step`: when `owner` is `Some`, uses that section's own
+    /// key across its whole span (including pickups and tails); otherwise uses the covering
+    /// section at `song_step`, falling back to the song's key.
+    pub fn key_for(&self, song_step: u64, owner: Option<InstanceAt>) -> (u8, &[i8]) {
+        let section = match owner {
+            Some(at) => self.section(at.section),
+            None => self.instance_at(song_step).map(|(_, section)| section),
+        };
+        section
+            .and_then(|section| section.key.as_ref())
             .map_or((self.root_midi, self.scale.as_slice()), |key| {
                 (key.root_midi, key.scale.as_slice())
             })
@@ -187,9 +188,27 @@ impl Project {
     /// The harmony at a song step, as the curve and the time it is read at: a section's
     /// harmony runs from its instance's first step, the song's from the start of the song.
     pub fn harmony_at(&self, song_step: u64) -> Option<(Id, u64)> {
-        self.conducting_section(song_step, |section| section.harmony.is_some())
-            .and_then(|(instance, section)| {
-                Some((section.harmony?, song_step - u64::from(instance.start_step)))
+        self.harmony_for(song_step, None)
+    }
+
+    /// The harmony for an item at `song_step`: when `owner` is `Some`, uses that section's
+    /// harmony clocked from `owner.start_step` with signed clamping to step `0` for pickups
+    /// before `owner.start_step`; otherwise uses the covering section at `song_step`, falling
+    /// back to the song's harmony.
+    pub fn harmony_for(&self, song_step: u64, owner: Option<InstanceAt>) -> Option<(Id, u64)> {
+        let resolved = match owner {
+            Some(at) => self
+                .section(at.section)
+                .map(|section| (at.start_step, section)),
+            None => self
+                .instance_at(song_step)
+                .map(|(instance, section)| (instance.start_step, section)),
+        };
+        resolved
+            .and_then(|(start_step, section)| {
+                let curve = section.harmony?;
+                let time = (song_step as i64 - i64::from(start_step)).max(0) as u64;
+                Some((curve, time))
             })
             .or_else(|| Some((self.harmony?, song_step)))
     }
@@ -197,8 +216,19 @@ impl Project {
     /// The context a chain's notes are evaluated in when they sound at `song_step`: the
     /// key there, and the harmony there when the chain inherits one.
     pub fn context_at(&self, song_step: u64, inherits: Inheritance) -> EvalContext<'_> {
-        let (root_midi, scale) = self.key_at(song_step);
-        let harmony = match self.harmony_at(song_step) {
+        self.context_for(song_step, None, inherits)
+    }
+
+    /// The context a chain's notes are evaluated in at `song_step` with optional owning
+    /// section instance (for `Own`-context section/instance items including pickups and tails).
+    pub fn context_for(
+        &self,
+        song_step: u64,
+        owner: Option<InstanceAt>,
+        inherits: Inheritance,
+    ) -> EvalContext<'_> {
+        let (root_midi, scale) = self.key_for(song_step, owner);
+        let harmony = match self.harmony_for(song_step, owner) {
             Some((curve, time)) if inherits.harmony => self
                 .value_inner(curve, time as f64)
                 .map_or(0, |degrees| degrees.round() as i16),
@@ -586,11 +616,11 @@ impl Project {
             local_step < place.length_steps,
             "Step is outside this placement"
         );
-        let song_step = place
-            .start_step
-            .checked_add(local_step)
-            .context("Placement clock overflow")?;
-        let pattern_time = place.pattern_time(song_step);
+        let song_step_i64 = i64::from(place.start_step) + i64::from(local_step);
+        let song_step = u32::try_from(song_step_i64)
+            .ok()
+            .context("Placement step falls outside song clock")?;
+        let pattern_time = place.pattern_time(song_step_i64);
         let ctx = self.context_at(u64::from(song_step), self.inheritance(part.pattern));
         let local = place.exceptions.iter().find(|o| o.step == local_step);
         let mut value = if let Some(local) = local {
@@ -668,6 +698,125 @@ impl Project {
             rem -= p;
         }
         Ok((parts[0], rem))
+    }
+
+    /// Extract a literal `Rhythm` pattern from a `Notes` pattern (literal or derived).
+    ///
+    /// For literal `Notes`, preserves every written active step; for derived or `Mini`
+    /// `Notes`, evaluates one editor period in the definition context and marks any step
+    /// that emits at least one active note.
+    pub fn extract_rhythm(&self, source: Id, id: Id, name: String) -> Result<Pattern> {
+        let pat = self.pattern(source).context("Pattern missing")?;
+        ensure!(
+            self.pattern_type(source)? == PatternType::Notes,
+            "Extract rhythm requires a Notes pattern"
+        );
+        let steps: Vec<bool> = match &pat.kind {
+            PatternKind::Notes { steps } => steps.iter().map(|s| s.active).collect(),
+            _ => {
+                let len = self.editor_period(source)?;
+                ensure!(
+                    (1..=MAX_LITERAL_STEPS).contains(&len),
+                    "Pattern period exceeds {MAX_LITERAL_STEPS} steps"
+                );
+                let ctx = self.definition_context();
+                let mut buf = Vec::with_capacity(4);
+                let mut hits = Vec::with_capacity(len);
+                for t in 0..len {
+                    buf.clear();
+                    self.evaluate_notes_events_into(&ctx, source, t as i64, &mut buf)?;
+                    hits.push(buf.iter().any(|ev| ev.step.active));
+                }
+                hits
+            }
+        };
+        Ok(Pattern {
+            id,
+            name: name.trim().into(),
+            kind: PatternKind::Rhythm { steps },
+        })
+    }
+
+    /// Extract a literal `Values(Degrees)` (`Hold`) melodic contour from a `Notes` pattern
+    /// (literal or derived).
+    ///
+    /// Degree pitches map directly to 0-based degree offsets (`degree - 1`), and fixed MIDI
+    /// pitches map to their nearest scale degree in the project key, so pairing the extracted
+    /// contour with `extract_rhythm` via `NotesFromValues` round-trips cleanly. Consecutive
+    /// identical degree values are collapsed into hold breakpoints.
+    pub fn extract_contour(&self, source: Id, id: Id, name: String) -> Result<Pattern> {
+        let pat = self.pattern(source).context("Pattern missing")?;
+        ensure!(
+            self.pattern_type(source)? == PatternType::Notes,
+            "Extract contour requires a Notes pattern"
+        );
+        let pitch_offset = |pitch: music::Pitch| -> f32 {
+            let degree = match pitch {
+                music::Pitch::Degree { degree, .. } => degree,
+                music::Pitch::Midi(midi) => self.midi_to_degree(midi).0,
+            };
+            (i32::from(degree) - 1).clamp(-63, 63) as f32
+        };
+        let mut points: Vec<ValuePoint> = Vec::new();
+        let period = match &pat.kind {
+            PatternKind::Notes { steps } => {
+                for (i, step) in steps.iter().enumerate() {
+                    if step.active {
+                        let val = pitch_offset(step.pitch);
+                        if points.last().is_none_or(|prev| prev.value != val) {
+                            points.push(ValuePoint {
+                                step: i as u32,
+                                value: val,
+                            });
+                        }
+                    }
+                }
+                steps.len() as u32
+            }
+            _ => {
+                let len = self.editor_period(source)?;
+                ensure!(
+                    (1..=MAX_LITERAL_STEPS).contains(&len),
+                    "Pattern period exceeds {MAX_LITERAL_STEPS} steps"
+                );
+                let ctx = self.definition_context();
+                let mut buf = Vec::with_capacity(4);
+                for t in 0..len {
+                    buf.clear();
+                    self.evaluate_notes_events_into(&ctx, source, t as i64, &mut buf)?;
+                    if let Some(ev) = buf
+                        .iter()
+                        .filter(|ev| ev.step.active)
+                        .min_by(|a, b| a.offset.total_cmp(&b.offset))
+                    {
+                        let val = pitch_offset(ev.step.pitch);
+                        if points.last().is_none_or(|prev| prev.value != val) {
+                            points.push(ValuePoint {
+                                step: t as u32,
+                                value: val,
+                            });
+                        }
+                    }
+                }
+                len as u32
+            }
+        };
+        if points.is_empty() {
+            points.push(ValuePoint {
+                step: 0,
+                value: 0.0,
+            });
+        }
+        Ok(Pattern {
+            id,
+            name: name.trim().into(),
+            kind: PatternKind::Values {
+                unit: ValueUnit::Degrees,
+                period,
+                mode: ValueMode::Hold,
+                points,
+            },
+        })
     }
 
     pub fn pitch_midi(&self, degree: i16, accidental: i8, semitones: i32) -> u8 {

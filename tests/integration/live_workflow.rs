@@ -630,8 +630,8 @@ fn a_part_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
         .expect("the kept part");
     assert_eq!(kept.start_step % 16, 0);
     for other in placements.iter().filter(|p| p.id != kept.id) {
-        let overlaps = other.start_step < kept.start_step + kept.length_steps
-            && kept.start_step < other.start_step + other.length_steps;
+        let overlaps = other.start_step < kept.start_step + kept.length_steps as i32
+            && kept.start_step < other.start_step + other.length_steps as i32;
         assert!(!overlaps, "kept parts never overlap the arrangement");
     }
     keys(&mut app, ["Home"]);

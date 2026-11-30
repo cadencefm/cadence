@@ -168,6 +168,43 @@ impl WorkflowDraft {
                     );
                 }
             }
+            DraftField::SectionHarmony => {
+                let song_harmony = project
+                    .harmony
+                    .and_then(|id| project.pattern(id))
+                    .map_or_else(
+                        || "Inherit song harmony (none set)".into(),
+                        |p| format!("Inherit song harmony ({})", p.name),
+                    );
+                out.push(Candidate {
+                    view: DraftCandidate {
+                        id: None,
+                        key: Some('n'),
+                        label: "None (Song)".into(),
+                        detail: song_harmony,
+                    },
+                    choice: Choice::OptionalId(None),
+                });
+                for p in &project.patterns {
+                    if project.pattern_type(p.id).ok()
+                        == Some(PatternType::Values(ValueUnit::Degrees))
+                    {
+                        out.push(Candidate {
+                            view: DraftCandidate {
+                                id: Some(p.id),
+                                key: None,
+                                label: p.name.clone(),
+                                detail: format!(
+                                    "Degrees · {} steps · #{}",
+                                    project.pattern_period(p.id).unwrap_or(0),
+                                    p.id
+                                ),
+                            },
+                            choice: Choice::OptionalId(Some(p.id)),
+                        });
+                    }
+                }
+            }
             DraftField::InstrumentKind => {
                 for (key, label, tmpl, detail) in [
                     (
@@ -186,7 +223,7 @@ impl WorkflowDraft {
                         'd',
                         "Kit / Multi-Zone",
                         RackTemplate::Kit,
-                        "Blank multi-zone Kit Rack, sample folder import, or Drum/Kit presets",
+                        "Blank multi-zone Kit Rack, sample folder import, or Kit presets",
                     ),
                     (
                         'u',
@@ -305,20 +342,17 @@ impl WorkflowDraft {
                     },
                     choice: Choice::KitSource(KitSourceChoice::Folder),
                 });
-                // Prioritize multi-zone / Kit-categorized presets ahead of single-zone patches.
-                for want_kit in [true, false] {
-                    for kit in self.rack_presets.iter().filter(|p| p.is_kit == want_kit) {
-                        let cat = kit.category.as_deref().unwrap_or("Rack");
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: None,
-                                key: None,
-                                label: kit.name.clone(),
-                                detail: format!("{} · {cat} preset", kit.id),
-                            },
-                            choice: Choice::KitSource(KitSourceChoice::Preset(kit.id.clone())),
-                        });
-                    }
+                for kit in self.rack_presets.iter().filter(|p| p.is_kit) {
+                    let cat = kit.category.as_deref().unwrap_or("Rack");
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: None,
+                            key: None,
+                            label: kit.name.clone(),
+                            detail: format!("{} · {cat} preset", kit.id),
+                        },
+                        choice: Choice::KitSource(KitSourceChoice::Preset(kit.id.clone())),
+                    });
                 }
             }
             DraftField::Phase => {
@@ -894,7 +928,7 @@ impl WorkflowDraft {
                     (
                         'p',
                         BounceActionChoice::EditCreatePart,
-                        "Trigger part (--part)",
+                        "Trigger part",
                         format!(
                             "Current: {}",
                             if self.bounce_create_part { "Yes" } else { "No" }
@@ -1077,7 +1111,7 @@ impl WorkflowDraft {
                 } else {
                     (
                         "Bounce WAV into target only",
-                        "Yes (--part)",
+                        "Yes",
                         "Also create a trigger Notes pattern, Part, and placement",
                     )
                 };
@@ -1409,10 +1443,16 @@ impl WorkflowDraft {
                 self.phase,
                 self.offset.trim().parse::<i32>().unwrap_or(0)
             ),
-            WorkflowKind::Section | WorkflowKind::EditSection(_) => format!(
-                "Section {} · start {} · length {} · jump with 1–0 / Alt+1–0",
-                self.name, self.start, self.duration
-            ),
+            WorkflowKind::Section | WorkflowKind::EditSection(_) => {
+                let harm = self
+                    .section_harmony
+                    .and_then(|id| project.pattern(id))
+                    .map_or_else(String::new, |p| format!(" · follows {}", p.name));
+                format!(
+                    "Section {} · start {} · length {}{harm} · jump with Alt+1–0",
+                    self.name, self.start, self.duration
+                )
+            }
             WorkflowKind::Channel => format!(
                 "{} channel '{}' → {}",
                 self.channel_kind.label(),
@@ -1522,20 +1562,33 @@ impl WorkflowDraft {
                 self.instrument_name(project)
             );
         }
-        let preview = if let Some(RefChoice::Existing(id)) = self.pattern {
-            project
-                .pattern(id)
-                .map(|p| {
+        let preview_pattern = match self.kind {
+            WorkflowKind::Part | WorkflowKind::PlacedPart => match self.pattern {
+                Some(RefChoice::Existing(id)) => Some(id),
+                _ => None,
+            },
+            WorkflowKind::Place if self.part == Some(RefChoice::New) => match self.pattern {
+                Some(RefChoice::Existing(id)) => Some(id),
+                _ => None,
+            },
+            WorkflowKind::FreezePattern(id) => Some(id),
+            WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => match self.mod_pattern {
+                Some(RefChoice::Existing(id)) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        };
+        let preview = preview_pattern
+            .and_then(|id| {
+                project.pattern(id).map(|p| {
                     vec![format!(
                         "Material: {} · {} steps",
                         p.name,
                         project.pattern_period(id).unwrap_or(0)
                     )]
                 })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+            })
+            .unwrap_or_default();
         let esc_label = if !self.query.is_empty() {
             "clear filter"
         } else {
@@ -1558,6 +1611,7 @@ impl WorkflowDraft {
                 ("b", "browse files"),
                 ("s", "blank sampler"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1567,6 +1621,7 @@ impl WorkflowDraft {
                 ("/", "filter"),
                 ("A", "audition"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1575,6 +1630,7 @@ impl WorkflowDraft {
                 ("shortcut", "choose"),
                 ("j/k", "select"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1583,6 +1639,7 @@ impl WorkflowDraft {
                 ("j/k", "choose"),
                 ("/", "filter"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1597,42 +1654,14 @@ impl WorkflowDraft {
                     },
                 ),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel draft"),
             ]
         };
         let candidates: Vec<DraftCandidate> = choices.into_iter().map(|c| c.view).collect();
         DraftView {
-            title: match self.kind {
-                WorkflowKind::Instrument => "NEW INSTRUMENT",
-                WorkflowKind::RenameInstrument(_) => "RENAME INSTRUMENT",
-                WorkflowKind::Part => "NEW PART",
-                WorkflowKind::RenamePart(_) => "RENAME PART",
-                WorkflowKind::Lane => "NEW LANE",
-                WorkflowKind::RenameLane(_) => "RENAME LANE",
-                WorkflowKind::EditLanePart { .. } => "EDIT LAUNCHPAD ENTRY",
-                WorkflowKind::FreezePattern(_) => "FREEZE PATTERN",
-                WorkflowKind::Place => "PLACE PART",
-                WorkflowKind::PlacedPart => "NEW PLACED PART",
-                WorkflowKind::Section => "NEW SECTION",
-                WorkflowKind::EditSection(_) => "EDIT SECTION",
-                WorkflowKind::Channel => "NEW CHANNEL",
-                WorkflowKind::RenameChannel(_) => "RENAME CHANNEL",
-                WorkflowKind::RenameMacro(_) => "RENAME MACRO",
-                WorkflowKind::Effect => "ADD EFFECT",
-                WorkflowKind::RenameEffect(_) => "RENAME EFFECT",
-                WorkflowKind::MoveEffect(_) => "MOVE EFFECT",
-                WorkflowKind::Send => "CHANNEL SEND",
-                WorkflowKind::Duck => "NEW DUCK",
-                WorkflowKind::EditDuck(_) => "EDIT DUCK",
-                WorkflowKind::Modulation => "NEW MODULATION",
-                WorkflowKind::EditModulation(_) => "EDIT MODULATION",
-                WorkflowKind::ZoneImportFolder(_) => "IMPORT ZONE FOLDER",
-                WorkflowKind::SavePreset(_) => "SAVE PRESET",
-                WorkflowKind::Bounce => "BOUNCE / RESAMPLE",
-                WorkflowKind::Record => "RECORD AUDIO INPUT",
-            }
-            .into(),
+            title: self.kind.title().into(),
             fields: self
                 .fields()
                 .into_iter()
@@ -1759,6 +1788,10 @@ impl WorkflowDraft {
             DraftField::PartVelocity => self.part_velocity.clone(),
             DraftField::Start => self.start.clone(),
             DraftField::Duration => self.duration.clone(),
+            DraftField::SectionHarmony => self
+                .section_harmony
+                .and_then(|id| project.pattern(id))
+                .map_or_else(|| "None (Song)".into(), |p| p.name.clone()),
             DraftField::Offset => format!("{} steps", self.offset),
             DraftField::InstrumentKind => self.rack_template.label().into(),
             DraftField::Preset => match &self.preset {
@@ -1873,7 +1906,7 @@ impl WorkflowDraft {
                     if self.kind == WorkflowKind::Record {
                         "Yes (Arrange)".into()
                     } else {
-                        "Yes (--part)".into()
+                        "Yes".into()
                     }
                 } else {
                     "No".into()

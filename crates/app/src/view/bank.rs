@@ -135,7 +135,7 @@ impl App {
             let staged_release = self.staged_release_on_lane(lane_id);
             let arranged = sheets
                 .at(lane_id, heard)
-                .map(|played| played.placement.part)
+                .and_then(|played| played.as_play().map(|p| p.part))
                 .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
             let all_parts = self.lane_parts(lane_id);
             let total_parts = all_parts.len();

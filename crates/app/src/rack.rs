@@ -258,13 +258,15 @@ impl App {
         cols[col].get(row).copied()
     }
 
-    /// Move Patchbay cursor onto a specific module ID if present in `zone`.
+    /// Move Patchbay cursor onto a specific module ID if present in `zone`, clearing any
+    /// previously selected cable so subsequent actions target the newly focused module.
     pub(crate) fn focus_patchbay_module(&mut self, zone: &RackZone, module_id: u16) {
         let cols = patchbay_columns(zone);
         for (c, col) in cols.iter().enumerate() {
             if let Some(r) = col.iter().position(|&id| id == module_id) {
                 self.rack_ui.patchbay_col = c;
                 self.rack_ui.patchbay_row = r;
+                self.rack_ui.patchbay_cable_id = None;
                 return;
             }
         }
@@ -302,7 +304,7 @@ impl App {
                     .into()
             }
             RackTab::Patchbay => {
-                "Rack · Patchbay · hjkl move · w/b cable · e edit amt · c patch · x cut · Enter panel"
+                "Rack · Patchbay · hjkl node · w/b cable · e edit · c/C/x patch/amt/cut · Enter panel"
                     .into()
             }
             RackTab::Zones => {
@@ -388,7 +390,7 @@ impl App {
             .unwrap_or(false);
         let fb = if is_fb { " [z-1]" } else { "" };
         format!(
-            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb} · e edit amt · c repatch · Enter exact · x cut",
+            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb} · hjkl node · e edit · C/Enter amt · c repatch · x cut",
             c.to_port.slug()
         )
     }
@@ -2643,6 +2645,7 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.status, "Cancelled");
         assert!(app.instrument(lead_id).is_some());
 
         app.press_keys(["X", "y"]).unwrap();
@@ -2710,5 +2713,81 @@ mod tests {
         // Switching away to Panel disables watch target cleanly.
         app.rack_ui.tab = RackTab::Panel;
         assert_eq!(app.active_patchbay_target(), None);
+    }
+
+    #[test]
+    fn patchbay_add_module_clears_selected_cable_before_connect() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/patchbay-add.json"))
+            .expect("init app");
+        let inst_id = app.doc.project().instruments[0].id;
+        app.open_instrument(inst_id).unwrap();
+        app.rack_ui.tab = RackTab::Patchbay;
+
+        // Select an existing cable so `patchbay_cable_id` is populated.
+        let cable_id = app.instrument(inst_id).unwrap().rack.zones[0].cables[0].id;
+        app.rack_ui.patchbay_cable_id = Some(cable_id);
+        let mod_ids_before: Vec<u16> = app.instrument(inst_id).unwrap().rack.zones[0]
+            .modules
+            .iter()
+            .map(|m| m.id)
+            .collect();
+
+        // Add a new module (`a` -> item `5`, Lfo) and confirm the stale cable selection clears.
+        app.press_keys(["a"]).unwrap();
+        assert_eq!(app.mode_name(), "PICK");
+        app.press_keys(["5"]).unwrap();
+        assert_eq!(app.rack_ui.patchbay_cable_id, None);
+
+        let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+        let added = zone
+            .modules
+            .iter()
+            .find(|m| !mod_ids_before.contains(&m.id))
+            .expect("new module added");
+        assert_eq!(app.focused_patchbay_module_in(zone), Some(added.id));
+
+        // Pressing `c` immediately patches from the newly added module rather than re-patching the old cable.
+        let added_name = added.name.clone();
+        app.press_keys(["c"]).unwrap();
+        assert_eq!(app.mode_name(), "PICK");
+        let picker = app.picker_view().expect("connect picker");
+        assert!(
+            picker
+                .title
+                .starts_with(&format!("PATCH FROM {added_name}")),
+            "expected PATCH FROM {added_name}, got: {}",
+            picker.title
+        );
+    }
+
+    #[test]
+    fn patchbay_tab_and_cable_status_advertise_node_navigation_and_amount_shortcut() {
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("/tmp/patchbay-status.json"))
+                .expect("init app");
+        let inst_id = app.doc.project().instruments[0].id;
+        app.open_instrument(inst_id).unwrap();
+        app.rack_ui.tab = RackTab::Panel;
+
+        app.step_rack_tab(1);
+        assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
+        assert!(
+            app.status.contains("hjkl node") && !app.status.contains("hjkl move"),
+            "Patchbay tab status must advertise 'hjkl node', got: {}",
+            app.status
+        );
+        assert!(
+            app.status.contains("c/C/x patch/amt/cut"),
+            "Patchbay tab status must advertise c/C/x, got: {}",
+            app.status
+        );
+
+        let zone = app.active_rack_zone(inst_id).unwrap().clone();
+        let cable_id = zone.cables[0].id;
+        let summary = app.describe_patchbay_cable(&zone, cable_id);
+        assert!(
+            summary.contains("hjkl node") && summary.contains("C/Enter amt"),
+            "Patchbay cable summary must include 'hjkl node' and 'C/Enter amt', got: {summary}"
+        );
     }
 }

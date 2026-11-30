@@ -1185,56 +1185,50 @@ impl AudioRuntime {
     pub fn snapshot(&self) -> AudioSnapshot {
         self.shared.reclaim_all();
         let end = self.shared.wave_write.load(Ordering::Acquire);
-        let waveform = (0..WAVE_SAMPLES)
-            .map(|index| {
-                f32::from_bits(
-                    self.shared.waveform[(end + index) % WAVE_SAMPLES].load(Ordering::Relaxed),
-                )
-            })
-            .collect();
+        let mut waveform = vec![0.0_f32; WAVE_SAMPLES];
+        Shared::read_wave_ring(&self.shared.waveform, end, &mut waveform);
 
         // Seqlock reader with explicit Acquire fence and up to 3 retries for weak-order CPUs.
+        // Preallocate scratch buffers once outside the retry loop to avoid per-attempt allocations.
         let mut track_count = 0usize;
         let mut track_ids = [0u64; MAX_INSTRUMENTS];
         let mut track_waveforms: Vec<Vec<f32>> = Vec::new();
+        let mut scratch_ids = [0u64; MAX_INSTRUMENTS];
+        let mut scratch_waves: Vec<Vec<f32>> = Vec::new();
         for _ in 0..3 {
             let gen1 = self.shared.scope_generation.load(Ordering::Acquire);
             if !gen1.is_multiple_of(2) {
                 std::hint::spin_loop();
                 continue;
             }
-            let seq1 = self.shared.scope_sequence.load(Ordering::Acquire);
-            let page = self.shared.scope_page.load(Ordering::Acquire).min(1);
             let tc = self
                 .shared
                 .track_count
                 .load(Ordering::Acquire)
                 .min(MAX_INSTRUMENTS);
-            let ids = std::array::from_fn(|i| self.shared.track_ids[i].load(Ordering::Relaxed));
-            let waves: Vec<Vec<f32>> = (0..tc)
-                .map(|track| {
-                    (0..WAVE_SAMPLES)
-                        .map(|i| {
-                            f32::from_bits(
-                                self.shared.track_waveform[track][page * WAVE_SAMPLES + i]
-                                    .load(Ordering::Relaxed),
-                            )
-                        })
-                        .collect()
-                })
-                .collect();
+            let end = self.shared.track_wave_write.load(Ordering::Acquire);
+            for (i, slot) in scratch_ids.iter_mut().enumerate() {
+                *slot = self.shared.track_ids[i].load(Ordering::Relaxed);
+            }
+            if scratch_waves.len() < tc {
+                scratch_waves.resize_with(tc, || vec![0.0_f32; WAVE_SAMPLES]);
+            }
+            for (track, dst) in scratch_waves.iter_mut().take(tc).enumerate() {
+                Shared::read_wave_ring(&self.shared.track_waveform[track], end, dst);
+            }
             fence(Ordering::Acquire);
             let gen2 = self.shared.scope_generation.load(Ordering::Relaxed);
-            let seq2 = self.shared.scope_sequence.load(Ordering::Relaxed);
-            if gen1 == gen2 && seq1 == seq2 {
+            if gen1 == gen2 {
+                scratch_waves.truncate(tc);
                 track_count = tc;
-                track_ids = ids;
-                track_waveforms = waves;
+                track_ids = scratch_ids;
+                track_waveforms = scratch_waves;
                 break;
             }
         }
 
         let mut channel_meters = Vec::new();
+        let mut scratch_channel_meters = Vec::with_capacity(MAX_CHANNELS);
         let mut effect_meters = [EffectMeter::default(); MAX_EFFECT_DEVICES];
         let mut effect_meter_count = 0usize;
         let mut rack_activity = RackActivityTelemetry::default();
@@ -1244,12 +1238,13 @@ impl AudioRuntime {
                 std::hint::spin_loop();
                 continue;
             }
-            let cm: Vec<_> = self
-                .shared
-                .mixer_meters
-                .iter()
-                .filter_map(SharedChannelMeter::read)
-                .collect();
+            scratch_channel_meters.clear();
+            scratch_channel_meters.extend(
+                self.shared
+                    .mixer_meters
+                    .iter()
+                    .filter_map(SharedChannelMeter::read),
+            );
             let mut em = [EffectMeter::default(); MAX_EFFECT_DEVICES];
             let mut em_count = 0usize;
             for slot in self.shared.effect_meters.iter() {
@@ -1264,7 +1259,7 @@ impl AudioRuntime {
             fence(Ordering::Acquire);
             let gen2 = self.shared.mixer_meter_generation.load(Ordering::Relaxed);
             if gen1 == gen2 {
-                channel_meters = cm;
+                channel_meters = scratch_channel_meters;
                 effect_meters = em;
                 effect_meter_count = em_count;
                 rack_activity = ra;

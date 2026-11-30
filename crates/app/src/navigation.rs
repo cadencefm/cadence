@@ -97,6 +97,9 @@ impl App {
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.source_cursor = 0;
+        if let Some(id) = pattern {
+            self.sync_kit_octave_for_pattern(id, EditScope::Definition, true);
+        }
     }
     pub(super) fn follow_deck(&mut self) {
         self.sync_view();
@@ -438,7 +441,7 @@ impl App {
         }
         if self
             .selected_placement
-            .is_some_and(|id| self.placement(id).is_none())
+            .is_some_and(|id| self.block(id).is_none())
         {
             self.selected_placement = None;
             self.scope = EditScope::Definition;
@@ -500,27 +503,33 @@ impl App {
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.query.clear();
+        self.sync_kit_octave_for_pattern(id, EditScope::Definition, true);
         Ok(())
     }
     pub(super) fn select_placement(&mut self, id: Id) -> Result<()> {
-        ensure!(self.placement(id).is_some(), "Placement missing");
+        ensure!(self.block(id).is_some(), "Placement missing");
         self.push_back();
         self.set_placement_context(id)?;
         self.show_detail(Detail::Placement(id));
         Ok(())
     }
     pub(super) fn set_placement_context(&mut self, id: Id) -> Result<()> {
-        let (l, p) = self.placement(id).context("Placement missing")?;
-        let (lane, part, start) = (l.id, p.part, p.start_step);
-        let b = self.part(part).context("Part missing")?;
-        let (pattern, instrument) = (b.pattern, b.instrument);
+        let block = self.block(id).context("Placement missing")?;
         self.suspend_follow();
-        self.selected_lane = Some(lane);
+        self.selected_lane = Some(block.lane);
         self.selected_placement = Some(id);
-        self.selected_part = Some(part);
-        self.selected_pattern = Some(pattern);
-        self.selected_instrument = Some(instrument);
-        self.arrange_ui.step = start;
+        self.arrange_ui.step = block.start_step().max(0) as u32;
+        if let Some(p) = block.as_play() {
+            let (pattern, instrument) = {
+                let b = self.part(p.part).context("Part missing")?;
+                (b.pattern, b.instrument)
+            };
+            self.selected_part = Some(p.part);
+            self.selected_pattern = Some(pattern);
+            self.selected_instrument = Some(instrument);
+        } else {
+            self.selected_part = None;
+        }
         Ok(())
     }
     pub fn open_instrument(&mut self, id: Id) -> Result<()> {
@@ -574,7 +583,13 @@ impl App {
     // ── Public Deck, Focus, Mode & Overlay View Helpers ──
 
     pub fn open_deck(&mut self, deck: DeckKind) -> Result<Outcome> {
-        self.focus_docked_deck(deck)
+        let out = self.focus_docked_deck(deck)?;
+        if deck == DeckKind::Pattern {
+            if let Some(id) = self.selected_pattern {
+                self.sync_kit_octave_for_pattern(id, self.scope, true);
+            }
+        }
+        Ok(out)
     }
 
     pub fn set_zoomed(&mut self, zoomed: bool) {
@@ -785,8 +800,15 @@ impl App {
             }
             Some(layout::DeckKind::Arrange) => {
                 self.suspend_follow();
-                let ids: Vec<_> = self.doc.project().lanes.iter().map(|l| l.id).collect();
-                self.selected_lane = move_id(self.selected_lane, &ids, delta);
+                let groups = self.arrange_visible_groups();
+                if !groups.is_empty() {
+                    let cur = self
+                        .selected_lane
+                        .and_then(|sel| groups.iter().position(|g| g.lane_ids.contains(&sel)))
+                        .unwrap_or(0) as isize;
+                    let next = (cur + delta).clamp(0, groups.len() as isize - 1) as usize;
+                    self.selected_lane = Some(groups[next].primary_lane_id);
+                }
                 self.select_at_cursor();
             }
             Some(layout::DeckKind::Pattern) => {
@@ -821,22 +843,25 @@ impl App {
                 .project()
                 .sheets()
                 .at(lane, u64::from(self.arrange_ui.step))
-                .map(|played| played.placement.id)
+                .map(cadence_core::material::Played::id)
         });
         self.selected_placement = selected;
-        if selected.is_none() {
-            self.selected_part = None;
-        }
-        if let Some(id) = selected {
-            if let Some((_, p)) = self.placement(id) {
-                let b = p.part;
+        match selected.and_then(|id| self.block(id)) {
+            Some(Block {
+                kind: BlockKind::Play { placement, .. },
+                ..
+            }) => {
+                let part_id = placement.part;
                 let (pattern, instrument) = self
-                    .part(b)
+                    .part(part_id)
                     .map(|b| (Some(b.pattern), Some(b.instrument)))
                     .unwrap_or((None, None));
-                self.selected_part = Some(b);
+                self.selected_part = Some(part_id);
                 self.selected_pattern = pattern;
                 self.selected_instrument = instrument;
+            }
+            _ => {
+                self.selected_part = None;
             }
         }
         self.normalize_arrangement_event();
@@ -915,6 +940,9 @@ impl App {
                     self.scope = EditScope::Placement(id);
                     self.cursor = 0;
                     self.clamp_note_voice();
+                    if let Some(pat_id) = self.selected_pattern {
+                        self.sync_kit_octave_for_pattern(pat_id, EditScope::Placement(id), true);
+                    }
                 }
                 ControlTarget::Duck(id) => {
                     return self.begin_workflow(WorkflowKind::EditDuck(id));
@@ -1081,5 +1109,564 @@ impl App {
             }
             _ => Ok(Outcome::default()),
         }
+    }
+
+    /// Channel associated with the currently focused deck's active lane, part, pattern,
+    /// instrument, effect, or channel.
+    pub(crate) fn active_track_channel(&self) -> Option<ChannelRef> {
+        let instrument = match self.focused_deck_kind() {
+            Some(layout::DeckKind::Channel) => match self.detail {
+                Detail::Channel(ch) => return Some(ch),
+                _ => return None,
+            },
+            Some(layout::DeckKind::Effect) => match self.detail {
+                Detail::Effect(dev) => return self.effect(dev).map(|(ch, _)| ch),
+                _ => return None,
+            },
+            Some(layout::DeckKind::Instrument) => self.detail_instrument(),
+            Some(layout::DeckKind::Part) => match self.detail {
+                Detail::Part(id) => self.part(id).map(|p| p.instrument),
+                _ => None,
+            },
+            Some(layout::DeckKind::Placement) => match self.detail {
+                Detail::Placement(id) => self
+                    .block(id)
+                    .and_then(|b| b.as_play().map(|p| p.part))
+                    .and_then(|part_id| self.part(part_id))
+                    .map(|p| p.instrument),
+                _ => None,
+            },
+            Some(layout::DeckKind::Sample) => self
+                .focused_sample_target()
+                .map(|(inst, _, _)| inst)
+                .or_else(|| self.active_instrument()),
+            Some(layout::DeckKind::Pattern) => self
+                .selected_pattern
+                .and_then(|pat| self.pattern_instrument_id(pat, self.scope))
+                .or_else(|| self.active_instrument()),
+            Some(layout::DeckKind::Arrange) => self
+                .selected_part
+                .and_then(|id| self.part(id))
+                .map(|p| p.instrument)
+                .or_else(|| {
+                    self.selected_lane
+                        .and_then(|id| self.lane(id))
+                        .and_then(|lane| self.lane_instruments(lane).into_iter().next())
+                })
+                .or_else(|| {
+                    self.selected_lane
+                        .is_none()
+                        .then(|| self.active_instrument())
+                        .flatten()
+                }),
+            Some(layout::DeckKind::Bank) => self
+                .selected_part
+                .and_then(|id| self.part(id))
+                .map(|p| p.instrument)
+                .or_else(|| {
+                    self.selected_pattern
+                        .and_then(|pat| self.pattern_instrument_id(pat, EditScope::Definition))
+                })
+                .or_else(|| self.active_instrument()),
+            Some(layout::DeckKind::Graph) => match self.selected_graph_target() {
+                Some(crate::view::GraphTarget::Channel(ch)) => return Some(ch),
+                Some(crate::view::GraphTarget::Effect(dev)) => {
+                    return self.effect(dev).map(|(ch, _)| ch);
+                }
+                Some(crate::view::GraphTarget::Instrument(id)) => Some(id),
+                Some(crate::view::GraphTarget::Part(id)) => self.part(id).map(|p| p.instrument),
+                _ => self.active_instrument(),
+            },
+            _ => self
+                .selected_part
+                .and_then(|id| self.part(id))
+                .map(|p| p.instrument)
+                .or_else(|| self.active_instrument()),
+        };
+        let inst = instrument.and_then(|id| self.instrument(id))?;
+        Some(ChannelRef::Channel(inst.channel))
+    }
+
+    /// Resolve the instrument associated with `pattern_id` in `scope`:
+    /// 1. Placement scope -> that placement's part's instrument.
+    /// 2. Currently selected part if it reads `pattern_id` (directly or via derivation).
+    /// 3. Any part reading `pattern_id` (preferring `selected_instrument` and direct readers).
+    /// 4. Unattached pattern (no consuming parts yet) -> active/selected instrument.
+    pub(crate) fn pattern_instrument_id(&self, pattern_id: Id, scope: EditScope) -> Option<Id> {
+        if let EditScope::Placement(pid) = scope {
+            if let Some((_, pl)) = self.placement(pid) {
+                if let Some(part) = self.part(pl.part) {
+                    return Some(part.instrument);
+                }
+            }
+        }
+        let project = self.doc.project();
+        let reads = |part: &Part| {
+            part.pattern == pattern_id || project.derives_from(part.pattern, pattern_id)
+        };
+        if let Some(part) = self.selected_part.and_then(|id| self.part(id)) {
+            if reads(part) {
+                return Some(part.instrument);
+            }
+        }
+        let mut direct_first: Option<Id> = None;
+        let mut derived_first: Option<Id> = None;
+        let mut selected_matches_direct = false;
+        let mut selected_matches_derived = false;
+        for part in &project.parts {
+            if part.pattern == pattern_id {
+                if direct_first.is_none() {
+                    direct_first = Some(part.instrument);
+                }
+                if self.selected_instrument == Some(part.instrument) {
+                    selected_matches_direct = true;
+                }
+            } else if project.derives_from(part.pattern, pattern_id) {
+                if derived_first.is_none() {
+                    derived_first = Some(part.instrument);
+                }
+                if self.selected_instrument == Some(part.instrument) {
+                    selected_matches_derived = true;
+                }
+            }
+        }
+        if selected_matches_direct {
+            return self.selected_instrument;
+        }
+        if let Some(id) = direct_first {
+            return Some(id);
+        }
+        if selected_matches_derived {
+            return self.selected_instrument;
+        }
+        if let Some(id) = derived_first {
+            return Some(id);
+        }
+        self.active_instrument().or(self.selected_instrument)
+    }
+
+    /// Snap the keyboard note octave onto a multi-zone Kit's lowest zone octave when opening
+    /// an empty Notes pattern (`require_empty = true`) or entering Step Insert from an octave
+    /// outside the Kit's `[min_zone..=max_zone]` span (`require_empty = false`).
+    pub(crate) fn sync_kit_octave_for_pattern(
+        &mut self,
+        pattern_id: Id,
+        scope: EditScope,
+        require_empty: bool,
+    ) {
+        let project = self.doc.project();
+        if !matches!(
+            project.pattern_type(pattern_id),
+            Ok(cadence_core::material::PatternType::Notes)
+        ) {
+            return;
+        }
+        let Some(inst_id) = self.pattern_instrument_id(pattern_id, scope) else {
+            return;
+        };
+        let Some(layout) = kit_zone_layout(project, inst_id) else {
+            return;
+        };
+        let Some((default_octave, _center_midi)) = kit_default_octave_and_center(project, inst_id)
+        else {
+            return;
+        };
+        let placement = match scope {
+            EditScope::Placement(pid) => self.placement(pid).map(|(_, pl)| pl),
+            EditScope::Definition => None,
+        };
+        if require_empty && !pattern_notes_empty(project, pattern_id, placement.as_ref()) {
+            return;
+        }
+        if require_empty
+            || !octave_overlaps_range(self.input.octave, layout.raw_min_midi, layout.raw_max_midi)
+        {
+            self.input.octave = default_octave;
+        }
+    }
+}
+
+/// Active zone pitch bounds and default keyboard octave for a multi-zone Kit (`zones.len() > 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KitZoneLayout {
+    pub raw_min_midi: u8,
+    pub raw_max_midi: u8,
+    pub min_midi: u8,
+    pub max_midi: u8,
+    pub default_octave: i8,
+    pub center_midi: u8,
+}
+
+impl KitZoneLayout {
+    /// True when the Kit's active zones fit within a compact drum-kit span (<= 18 semitones).
+    pub(crate) fn is_compact(&self) -> bool {
+        self.max_midi.saturating_sub(self.min_midi) <= 18
+    }
+
+    /// Visible vertical pitch range for an empty Notes piano roll centered on the Kit's zones,
+    /// biased around `center_midi` so the lowest octave of pads (`C2` through `Bb2`/`C3`) is
+    /// immediately visible.
+    pub(crate) fn empty_pitch_range(&self) -> (u8, u8) {
+        if self.is_compact() {
+            let half_below = self
+                .center_midi
+                .saturating_sub(self.min_midi)
+                .saturating_add(1);
+            let lo = self.center_midi.saturating_sub(half_below);
+            let hi = self
+                .max_midi
+                .saturating_add(2)
+                .max(lo.saturating_add(13))
+                .min(127);
+            (lo, hi)
+        } else {
+            let lo = self
+                .center_midi
+                .saturating_sub(10)
+                .min(self.min_midi.saturating_sub(1));
+            let hi = lo.saturating_add(19).min(127);
+            (lo, hi)
+        }
+    }
+}
+
+fn zone_anchor_span(zone: &cadence_core::rack::RackZone) -> (u8, u8) {
+    if zone.high_midi.saturating_sub(zone.low_midi) > 24 {
+        let anchor = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+        (anchor, anchor)
+    } else {
+        (zone.low_midi, zone.high_midi)
+    }
+}
+
+/// Compute active zone bounds, default keyboard octave, and vertical center MIDI note
+/// for any multi-zone instrument (`zones.len() > 1`). Returns `None` for single-zone instruments.
+pub(crate) fn kit_zone_layout(project: &Project, instrument_id: Id) -> Option<KitZoneLayout> {
+    let inst = project.instrument(instrument_id)?;
+    if inst.rack.zones.len() <= 1 {
+        return None;
+    }
+    let mut raw_min_midi = u8::MAX;
+    let mut raw_max_midi = 0u8;
+    let mut min_midi = u8::MAX;
+    let mut max_midi = 0u8;
+    for zone in &inst.rack.zones {
+        raw_min_midi = raw_min_midi.min(zone.low_midi);
+        raw_max_midi = raw_max_midi.max(zone.high_midi);
+        let (lo, hi) = zone_anchor_span(zone);
+        min_midi = min_midi.min(lo);
+        max_midi = max_midi.max(hi);
+    }
+    if min_midi > max_midi {
+        return None;
+    }
+    let default_octave = ((min_midi / 12) as i8 - 1).clamp(0, 8);
+    let center_midi = if max_midi.saturating_sub(min_midi) <= 18 {
+        ((u16::from(min_midi) + u16::from(max_midi)) / 2) as u8
+    } else {
+        min_midi.saturating_add(9).min(max_midi)
+    };
+    Some(KitZoneLayout {
+        raw_min_midi,
+        raw_max_midi,
+        min_midi,
+        max_midi,
+        default_octave,
+        center_midi,
+    })
+}
+
+/// Return `(default_octave, center_midi)` for a multi-zone Kit (`zones.len() > 1`).
+pub(crate) fn kit_default_octave_and_center(
+    project: &Project,
+    instrument_id: Id,
+) -> Option<(i8, u8)> {
+    let layout = kit_zone_layout(project, instrument_id)?;
+    Some((layout.default_octave, layout.center_midi))
+}
+
+/// Compact per-MIDI zone labels `(midi, zone_name)` for multi-zone instruments (`zones.len() > 1`),
+/// sorted ascending and deduplicated by MIDI note.
+pub(crate) fn kit_zone_labels(project: &Project, instrument_id: Id) -> Vec<(u8, String)> {
+    let Some(inst) = project.instrument(instrument_id) else {
+        return Vec::new();
+    };
+    if inst.rack.zones.len() <= 1 {
+        return Vec::new();
+    }
+    let mut entries: Vec<(u8, String)> = Vec::new();
+    for zone in &inst.rack.zones {
+        let name = zone.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (lo, hi) = if zone.high_midi.saturating_sub(zone.low_midi) <= 12 {
+            (zone.low_midi, zone.high_midi)
+        } else {
+            let anchor = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+            (anchor, anchor)
+        };
+        for midi in lo..=hi {
+            if !entries.iter().any(|(m, _)| *m == midi) {
+                entries.push((midi, name.to_string()));
+            }
+        }
+    }
+    entries.sort_by_key(|(midi, _)| *midi);
+    entries
+}
+
+pub(crate) fn octave_overlaps_range(octave: i8, min_midi: u8, max_midi: u8) -> bool {
+    let oct_lo = crate::input::midi_note(octave, 0);
+    let oct_hi = crate::input::midi_note(octave, 11);
+    oct_lo <= max_midi && oct_hi >= min_midi
+}
+
+fn pattern_notes_empty(project: &Project, pattern_id: Id, placement: Option<&Placement>) -> bool {
+    if placement.is_some_and(|pl| pl.exceptions.iter().any(|e| e.value.active)) {
+        return false;
+    }
+    let Some(pat) = project.pattern(pattern_id) else {
+        return true;
+    };
+    match &pat.kind {
+        PatternKind::Notes { steps } => steps.iter().all(|s| !s.active),
+        _ => {
+            let len = project.pattern_period(pattern_id).unwrap_or(16).min(64) as i64;
+            (0..len).all(|t| {
+                !matches!(
+                    project.evaluate_pattern(pattern_id, t),
+                    Ok(PatternValue::Notes(s)) if s.active
+                )
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{InstrumentInstance, Part, Pattern, PatternKind, Project};
+    use cadence_core::music::{Pitch, Step};
+    use cadence_core::rack::{RackPatch, RackZone};
+
+    fn make_drum_kit_rack(kit_name: &str, pads: &[(u8, &str)]) -> RackPatch {
+        let zones = pads
+            .iter()
+            .enumerate()
+            .map(|(i, &(midi, name))| {
+                let mut z = RackZone::blank_sample((i + 1) as u16, name);
+                z.low_midi = midi;
+                z.high_midi = midi;
+                z.root_midi = midi;
+                z
+            })
+            .collect();
+        RackPatch {
+            kit_name: kit_name.into(),
+            zones,
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        }
+    }
+
+    #[test]
+    fn kit_default_octave_and_center_computes_pad_range_and_ignores_single_zone() {
+        let mut project = Project::empty();
+        let ch_id = 1;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        let synth_id = 2;
+        let kit_id = 3;
+        project.instruments.push(InstrumentInstance {
+            id: synth_id,
+            name: "Lead".into(),
+            channel: ch_id,
+            rack: RackPatch::default_synth(),
+        });
+        project.instruments.push(InstrumentInstance {
+            id: kit_id,
+            name: "TR-909 Synth".into(),
+            channel: ch_id,
+            rack: make_drum_kit_rack(
+                "TR-909 Synth",
+                &[
+                    (36, "Kick"),
+                    (38, "Snare"),
+                    (39, "Clap"),
+                    (42, "CH"),
+                    (46, "OH"),
+                ],
+            ),
+        });
+
+        assert_eq!(kit_default_octave_and_center(&project, synth_id), None);
+        assert!(kit_zone_labels(&project, synth_id).is_empty());
+
+        let (oct, center) =
+            kit_default_octave_and_center(&project, kit_id).expect("multi-zone kit layout");
+        assert_eq!(oct, 2, "C2 (MIDI 36) must map to keyboard octave 2");
+        assert_eq!(center, 41, "midpoint of 36..=46 must be F2 (41)");
+
+        let layout = kit_zone_layout(&project, kit_id).expect("layout");
+        let (lo, hi) = layout.empty_pitch_range();
+        assert!(
+            lo <= 36 && hi >= 46,
+            "empty pitch range ({lo}..={hi}) must show C2 Kick through Bb2 OH"
+        );
+        assert_eq!(
+            kit_zone_labels(&project, kit_id),
+            vec![
+                (36, "Kick".into()),
+                (38, "Snare".into()),
+                (39, "Clap".into()),
+                (42, "CH".into()),
+                (46, "OH".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_kit_pattern_auto_sets_octave_and_step_insert_snaps_only_when_out_of_range() {
+        let mut project = Project::empty();
+        let ch_id = 1;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        let kit_id = 10;
+        let wide_kit_id = 11;
+        project.instruments.push(InstrumentInstance {
+            id: kit_id,
+            name: "TR-909 Synth".into(),
+            channel: ch_id,
+            rack: make_drum_kit_rack(
+                "TR-909 Synth",
+                &[
+                    (36, "BD"),
+                    (37, "SD"),
+                    (38, "LT"),
+                    (42, "CH"),
+                    (43, "CP"),
+                    (46, "OH"),
+                ],
+            ),
+        });
+        project.instruments.push(InstrumentInstance {
+            id: wide_kit_id,
+            name: "TR-808".into(),
+            channel: ch_id,
+            rack: make_drum_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
+        });
+        let empty_pat_id = 20;
+        let nonempty_pat_id = 21;
+        let wide_pat_id = 22;
+        project.patterns.push(Pattern {
+            id: empty_pat_id,
+            name: "Empty Drums".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        let mut filled = vec![Step::default(); 16];
+        filled[0] = Step {
+            active: true,
+            pitch: Pitch::Midi(36),
+            velocity: 0.9,
+            gate: 0.5,
+            ..Step::default()
+        };
+        project.patterns.push(Pattern {
+            id: nonempty_pat_id,
+            name: "Kick Groove".into(),
+            kind: PatternKind::Notes {
+                steps: filled.clone(),
+            },
+        });
+        project.patterns.push(Pattern {
+            id: wide_pat_id,
+            name: "808 Groove".into(),
+            kind: PatternKind::Notes { steps: filled },
+        });
+        project.parts.push(Part {
+            id: 30,
+            name: "Drums Empty".into(),
+            pattern: empty_pat_id,
+            instrument: kit_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.parts.push(Part {
+            id: 31,
+            name: "Drums Filled".into(),
+            pattern: nonempty_pat_id,
+            instrument: kit_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.parts.push(Part {
+            id: 32,
+            name: "808 Part".into(),
+            pattern: wide_pat_id,
+            instrument: wide_kit_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+
+        let mut app = App::new_in_memory(project, "kit-octave.json".into()).unwrap();
+        app.selected_instrument = Some(kit_id);
+        assert_eq!(app.note_octave(), 4);
+
+        // Selecting an empty Kit pattern immediately snaps keyboard octave to 2 (C2 Kick).
+        app.apply(Action::SelectPattern {
+            pattern: empty_pat_id,
+        })
+        .unwrap();
+        assert_eq!(app.note_octave(), 2);
+
+        // Entering Step Insert and pressing `z` writes MIDI 36 (C2 Kick) immediately.
+        app.set_step_insert_mode().unwrap();
+        app.press_keys(["z"]).unwrap();
+        let PatternKind::Notes { steps } = &app.pattern(empty_pat_id).unwrap().kind else {
+            panic!("expected Notes");
+        };
+        assert!(steps[0].active);
+        assert_eq!(steps[0].pitch, Pitch::Midi(36));
+        app.press_keys(["Esc"]).unwrap();
+
+        // Opening a non-empty Kit pattern while octave is 4 (outside 36..=46), then entering
+        // Step Insert snaps octave to 2.
+        app.input.octave = 4;
+        app.apply(Action::SelectPattern {
+            pattern: nonempty_pat_id,
+        })
+        .unwrap();
+        assert_eq!(app.note_octave(), 4);
+        app.set_step_insert_mode().unwrap();
+        assert_eq!(app.note_octave(), 2);
+        app.press_keys(["Esc"]).unwrap();
+
+        // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved on Step Insert.
+        app.selected_instrument = Some(wide_kit_id);
+        app.apply(Action::SelectPattern {
+            pattern: wide_pat_id,
+        })
+        .unwrap();
+        app.input.octave = 3;
+        app.set_step_insert_mode().unwrap();
+        assert_eq!(app.note_octave(), 3);
     }
 }

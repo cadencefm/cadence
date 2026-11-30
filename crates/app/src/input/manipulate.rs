@@ -37,6 +37,25 @@ impl App {
                     }
                     Ok(Outcome::default())
                 }
+                Detail::Part(part_id) => {
+                    if let Some(ControlTarget::Chain { pattern, .. }) = self
+                        .control_descriptors()
+                        .get(self.control_cursor)
+                        .map(|c| c.target.clone())
+                    {
+                        if let Some(part) = self.part(part_id) {
+                            let chain = self.doc.project().chain(part.pattern);
+                            if let Some(index) = chain.iter().position(|&id| id == pattern) {
+                                return self.apply(Action::ReorderChain {
+                                    site: ChainSite::Part(part_id),
+                                    index,
+                                    delta: delta.clamp(-1, 1) as i8,
+                                });
+                            }
+                        }
+                    }
+                    Ok(Outcome::default())
+                }
                 Detail::Instrument(id) if self.rack_ui.tab == RackTab::Zones => {
                     self.reorder_rack_zone(id, delta)
                 }

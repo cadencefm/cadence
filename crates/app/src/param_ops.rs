@@ -50,6 +50,30 @@ pub(crate) fn parse_normalized(raw: &str) -> Result<f32> {
     Ok(value)
 }
 
+/// Parse a percentage or unit-decimal scalar for `%`-labeled fields (`40`, `40%`, or `0.4` → `0.40`).
+///
+/// - Explicit `%` suffix: `0%..=100%` scaled to `0.0..=1.0` (e.g. `40%` → `0.40`, `12.5%` → `0.125`).
+/// - Unit decimals containing a decimal point in `0.0..=1.0`: kept as-is (e.g. `0.4` → `0.40`, `1.0` → `1.0`).
+/// - Bare percentages `0..=100`: scaled to `0.0..=1.0` (e.g. `0` → `0.0`, `1` → `0.01`, `40` → `0.40`, `100` → `1.0`, `12.5` → `0.125`).
+pub(crate) fn parse_percent(raw: &str) -> Result<f32> {
+    const MSG: &str = "Value must be 0%..100% (e.g. 40, 40%, or 0.4)";
+    let trimmed = raw.trim();
+    let normalized = if let Some(percent) = trimmed.strip_suffix('%') {
+        let value = percent.trim().parse::<f32>().context(MSG)?;
+        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
+        value / 100.0
+    } else {
+        let value = trimmed.parse::<f32>().context(MSG)?;
+        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
+        if trimmed.contains('.') && value <= 1.0 {
+            value
+        } else {
+            value / 100.0
+        }
+    };
+    Ok(if normalized == 0.0 { 0.0 } else { normalized })
+}
+
 /// Unified pan parser accepting `C`/`center`, `L50`/`R50`/`L50%`/`R50%`,
 /// `-0.5`/`+0.5`/`0`, and `-50%`/`+50%` (re-exported from `cadence_core::params`).
 pub(crate) use cadence_core::params::parse_pan;
@@ -514,7 +538,7 @@ impl App {
                 param: ChannelParam::Pan,
                 ..
             } => parse_pan(raw),
-            ParamAddress::Send { .. } => parse_normalized(raw),
+            ParamAddress::Send { .. } => parse_percent(raw),
             ParamAddress::Rack { .. }
             | ParamAddress::Zone { .. }
             | ParamAddress::Module { .. }
@@ -614,12 +638,12 @@ impl App {
             ParamAddress::Channel {
                 param: ChannelParam::Gain,
                 ..
-            } => "dB (-60dB..+12dB) or % (0%..200%)",
+            } => "dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)",
             ParamAddress::Channel {
                 param: ChannelParam::Pan,
                 ..
             } => "L50 / C / R50, -1..+1, or -100%..+100%",
-            ParamAddress::Send { .. } => "0..1 or 0%..100%",
+            ParamAddress::Send { .. } => "0–100%",
         }
     }
 
@@ -639,6 +663,36 @@ impl App {
         (full_label, group.badge().into(), current)
     }
 
+    /// If `address` is bound to one or more Project Macros, return a concise status suffix
+    /// naming the driving Macro(s) and the currently effective live value.
+    pub(crate) fn macro_override_status_suffix(&self, address: ParamAddress) -> Option<String> {
+        let labels = self.macro_modulator_labels(address);
+        if labels.is_empty() {
+            return None;
+        }
+        let query_time = if self.transport.playing {
+            self.song_step_heard() as f64
+        } else {
+            self.arrange_ui.step as f64
+        };
+        let live = self
+            .evaluate_live_param_at(address, query_time)
+            .map(|norm| self.format_param_normalized_value(address, norm));
+        let drivers = labels.join(", ");
+        Some(match live {
+            Some(val) => format!(" · driven by {drivers} ({val}) · gk adjusts macro"),
+            None => format!(" · driven by {drivers} · gk adjusts macro"),
+        })
+    }
+
+    /// Append Macro-override context to `self.status` after writing a base parameter that is
+    /// currently held by one or more Project Macros.
+    pub(crate) fn append_macro_override_status(&mut self, address: ParamAddress) {
+        if let Some(suffix) = self.macro_override_status_suffix(address) {
+            self.status.push_str(&suffix);
+        }
+    }
+
     /// Nudge any `ParamAddress` by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,
@@ -652,6 +706,18 @@ impl App {
             let (_, name) = self.format_macro_target(address);
             return self.nudge_live_value(target, &name, direction, coarse);
         }
+        let out = self.nudge_param_inner(address, direction, coarse, coalesce)?;
+        self.append_macro_override_status(address);
+        Ok(out)
+    }
+
+    fn nudge_param_inner(
+        &mut self,
+        address: ParamAddress,
+        direction: i8,
+        coarse: bool,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         if let Some((instrument, ip)) = address.as_instrument() {
             let mut rack = self
                 .instrument(instrument)
@@ -872,6 +938,44 @@ mod tests {
     }
 
     #[test]
+    fn parse_percent_accepts_bare_percentages_explicit_percent_and_unit_decimals() {
+        for (raw, expected) in [
+            ("0", 0.0),
+            ("1", 0.01),
+            ("40", 0.40),
+            ("100", 1.0),
+            ("12.5", 0.125),
+            ("100.0", 1.0),
+            ("0%", 0.0),
+            ("40%", 0.40),
+            ("12.5%", 0.125),
+            ("0.5%", 0.005),
+            ("100%", 1.0),
+            ("0.0", 0.0),
+            ("0.4", 0.40),
+            (".4", 0.40),
+            ("1.0", 1.0),
+            (" 40 ", 0.40),
+        ] {
+            let parsed = parse_percent(raw).unwrap_or_else(|e| panic!("'{raw}' failed: {e}"));
+            assert!(
+                (parsed - expected).abs() < 1e-6,
+                "parse_percent({raw:?}) = {parsed}, expected {expected}"
+            );
+        }
+
+        for invalid in [
+            "-1", "-0.1", "-5%", "100.1", "101", "105%", "NaN", "inf", "abc", "",
+        ] {
+            let err = parse_percent(invalid).expect_err(&format!("'{invalid}' must be rejected"));
+            assert!(
+                err.to_string().contains("0%..100%"),
+                "unexpected error for '{invalid}': {err}"
+            );
+        }
+    }
+
+    #[test]
     fn parse_param_native_delegates_pan_uniformly_across_rack_zone_module_and_channel() {
         let app = App::new_in_memory(Project::demo(), "pan-ops.json".into()).unwrap();
         let inst = &app.doc.project().instruments[0];
@@ -981,6 +1085,111 @@ mod tests {
                 target: ret_id,
             }),
             None
+        );
+    }
+
+    #[test]
+    fn channel_gain_exact_entry_parses_bare_numbers_as_db_and_reports_accurate_hint() {
+        let app = App::new_in_memory(Project::demo(), "gain-ops.json".into()).unwrap();
+        let addr = ParamAddress::Channel {
+            channel: ChannelRef::Master,
+            param: ChannelParam::Gain,
+        };
+        let hint = app.param_units_hint(addr);
+        assert!(
+            hint.contains("-inf..+6.0 dB") && hint.contains("0%..200%"),
+            "expected accurate channel gain hint, got: {hint}"
+        );
+        assert_eq!(app.parse_param_native(addr, "0").unwrap(), 1.0);
+        assert!(
+            (app.parse_param_native(addr, "-3").unwrap() - cadence_core::dsp::db_to_lin(-3.0))
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(app.parse_param_native(addr, "-inf").unwrap(), 0.0);
+        assert_eq!(app.parse_param_native(addr, "0%").unwrap(), 0.0);
+        assert!((app.parse_param_native(addr, "50%").unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(app.parse_param_native(addr, "200%").unwrap(), 2.0);
+        assert!(app.parse_param_native(addr, "+7").is_err());
+    }
+
+    #[test]
+    fn send_exact_entry_accepts_bare_percent_and_reports_percent_hint() {
+        let app = App::new_in_memory(Project::demo(), "send-ops.json".into()).unwrap();
+        let audio_id = app.doc.project().mixer.channels[0].id;
+        let ret_id = app
+            .doc
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Return)
+            .map_or(audio_id, |c| c.id);
+        let addr = ParamAddress::Send {
+            channel: ChannelRef::Channel(audio_id),
+            target: ret_id,
+        };
+        assert_eq!(app.param_units_hint(addr), "0–100%");
+        assert!((app.parse_param_native(addr, "60").unwrap() - 0.60).abs() < 1e-6);
+        assert!((app.parse_param_native(addr, "60%").unwrap() - 0.60).abs() < 1e-6);
+        assert!((app.parse_param_native(addr, "0.6").unwrap() - 0.60).abs() < 1e-6);
+        assert!(app.parse_param_native(addr, "-1").is_err());
+        assert!(app.parse_param_native(addr, "101").is_err());
+    }
+
+    #[test]
+    fn nudging_macro_bound_param_appends_driver_and_live_value_to_status() {
+        let mut app = App::new_in_memory(Project::demo(), "macro-nudge.json".into()).unwrap();
+        let inst_id = app.doc.project().instruments[0].id;
+        let cutoff_addr = ParamAddress::Rack {
+            instrument: inst_id,
+            param: RackParam::Cutoff,
+        };
+        let gain_addr = ParamAddress::Rack {
+            instrument: inst_id,
+            param: RackParam::Gain,
+        };
+
+        // Unbound parameter nudge reports no macro override hint.
+        app.nudge_param(gain_addr, 1, false, false).unwrap();
+        assert!(
+            !app.status.contains("driven by"),
+            "unbound parameter should not report macro driver: {}",
+            app.status
+        );
+
+        // Bind Cutoff to M1 "Acid Sweep" and set dial to 50%.
+        app.apply(Action::RenameMacro {
+            index: 0,
+            name: "Acid Sweep".into(),
+        })
+        .unwrap();
+        app.apply(Action::BindMacro {
+            index: 0,
+            target: cutoff_addr,
+            min: 0.1,
+            max: 0.9,
+        })
+        .unwrap();
+        app.apply(Action::SetMacro {
+            index: 0,
+            value: 0.5,
+        })
+        .unwrap();
+
+        let expected_live = app.format_param_normalized_value(
+            cutoff_addr,
+            app.evaluate_live_param_at(cutoff_addr, 0.0)
+                .expect("macro live value"),
+        );
+
+        app.nudge_param(cutoff_addr, 1, true, false).unwrap();
+        assert!(
+            app.status.contains(&format!(
+                "driven by M1 Acid Sweep ({expected_live}) · gk adjusts macro"
+            )),
+            "macro-bound nudge must explain overriding macro and live value, got: {}",
+            app.status
         );
     }
 }

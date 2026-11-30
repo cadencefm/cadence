@@ -2,11 +2,13 @@
 use super::output_observed;
 use crate::layout::DeckKind;
 use crate::rack::RackTab;
-use crate::{App, Control, Detail};
+use crate::{App, Control, Detail, EditScope};
 use cadence_core::dsp::sanitize_sample;
-use cadence_core::material::Id;
+use cadence_core::material::{Block, BlockKind, Home, Id, InstanceAt, Part, Placement, Project};
 use cadence_core::mixer::ChannelRef;
+use cadence_core::music::Step;
 use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress};
+use cadence_core::playback::{self, PlaybackUse};
 use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule, RackPatch};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLoopMode;
@@ -323,12 +325,36 @@ pub struct RackZoneView {
     pub selected: bool,
 }
 
+/// One evaluated note bar rendered inside an Object deck's live mini piano-roll preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectPreviewNote {
+    pub step: f32,
+    pub gate: f32,
+    pub midi: u8,
+    pub velocity: f32,
+    pub local_exception: bool,
+}
+
+/// Live evaluated mini piano-roll preview shown beside Placement and Part controls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPreviewView {
+    pub header: String,
+    pub total_steps: u32,
+    pub min_midi: u8,
+    pub max_midi: u8,
+    pub notes: Vec<ObjectPreviewNote>,
+    pub playhead_step: Option<f32>,
+    pub is_silence: bool,
+    pub empty_hint: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ObjectDeckView {
     pub kind: DeckKind,
     pub title: String,
     pub controls: Vec<ControlView>,
     pub control_cursor: usize,
+    pub preview: Option<ObjectPreviewView>,
 }
 
 #[derive(Clone, Debug)]
@@ -462,6 +488,240 @@ pub(super) fn module_card_detail(module: &RackModule) -> String {
         }
         ModuleKind::Out(o) => format!("{:+.1} dB · {}", o.gain_db, format_pan(o.pan)),
     }
+}
+
+const OBJECT_PREVIEW_MIN_STEPS: u32 = 16;
+const OBJECT_PREVIEW_MAX_STEPS: u32 = 512;
+
+fn format_note_count(count: usize) -> String {
+    if count == 1 {
+        "1 note".into()
+    } else {
+        format!("{count} notes")
+    }
+}
+
+fn preview_pitch_range(notes: &[ObjectPreviewNote], fallback_root: u8) -> (u8, u8) {
+    let Some(first) = notes.first() else {
+        let center = fallback_root.clamp(24, 96);
+        return (
+            center.saturating_sub(12),
+            center.saturating_add(12).min(127),
+        );
+    };
+    let mut lo = first.midi;
+    let mut hi = first.midi;
+    for note in &notes[1..] {
+        lo = lo.min(note.midi);
+        hi = hi.max(note.midi);
+    }
+    let mut min_m = lo.saturating_sub(2);
+    let mut max_m = hi.saturating_add(2).min(127);
+    if max_m.saturating_sub(min_m) < 12 {
+        let center = ((u16::from(min_m) + u16::from(max_m)) / 2) as u8;
+        min_m = center.saturating_sub(6);
+        max_m = min_m.saturating_add(12).min(127);
+        if max_m.saturating_sub(min_m) < 12 {
+            min_m = max_m.saturating_sub(12);
+        }
+    }
+    (min_m, max_m)
+}
+
+#[derive(Clone, Copy)]
+struct RawPreviewNote {
+    offset: f32,
+    midi: u8,
+    velocity: f32,
+    gate: f32,
+    local_exception: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PlacementPreviewWindow {
+    owner: Option<InstanceAt>,
+    audible_from: u32,
+    start: u32,
+    steps: u32,
+}
+
+fn push_interpreted_step(
+    ctx: &cadence_core::material::EvalContext<'_>,
+    part: &Part,
+    offset: f32,
+    step: &Step,
+    local_exception: bool,
+    out: &mut Vec<RawPreviewNote>,
+) {
+    let resolve_midi = |pitch: cadence_core::music::Pitch| {
+        let shifted = if local_exception {
+            pitch.shifted_degrees(ctx.harmony)
+        } else {
+            pitch
+        };
+        let transposed = if part.transpose != 0 {
+            shifted.transposed(i32::from(part.transpose), ctx.root_midi, ctx.scale)
+        } else {
+            shifted
+        };
+        ctx.midi_of(transposed)
+    };
+    out.push(RawPreviewNote {
+        offset,
+        midi: resolve_midi(step.pitch),
+        velocity: (step.velocity * part.velocity_scale).clamp(0.0, 1.0),
+        gate: step.gate,
+        local_exception,
+    });
+    for tone in &step.chord {
+        out.push(RawPreviewNote {
+            offset,
+            midi: resolve_midi(tone.pitch),
+            velocity: (tone.velocity * part.velocity_scale).clamp(0.0, 1.0),
+            gate: tone.gate,
+            local_exception,
+        });
+    }
+}
+
+fn evaluate_placement_window(
+    project: &Project,
+    part: &Part,
+    placement: &Placement,
+    window: PlacementPreviewWindow,
+    out: &mut Vec<ObjectPreviewNote>,
+) {
+    let inherits = project.inheritance(part.pattern);
+    let feel = f64::from(project.feel_for(inherits));
+    let mut ev_buf = Vec::with_capacity(4);
+    let mut raw_buf = Vec::with_capacity(8);
+
+    let mut eval_raw_step = |song_step: u32, dst: &mut Vec<RawPreviewNote>| {
+        dst.clear();
+        let local_step = (i64::from(song_step) - i64::from(placement.start_step)) as u32;
+        let ctx = project.context_for(u64::from(song_step), window.owner, inherits);
+        if let Some(exc) = placement.exceptions.iter().find(|o| o.step == local_step) {
+            if exc.value.active {
+                push_interpreted_step(&ctx, part, 0.0, &exc.value, true, dst);
+            }
+            return;
+        }
+        ev_buf.clear();
+        let time = placement.pattern_time(i64::from(song_step));
+        if cadence_core::evaluate::evaluate_notes_in(project, &ctx, part.pattern, time, &mut ev_buf)
+            .is_err()
+        {
+            return;
+        }
+        for ev in &ev_buf {
+            if ev.step.active {
+                push_interpreted_step(&ctx, part, ev.offset, &ev.step, false, dst);
+            }
+        }
+    };
+
+    for rel in 0..window.steps {
+        let song_step = window.start + rel;
+        if feel <= 0.0 {
+            eval_raw_step(song_step, &mut raw_buf);
+            for note in &raw_buf {
+                out.push(ObjectPreviewNote {
+                    step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                    gate: note.gate,
+                    midi: note.midi,
+                    velocity: note.velocity,
+                    local_exception: note.local_exception,
+                });
+            }
+        } else if song_step % 2 == 1 {
+            eval_raw_step(song_step, &mut raw_buf);
+            for note in &raw_buf {
+                let late = f64::from(note.offset) + feel;
+                if late < 1.0 {
+                    out.push(ObjectPreviewNote {
+                        step: rel as f32 + (late as f32).clamp(0.0, 0.9999),
+                        gate: note.gate,
+                        midi: note.midi,
+                        velocity: note.velocity,
+                        local_exception: note.local_exception,
+                    });
+                }
+            }
+        } else {
+            if song_step > window.audible_from {
+                eval_raw_step(song_step - 1, &mut raw_buf);
+                for note in &raw_buf {
+                    let late = f64::from(note.offset) + feel;
+                    if late >= 1.0 {
+                        out.push(ObjectPreviewNote {
+                            step: rel as f32 + ((late - 1.0) as f32).clamp(0.0, 0.9999),
+                            gate: note.gate,
+                            midi: note.midi,
+                            velocity: note.velocity,
+                            local_exception: note.local_exception,
+                        });
+                    }
+                }
+            }
+            eval_raw_step(song_step, &mut raw_buf);
+            for note in &raw_buf {
+                out.push(ObjectPreviewNote {
+                    step: rel as f32 + note.offset.clamp(0.0, 0.9999),
+                    gate: note.gate,
+                    midi: note.midi,
+                    velocity: note.velocity,
+                    local_exception: note.local_exception,
+                });
+            }
+        }
+    }
+}
+
+fn first_note_outside_placement_window(
+    project: &Project,
+    part: &Part,
+    placement: &Placement,
+    audible_from: u32,
+    audible_until: u32,
+    window_start: u32,
+    window_end: u32,
+) -> Option<u32> {
+    let mut ev_buf = Vec::with_capacity(4);
+    let mut step_has_note = |song_step: u32| -> bool {
+        let local_step = (i64::from(song_step) - i64::from(placement.start_step)) as u32;
+        if let Some(exc) = placement.exceptions.iter().find(|o| o.step == local_step) {
+            return exc.value.active;
+        }
+        ev_buf.clear();
+        let time = placement.pattern_time(i64::from(song_step));
+        cadence_core::evaluate::evaluate_notes_into(project, part.pattern, time, &mut ev_buf)
+            .is_ok()
+            && ev_buf.iter().any(|ev| ev.step.active)
+    };
+    (audible_from..window_start)
+        .chain(window_end..audible_until)
+        .find(|&s| step_has_note(s))
+}
+
+fn first_note_after_part_window(
+    project: &Project,
+    part: &Part,
+    window_steps: u32,
+    period: u64,
+) -> Option<u32> {
+    let mut ev_buf = Vec::with_capacity(4);
+    let end = period.min(u64::from(u32::MAX)) as u32;
+    (window_steps..end).find(|&local_step| {
+        ev_buf.clear();
+        cadence_core::evaluate::evaluate_notes_into(
+            project,
+            part.pattern,
+            i64::from(local_step),
+            &mut ev_buf,
+        )
+        .is_ok()
+            && ev_buf.iter().any(|ev| ev.step.active)
+    })
 }
 
 impl App {
@@ -640,36 +900,60 @@ impl App {
             matches!(detail, Detail::Channel(_)).then(|| self.live_query_time(snapshot));
         let raw_controls = self.control_descriptors_for(detail);
         let (controls, control_cursor) = map_controls(self, &raw_controls, cursor, query_time);
-        let title = match detail {
-            Detail::Placement(id) => self.placement(id).map_or_else(
-                || format!("PLACEMENT {id}"),
-                |(lane, pl)| {
-                    let whose = self
-                        .block(id)
-                        .and_then(|block| {
-                            let placed = self.placed_section_of(block.home)?;
-                            Some(
-                                if matches!(block.home, cadence_core::material::Home::Instance(_)) {
-                                    format!(" · this {}'s own", placed.name)
+        let (title, preview) = match detail {
+            Detail::Placement(id) => match self.block(id) {
+                Some(block) => {
+                    let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
+                    let start = block.start_step();
+                    let bar = start.div_euclid(16) + 1;
+                    let rem = start.rem_euclid(16);
+                    let location = match self.placed_section_of(block.home) {
+                        Some(placed) => {
+                            let scope = if matches!(block.home, Home::Instance(_)) {
+                                format!("this {}'s own", placed.name)
+                            } else {
+                                format!("every {}", placed.name)
+                            };
+                            let local = i64::from(start) - i64::from(placed.start_step);
+                            if local < 0 {
+                                let bar_pos = if rem == 0 {
+                                    format!("B{bar:02}")
+                                } else if rem % 4 == 0 {
+                                    format!("B{bar:02}.{}", rem / 4 + 1)
                                 } else {
-                                    format!(" · every {}", placed.name)
-                                },
-                            )
-                        })
-                        .unwrap_or_default();
-                    format!(
-                        "PLACEMENT {} · {} · B{:02}{whose}",
-                        self.part(pl.part).map_or("?", |p| p.name.as_str()),
-                        lane.name,
-                        pl.start_step / 16 + 1
-                    )
-                },
-            ),
-            Detail::Part(id) => self
-                .part(id)
-                .map_or_else(|| format!("PART {id}"), |p| format!("PART {}", p.name)),
-            Detail::Channel(ch) => format!("CHANNEL {}", self.channel_name(ch)),
-            _ => kind.label().into(),
+                                    format!("B{bar:02}.{}.{}", rem / 4 + 1, rem % 4 + 1)
+                                };
+                                format!("{bar_pos} (pickup {local}s · {scope})")
+                            } else {
+                                format!("B{bar:02} · {scope}")
+                            }
+                        }
+                        None => format!("B{bar:02}"),
+                    };
+                    let title = match &block.kind {
+                        BlockKind::Play { placement, .. } => format!(
+                            "PLACEMENT {} · {} · {location}",
+                            self.part(placement.part).map_or("?", |p| p.name.as_str()),
+                            lane_name,
+                        ),
+                        BlockKind::Silence { .. } => {
+                            format!("SILENCE · {lane_name} · {location}")
+                        }
+                    };
+                    let preview = Some(self.build_placement_preview(&block, snapshot));
+                    (title, preview)
+                }
+                None => (format!("PLACEMENT {id}"), None),
+            },
+            Detail::Part(id) => match self.part(id) {
+                Some(part) => (
+                    format!("PART {}", part.name),
+                    Some(self.build_part_preview(part, snapshot)),
+                ),
+                None => (format!("PART {id}"), None),
+            },
+            Detail::Channel(ch) => (format!("CHANNEL {}", self.channel_name(ch)), None),
+            _ => (kind.label().into(), None),
         };
 
         ObjectDeckView {
@@ -677,6 +961,287 @@ impl App {
             title,
             controls,
             control_cursor,
+            preview,
+        }
+    }
+
+    fn build_placement_preview(
+        &self,
+        block: &Block,
+        snapshot: &AudioSnapshot,
+    ) -> ObjectPreviewView {
+        let project = self.project();
+        let lane_name = self.lane(block.lane).map_or("lane", |l| l.name.as_str());
+        let BlockKind::Play { placement, .. } = &block.kind else {
+            let length_steps = block.length_steps();
+            return ObjectPreviewView {
+                header: format!("SILENCE · {length_steps} steps · blocks lower sheets"),
+                total_steps: length_steps.max(1),
+                min_midi: 48,
+                max_midi: 72,
+                notes: Vec::new(),
+                playhead_step: None,
+                is_silence: true,
+                empty_hint: format!("Blocks lower sheets on {lane_name}"),
+            };
+        };
+
+        let song_steps = project.arrangement_steps() as i64;
+        let raw_start = i64::from(placement.start_step);
+        let raw_end = raw_start + i64::from(placement.length_steps);
+        let audible_from = raw_start.max(0).min(song_steps);
+        let audible_until = raw_end.max(0).min(song_steps);
+        let owner = block.home.instance();
+
+        if audible_until <= audible_from {
+            let total_steps = placement.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
+            let (min_midi, max_midi) = preview_pitch_range(&[], project.root_midi);
+            return ObjectPreviewView {
+                header: format!("LIVE PREVIEW · {total_steps} steps · 0 notes"),
+                total_steps,
+                min_midi,
+                max_midi,
+                notes: Vec::new(),
+                playhead_step: None,
+                is_silence: false,
+                empty_hint: "Outside song horizon".into(),
+            };
+        }
+
+        let audible_len = (audible_until - audible_from) as u32;
+        let (window_start, window_steps) = if audible_len <= OBJECT_PREVIEW_MAX_STEPS {
+            (audible_from as u32, audible_len)
+        } else {
+            let cursor_step = i64::from(self.arrange_ui.step);
+            let rel_offset = if (audible_from..audible_until).contains(&cursor_step) {
+                let rel = (cursor_step - audible_from) as u32;
+                ((rel / 16) * 16).min(audible_len - OBJECT_PREVIEW_MAX_STEPS)
+            } else {
+                0
+            };
+            (audible_from as u32 + rel_offset, OBJECT_PREVIEW_MAX_STEPS)
+        };
+        let window_end = window_start + window_steps;
+
+        let sheets = project.sheets();
+        let mut covered_until = window_start;
+        if self.flags().lane_enabled(block.lane) {
+            for played in sheets.lane(block.lane) {
+                if played.until <= covered_until {
+                    continue;
+                }
+                if played.from > covered_until {
+                    break;
+                }
+                if played.id() == placement.id && played.instance == owner {
+                    covered_until = covered_until.max(played.until.min(window_end));
+                    if covered_until >= window_end {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        let fully_in_compiled = covered_until >= window_end;
+
+        let mut notes = Vec::new();
+        let mut used_compiled = false;
+        if fully_in_compiled {
+            if let Ok(proj) =
+                self.arrangement_projection(window_start, window_steps as usize, Some(block.lane))
+            {
+                used_compiled = true;
+                for n in proj.notes {
+                    if n.key.placement != placement.id
+                        || n.key.song_step < window_start
+                        || n.key.song_step >= window_end
+                    {
+                        continue;
+                    }
+                    notes.push(ObjectPreviewNote {
+                        step: (n.key.song_step - window_start) as f32 + n.offset.clamp(0.0, 0.9999),
+                        gate: n.gate,
+                        midi: n.midi,
+                        velocity: n.velocity,
+                        local_exception: n.local_exception,
+                    });
+                }
+            }
+        }
+        if !used_compiled {
+            if let Some(part) = project.part(placement.part) {
+                evaluate_placement_window(
+                    project,
+                    part,
+                    placement,
+                    PlacementPreviewWindow {
+                        owner,
+                        audible_from: audible_from as u32,
+                        start: window_start,
+                        steps: window_steps,
+                    },
+                    &mut notes,
+                );
+            }
+        }
+
+        let playhead_step = if snapshot.playing
+            && self.flags().lane_enabled(block.lane)
+            && self.live.lane_state(block.lane).is_none()
+        {
+            self.song_position_smooth(snapshot).and_then(|song_pos| {
+                if song_pos < f64::from(window_start) || song_pos >= f64::from(window_end) {
+                    return None;
+                }
+                let active_here = sheets
+                    .at(block.lane, song_pos.floor() as u64)
+                    .is_some_and(|played| played.id() == placement.id && played.instance == owner);
+                active_here.then_some((song_pos - f64::from(window_start)) as f32)
+            })
+        } else {
+            None
+        };
+
+        let fallback_root = project.key_for(u64::from(window_start), owner).0;
+        let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
+        let note_label = format_note_count(notes.len());
+        let header = if window_steps < audible_len {
+            format!(
+                "LIVE PREVIEW · B{:02} · {window_steps}/{audible_len} steps · {note_label}",
+                window_start / 16 + 1,
+            )
+        } else {
+            format!("LIVE PREVIEW · {window_steps} steps · {note_label}")
+        };
+
+        let empty_hint = if notes.is_empty() && window_steps < audible_len {
+            if let Some(outside_step) = project.part(placement.part).and_then(|part| {
+                first_note_outside_placement_window(
+                    project,
+                    part,
+                    placement,
+                    audible_from as u32,
+                    audible_until as u32,
+                    window_start,
+                    window_end,
+                )
+            }) {
+                let bar = outside_step / 16 + 1;
+                format!("No notes in window · notes exist outside (bar {bar})")
+            } else {
+                "No notes in span".into()
+            }
+        } else {
+            "No notes in span".into()
+        };
+
+        ObjectPreviewView {
+            header,
+            total_steps: window_steps,
+            min_midi,
+            max_midi,
+            notes,
+            playhead_step,
+            is_silence: false,
+            empty_hint,
+        }
+    }
+
+    fn build_part_preview(&self, part: &Part, snapshot: &AudioSnapshot) -> ObjectPreviewView {
+        let project = self.project();
+        let period = project
+            .pattern_period(part.pattern)
+            .ok()
+            .unwrap_or(16)
+            .max(1);
+        let total_steps = period.clamp(
+            u64::from(OBJECT_PREVIEW_MIN_STEPS),
+            u64::from(OBJECT_PREVIEW_MAX_STEPS),
+        ) as u32;
+        let song_origin = u64::from(self.arrange_ui.step / 16) * 16;
+
+        let mut notes = Vec::new();
+        for local_step in 0..total_steps {
+            let song_step = song_origin + u64::from(local_step);
+            let time = i64::from(local_step);
+            let time_before = (local_step > 0).then_some(time - 1);
+            let Ok(sounding) = project.part_notes_at(part, song_step, time, time_before) else {
+                continue;
+            };
+            for note in sounding {
+                notes.push(ObjectPreviewNote {
+                    step: local_step as f32 + note.offset.clamp(0.0, 0.9999),
+                    gate: note.gate,
+                    midi: note.midi,
+                    velocity: note.velocity,
+                    local_exception: false,
+                });
+            }
+        }
+
+        let playhead_step = if snapshot.playing {
+            let observed_step = self.observed_transport_step(snapshot);
+            let sub_frac = f64::from(snapshot.step_fraction.clamp(0.0, 0.9999));
+            self.playback_request_of(Some(part.pattern), EditScope::Definition, observed_step)
+                .and_then(|req| {
+                    playback::pattern_playback_live(
+                        project,
+                        self.flags(),
+                        self.live_projection(observed_step),
+                        req,
+                    )
+                    .ok()
+                })
+                .and_then(|proj| {
+                    proj.markers.into_iter().find_map(|m| {
+                        let matches_part = (m.part == Some(part.id)
+                            && matches!(m.kind, PlaybackUse::Placement | PlaybackUse::Override))
+                            || (m.kind == PlaybackUse::Audition
+                                && self
+                                    .live
+                                    .audition
+                                    .is_some_and(|a| a.pattern == part.pattern));
+                        matches_part.then(|| {
+                            (m.source_time + sub_frac).rem_euclid(f64::from(total_steps)) as f32
+                        })
+                    })
+                })
+        } else {
+            None
+        };
+
+        let fallback_root = project.key_at(song_origin).0;
+        let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
+        let note_label = format_note_count(notes.len());
+        let header = if period > u64::from(OBJECT_PREVIEW_MAX_STEPS) {
+            format!("LIVE PREVIEW · {total_steps}/{period} steps · {note_label}")
+        } else {
+            format!("LIVE PREVIEW · {total_steps} steps · {note_label}")
+        };
+
+        let empty_hint = if notes.is_empty() && period > u64::from(OBJECT_PREVIEW_MAX_STEPS) {
+            if let Some(outside_step) =
+                first_note_after_part_window(project, part, total_steps, period)
+            {
+                let bar = outside_step / 16 + 1;
+                format!("No notes in window · notes exist outside (bar {bar})")
+            } else {
+                "No notes in span".into()
+            }
+        } else {
+            "No notes in span".into()
+        };
+
+        ObjectPreviewView {
+            header,
+            total_steps,
+            min_midi,
+            max_midi,
+            notes,
+            playhead_step,
+            is_silence: false,
+            empty_hint,
         }
     }
 
@@ -709,5 +1274,418 @@ impl App {
             master_gr_tag,
             observed: output_observed(snapshot),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::DeckView;
+    use cadence_core::material::Project;
+    use cadence_core::rack::{ModuleParam, PanelPin};
+
+    #[test]
+    fn instrument_pins_quick_tab_projects_live_dry_waveform_to_pinned_overview() {
+        let mut project = Project::demo();
+        let inst = &mut project.instruments[0];
+        let inst_id = inst.id;
+        let zone_id = inst.rack.zones[0].id;
+        let filter_mod_id = inst.rack.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            .expect("demo filter module")
+            .id;
+        inst.rack.panel_pins = vec![PanelPin {
+            target: InstrumentParam::Module {
+                zone: zone_id,
+                module: filter_mod_id,
+                param: ModuleParam::Cutoff,
+            },
+            label: "Cutoff".into(),
+        }];
+
+        let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
+        app.open_instrument(inst_id).unwrap();
+        assert_eq!(app.rack_ui.tab, RackTab::Panel);
+        assert_eq!(app.rack_ui.panel_slot, 0);
+
+        let wave: Vec<f32> = (0..256)
+            .map(|i| ((i as f32 / 256.0) * std::f32::consts::TAU * 3.0).sin() * 0.72)
+            .collect();
+        let mut snap = AudioSnapshot {
+            playing: true,
+            sample_rate: 48_000,
+            track_count: 1,
+            track_waveforms: vec![wave.clone()],
+            ..AudioSnapshot::default()
+        };
+        snap.track_ids[0] = inst_id;
+
+        let frame = app.frame_view(&snap, "live");
+        let inst_view = frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Instrument(v) if v.id == inst_id => Some(v),
+                _ => None,
+            })
+            .expect("instrument deck open");
+        let InstrumentVisualView::Rack(rack) = &inst_view.visual else {
+            panic!("expected Rack visual");
+        };
+        assert_eq!(rack.modules[0].tag, "PINS");
+        assert_eq!(rack.modules[0].label, "Quick");
+        assert!(rack.modules[0].active);
+
+        let ModuleVisualView::PinnedOverview {
+            pin_count,
+            live_waveform,
+            ..
+        } = &rack.visual
+        else {
+            panic!("expected PinnedOverview on PINS Quick tab");
+        };
+        assert_eq!(*pin_count, 1);
+        assert_eq!(live_waveform.len(), wave.len());
+        let peak = live_waveform
+            .iter()
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            peak > 0.70,
+            "PINS Quick DRY SCOPE must carry non-zero live_waveform samples, got peak={peak}"
+        );
+        assert_eq!(rack.live_waveform, *live_waveform);
+        assert_eq!(rack.patchbay.live_waveform, *live_waveform);
+    }
+
+    #[test]
+    fn part_detail_preview_evaluates_chain_and_tracks_transpose_nudges() {
+        use cadence_core::material::{Pattern, PatternKind};
+
+        let mut project = Project::demo();
+        let part_id = project.parts[0].id;
+        let base_pattern = project.parts[0].pattern;
+        let transpose_id = project.max_id() + 1;
+        project.patterns.push(Pattern {
+            id: transpose_id,
+            name: "ShiftUp".into(),
+            kind: PatternKind::Transpose {
+                source: base_pattern,
+                semitones: 0,
+            },
+        });
+        project.parts[0].pattern = transpose_id;
+
+        let mut app = App::new_in_memory(project, "part-preview.json".into()).unwrap();
+        app.open_part(part_id).unwrap();
+
+        let stopped = AudioSnapshot::default();
+        let before = app.build_object_view(DeckKind::Part, Detail::Part(part_id), 0, &stopped);
+        let before_preview = before.preview.expect("Detail::Part must include preview");
+        assert!(!before_preview.is_silence);
+        assert!(!before_preview.notes.is_empty());
+        assert!(before_preview.total_steps >= OBJECT_PREVIEW_MIN_STEPS);
+        assert!(before_preview.playhead_step.is_none());
+        let before_midis: Vec<u8> = before_preview.notes.iter().map(|n| n.midi).collect();
+
+        // Select the Transpose row inside `CHAIN` and nudge it up by +1 semitone (fine) and +12 (coarse).
+        let chain_idx = app
+            .control_descriptors_for(Detail::Part(part_id))
+            .iter()
+            .position(|c| {
+                matches!(
+                    c.target,
+                    crate::ControlTarget::Chain { pattern, .. } if pattern == transpose_id
+                )
+            })
+            .expect("Transpose transform must appear in Detail::Part CHAIN controls");
+        app.control_cursor = chain_idx;
+        app.nudge_control(1, false, false).unwrap();
+
+        let after =
+            app.build_object_view(DeckKind::Part, Detail::Part(part_id), chain_idx, &stopped);
+        let after_preview = after.preview.expect("Detail::Part preview after nudge");
+        let after_midis: Vec<u8> = after_preview.notes.iter().map(|n| n.midi).collect();
+        assert_eq!(after_midis.len(), before_midis.len());
+        for (&old_m, &new_m) in before_midis.iter().zip(&after_midis) {
+            assert_eq!(
+                new_m,
+                old_m.saturating_add(1).min(127),
+                "nudging Transpose chain row must immediately shift evaluated preview pitches"
+            );
+        }
+
+        // Playing while the part sounds populates a live playhead within `[0, total_steps)`.
+        let playing = AudioSnapshot {
+            playing: true,
+            absolute_step: 4,
+            step_fraction: 0.25,
+            ..AudioSnapshot::default()
+        };
+        let live = app.build_object_view(DeckKind::Part, Detail::Part(part_id), 0, &playing);
+        let live_preview = live.preview.expect("live Part preview");
+        let ph = live_preview
+            .playhead_step
+            .expect("playing Part preview must report live playhead");
+        assert!(
+            ph >= 0.0 && ph < live_preview.total_steps as f32,
+            "playhead {ph} must lie inside 0..{}",
+            live_preview.total_steps
+        );
+    }
+
+    #[test]
+    fn placement_detail_handles_play_exceptions_negative_pickups_silence_and_channel() {
+        use cadence_core::material::{Exception, Item, Section, SectionInstance};
+        use cadence_core::music::Pitch;
+
+        let mut project = Project::demo();
+        project.sections.clear();
+        project.instances.clear();
+        let lane_id = project.lanes[0].id;
+        let lane_name = project.lanes[0].name.clone();
+        let part_id = project.parts[0].id;
+        let base_id = project.max_id() + 1;
+        let section_id = base_id;
+        let instance_id = base_id + 1;
+        let play_id = base_id + 2;
+        let silence_id = base_id + 3;
+
+        let mut play_placement = cadence_core::material::Placement::new(play_id, part_id, -4, 24);
+        play_placement.exceptions.push(Exception {
+            step: 6,
+            value: Step {
+                active: true,
+                pitch: Pitch::Midi(74),
+                velocity: 0.9,
+                gate: 1.0,
+                ..Step::default()
+            },
+        });
+
+        let mut section = Section::new(section_id, "Chorus", 32);
+        section.items.push(Item::Play {
+            lane: lane_id,
+            placement: play_placement,
+        });
+        section.items.push(Item::Silence {
+            id: silence_id,
+            lane: lane_id,
+            start_step: 20,
+            length_steps: 12,
+        });
+        project.sections.push(section);
+        project
+            .instances
+            .push(SectionInstance::new(instance_id, section_id, 0));
+
+        let mut app = App::new_in_memory(project, "placement-preview.json".into()).unwrap();
+        let stopped = AudioSnapshot::default();
+
+        // 1. Play block with negative pickup (`start_step = -4` => `B00`) and local exception.
+        let play_view =
+            app.build_object_view(DeckKind::Placement, Detail::Placement(play_id), 0, &stopped);
+        assert!(
+            play_view.title.contains("B00") && play_view.title.contains("every Chorus"),
+            "negative pickup must format 1-based bar via div_euclid (`B00`) and section scope, got: {}",
+            play_view.title
+        );
+        let play_preview = play_view
+            .preview
+            .expect("Detail::Placement(Play) must include preview");
+        assert!(!play_preview.is_silence);
+        assert_eq!(play_preview.total_steps, 20);
+        assert!(
+            play_preview
+                .notes
+                .iter()
+                .any(|n| n.local_exception && n.midi == 74),
+            "placement preview must surface local exceptions with resolved MIDI"
+        );
+        assert!(play_preview.playhead_step.is_none());
+
+        // Playing inside the placement's audible span sets `playhead_step`.
+        let playing = AudioSnapshot {
+            playing: true,
+            absolute_step: 5,
+            step_fraction: 0.5,
+            ..AudioSnapshot::default()
+        };
+        let play_live =
+            app.build_object_view(DeckKind::Placement, Detail::Placement(play_id), 0, &playing);
+        let ph = play_live
+            .preview
+            .expect("live placement preview")
+            .playhead_step
+            .expect("playhead inside placement span");
+        assert!((ph - 5.5).abs() < 1e-3, "expected playhead ~5.5, got {ph}");
+
+        // Muting the lane still preserves evaluated placement notes via the direct evaluator.
+        app.apply(crate::Action::SetLaneMuted {
+            lane: lane_id,
+            muted: true,
+        })
+        .unwrap();
+        let muted_play =
+            app.build_object_view(DeckKind::Placement, Detail::Placement(play_id), 0, &stopped);
+        let muted_preview = muted_play.preview.expect("muted placement preview");
+        assert!(
+            muted_preview
+                .notes
+                .iter()
+                .any(|n| n.local_exception && n.midi == 74),
+            "muted lane placement preview must still evaluate notes and exceptions"
+        );
+
+        // 2. Silence block renders `SILENCE · {lane} · B.. · every Chorus` and `is_silence: true`.
+        let silence_view = app.build_object_view(
+            DeckKind::Placement,
+            Detail::Placement(silence_id),
+            0,
+            &stopped,
+        );
+        assert!(
+            silence_view
+                .title
+                .starts_with(&format!("SILENCE · {lane_name} · B02 · every Chorus")),
+            "expected clean silence title, got: {}",
+            silence_view.title
+        );
+        let silence_preview = silence_view
+            .preview
+            .expect("Detail::Placement(Silence) must include silence preview");
+        assert!(silence_preview.is_silence);
+        assert!(silence_preview.notes.is_empty());
+        assert!(silence_preview.header.contains("SILENCE"));
+        assert!(silence_preview.empty_hint.contains(&lane_name));
+
+        // 3. Channel detail omits the piano-roll preview.
+        let ch_view = app.build_object_view(
+            DeckKind::Channel,
+            Detail::Channel(ChannelRef::Master),
+            0,
+            &stopped,
+        );
+        assert!(ch_view.preview.is_none());
+    }
+
+    #[test]
+    fn long_placement_preview_renders_320_step_notes_and_hints_beyond_512_steps() {
+        use cadence_core::material::{Pattern, PatternKind};
+        use cadence_core::music::Pitch;
+
+        let mut project = Project::demo();
+        project.bars = 48; // 768 steps
+        project.sections.clear();
+        project.instances.clear();
+        project.lanes[0].placements.clear();
+        let lane_id = project.lanes[0].id;
+        let inst_id = project.instruments[0].id;
+        let base_id = project.max_id() + 1;
+
+        // 1. 320-step (20-bar) placement: bars 1..=8 silent (0..128), notes in bars 9..=16 (128..256).
+        let pat_320_id = base_id;
+        let part_320_id = base_id + 1;
+        let place_320_id = base_id + 2;
+        let mut steps_320 = vec![Step::default(); 320];
+        for s in (128..256).step_by(16) {
+            steps_320[s] = Step {
+                active: true,
+                pitch: Pitch::Midi(60),
+                velocity: 0.85,
+                gate: 1.0,
+                ..Step::default()
+            };
+        }
+        project.patterns.push(Pattern {
+            id: pat_320_id,
+            name: "Neuro Outro".into(),
+            kind: PatternKind::Notes { steps: steps_320 },
+        });
+        project.parts.push(Part {
+            id: part_320_id,
+            name: "Outro Part".into(),
+            pattern: pat_320_id,
+            instrument: inst_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.lanes[0]
+            .placements
+            .push(Placement::new(place_320_id, part_320_id, 0, 320));
+
+        // 2. 640-step (40-bar) placement: bars 1..=32 silent (0..512), notes enter at bar 35 (step 544).
+        let pat_640_id = base_id + 3;
+        let part_640_id = base_id + 4;
+        let place_640_id = base_id + 5;
+        let mut steps_640 = vec![Step::default(); 640];
+        steps_640[544] = Step {
+            active: true,
+            pitch: Pitch::Midi(64),
+            velocity: 0.9,
+            gate: 2.0,
+            ..Step::default()
+        };
+        project.patterns.push(Pattern {
+            id: pat_640_id,
+            name: "Ultra Long".into(),
+            kind: PatternKind::Notes { steps: steps_640 },
+        });
+        project.parts.push(Part {
+            id: part_640_id,
+            name: "Ultra Part".into(),
+            pattern: pat_640_id,
+            instrument: inst_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        let lane_2 = project.lanes[1].id;
+        project.lanes[1].placements.clear();
+        project.lanes[1]
+            .placements
+            .push(Placement::new(place_640_id, part_640_id, 0, 640));
+
+        let mut app = App::new_in_memory(project, "long-placement-preview.json".into()).unwrap();
+        let stopped = AudioSnapshot::default();
+        app.selected_lane = Some(lane_id);
+        app.arrange_ui.step = 0;
+
+        let view_320 = app.build_object_view(
+            DeckKind::Placement,
+            Detail::Placement(place_320_id),
+            0,
+            &stopped,
+        );
+        let prev_320 = view_320.preview.expect("320-step placement preview");
+        assert_eq!(prev_320.total_steps, 320);
+        assert_eq!(
+            prev_320.notes.len(),
+            8,
+            "all 8 notes in bars 9–16 (steps 128..256) must render in LIVE PREVIEW"
+        );
+        assert!(prev_320.notes.iter().any(|n| (n.step - 128.0).abs() < 1e-3));
+        assert!(prev_320.header.contains("320 steps · 8 notes"));
+
+        // 640-step placement viewed from bar 1 shows 512/640 steps and hints that notes exist at bar 35.
+        app.selected_lane = Some(lane_2);
+        app.arrange_ui.step = 0;
+        let view_640 = app.build_object_view(
+            DeckKind::Placement,
+            Detail::Placement(place_640_id),
+            0,
+            &stopped,
+        );
+        let prev_640 = view_640.preview.expect("640-step placement preview");
+        assert_eq!(prev_640.total_steps, 512);
+        assert!(prev_640.notes.is_empty());
+        assert!(prev_640.header.contains("512/640 steps · 0 notes"));
+        assert!(
+            prev_640.empty_hint.contains("outside") && prev_640.empty_hint.contains("bar 35"),
+            "expected out-of-window note hint referencing bar 35, got: {}",
+            prev_640.empty_hint
+        );
     }
 }

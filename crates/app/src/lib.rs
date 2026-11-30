@@ -6,7 +6,7 @@ use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::follow::FollowState;
 use cadence_core::material::{
-    self, Audition, Block, Consumer, Edit, Home, Id, InstrumentInstance, ItemPhase, Lane, LanePart,
+    self, Audition, Block, BlockKind, Consumer, Edit, Home, Id, InstrumentInstance, Lane, LanePart,
     Modulation, ModulationTarget, Part, Pattern, PatternKind, PatternType, PatternValue, PhaseMode,
     Placement, Project, Section, SectionInstance, ValuePoint, ValueUnit, AUDITION_INSTRUMENT_ID,
 };
@@ -1165,18 +1165,32 @@ impl App {
         self.doc.project().lanes.iter().find(|p| p.id == id)
     }
     /// The placement with `id` on any sheet, as it lies on the song, with its lane.
+    /// Returns `None` for missing IDs or explicit silence blocks.
     pub fn placement(&self, id: Id) -> Option<(&Lane, Placement)> {
         let block = self.block(id)?;
-        Some((self.lane(block.lane)?, block.placement))
+        let placement = block.as_play()?.clone();
+        Some((self.lane(block.lane)?, placement))
     }
-    /// The placement with `id` on any sheet and where it is written. A section's block lies
-    /// in every instance of its section: it is given in the one under the Arrange cursor,
-    /// otherwise in the section's first.
+    /// The block (placement or silence) with `id` on any sheet and where it is written.
+    /// A section's block lies in every instance of its section: it is given in the one
+    /// under the Arrange cursor, otherwise in the section's first.
     pub(crate) fn block(&self, id: Id) -> Option<Block> {
         let project = self.doc.project();
-        let view = project
-            .instance_at(u64::from(self.arrange_ui.step))
-            .map(|(instance, _)| instance.id);
+        let step = self.arrange_ui.step;
+        let view = self
+            .selected_lane
+            .and_then(|lane| {
+                project
+                    .sheets()
+                    .at(lane, u64::from(step))
+                    .filter(|played| played.id() == id)
+                    .and_then(|played| played.instance.map(|inst| inst.id))
+            })
+            .or_else(|| {
+                project
+                    .instance_at(u64::from(step))
+                    .map(|(instance, _)| instance.id)
+            });
         project.block(id, view)
     }
     /// The edit that writes `placement`, given as it lies on the song, back where the
@@ -1192,7 +1206,7 @@ impl App {
     pub(crate) fn put_placement_clock(
         &self,
         id: Id,
-        phase: ItemPhase,
+        phase: PhaseMode,
         offset_steps: i32,
     ) -> Result<Edit> {
         let block = self.block(id).context("Placement missing")?;
@@ -1282,7 +1296,7 @@ impl App {
                     let part = self.part(place.part).context("Part missing")?;
                     self.resolve_pattern(
                         part.pattern,
-                        place.pattern_time(place.start_step + step as u32),
+                        place.pattern_time(i64::from(place.start_step) + step as i64),
                     )
                 }
             }
@@ -1310,7 +1324,20 @@ impl App {
                 "Part · {}",
                 self.part(id).map_or("missing", |x| x.name.as_str())
             ),
-            Detail::Placement(id) => format!("Placement {id}"),
+            Detail::Placement(id) => match self.block(id) {
+                Some(block) => {
+                    let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
+                    match &block.kind {
+                        BlockKind::Play { placement, .. } => {
+                            let part_name =
+                                self.part(placement.part).map_or("?", |p| p.name.as_str());
+                            format!("Placement · {part_name} ({lane_name})")
+                        }
+                        BlockKind::Silence { .. } => format!("Silence · {lane_name}"),
+                    }
+                }
+                None => format!("Placement {id}"),
+            },
             Detail::None => match current_ws {
                 Workspace::Pattern => self
                     .selected_pattern_object()

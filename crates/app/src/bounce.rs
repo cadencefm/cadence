@@ -181,14 +181,7 @@ impl App {
             target,
             &self.assets.presets,
         );
-        self.modal = ActiveModal::Workflow {
-            draft: Box::new(draft),
-            origin,
-        };
-        self.input.mode = Mode::Workflow;
-        self.status =
-            "Bounce · Enter bounces now · s scope · r range · t target · n name · p trigger part · Esc cancel"
-                .into();
+        self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
 
@@ -884,7 +877,7 @@ impl App {
                 Placement {
                     id: placement_id,
                     part: part_id,
-                    start_step,
+                    start_step: start_step as i32,
                     length_steps,
                     phase: PhaseMode::Restart,
                     offset_steps: 0,

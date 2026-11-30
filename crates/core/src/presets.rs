@@ -51,7 +51,7 @@ impl InstrumentPreset {
         )
     }
 
-    /// True when this preset represents a multi-zone or explicitly `Kit`-categorized Rack kit.
+    /// True when this preset represents a Rack kit (`patch.is_kit()`) or carries a `Kit` category.
     pub fn is_kit(&self) -> bool {
         is_kit_preset(self.category.as_deref(), &self.patch)
     }
@@ -116,7 +116,7 @@ pub struct PresetEntry {
 }
 
 fn is_kit_preset(category: Option<&str>, patch: &RackPatch) -> bool {
-    category.is_some_and(|c| c.to_ascii_lowercase().contains("kit")) || patch.zones.len() > 1
+    category.is_some_and(|c| c.to_ascii_lowercase().contains("kit")) || patch.is_kit()
 }
 
 impl PresetEntry {
@@ -125,7 +125,7 @@ impl PresetEntry {
         InstrumentPreset::new(self.name.clone(), self.category.clone(), self.patch.clone())
     }
 
-    /// True when this preset represents a multi-zone or explicitly `Kit`-categorized Rack kit.
+    /// True when this preset represents a Rack kit (`patch.is_kit()`) or carries a `Kit` category.
     pub fn is_kit(&self) -> bool {
         is_kit_preset(self.category.as_deref(), &self.patch)
     }
@@ -672,5 +672,54 @@ mod tests {
             "expected scan item limit warning, got {:?}",
             catalog.warnings()
         );
+    }
+
+    #[test]
+    fn preset_is_kit_composes_rack_is_kit_without_misclassifying_pitched_multisamples() {
+        // Pitched multi-zone multisample (zones span key ranges, not single-key pads): NOT a kit.
+        let mut multisample = RackPatch::default_sampler();
+        let mut low = multisample.zones[0].clone();
+        low.id = 1;
+        low.name = "Low".into();
+        low.low_midi = 24;
+        low.high_midi = 59;
+        let mut high = multisample.zones[0].clone();
+        high.id = 2;
+        high.name = "High".into();
+        high.low_midi = 60;
+        high.high_midi = 96;
+        multisample.zones = vec![low, high];
+        multisample.kit_name.clear();
+        assert!(!multisample.is_kit());
+
+        let ms_preset = InstrumentPreset::new("Grand Piano", Some("Keys".into()), multisample);
+        assert!(
+            !ms_preset.is_kit(),
+            "pitched multi-zone multisample must not be classified as a drum kit"
+        );
+
+        // Multi-pad drum kit (single-key pads) without a Kit category: IS a kit via patch.is_kit().
+        let mut pad_kit = RackPatch::default_kit();
+        pad_kit.kit_name.clear();
+        pad_kit.zones = vec![
+            RackZone::sample_pad(1, "BD", 36, "factory-samples/tr-808/01-bd.wav"),
+            RackZone::sample_pad(2, "SD", 38, "factory-samples/tr-808/02-sd.wav"),
+        ];
+        assert!(pad_kit.is_kit());
+        let pad_preset = InstrumentPreset::new("Custom Pads", None, pad_kit);
+        assert!(pad_preset.is_kit());
+
+        // Single-zone kit carrying a kit_name or explicit Kit category: IS a kit.
+        let cat_preset = InstrumentPreset::new(
+            "One-Pad Kit",
+            Some("Drum Kits".into()),
+            RackPatch::default_sampler(),
+        );
+        assert!(cat_preset.is_kit());
+
+        // Single-zone synth without Kit category: NOT a kit.
+        let synth_preset =
+            InstrumentPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303());
+        assert!(!synth_preset.is_kit());
     }
 }

@@ -52,8 +52,6 @@ pub(super) struct Engine {
     samples: Box<SampleBank>,
     audition: Box<Option<AuditionRequest>>,
     audition_pending: bool,
-    scope_offset: usize,
-    scope_write_page: usize,
     shared: Arc<Shared>,
     sample_rate: f64,
     voice_pool: VoicePool,
@@ -67,6 +65,7 @@ pub(super) struct Engine {
     wave_counter: u32,
     wave_mask: u32,
     wave_peak: f32,
+    track_wave_peak: [f32; MAX_INSTRUMENTS],
     meter_counter: u32,
     meter_mask: u32,
     audition_serial: u32,
@@ -129,8 +128,6 @@ impl Engine {
             samples: Box::new(samples),
             audition: Box::new(None),
             audition_pending: false,
-            scope_offset: 0,
-            scope_write_page: 1,
             shared,
             sample_rate: sr,
             voice_pool: VoicePool::new(sr),
@@ -144,6 +141,7 @@ impl Engine {
             wave_counter: 0,
             wave_mask: control_stride_mask(sr, WAVE_DOWNSAMPLE_TARGET_HZ),
             wave_peak: 0.0,
+            track_wave_peak: [0.0; MAX_INSTRUMENTS],
             meter_counter: 0,
             meter_mask: control_stride_mask(sr, METER_PUBLISH_TARGET_HZ),
             audition_serial: 0,
@@ -320,6 +318,9 @@ impl Engine {
         let previous_count = self.shared.track_count.load(Ordering::Relaxed);
         self.shared.scope_generation.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
+        if boundary {
+            self.shared.track_wave_write.store(0, Ordering::Relaxed);
+        }
         for index in 0..MAX_INSTRUMENTS {
             let id = self
                 .project
@@ -331,6 +332,7 @@ impl Engine {
                 || index >= self.project.instruments.len()
                 || self.shared.track_ids[index].load(Ordering::Relaxed) != id
             {
+                self.track_wave_peak[index] = 0.0;
                 for sample in &self.shared.track_waveform[index] {
                     sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 }
@@ -353,6 +355,7 @@ impl Engine {
         self.mixer.reset();
         self.monitor_drain.reset();
         self.wave_peak = 0.0;
+        self.track_wave_peak.fill(0.0);
         self.shared.peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.shared
             .peak_left
@@ -835,38 +838,6 @@ impl Engine {
             &mut out[..n],
         );
 
-        let inst_count = self.project.instruments.len().min(MAX_INSTRUMENTS);
-        let active_mask = self.voice_block.source_active_mask;
-        let zero_bits = 0.0_f32.to_bits();
-        let mut src_pos = 0usize;
-        while src_pos < n {
-            let chunk = (n - src_pos).min(WAVE_SAMPLES - self.scope_offset);
-            let dst_base = self.scope_write_page * WAVE_SAMPLES + self.scope_offset;
-            for track in 0..inst_count {
-                let dst = &self.shared.track_waveform[track][dst_base..dst_base + chunk];
-                if active_mask & (1u32 << track) != 0 {
-                    let src = &self.voice_block.track_scope[track][src_pos..src_pos + chunk];
-                    for (slot, &value) in dst.iter().zip(src.iter()) {
-                        slot.store(value.to_bits(), Ordering::Relaxed);
-                    }
-                } else {
-                    for slot in dst {
-                        slot.store(zero_bits, Ordering::Relaxed);
-                    }
-                }
-            }
-            self.scope_offset += chunk;
-            src_pos += chunk;
-            if self.scope_offset == WAVE_SAMPLES {
-                self.shared
-                    .scope_page
-                    .store(self.scope_write_page, Ordering::Release);
-                self.shared.scope_sequence.fetch_add(1, Ordering::Release);
-                self.scope_write_page ^= 1;
-                self.scope_offset = 0;
-            }
-        }
-
         // Lock-free SPSC stereo tap ring (zero overhead when disabled).
         if self.shared.tap_enabled.load(Ordering::Relaxed) {
             let mut write = self.shared.tap_write.load(Ordering::Relaxed);
@@ -890,24 +861,48 @@ impl Engine {
             }
         }
 
-        // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates.
+        // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates
+        // for both Master (`waveform`) and per-instrument dry scopes (`track_waveform`).
+        let inst_count = self.project.instruments.len().min(MAX_INSTRUMENTS);
+        let active_mask = self.voice_block.source_active_mask;
         let mut wave_write = self.shared.wave_write.load(Ordering::Relaxed);
+        let mut track_wave_write = self.shared.track_wave_write.load(Ordering::Relaxed);
         let mut wave_dirty = false;
-        for &frame in &out[..n] {
+        for (frame_idx, &frame) in out[..n].iter().enumerate() {
             let mono_sample = stereo_mid_f32(frame);
             if mono_sample.abs() >= self.wave_peak.abs() {
                 self.wave_peak = mono_sample;
+            }
+            let mut mask = active_mask;
+            while mask != 0 {
+                let track = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                if track < inst_count {
+                    let s = self.voice_block.track_scope[track][frame_idx];
+                    if s.abs() >= self.track_wave_peak[track].abs() {
+                        self.track_wave_peak[track] = s;
+                    }
+                }
             }
             self.wave_counter = self.wave_counter.wrapping_add(1) & self.wave_mask;
             if self.wave_counter == 0 {
                 self.shared.waveform[wave_write].store(self.wave_peak.to_bits(), Ordering::Relaxed);
                 wave_write = (wave_write + 1) % WAVE_SAMPLES;
+                for track in 0..inst_count {
+                    self.shared.track_waveform[track][track_wave_write]
+                        .store(self.track_wave_peak[track].to_bits(), Ordering::Relaxed);
+                    self.track_wave_peak[track] = 0.0;
+                }
+                track_wave_write = (track_wave_write + 1) % WAVE_SAMPLES;
                 wave_dirty = true;
                 self.wave_peak = 0.0;
             }
         }
         if wave_dirty {
             self.shared.wave_write.store(wave_write, Ordering::Release);
+            self.shared
+                .track_wave_write
+                .store(track_wave_write, Ordering::Release);
         }
 
         // Throttle mixer meter seqlock publication to ~187.5 Hz across sample rates.

@@ -100,7 +100,7 @@ struct DevicePatternBuild {
 #[inline]
 fn pattern_time_at(phase: PhaseMode, start_step: u32, offset_steps: i32, song_step: u32) -> i64 {
     i64::from(match phase {
-        PhaseMode::Song => song_step,
+        PhaseMode::Song | PhaseMode::Section => song_step,
         PhaseMode::Restart => song_step.saturating_sub(start_step),
     }) + i64::from(offset_steps)
 }
@@ -1074,7 +1074,7 @@ impl RbsSong {
                                 let mut head = Placement::new(
                                     fresh(),
                                     part_id,
-                                    seg.start_step,
+                                    seg.start_step as i32,
                                     split - seg.start_step,
                                 );
                                 head.phase = seg.phase;
@@ -1082,10 +1082,11 @@ impl RbsSong {
                                 lane.placements.push(head);
                                 total_placements += 1;
 
-                                let mut tail = Placement::new(fresh(), adj_part_id, split, pat_len);
+                                let mut tail =
+                                    Placement::new(fresh(), adj_part_id, split as i32, pat_len);
                                 tail.phase = seg.phase;
                                 tail.offset_steps = match seg.phase {
-                                    PhaseMode::Song => seg.offset_steps,
+                                    PhaseMode::Song | PhaseMode::Section => seg.offset_steps,
                                     PhaseMode::Restart => {
                                         let full_period = if pat_len.is_multiple_of(2) {
                                             pat_len
@@ -1100,8 +1101,12 @@ impl RbsSong {
                                 lane.placements.push(tail);
                                 total_placements += 1;
                             } else {
-                                let mut pl =
-                                    Placement::new(fresh(), adj_part_id, seg.start_step, seg_len);
+                                let mut pl = Placement::new(
+                                    fresh(),
+                                    adj_part_id,
+                                    seg.start_step as i32,
+                                    seg_len,
+                                );
                                 pl.phase = seg.phase;
                                 pl.offset_steps = seg.offset_steps;
                                 lane.placements.push(pl);
@@ -1110,7 +1115,8 @@ impl RbsSong {
                             continue;
                         }
                         // Fallback if pattern budget exhausted: emit canonical placement.
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
+                        let mut pl =
+                            Placement::new(fresh(), part_id, seg.start_step as i32, seg_len);
                         pl.phase = seg.phase;
                         pl.offset_steps = seg.offset_steps;
                         lane.placements.push(pl);
@@ -1125,7 +1131,8 @@ impl RbsSong {
                             .find(|p| p.id == part_id)
                             .map_or(0, |p| p.transpose);
                         adjusted_step.pitch = adjusted_step.pitch.shifted_degrees(-part_transpose);
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
+                        let mut pl =
+                            Placement::new(fresh(), part_id, seg.start_step as i32, seg_len);
                         pl.phase = seg.phase;
                         pl.offset_steps = seg.offset_steps;
                         pl.exceptions.push(Exception {
@@ -1136,7 +1143,8 @@ impl RbsSong {
                         total_placements += 1;
                     }
                     None => {
-                        let mut pl = Placement::new(fresh(), part_id, seg.start_step, seg_len);
+                        let mut pl =
+                            Placement::new(fresh(), part_id, seg.start_step as i32, seg_len);
                         pl.phase = seg.phase;
                         pl.offset_steps = seg.offset_steps;
                         lane.placements.push(pl);

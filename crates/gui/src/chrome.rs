@@ -8,6 +8,12 @@ use cadence_app::view::{ChromeView, UiModeKind};
 use cadence_core::follow::FollowMode;
 use cadence_core::runtime::CapturePhase;
 
+fn trim_to_width(text: &str, width: f32, font_size: f32, theme: &Theme) -> String {
+    let cw = theme.char_width(font_size).max(1.0);
+    let max_chars = (width / cw).floor().max(0.0) as usize;
+    crate::display::trim_label(text, max_chars)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_chrome_pill(
     dl: &mut DisplayList,
@@ -45,6 +51,10 @@ fn draw_chrome_pill(
 }
 
 pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme: &Theme) {
+    if area.is_empty() {
+        return;
+    }
+    dl.push_clip(area);
     dl.fill(area, theme.surface.header);
     // Crisp 1px hairline separator below header.
     dl.fill(
@@ -56,19 +66,24 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
     let (row1, row2) = inner.split_top(22.0);
 
     // Row 1: Brand + Project title + dirty badge on left; audio status + follow badge on right.
+    let info_left = row1.x + row1.w * 0.45;
     let title = format!(
         "CADENCE  /  {}{}",
         chrome.title,
         if chrome.dirty { "  [+]" } else { "" }
     );
-    dl.text(
-        Rect::new(row1.x, row1.y, row1.w * 0.55, row1.h),
-        title,
-        theme.font.title,
-        true,
-        theme.accent.focus,
-        TextAlign::Left,
-    );
+    let title_w = (info_left - row1.x - 8.0).max(0.0);
+    let trimmed_title = trim_to_width(&title, title_w, theme.font.title, theme);
+    if !trimmed_title.is_empty() {
+        dl.text(
+            Rect::new(row1.x, row1.y, title_w, row1.h),
+            trimmed_title,
+            theme.font.title,
+            true,
+            theme.accent.focus,
+            TextAlign::Left,
+        );
+    }
 
     let follow_color = match chrome.follow_mode {
         FollowMode::Off => theme.text.muted,
@@ -144,21 +159,22 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         "ASSETS MISSING"
     };
     let info = format!("{}  ·  {readiness}", chrome.audio_status);
-    let info_left = row1.x + row1.w * 0.45;
     let info_w = (follow_rect.x - health_reserve - info_left - 10.0).max(0.0);
-    let max_info_chars = (info_w / theme.char_width(theme.font.small)).floor() as usize;
-    dl.text(
-        Rect::new(info_left, row1.y, info_w, row1.h),
-        crate::display::trim_label(&info, max_info_chars),
-        theme.font.small,
-        false,
-        if chrome.ready {
-            theme.text.muted
-        } else {
-            theme.accent.alert
-        },
-        TextAlign::Right,
-    );
+    let trimmed_info = trim_to_width(&info, info_w, theme.font.small, theme);
+    if !trimmed_info.is_empty() {
+        dl.text(
+            Rect::new(info_left, row1.y, info_w, row1.h),
+            trimmed_info,
+            theme.font.small,
+            false,
+            if chrome.ready {
+                theme.text.muted
+            } else {
+                theme.accent.alert
+            },
+            TextAlign::Right,
+        );
+    }
 
     // Row 2: Live transport status pill + Staging/REC pills + BPM + bar.beat.step + key/scale + loop + master dBFS.
     let play_badge_w = 24.0;
@@ -424,19 +440,18 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         meta.push(format!("MIDI→ {out_port}"));
     }
 
-    dl.text(
-        Rect::new(
-            cursor_x,
-            row2.y,
-            (max_meta_right - cursor_x).max(0.0),
-            row2.h,
-        ),
-        meta.join("  ·  "),
-        theme.font.body,
-        false,
-        theme.text.primary,
-        TextAlign::Left,
-    );
+    let meta_w = (max_meta_right - cursor_x).max(0.0);
+    let meta_text = trim_to_width(&meta.join("  ·  "), meta_w, theme.font.body, theme);
+    if !meta_text.is_empty() {
+        dl.text(
+            Rect::new(cursor_x, row2.y, meta_w, row2.h),
+            meta_text,
+            theme.font.body,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+    }
 
     let level_text = |peak: f32| -> String {
         if !chrome.output_observed {
@@ -616,25 +631,72 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             }
         }
     }
+    dl.pop_clip();
+}
+
+const TRAIL_INDENT: &str = "  ";
+const TRAIL_SEP: &str = "  ›  ";
+const TRAIL_ELLIPSIS_PREFIX: &str = "  …  ›  ";
+
+fn fit_trail_line(trail: &[String], max_chars: usize) -> String {
+    if trail.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let full = format!("{TRAIL_INDENT}{}", trail.join(TRAIL_SEP));
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    for start in 1..trail.len() {
+        let candidate = format!("{TRAIL_ELLIPSIS_PREFIX}{}", trail[start..].join(TRAIL_SEP));
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+    }
+    let current = trail.last().expect("non-empty trail");
+    let prefix_chars = TRAIL_ELLIPSIS_PREFIX.chars().count();
+    if trail.len() > 1 && max_chars >= prefix_chars + 4 {
+        format!(
+            "{TRAIL_ELLIPSIS_PREFIX}{}",
+            crate::display::trim_label(current, max_chars - prefix_chars)
+        )
+    } else if max_chars > TRAIL_INDENT.len() + 1 {
+        format!(
+            "{TRAIL_INDENT}{}",
+            crate::display::trim_label(current, max_chars - TRAIL_INDENT.len())
+        )
+    } else {
+        crate::display::trim_label(current, max_chars)
+    }
 }
 
 pub fn draw_trail(dl: &mut DisplayList, area: Rect, trail: &[String], theme: &Theme) {
-    if trail.is_empty() {
+    if trail.is_empty() || area.is_empty() {
         return;
     }
-    let text = format!("  {}", trail.join("  ›  "));
+    dl.push_clip(area);
     dl.rounded(area, theme.surface.recessed, theme.radii.badge);
-    dl.text(
-        area.inset(6.0, 0.0),
-        text,
-        theme.font.small,
-        false,
-        theme.text.secondary,
-        TextAlign::Left,
-    );
+    let text_rect = area.inset(6.0, 0.0);
+    let cw = theme.char_width(theme.font.small).max(1.0);
+    let max_chars = (text_rect.w / cw).floor().max(0.0) as usize;
+    let text = fit_trail_line(trail, max_chars);
+    if !text.is_empty() {
+        dl.text(
+            text_rect,
+            text,
+            theme.font.small,
+            false,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+    }
+    dl.pop_clip();
 }
 
 pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme: &Theme) {
+    if area.is_empty() {
+        return;
+    }
+    dl.push_clip(area);
     dl.fill(area, theme.surface.header);
     dl.fill(
         Rect::new(area.x, area.y, area.w, 1.0),
@@ -700,14 +762,23 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             1.0,
             0.14,
         );
-        dl.text(
-            right_rect.inset(8.0, 0.0),
-            format!("/{search}▏"),
+        let search_rect = right_rect.inset(8.0, 0.0);
+        let search_text = trim_to_width(
+            &format!("/{search}▏"),
+            search_rect.w,
             theme.font.body,
-            true,
-            theme.accent.focus,
-            TextAlign::Left,
+            theme,
         );
+        if !search_text.is_empty() {
+            dl.text(
+                search_rect,
+                search_text,
+                theme.font.body,
+                true,
+                theme.accent.focus,
+                TextAlign::Left,
+            );
+        }
     } else {
         // Contextual keyboard hints strip.
         let mut x = right_rect.x;
@@ -729,7 +800,12 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                 TextAlign::Center,
             );
             dl.text(
-                Rect::new(krect.right() + 5.0, right_rect.y, dw, right_rect.h),
+                Rect::new(
+                    krect.right() + 5.0,
+                    right_rect.y,
+                    (dw - 5.0).max(0.0),
+                    right_rect.h,
+                ),
                 desc.as_str(),
                 theme.font.small,
                 false,
@@ -741,27 +817,61 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
     }
 
     // Bottom row: chain breadcrumb on left, status message on right.
-    let (chain_rect, status_rect) = bot_row.split_left(bot_row.w * 0.44);
-    dl.text(
-        chain_rect,
-        chrome.chain.as_str(),
-        theme.font.small,
-        false,
-        theme.text.muted,
-        TextAlign::Left,
-    );
-    dl.text(
-        status_rect,
-        chrome.status.as_str(),
-        theme.font.small,
-        chrome.status_alert,
-        if chrome.status_alert {
-            theme.accent.alert
+    let small_cw = theme.char_width(theme.font.small).max(1.0);
+    let gap = 12.0;
+    let (chain_rect, status_rect) = if chrome.status.is_empty() {
+        (bot_row, Rect::default())
+    } else if chrome.chain.is_empty() {
+        (Rect::default(), bot_row)
+    } else {
+        let avail = (bot_row.w - gap).max(0.0);
+        let chain_need = (chrome.chain.chars().count() as f32 * small_cw + 2.0).ceil();
+        let status_need = (chrome.status.chars().count() as f32 * small_cw + 2.0).ceil();
+        let chain_w = if status_need < avail * 0.56 {
+            (avail - status_need).clamp(0.0, avail)
+        } else if chain_need < avail * 0.44 {
+            chain_need.clamp(0.0, avail)
         } else {
-            theme.text.secondary
-        },
-        TextAlign::Right,
+            avail * 0.44
+        };
+        let status_w = (avail - chain_w).max(0.0);
+        (
+            Rect::new(bot_row.x, bot_row.y, chain_w, bot_row.h),
+            Rect::new(bot_row.x + chain_w + gap, bot_row.y, status_w, bot_row.h),
+        )
+    };
+    let chain_text = trim_to_width(chrome.chain.as_str(), chain_rect.w, theme.font.small, theme);
+    if !chain_text.is_empty() {
+        dl.text(
+            chain_rect,
+            chain_text,
+            theme.font.small,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    }
+    let status_text = trim_to_width(
+        chrome.status.as_str(),
+        status_rect.w,
+        theme.font.small,
+        theme,
     );
+    if !status_text.is_empty() {
+        dl.text(
+            status_rect,
+            status_text,
+            theme.font.small,
+            chrome.status_alert,
+            if chrome.status_alert {
+                theme.accent.alert
+            } else {
+                theme.text.secondary
+            },
+            TextAlign::Right,
+        );
+    }
+    dl.pop_clip();
 }
 
 /// Total horizontal logical pixel inset added by `draw_deck_frame` (`1.5*2 + 6.0*2`).
@@ -1141,5 +1251,353 @@ mod tests {
         assert_eq!(narrow_dl.base.texts.len(), 2);
         assert_eq!(narrow_dl.base.texts[0].text, "Audio");
         assert_eq!(narrow_dl.base.texts[1].text, "MIDI");
+    }
+
+    #[test]
+    fn draw_trail_left_truncates_long_trails_on_one_line_with_balanced_clips() {
+        let theme = Theme::cadence_dark();
+        let small_cw = theme.char_width(theme.font.small);
+        let long_trail: Vec<String> = vec![
+            "ARRANGE".into(),
+            "PLACEMENT Kick on Kick".into(),
+            "PATTERN Kick".into(),
+            "PLACEMENT Hats on Hats".into(),
+            "PATTERN Hats".into(),
+            "PLACEMENT Bass on Bass".into(),
+            "PATTERN Bass".into(),
+        ];
+
+        // Narrow area (360px -> 348px inner -> 50 chars): drops oldest leading crumbs from the
+        // left, prefixes `…  ›  `, retains the 2 rightmost crumbs (47 chars) on one line, and
+        // balances push_clip/pop_clip.
+        let area = Rect::new(10.0, 40.0, 360.0, 22.0);
+        let mut dl = DisplayList::new(640.0, 200.0, 1.0);
+        draw_trail(&mut dl, area, &long_trail, &theme);
+        assert_eq!(dl.current_clip(), dl.viewport);
+        assert_eq!(dl.base.texts.len(), 1);
+        let run = &dl.base.texts[0];
+        assert!(
+            run.text.starts_with("  …  ›  "),
+            "expected left-truncated prefix, got {:?}",
+            run.text
+        );
+        assert!(
+            run.text.ends_with("PATTERN Bass"),
+            "rightmost current crumb must remain visible, got {:?}",
+            run.text
+        );
+        assert!(
+            run.text.contains("PLACEMENT Bass on Bass"),
+            "recent trailing crumbs that fit must be retained, got {:?}",
+            run.text
+        );
+        assert!(
+            run.text.chars().count() as f32 * small_cw <= run.rect.w,
+            "trail text ({:?}) must fit on a single line inside {:.1}px",
+            run.text,
+            run.rect.w
+        );
+        assert_eq!(run.clip, area.inset(6.0, 0.0));
+
+        // Very narrow area where even the single current crumb overflows trims cleanly with `…`.
+        let tight = Rect::new(10.0, 40.0, 140.0, 22.0);
+        let mut tight_dl = DisplayList::new(640.0, 200.0, 1.0);
+        draw_trail(
+            &mut tight_dl,
+            tight,
+            &["PATTERN Extremely Long Arpeggio Lead".into()],
+            &theme,
+        );
+        assert_eq!(tight_dl.current_clip(), tight_dl.viewport);
+        assert_eq!(tight_dl.base.texts.len(), 1);
+        let tight_run = &tight_dl.base.texts[0];
+        assert!(
+            tight_run.text.ends_with('…'),
+            "overlong single crumb must trim with ellipsis, got {:?}",
+            tight_run.text
+        );
+        assert!(
+            tight_run.text.chars().count() as f32 * small_cw <= tight_run.rect.w,
+            "trimmed single crumb must fit on one line"
+        );
+
+        // Wide area renders the full trail untruncated.
+        let wide = Rect::new(10.0, 40.0, 1000.0, 22.0);
+        let mut wide_dl = DisplayList::new(1200.0, 200.0, 1.0);
+        draw_trail(
+            &mut wide_dl,
+            wide,
+            &["ARRANGE".into(), "PATTERN Kick".into()],
+            &theme,
+        );
+        assert_eq!(wide_dl.current_clip(), wide_dl.viewport);
+        assert_eq!(wide_dl.base.texts[0].text, "  ARRANGE  ›  PATTERN Kick");
+    }
+
+    fn busy_chrome_view() -> ChromeView {
+        ChromeView {
+            theme: cadence_core::config::ThemeId::CadenceDark,
+            title: "Midnight Analog Polyphony Arrangement Study With Extended Working Subtitle"
+                .into(),
+            dirty: true,
+            audio_status: "CoreAudio · MacBook Pro Speakers · 48.0 kHz · 256 smp".into(),
+            audio_health: cadence_core::runtime::AudioHealth {
+                cpu_load: 0.34,
+                peak_cpu_load: 0.48,
+                ..cadence_core::runtime::AudioHealth::default()
+            },
+            ready: true,
+            follow_mode: FollowMode::Active,
+            source_label: "SONG",
+            playing: true,
+            bpm: 128.0,
+            song_step: 64,
+            song_step_smooth: Some(64.25),
+            bar: 5,
+            beat: 1,
+            substep: 1,
+            root_note: "C".into(),
+            scale_name: "Minor",
+            song_context: Some("follows Harmony · swing 18% · Intro".into()),
+            loop_label: "loop 1–8".into(),
+            live_timing_label: "1 bar".into(),
+            live_timing_cycle: false,
+            live_edits_on_launch: false,
+            override_count: 2,
+            pending_count: 1,
+            staged_count: None,
+            end_rule_label: Some("loop"),
+            take_armed: false,
+            take_recording: None,
+            take_capped: false,
+            recording_phase: CapturePhase::Idle,
+            recording_badge: None,
+            input_active: false,
+            input_monitoring: false,
+            input_peak: [0.0, 0.0],
+            input_clipped: false,
+            from_here: true,
+            jam_active: true,
+            midi_port: Some("Launchkey Mini MK3".into()),
+            midi_out_port: Some("Launchkey Mini MK3".into()),
+            midi_learning: false,
+            midi_recording: false,
+            midi_cc_last_recorded: None,
+            midi_last: Some("CC74 92".into()),
+            active_macro_count: 3,
+            active_macro_automated: 1,
+            live_values: 2,
+            output_observed: true,
+            show_dsp_cpu: true,
+            show_compact_meter: true,
+            peak_left: 0.65,
+            peak_right: 0.72,
+            master_clipped: false,
+            master_hot: true,
+            mode_name: "NORMAL",
+            mode_kind: UiModeKind::Normal,
+            pending_key_count: None,
+            chain: "Arrange · Placements · Lead Lane · Placement 04 · Pattern Moving Lead · Rack Acid Synth · Master Bus".into(),
+            search_line: None,
+            hints: vec![
+                ("hjkl".into(), "move".into()),
+                ("H/L".into(), "section".into()),
+                ("e".into(), "edit".into()),
+                ("=/-".into(), "zoom".into()),
+                ("Enter".into(), "open/place".into()),
+                ("r".into(), "sec/lane".into()),
+                ("d/x/X".into(), "dup/del/del sec".into()),
+                ("y/p".into(), "yank/paste".into()),
+                ("m/s/f".into(), "mute/solo/fold".into()),
+                ("v".into(), "view".into()),
+            ],
+            status: "Yanked 16 note steps (bars 1–2) · press p to paste after cursor or P to overwrite at cursor bar".into(),
+            status_alert: false,
+            trail: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn header_and_footer_clamp_metadata_chain_and_status_within_narrow_viewport_bounds() {
+        let theme = Theme::cadence_dark();
+        let small_cw = theme.char_width(theme.font.small);
+        let body_cw = theme.char_width(theme.font.body);
+        let title_cw = theme.char_width(theme.font.title);
+        let chrome = busy_chrome_view();
+
+        // 1. Empty header/footer areas exit early without unbalancing clips.
+        let mut empty_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        draw_header(
+            &mut empty_dl,
+            Rect::new(0.0, 0.0, 0.0, 54.0),
+            &chrome,
+            &theme,
+        );
+        draw_footer(
+            &mut empty_dl,
+            Rect::new(0.0, 712.0, 1024.0, 0.0),
+            &chrome,
+            &theme,
+        );
+        assert!(empty_dl.base.texts.is_empty());
+        assert_eq!(empty_dl.current_clip(), empty_dl.viewport);
+
+        // 2. Narrow 1024px header clamps row-1 title/info and row-2 meta strictly inside bounds.
+        let header_area = Rect::new(0.0, 0.0, 1024.0, 54.0);
+        let mut hdr_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        draw_header(&mut hdr_dl, header_area, &chrome, &theme);
+        assert_eq!(hdr_dl.current_clip(), hdr_dl.viewport);
+        for run in &hdr_dl.base.texts {
+            assert!(
+                run.rect.x >= header_area.x - 0.01
+                    && run.rect.right() <= header_area.right() + 0.01
+                    && run.rect.y >= header_area.y - 0.01
+                    && run.rect.bottom() <= header_area.bottom() + 0.01,
+                "header text {:?} overflows header_area {:?}: {:?}",
+                run.text,
+                header_area,
+                run.rect
+            );
+        }
+
+        let title_run = hdr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| (r.size - theme.font.title).abs() < 0.01)
+            .expect("header title text");
+        let info_run = hdr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.align == TextAlign::Right && r.rect.y < 26.0)
+            .expect("header audio info text");
+        assert!(
+            title_run.text.ends_with('…'),
+            "long title must trim with ellipsis on 1024px, got {:?}",
+            title_run.text
+        );
+        assert!(
+            title_run.text.chars().count() as f32 * title_cw <= title_run.rect.w + 0.01,
+            "trimmed title must fit its rect"
+        );
+        assert!(
+            title_run.rect.right() < info_run.rect.x,
+            "title right ({}) must remain strictly left of info ({})",
+            title_run.rect.right(),
+            info_run.rect.x
+        );
+
+        let meta_run = hdr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| (r.size - theme.font.body).abs() < 0.01 && r.align == TextAlign::Left)
+            .expect("header row-2 metadata text");
+        let dsp_run = hdr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.text.starts_with("DSP"))
+            .expect("header row-2 DSP pill text");
+        assert!(
+            meta_run.text.starts_with("SONG") && meta_run.text.ends_with('…'),
+            "overflowing row-2 meta must trim cleanly with ellipsis, got {:?}",
+            meta_run.text
+        );
+        assert!(
+            meta_run.text.chars().count() as f32 * body_cw <= meta_run.rect.w + 0.01,
+            "trimmed row-2 meta ({:.1}px) must fit its rect ({:.1}px)",
+            meta_run.text.chars().count() as f32 * body_cw,
+            meta_run.rect.w
+        );
+        assert!(
+            meta_run.rect.right() < dsp_run.rect.x,
+            "row-2 meta right ({}) must stay strictly left of DSP cluster ({})",
+            meta_run.rect.right(),
+            dsp_run.rect.x
+        );
+
+        // 3. Narrow 1024px footer clamps chain and status without collision or edge bleed.
+        let footer_area = Rect::new(0.0, 712.0, 1024.0, 56.0);
+        let mut ftr_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        draw_footer(&mut ftr_dl, footer_area, &chrome, &theme);
+        assert_eq!(ftr_dl.current_clip(), ftr_dl.viewport);
+        for run in &ftr_dl.base.texts {
+            assert!(
+                run.rect.x >= footer_area.x - 0.01
+                    && run.rect.right() <= footer_area.right() + 0.01
+                    && run.rect.y >= footer_area.y - 0.01
+                    && run.rect.bottom() <= footer_area.bottom() + 0.01,
+                "footer text {:?} overflows footer_area {:?}: {:?}",
+                run.text,
+                footer_area,
+                run.rect
+            );
+        }
+
+        let bot_y_threshold = footer_area.y + 26.0;
+        let chain_run = ftr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Left)
+            .expect("footer chain text");
+        let status_run = ftr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Right)
+            .expect("footer status text");
+        assert!(
+            chain_run.text.ends_with('…'),
+            "long chain must trim with ellipsis on 1024px, got {:?}",
+            chain_run.text
+        );
+        assert!(
+            status_run.text.ends_with('…'),
+            "long status must trim with ellipsis on 1024px, got {:?}",
+            status_run.text
+        );
+        assert!(
+            chain_run.text.chars().count() as f32 * small_cw <= chain_run.rect.w + 0.01,
+            "trimmed chain ({:.1}px) must fit its rect ({:.1}px)",
+            chain_run.text.chars().count() as f32 * small_cw,
+            chain_run.rect.w
+        );
+        assert!(
+            status_run.text.chars().count() as f32 * small_cw <= status_run.rect.w + 0.01,
+            "trimmed status ({:.1}px) must fit its rect ({:.1}px)",
+            status_run.text.chars().count() as f32 * small_cw,
+            status_run.rect.w
+        );
+        assert!(
+            chain_run.rect.right() + 10.0 <= status_run.rect.x,
+            "chain right ({}) must remain strictly separated from status ({})",
+            chain_run.rect.right(),
+            status_run.rect.x
+        );
+
+        // 4. Short chain yields unused horizontal slack so a longer status fits untruncated.
+        let mut slack_chrome = chrome;
+        slack_chrome.chain = "Pattern: Motif".into();
+        let mut slack_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        draw_footer(&mut slack_dl, footer_area, &slack_chrome, &theme);
+        assert_eq!(slack_dl.current_clip(), slack_dl.viewport);
+        let slack_chain = slack_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Left)
+            .expect("slack chain");
+        let slack_status = slack_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Right)
+            .expect("slack status");
+        assert_eq!(slack_chain.text, slack_chrome.chain);
+        assert_eq!(slack_status.text, slack_chrome.status);
+        assert!(slack_chain.rect.right() + 10.0 <= slack_status.rect.x);
     }
 }

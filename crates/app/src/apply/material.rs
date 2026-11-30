@@ -12,12 +12,21 @@ pub(super) struct PlacedPartSpec {
     pub velocity_scale: Option<f32>,
 }
 
+fn ensure_part_transpose(transpose: i16) -> Result<()> {
+    let (lo, hi) = (
+        *cadence_core::material::TRANSPOSE_SEMITONES.start(),
+        *cadence_core::material::TRANSPOSE_SEMITONES.end(),
+    );
+    ensure!(
+        cadence_core::material::TRANSPOSE_SEMITONES.contains(&transpose),
+        "Part transpose must be {lo}..={hi} semitones"
+    );
+    Ok(())
+}
+
 fn validate_part_scalars(transpose: Option<i8>, velocity_scale: Option<f32>) -> Result<(i16, f32)> {
     let transpose = i16::from(transpose.unwrap_or(0));
-    ensure!(
-        (-96..=96).contains(&transpose),
-        "Part transpose must be -96..=96 semitones"
-    );
+    ensure_part_transpose(transpose)?;
     let velocity_scale = velocity_scale.unwrap_or(1.0);
     ensure!(
         velocity_scale.is_finite() && (0.0..=1.0).contains(&velocity_scale),
@@ -133,7 +142,7 @@ impl App {
                 placement: Placement {
                     id,
                     part,
-                    start_step,
+                    start_step: start_step as i32,
                     length_steps,
                     phase,
                     offset_steps,
@@ -221,7 +230,7 @@ impl App {
                 placement: Placement {
                     id: placement,
                     part,
-                    start_step,
+                    start_step: start_step as i32,
                     length_steps,
                     phase: PhaseMode::Song,
                     offset_steps: 0,
@@ -297,6 +306,17 @@ impl App {
         }
     }
 
+    /// Keep the Composition Graph's cursor on `target` after a chain change alters columns.
+    fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
+        for (col, rows) in self.composition_columns().iter().enumerate() {
+            if let Some(row) = rows.iter().position(|&t| t == target) {
+                self.view_state.composition_col = col;
+                self.view_state.composition_row = row;
+                return;
+            }
+        }
+    }
+
     pub(super) fn apply_wrap(
         &mut self,
         site: ChainSite,
@@ -328,10 +348,17 @@ impl App {
         }
         self.sync_view();
         self.focus_chain_row(id);
+        if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+            self.focus_composition_target(crate::view::CompositionTarget::Pattern(id));
+        }
         Ok(out)
     }
 
     pub(super) fn apply_unwrap(&mut self, site: ChainSite) -> Result<Outcome> {
+        let prev_comp_target = (self.graph_focused()
+            && self.view_state.graph_mode == GraphMode::Composition)
+            .then(|| self.selected_composition_target())
+            .flatten();
         let (removed, reader) = self.chain_site_reads(site)?;
         let transform = self.pattern(removed).context("Pattern missing")?.clone();
         let input = transform.kind.main_source().with_context(|| {
@@ -376,6 +403,210 @@ impl App {
         }
         self.sync_view();
         self.focus_chain_row(input);
+        if let Some(prev) = prev_comp_target {
+            let next = match prev {
+                crate::view::CompositionTarget::Pattern(p) if p == removed => {
+                    crate::view::CompositionTarget::Pattern(input)
+                }
+                other => other,
+            };
+            self.focus_composition_target(next);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn apply_reorder_chain(
+        &mut self,
+        site: ChainSite,
+        index: usize,
+        delta: i8,
+    ) -> Result<Outcome> {
+        if delta == 0 {
+            return Ok(Outcome::default());
+        }
+        let (top, reader_name) = self.chain_site_reads(site)?;
+        let project = self.doc.project();
+        let chain = project.chain(top);
+        ensure!(
+            chain.len() >= 3,
+            "Chain for '{reader_name}' needs at least two transforms to reorder"
+        );
+        ensure!(
+            index < chain.len(),
+            "Chain index {index} is out of range (0..{})",
+            chain.len()
+        );
+        ensure!(
+            index > 0,
+            "Cannot reorder the source pattern at the start of a chain"
+        );
+        let other_idx = if delta < 0 {
+            ensure!(index >= 2, "Transform is already first in the chain");
+            index - 1
+        } else {
+            ensure!(
+                index + 1 < chain.len(),
+                "Transform is already last in the chain"
+            );
+            index + 1
+        };
+        let lo = index.min(other_idx);
+        let hi = lo + 1;
+        let input_id = chain[lo - 1];
+        let first_id = chain[lo];
+        let second_id = chain[hi];
+        let moved_id = chain[index];
+        let consumer_site = if hi + 1 < chain.len() {
+            ChainSite::Pattern(chain[hi + 1])
+        } else {
+            site
+        };
+        let first = project
+            .pattern(first_id)
+            .context("Pattern missing")?
+            .clone();
+        let second = project
+            .pattern(second_id)
+            .context("Pattern missing")?
+            .clone();
+        let first_readers = project.consumers(first_id).len();
+        ensure!(
+            first_readers <= 1,
+            "Cannot reorder '{}': it is shared by {first_readers} readers",
+            first.name
+        );
+        let second_readers = project.consumers(second_id).len();
+        ensure!(
+            second_readers <= 1,
+            "Cannot reorder '{}': it is shared by {second_readers} readers",
+            second.name
+        );
+        ensure!(
+            second
+                .kind
+                .sources()
+                .iter()
+                .filter(|&&s| s == first_id)
+                .count()
+                == 1,
+            "Cannot reorder '{}': '{}' also reads it as a side input",
+            first.name,
+            second.name
+        );
+        let second_kind = second
+            .kind
+            .with_main_source(input_id)
+            .with_context(|| format!("'{}' is a source pattern with no input", second.name))?;
+        let first_kind = first
+            .kind
+            .with_main_source(second_id)
+            .with_context(|| format!("'{}' is a source pattern with no input", first.name))?;
+        let consumer_edit = self.chain_site_edit(consumer_site, first_id)?;
+        let edits = vec![
+            Edit::PutPattern {
+                pattern: Pattern {
+                    kind: second_kind,
+                    ..second.clone()
+                },
+            },
+            Edit::PutPattern {
+                pattern: Pattern {
+                    kind: first_kind,
+                    ..first.clone()
+                },
+            },
+            consumer_edit,
+        ];
+        let mut probe = project.clone();
+        if let Err(err) = probe.apply_transaction_validated(&edits) {
+            bail!(
+                "Cannot reorder '{}' and '{}': incompatible types ({err:#})",
+                first.name,
+                second.name
+            );
+        }
+        let label = format!(
+            "Reordered '{}' and '{}' in {reader_name}",
+            first.name, second.name
+        );
+        let out = self.commit(edits, label)?;
+        if matches!(consumer_site, ChainSite::Part(_)) && self.selected_pattern == Some(second_id) {
+            self.selected_pattern = Some(first_id);
+        }
+        self.sync_view();
+        self.focus_chain_row(moved_id);
+        Ok(out)
+    }
+
+    fn resolve_extracted_pattern_name(
+        &self,
+        source_name: &str,
+        suffix: &str,
+        explicit: Option<String>,
+    ) -> Result<String> {
+        let project = self.doc.project();
+        match explicit {
+            Some(raw) => {
+                let clean = crate::drafts::form::validate_printable_name("Pattern", &raw, 120)?;
+                ensure!(
+                    !project
+                        .patterns
+                        .iter()
+                        .any(|p| p.name.eq_ignore_ascii_case(&clean)),
+                    "Pattern '{clean}' already exists"
+                );
+                Ok(clean)
+            }
+            None => Ok(crate::unique_name(
+                &format!("{source_name} {suffix}"),
+                project.patterns.iter().map(|p| p.name.as_str()),
+                None,
+            )),
+        }
+    }
+
+    pub(super) fn apply_extract_rhythm(
+        &mut self,
+        pattern: Id,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        let source_name = self
+            .pattern(pattern)
+            .context("Pattern missing")?
+            .name
+            .clone();
+        let resolved_name = self.resolve_extracted_pattern_name(&source_name, "rhythm", name)?;
+        let id = self.doc.fresh_ids(1)?[0];
+        let extracted = self
+            .doc
+            .project()
+            .extract_rhythm(pattern, id, resolved_name.clone())?;
+        let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}' · u restores");
+        let out = self.commit(vec![Edit::PutPattern { pattern: extracted }], label)?;
+        self.select_pattern(id)?;
+        Ok(out)
+    }
+
+    pub(super) fn apply_extract_contour(
+        &mut self,
+        pattern: Id,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        let source_name = self
+            .pattern(pattern)
+            .context("Pattern missing")?
+            .name
+            .clone();
+        let resolved_name = self.resolve_extracted_pattern_name(&source_name, "contour", name)?;
+        let id = self.doc.fresh_ids(1)?[0];
+        let extracted = self
+            .doc
+            .project()
+            .extract_contour(pattern, id, resolved_name.clone())?;
+        let label =
+            format!("Extracted contour '{resolved_name}' from '{source_name}' · u restores");
+        let out = self.commit(vec![Edit::PutPattern { pattern: extracted }], label)?;
+        self.select_pattern(id)?;
         Ok(out)
     }
 
@@ -470,7 +701,11 @@ impl App {
         let label = format!("Placed {} at bar {}", section.name, start_step / 16 + 1);
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance });
-        self.commit(edits, label)
+        let out = self.commit(edits, label)?;
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
+        Ok(out)
     }
 
     pub(super) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
@@ -495,7 +730,11 @@ impl App {
                 " · what it played of its own went with it · u restores it"
             }
         );
-        self.commit(vec![Edit::RemoveInstance { id: instance_id }], label)
+        let out = self.commit(vec![Edit::RemoveInstance { id: instance_id }], label)?;
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
+        Ok(out)
     }
 
     pub(super) fn apply_move_section_instance(
@@ -521,7 +760,11 @@ impl App {
         let label = format!("Moved {} to bar {}", section.name, start_step / 16 + 1);
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance: moved });
-        self.commit(edits, label)
+        let out = self.commit(edits, label)?;
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
+        Ok(out)
     }
 
     fn commit_section_update(&mut self, section: Section, label: String) -> Result<Outcome> {
@@ -578,7 +821,11 @@ impl App {
             section.name,
             length_steps.div_ceil(16)
         );
-        self.commit_section_update(section, label)
+        let out = self.commit_section_update(section, label)?;
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
+        Ok(out)
     }
 
     pub(super) fn apply_set_section_key(
@@ -656,13 +903,200 @@ impl App {
         Ok(Outcome::default())
     }
 
+    pub(super) fn apply_silence_lane(
+        &mut self,
+        lane: Id,
+        start_step: u32,
+        length_steps: u32,
+        section: Option<Id>,
+        instance: Option<Id>,
+    ) -> Result<Outcome> {
+        let lane_obj = self.lane(lane).context("Lane missing")?.clone();
+        ensure!(length_steps > 0, "Silence length must be at least 1 step");
+        ensure!(
+            !(section.is_some() && instance.is_some()),
+            "Specify either section or instance, not both"
+        );
+        let end_step = start_step
+            .checked_add(length_steps)
+            .context("Silence range overflow")?;
+        ensure!(
+            end_step <= (cadence_core::material::MAX_BARS * 16) as u32,
+            "Silence range exceeds arrangement bounds"
+        );
+        let mut next_id = self.doc.fresh_ids(1)?[0];
+        let project = self.doc.project();
+
+        let toggle_or_insert =
+            |items: &mut Vec<cadence_core::material::Item>, rel_start: i32, next_id: &mut Id| {
+                if let Some(pos) = items.iter().position(|item| {
+                    matches!(
+                        item,
+                        cadence_core::material::Item::Silence {
+                            lane: l,
+                            start_step: s,
+                            length_steps: len,
+                            ..
+                        } if *l == lane && *s == rel_start && *len == length_steps
+                    )
+                }) {
+                    items.remove(pos);
+                    return false;
+                }
+                crate::sections::clear_item_range(
+                    items,
+                    lane,
+                    rel_start,
+                    rel_start + length_steps as i32,
+                    next_id,
+                );
+                let id = *next_id;
+                *next_id += 1;
+                items.push(cadence_core::material::Item::Silence {
+                    id,
+                    lane,
+                    start_step: rel_start,
+                    length_steps,
+                });
+                true
+            };
+
+        let (edit, label) = if let Some(inst_id) = instance {
+            let mut inst = project
+                .instances
+                .iter()
+                .find(|i| i.id == inst_id)
+                .context("Section instance missing")?
+                .clone();
+            let sec_name = project
+                .section(inst.section)
+                .context("Section missing")?
+                .name
+                .clone();
+            let rel_start = start_step as i32 - inst.start_step as i32;
+            let added = toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
+            let label = if added {
+                format!("Silenced {} in this {sec_name} · u restores", lane_obj.name)
+            } else {
+                format!(
+                    "Removed silence on {} in this {sec_name} · u restores",
+                    lane_obj.name
+                )
+            };
+            (Edit::PutInstance { instance: inst }, label)
+        } else if let Some(sec_id) = section {
+            let mut sec = project.section(sec_id).context("Section missing")?.clone();
+            let origin = project
+                .instances_of(sec_id)
+                .into_iter()
+                .find(|i| (i.start_step..i.start_step + sec.length_steps).contains(&start_step))
+                .or_else(|| project.instances_of(sec_id).into_iter().next())
+                .map_or(0u32, |i| i.start_step);
+            let rel_start = start_step as i32 - origin as i32;
+            let added = toggle_or_insert(&mut sec.items, rel_start, &mut next_id);
+            let sec_name = sec.name.clone();
+            let label = if added {
+                format!(
+                    "Silenced {} in every {sec_name} · u restores",
+                    lane_obj.name
+                )
+            } else {
+                format!(
+                    "Removed silence on {} in every {sec_name} · u restores",
+                    lane_obj.name
+                )
+            };
+            (Edit::PutSection { section: sec }, label)
+        } else if let Some((inst_ref, sec_ref)) = project
+            .sheets()
+            .at(lane, u64::from(start_step))
+            .and_then(|played| played.instance)
+            .and_then(|at| {
+                let inst = project.instances.iter().find(|i| i.id == at.id)?;
+                let sec = project.section(inst.section)?;
+                Some((inst, sec))
+            })
+            .or_else(|| project.instance_at(u64::from(start_step)))
+        {
+            let rel_start = start_step as i32 - inst_ref.start_step as i32;
+            let matches_silence = |item: &cadence_core::material::Item| {
+                matches!(
+                    item,
+                    cadence_core::material::Item::Silence {
+                        lane: l,
+                        start_step: s,
+                        length_steps: len,
+                        ..
+                    } if *l == lane && *s == rel_start && *len == length_steps
+                )
+            };
+            if inst_ref.overrides.iter().any(matches_silence) {
+                let mut inst = inst_ref.clone();
+                inst.overrides.retain(|item| !matches_silence(item));
+                let label = format!(
+                    "Removed silence on {} in this {} · u restores",
+                    lane_obj.name, sec_ref.name
+                );
+                (Edit::PutInstance { instance: inst }, label)
+            } else if sec_ref.items.iter().any(matches_silence) {
+                let mut sec = sec_ref.clone();
+                sec.items.retain(|item| !matches_silence(item));
+                let label = format!(
+                    "Removed silence on {} in every {} · u restores",
+                    lane_obj.name, sec_ref.name
+                );
+                (Edit::PutSection { section: sec }, label)
+            } else {
+                let mut inst = inst_ref.clone();
+                toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
+                let label = format!(
+                    "Silenced {} in this {} · u restores",
+                    lane_obj.name, sec_ref.name
+                );
+                (Edit::PutInstance { instance: inst }, label)
+            }
+        } else {
+            let mut placements = lane_obj.placements.clone();
+            crate::overrides::clear_placement_range(
+                &mut placements,
+                start_step,
+                end_step,
+                &mut next_id,
+            );
+            ensure!(
+                placements != lane_obj.placements,
+                "No section or song placement covers '{}' at bar {}",
+                lane_obj.name,
+                start_step / 16 + 1
+            );
+            let label = format!(
+                "Silenced {} at bar {} · u restores",
+                lane_obj.name,
+                start_step / 16 + 1
+            );
+            (
+                Edit::PutLane {
+                    lane: Lane {
+                        placements,
+                        ..lane_obj
+                    },
+                },
+                label,
+            )
+        };
+
+        let out = self.commit(vec![edit], label)?;
+        self.select_at_cursor();
+        Ok(out)
+    }
+
     pub(super) fn apply_update_placement(
         &mut self,
         placement_id: Id,
-        start_step: Option<u32>,
+        start_step: Option<i32>,
         length_steps: Option<u32>,
         part: Option<Id>,
-        phase: Option<cadence_core::material::ItemPhase>,
+        phase: Option<PhaseMode>,
         offset_steps: Option<i32>,
     ) -> Result<Outcome> {
         let block = self.block(placement_id).context("Placement missing")?;
@@ -671,61 +1105,95 @@ impl App {
         if !has_geom && !has_clock {
             return Ok(Outcome::default());
         }
-        let next_phase = phase.unwrap_or(block.phase);
-        let next_offset = offset_steps.unwrap_or(block.offset_steps);
-        let edit = if !has_geom {
-            self.put_placement_clock(placement_id, next_phase, next_offset)?
-        } else {
-            let mut p = block.placement.clone();
-            if let Some(s) = start_step {
-                p.start_step = s;
-            }
-            if let Some(len) = length_steps {
-                p.length_steps = len;
-            }
-            if let Some(pid) = part {
-                ensure!(self.part(pid).is_some(), "Part missing");
-                p.part = pid;
-            }
-            let mut edit = self.put_placement(block.lane, p)?;
-            if has_clock {
+        let edit = match &block.kind {
+            cadence_core::material::BlockKind::Silence {
+                id,
+                start_step: cur_start,
+                length_steps: cur_len,
+            } => {
                 ensure!(
-                    block.home.phases().contains(&next_phase),
-                    "A placement on the song reads the song's clock or restarts · phase is song or restart"
+                    part.is_none() && !has_clock,
+                    "Silence blocks only support start_step and length_steps updates"
                 );
-                match &mut edit {
-                    Edit::PutPlacement { placement, .. } => {
-                        placement.phase = if next_phase == ItemPhase::Restart {
-                            PhaseMode::Restart
-                        } else {
-                            PhaseMode::Song
-                        };
-                        placement.offset_steps = next_offset;
+                let next_start = start_step.unwrap_or(*cur_start);
+                let next_len = length_steps.unwrap_or(*cur_len);
+                self.doc
+                    .project()
+                    .put_silence(block.home, *id, block.lane, next_start, next_len)
+                    .context("The section this silence block belongs to is gone")?
+            }
+            cadence_core::material::BlockKind::Play {
+                placement,
+                phase: cur_phase,
+                offset_steps: cur_offset,
+            } => {
+                let next_phase = phase.unwrap_or(*cur_phase);
+                let next_offset = offset_steps.unwrap_or(*cur_offset);
+                if !has_geom {
+                    self.put_placement_clock(placement_id, next_phase, next_offset)?
+                } else {
+                    let mut p = placement.clone();
+                    if let Some(s) = start_step {
+                        p.start_step = s;
                     }
-                    Edit::PutSection { section } => {
-                        if let Some(item) = section.items.iter_mut().find(|i| i.id == placement_id)
-                        {
-                            item.phase = next_phase;
-                            item.offset_steps = next_offset;
+                    if let Some(len) = length_steps {
+                        p.length_steps = len;
+                    }
+                    if let Some(pid) = part {
+                        ensure!(self.part(pid).is_some(), "Part missing");
+                        p.part = pid;
+                    }
+                    let mut edit = self.put_placement(block.lane, p)?;
+                    if has_clock {
+                        ensure!(
+                            block.home.phases().contains(&next_phase),
+                            "A placement on the song reads the song's clock or restarts · phase is song or restart"
+                        );
+                        match &mut edit {
+                            Edit::PutPlacement { placement, .. } => {
+                                placement.phase = next_phase;
+                                placement.offset_steps = next_offset;
+                            }
+                            Edit::PutSection { section } => {
+                                if let Some(item) =
+                                    section.items.iter_mut().find(|i| i.id() == placement_id)
+                                {
+                                    if let Some(pl) = item.as_play_mut() {
+                                        pl.phase = next_phase;
+                                        pl.offset_steps = next_offset;
+                                    }
+                                }
+                            }
+                            Edit::PutInstance { instance } => {
+                                if let Some(item) = instance
+                                    .overrides
+                                    .iter_mut()
+                                    .find(|i| i.id() == placement_id)
+                                {
+                                    if let Some(pl) = item.as_play_mut() {
+                                        pl.phase = next_phase;
+                                        pl.offset_steps = next_offset;
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    Edit::PutInstance { instance } => {
-                        if let Some(item) =
-                            instance.overrides.iter_mut().find(|i| i.id == placement_id)
-                        {
-                            item.phase = next_phase;
-                            item.offset_steps = next_offset;
-                        }
-                    }
-                    _ => {}
+                    edit
                 }
             }
-            edit
         };
-        let label = format!(
-            "Updated {}",
-            self.block_name(block.home, part.unwrap_or(block.placement.part))
-        );
+        let label = match &block.kind {
+            cadence_core::material::BlockKind::Play { placement, .. } => {
+                format!(
+                    "Updated {}",
+                    self.block_name(block.home, part.unwrap_or(placement.part))
+                )
+            }
+            cadence_core::material::BlockKind::Silence { .. } => {
+                format!("Updated {}", self.block_label(&block))
+            }
+        };
         self.commit(vec![edit], label)
     }
 
@@ -1124,10 +1592,7 @@ impl App {
 
     pub(super) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let label = match self.block(id) {
-            Some(block) => format!(
-                "Removed {} · u restores",
-                self.block_name(block.home, block.placement.part)
-            ),
+            Some(block) => format!("Removed {} · u restores", self.block_label(&block)),
             None => "Removed placement · u restores".into(),
         };
         let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
@@ -1196,10 +1661,7 @@ impl App {
             part.instrument = iid;
         }
         if let Some(tr) = transpose {
-            ensure!(
-                cadence_core::material::TRANSPOSE_SEMITONES.contains(&tr),
-                "Part transpose must be -96..=96 semitones"
-            );
+            ensure_part_transpose(tr)?;
             part.transpose = tr;
         }
         if let Some(vel) = velocity_scale {
@@ -1459,4 +1921,95 @@ fn collect_pattern_delete_impact(
         dep_filters,
         resets_cycle,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::CompositionTarget;
+    use cadence_core::music::{Pitch, Step};
+    use cadence_core::rack::RackTemplate;
+    use std::path::PathBuf;
+
+    fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+        degrees
+            .iter()
+            .map(|deg| match deg {
+                Some(d) => Step {
+                    active: true,
+                    pitch: Pitch::degree(*d),
+                    ..Step::default()
+                },
+                None => Step::default(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn composition_graph_add_transform_follows_cursor_onto_new_stage() {
+        let mut app = App::new_in_memory(Project::empty(), PathBuf::from("/tmp/comp-wrap.json"))
+            .expect("init app");
+        app.apply(Action::PlacedPart {
+            name: "Lead".into(),
+            sound: PlacedSound::New(crate::workflow::SoundChoice::Template(RackTemplate::Synth)),
+            notes: note_steps(&[Some(1), None, Some(3), None, Some(5), None, None, None]),
+            start_step: 0,
+            length_steps: None,
+            transpose: None,
+            velocity_scale: None,
+        })
+        .unwrap();
+        let part_id = app.project().parts[0].id;
+        app.apply(Action::Wrap {
+            site: ChainSite::Part(part_id),
+            kind: PatternKind::Swing {
+                source: 0,
+                amount: 0.20,
+            },
+            name: Some("LeadSwing".into()),
+        })
+        .unwrap();
+        let swing_id = app
+            .project()
+            .patterns
+            .iter()
+            .find(|p| p.name == "LeadSwing")
+            .unwrap()
+            .id;
+
+        app.open_deck(layout::DeckKind::Graph).unwrap();
+        app.set_graph_mode(GraphMode::Composition);
+        app.focus_composition_target(CompositionTarget::Pattern(swing_id));
+        assert_eq!(
+            app.selected_composition_target(),
+            Some(CompositionTarget::Pattern(swing_id))
+        );
+
+        // Add a new transform (`d`) above `LeadSwing`: cursor follows onto the newly created stage.
+        app.press_keys(["d"]).unwrap();
+        app.press_keys([
+            KeyStep::text("c50%"),
+            KeyStep::stroke("Enter"),
+            KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
+        let new_id = app.part(part_id).unwrap().pattern;
+        assert_ne!(new_id, swing_id);
+        assert_eq!(
+            app.selected_composition_target(),
+            Some(CompositionTarget::Pattern(new_id)),
+            "Composition Graph cursor must follow onto the newly added transform"
+        );
+
+        // Immediately pressing `x` removes the NEW transform and leaves `LeadSwing` intact and focused.
+        app.press_keys(["x"]).unwrap();
+        assert!(app.pattern(new_id).is_none());
+        assert!(app.pattern(swing_id).is_some());
+        assert_eq!(app.part(part_id).unwrap().pattern, swing_id);
+        assert_eq!(
+            app.selected_composition_target(),
+            Some(CompositionTarget::Pattern(swing_id)),
+            "Removing a transform returns Composition Graph focus to its input stage"
+        );
+    }
 }

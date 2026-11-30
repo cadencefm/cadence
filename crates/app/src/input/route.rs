@@ -403,6 +403,11 @@ impl App {
                 self.input.mode = Mode::Normal;
                 Ok(self.release_held())
             }
+            Mode::Confirm(_) => {
+                self.input.mode = Mode::Normal;
+                self.status = "Cancelled".into();
+                Ok(self.release_held())
+            }
             _ => {
                 self.input.mode = Mode::Normal;
                 Ok(self.release_held())

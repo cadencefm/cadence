@@ -86,7 +86,14 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
             }
             layout::DeckKind::Mixer => {
+                let target_channel = (self.focused_deck_kind() != Some(layout::DeckKind::Mixer))
+                    .then(|| self.active_track_channel())
+                    .flatten()
+                    .filter(|ch| self.channels().contains(ch));
                 self.go_to_deck(self.workspace_deck(Workspace::Mixer));
+                if let Some(ch) = target_channel {
+                    self.selected_channel = ch;
+                }
             }
             layout::DeckKind::Take => {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Take));

@@ -38,8 +38,9 @@ pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub use instrument::{
     ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectDeckView,
-    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
-    PatchbayNodeView, RackDeckView, RackModulePillView, RackZoneView,
+    ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind, PatchbayCableView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
+    RackZoneView,
 };
 pub(crate) use live_params::{direct_mod_target, Driven};
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
@@ -77,7 +78,7 @@ use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::Change;
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::{note_name, scale_name};
+use cadence_core::music::{note_name, scale_label, EndRule};
 use cadence_core::runtime::AudioSnapshot;
 
 /// Complete semantic snapshot of one Cadence frame.
@@ -224,10 +225,15 @@ pub(crate) fn format_db(peak: f32) -> String {
     cadence_core::dsp::format_db_value(peak)
 }
 
-pub(crate) fn loop_label(region: Option<(u32, u32)>) -> String {
+pub(crate) fn loop_label(region: Option<(u32, u32)>, end_rule: EndRule) -> String {
     match region {
-        None => "loop song".into(),
-        Some((start_step, end_step)) if start_step % 16 == 0 && end_step % 16 == 0 => {
+        None => match end_rule {
+            EndRule::Loop => "loop song".into(),
+            EndRule::Stop | EndRule::Continue => "no loop".into(),
+        },
+        Some((start_step, end_step))
+            if start_step.is_multiple_of(16) && end_step.is_multiple_of(16) =>
+        {
             format!("loop B{:02}–{:02}", start_step / 16 + 1, end_step / 16)
         }
         Some((start_step, end_step)) => format!("loop s{}–{}", start_step + 1, end_step),
@@ -349,12 +355,11 @@ impl App {
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
         let active_ov = self.live.lane_state(lane_id).map(|s| s.part.part);
         let heard = self.song_step_heard();
-        let arranged = lane
-            .placements
-            .iter()
-            .find(|p| {
-                (u64::from(p.start_step)..u64::from(p.start_step + p.length_steps)).contains(&heard)
-            })
+        let arranged = self
+            .project()
+            .sheets()
+            .at(lane_id, heard)
+            .and_then(|played| played.as_play())
             .map(|p| p.part);
         let parts = lane
             .parts
@@ -394,9 +399,9 @@ impl App {
         };
         let song_step_smooth = self.song_position_smooth(snapshot);
         let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
-            loop_label(Some((0, aud.length as u32)))
+            loop_label(Some((0, aud.length as u32)), self.end_rule())
         } else {
-            loop_label(self.playing_loop())
+            loop_label(self.playing_loop(), self.end_rule())
         };
         let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
         let master_meter = snapshot.channel_meter(ChannelRef::Master);
@@ -481,7 +486,7 @@ impl App {
             beat: (song_step % 16) / 4 + 1,
             substep: song_step % 4 + 1,
             root_note: note_name(key_root),
-            scale_name: scale_name(key_scale),
+            scale_name: scale_label(key_scale),
             song_context: self.song_context_label(song_step),
             loop_label: loop_text,
             live_timing_label,

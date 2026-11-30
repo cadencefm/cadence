@@ -961,8 +961,8 @@ fn gpu_renders_the_shared_ground_example_in_arrange_and_the_composition_graph() 
             .filter(|e| e.kind == cadence_app::view::CompositionEdgeKind::Side)
             .count();
         assert_eq!(
-            followers, 4,
-            "the progression reaches bass, pad and lead, and the lead reads its answer"
+            followers, 7,
+            "the song and chorus harmonies reach bass, pad and lead, and the lead reads its answer"
         );
         render_checked(
             gpu,
@@ -971,5 +971,62 @@ fn gpu_renders_the_shared_ground_example_in_arrange_and_the_composition_graph() 
             &dark,
             0.10,
         );
+    });
+}
+
+#[test]
+fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
+    with_gpu(1024, 580, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let mut app =
+            App::new_in_memory(Project::empty(), std::path::PathBuf::from("scroll.json")).unwrap();
+        app.apply(Action::SetKey {
+            root_midi: parse_root_midi("D4").unwrap(),
+            scale: named_scale("harmonic_minor").unwrap(),
+        })
+        .unwrap();
+        for name in [
+            "Kick Groove",
+            "Hats Shuffle",
+            "Clap Accent",
+            "Sub Bassline",
+            "Warm Pad",
+            "Arp Lead",
+        ] {
+            app.apply(Action::PlacedPart {
+                name: name.into(),
+                sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+                notes: degree_steps(&[Some(0), None, Some(2), None, Some(4), None, Some(7), None]),
+                start_step: 0,
+                length_steps: Some(64),
+                transpose: None,
+                velocity_scale: None,
+            })
+            .unwrap();
+        }
+        // Build a 6-crumb trail ending on the Arp Lead pattern deck while Arrange stays pinned above.
+        let pat_ids: Vec<u64> = app.project().patterns.iter().map(|p| p.id).collect();
+        for id in pat_ids {
+            app.apply(Action::SelectPattern { pattern: id }).unwrap();
+        }
+        let mid_lane = app.project().lanes[3].id;
+        app.apply(Action::SelectLane { lane: mid_lane }).unwrap();
+        // Keep the working Pattern deck visible below Arrange so both the trail bar and Pattern
+        // synth gutter render alongside the vertically overflowing Arrange pane.
+        let last_pat = app.project().patterns.last().unwrap().id;
+        app.apply(Action::SelectPattern { pattern: last_pat })
+            .unwrap();
+
+        let snap = build_snapshot(app.project(), 8);
+        let frame = app.frame_view(&snap, STATUS);
+        assert!(
+            frame.chrome.trail.len() >= 4,
+            "expected multi-crumb trail, got {:?}",
+            frame.chrome.trail
+        );
+        let px_dark = render_checked(gpu, "arrange-scroll-trail-dark.png", &frame, &dark, 0.15);
+        let px_light = render_checked(gpu, "arrange-scroll-trail-light.png", &frame, &light, 0.15);
+        assert_ne!(px_dark, px_light);
     });
 }

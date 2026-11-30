@@ -43,7 +43,10 @@ impl App {
         self.input.mode = Mode::Edit;
         self.status = match scope {
             NormalScope::ArrangePlacements => {
-                "EDIT Arrange · h/l move · j/k lane · ,/. resize · d dup · Esc normal".into()
+                "EDIT Arrange · h/l move · j/k lane · ,/. resize · s silence · o/c/D sec · w wrap · Esc normal".into()
+            }
+            NormalScope::DetailPart => {
+                "EDIT Part · h/l adjust (H/L coarse) · j/k row · J/K reorder chain · Enter exact · Esc normal".into()
             }
             NormalScope::PatternNotes => {
                 "EDIT Notes · j/k pitch (J/K oct) · h/l gate · ,/. vel · w/b note · Esc normal"
@@ -336,9 +339,11 @@ impl App {
             EditVerb::EditArrangeTarget => Some(self.edit_arrange_target()),
             EditVerb::TogglePlacementScope => {
                 let Some(id) = self.selected_placement else {
+                    self.status = "No section block under cursor".into();
                     return Some(Ok(Outcome::default()));
                 };
                 let Some(block) = self.block(id) else {
+                    self.status = "No section block under cursor".into();
                     return Some(Ok(Outcome::default()));
                 };
                 Some(match block.home {
@@ -352,6 +357,10 @@ impl App {
                     }
                 })
             }
+            EditVerb::SilenceLaneAtCursor => Some(self.silence_lane_at_cursor()),
+            EditVerb::CaptureIntoSection => Some(self.capture_section_at_cursor()),
+            EditVerb::DetachSectionAtCursor => Some(self.detach_section_at_cursor()),
+            EditVerb::WrapPlacementChain => Some(self.wrap_focused_placement()),
 
             // --- Pattern Notes sculpting inside Edit ---
             EditVerb::EditNotePitch { direction, octave } => {

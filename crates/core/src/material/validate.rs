@@ -1,10 +1,11 @@
 //! Project structural validation, pattern type/period signature checks, and dependency queries.
 
 use super::{
-    Boundary, Consumer, Id, InstrumentInstance, LiveFlags, ModulationTarget, PatternKind,
-    PatternType, Project, ValueUnit, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET,
-    MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_PARTS,
-    MAX_PATTERNS, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, VERSION,
+    ArpMode, Boundary, Consumer, Id, InstrumentInstance, Item, LiveFlags, ModulationTarget,
+    PatternKind, PatternType, PhaseMode, Project, ValueUnit, MAX_BARS, MAX_DEPTH,
+    MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS,
+    MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
+    MAX_SECTION_INSTANCES, VERSION,
 };
 use super::{
     ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SWING_AMOUNT,
@@ -70,7 +71,7 @@ impl Project {
     }
     /// Everything placed above the song: the items of every section and the overrides of
     /// every instance.
-    pub fn sheet_items(&self) -> impl Iterator<Item = &super::SectionItem> {
+    pub fn sheet_items(&self) -> impl Iterator<Item = &Item> {
         self.sections
             .iter()
             .flat_map(|section| section.items.iter())
@@ -89,29 +90,68 @@ impl Project {
             .chain(lane.parts.iter().map(|entry| entry.part))
             .chain(
                 self.sheet_items()
-                    .filter(move |item| item.lane == lane.id)
-                    .map(|item| item.part),
+                    .filter(move |item| item.lane() == lane.id)
+                    .filter_map(|item| item.as_play().map(|p| p.part)),
             )
     }
-    /// How many placements lie on `lane`, on every sheet: the song's and those of every
+    /// How many items lie on `lane`, on every sheet: the song's and those of every
     /// section and instance.
     pub fn placements_on(&self, lane: &super::Lane) -> usize {
         lane.placements.len()
             + self
                 .sheet_items()
-                .filter(|item| item.lane == lane.id)
+                .filter(|item| item.lane() == lane.id)
                 .count()
     }
     /// The IDs of everything placed that plays a part `plays` accepts: the song's
-    /// placements and the items of every section. What has to go when those parts go.
+    /// placements and the `Play` items of every section and instance. What has to go when
+    /// those parts go.
     pub fn placements_playing(&self, plays: impl Fn(Id) -> bool) -> Vec<Id> {
         self.lanes
             .iter()
             .flat_map(|lane| lane.placements.iter().map(|p| (p.id, p.part)))
-            .chain(self.sheet_items().map(|item| (item.id, item.part)))
+            .chain(
+                self.sheet_items()
+                    .filter_map(|item| item.as_play().map(|p| (p.id, p.part))),
+            )
             .filter(|(_, part)| plays(*part))
             .map(|(id, _)| id)
             .collect()
+    }
+    /// Combined repeat period of `part` (its pattern and all per-note parameter links)
+    /// when every reachable node in its subgraph is strictly periodic (no time-hashed
+    /// `Chance` or `Arp(Random)` nodes). Returns `None` when any reachable node depends on
+    /// unwrapped clock time or the part is missing.
+    pub fn strictly_periodic_period(&self, part_id: Id) -> Option<u64> {
+        let part = self.part(part_id)?;
+        let roots: Vec<Id> = std::iter::once(part.pattern)
+            .chain(part.parameter_links.iter().map(|l| l.pattern))
+            .collect();
+        let mut pending = roots.clone();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let pat = self.pattern(id)?;
+            if matches!(
+                pat.kind,
+                PatternKind::Chance { .. }
+                    | PatternKind::Arp {
+                        mode: ArpMode::Random,
+                        ..
+                    }
+            ) {
+                return None;
+            }
+            pending.extend(pat.kind.sources());
+        }
+        let mut period = 1u64;
+        for id in roots {
+            let p = self.pattern_period(id).ok()?;
+            period = lcm(period, p).ok()?;
+        }
+        (period > 0 && i64::try_from(period).is_ok()).then_some(period)
     }
     /// True when `lane` places or can launch a part that plays `instrument`.
     pub fn lane_plays(&self, lane: &super::Lane, instrument: Id) -> bool {
@@ -682,7 +722,8 @@ impl Project {
                 ),
                 PatternKind::Transpose { semitones, .. } => ensure!(
                     TRANSPOSE_SEMITONES.contains(semitones),
-                    "Transpose must be within ±96 semitones"
+                    "Transpose must be within ±{} semitones",
+                    *TRANSPOSE_SEMITONES.end()
                 ),
                 PatternKind::NotesFromValues {
                     degree_offset,
@@ -738,7 +779,7 @@ impl Project {
                 .instrument(part.instrument)
                 .with_context(|| format!("Part {} has a missing instrument", part.name))?;
             ensure!(
-                (-96..=96).contains(&part.transpose)
+                TRANSPOSE_SEMITONES.contains(&part.transpose)
                     && part.velocity_scale.is_finite()
                     && (0.0..=1.0).contains(&part.velocity_scale),
                 "Part transpose/velocity is out of range"
@@ -770,9 +811,19 @@ impl Project {
                     place.id
                 );
                 ensure!(placement_ids.len() <= MAX_PLACEMENTS, "Too many placements");
+                ensure!(
+                    place.start_step >= 0,
+                    "Song placement {} cannot have a negative start step",
+                    place.id
+                );
+                ensure!(
+                    place.phase != PhaseMode::Section,
+                    "Song placement {} cannot use Section phase; use Song or Restart",
+                    place.id
+                );
                 let end = place.end_step().context("Placement range overflow")?;
                 ensure!(
-                    place.length_steps > 0 && end <= self.arrangement_steps() as u32,
+                    place.length_steps > 0 && end <= self.arrangement_steps() as i32,
                     "Placement must fit the arrangement"
                 );
                 ensure!(
@@ -792,12 +843,12 @@ impl Project {
                 &format!("Lane {} has overlapping placements", lane.name),
             )?;
         }
-        // A section's items and an instance's overrides: placements in the section's own
-        // time, on lanes of the song.
+        // A section's items and an instance's overrides: items in the section's own
+        // time (negative starts for pickups and overhangs past section end for tails are
+        // valid; audible output clips to the song bounds).
         for section in &self.sections {
             self.valid_sheet_items(
                 &section.items,
-                section.length_steps,
                 &format!("section '{}'", section.name),
                 &mut placement_ids,
             )?;
@@ -808,7 +859,6 @@ impl Project {
             };
             self.valid_sheet_items(
                 &instance.overrides,
-                section.length_steps,
                 &format!(
                     "the instance of '{}' at bar {}",
                     section.name,
@@ -1032,45 +1082,51 @@ fn valid_instrument_parameter(
         .with_context(|| format!("Instrument {}", instrument.name))
 }
 impl Project {
-    /// The items of one sheet fit inside their section, play parts on lanes that exist,
-    /// and do not lie over one another on a lane.
+    /// The items of one sheet target lanes that exist, carry valid lengths/bounds, and do
+    /// not lie over one another on a lane (using signed ranges so pickups and tails are
+    /// supported cleanly).
     fn valid_sheet_items(
         &self,
-        items: &[super::SectionItem],
-        length_steps: u32,
+        items: &[Item],
         owner: &str,
         placement_ids: &mut HashSet<Id>,
     ) -> Result<()> {
-        let mut by_lane: HashMap<Id, Vec<(u32, u32, Id)>> = HashMap::new();
+        let max_steps = (MAX_BARS * 16) as u32;
+        let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
         for item in items {
-            ensure!(
-                placement_ids.insert(item.id),
-                "Duplicate placement ID {}",
-                item.id
-            );
+            let id = item.id();
+            let lane = item.lane();
+            let start = item.start_step();
+            let length = item.length_steps();
+            ensure!(placement_ids.insert(id), "Duplicate placement ID {id}");
             ensure!(placement_ids.len() <= MAX_PLACEMENTS, "Too many placements");
             ensure!(
-                self.lane(item.lane).is_some(),
-                "A block of {owner} plays on a missing lane"
+                self.lane(lane).is_some(),
+                "A block of {owner} targets a missing lane"
             );
             ensure!(
-                self.part(item.part).is_some(),
-                "A block of {owner} plays a missing part"
+                length > 0 && length <= max_steps,
+                "A block of {owner} must have a positive bounded length"
+            );
+            ensure!(
+                start.unsigned_abs() <= max_steps,
+                "A block of {owner} starts outside arrangement bounds"
             );
             let end = item
-                .start_step
-                .checked_add(item.length_steps)
-                .filter(|end| item.length_steps > 0 && *end <= length_steps)
-                .with_context(|| format!("A block of {owner} does not fit inside it"))?;
-            ensure!(
-                item.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                "Phase offset exceeds bounds"
-            );
-            valid_exceptions(&item.exceptions, item.length_steps)?;
-            by_lane
-                .entry(item.lane)
-                .or_default()
-                .push((item.start_step, end, item.id));
+                .end_step()
+                .with_context(|| format!("A block of {owner} overflows step bounds"))?;
+            if let Item::Play { placement, .. } = item {
+                ensure!(
+                    self.part(placement.part).is_some(),
+                    "A block of {owner} plays a missing part"
+                );
+                ensure!(
+                    placement.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                    "Phase offset exceeds bounds"
+                );
+                valid_exceptions(&placement.exceptions, placement.length_steps)?;
+            }
+            by_lane.entry(lane).or_default().push((start, end, id));
         }
         for ranges in by_lane.values_mut() {
             nonoverlap(
@@ -1101,7 +1157,7 @@ fn valid_exceptions(exceptions: &[super::Exception], length_steps: u32) -> Resul
     Ok(())
 }
 
-fn nonoverlap(ranges: &mut [(u32, u32, Id)], message: &str) -> Result<()> {
+fn nonoverlap<T: Ord + Copy>(ranges: &mut [(T, T, Id)], message: &str) -> Result<()> {
     ranges.sort_by_key(|r| (r.0, r.1, r.2));
     ensure!(
         ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),

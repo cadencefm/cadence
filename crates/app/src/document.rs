@@ -825,19 +825,20 @@ impl App {
                     updated_placements.push(pl.clone());
                     continue;
                 };
+                let from_step_i = from_step as i32;
                 let start = pl.start_step;
-                let end = pl.start_step + pl.length_steps;
-                if end <= from_step {
+                let end = pl.start_step + pl.length_steps as i32;
+                if end <= from_step_i {
                     updated_placements.push(pl.clone());
-                } else if start >= from_step {
+                } else if start >= from_step_i {
                     let mut moved = pl.clone();
                     moved.part = forked_part;
                     updated_placements.push(moved);
                     lane_touched = true;
                 } else {
                     // Straddles `from_step`: head keeps original, tail plays forked part.
-                    let head_len = from_step - start;
-                    let mut tail = pl.trimmed(head_len, end - from_step);
+                    let head_len = (from_step_i - start) as u32;
+                    let mut tail = pl.trimmed(head_len, (end - from_step_i) as u32);
                     tail.id = next_id;
                     next_id += 1;
                     tail.part = forked_part;
@@ -1026,15 +1027,38 @@ impl App {
     /// after New, Open or cross-document undo/redo.
     fn reset_session_for_document(&mut self, invalidate_cache: bool) -> Result<Outcome> {
         self.follow.clear_anchors();
+        self.arrange_ui.step = 0;
         self.arrange_ui.viewport_start_step.set(0);
-        self.view_state.mixer_scroll.set(0);
-        self.view_state.mixer_detail_scroll.set(0);
-        self.view_state.mixer_detail_channel.set(None);
-        self.sample_ui = SampleDeckUiState::default();
         self.arrange_ui.event = None;
         self.arrange_ui.pitch_anchor = None;
         self.arrange_ui.pitch_lane = None;
         self.arrange_ui.source_cursor = 0;
+        self.arrange_ui.folded_instruments.clear();
+        self.arrange_ui.inspection_cache.borrow_mut().take();
+        self.view_state.mixer_slot = MixerSlot::Fader;
+        self.view_state.mixer_scroll.set(0);
+        self.view_state.mixer_detail_scroll.set(0);
+        self.view_state.mixer_detail_channel.set(None);
+        self.view_state.bank_lane_idx = 0;
+        self.view_state.bank_part_idx = 0;
+        self.view_state.graph_col = 0;
+        self.view_state.graph_row = 0;
+        self.view_state.composition_col = 0;
+        self.view_state.composition_row = 0;
+        self.view_state.macro_cursor = 0;
+        self.view_state.macro_binding_cursor = None;
+        self.rack_ui = RackUiState::default();
+        self.sample_ui = SampleDeckUiState::default();
+        self.selected_pattern = None;
+        self.selected_lane = None;
+        self.selected_placement = None;
+        self.selected_part = None;
+        self.selected_instrument = None;
+        self.selected_channel = ChannelRef::Master;
+        self.cursor = 0;
+        self.note_voice = 0;
+        self.control_cursor = 0;
+        self.source_cursor = 0;
         self.assets
             .library
             .set_project_path(&self.doc.asset_base().join("project.json"));
@@ -1060,6 +1084,7 @@ impl App {
         self.input.focused_lane = None;
         self.query.clear();
         self.normalize_focus();
+        self.select_at_cursor();
         self.refresh_audio()?;
         let mut out = self.release_held();
         out.live_notes_off
@@ -1136,6 +1161,9 @@ impl App {
             self.live_after_commit(&previous, Some(edits), "Undo/redo")?;
         }
         self.normalize_focus();
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
         Ok((None, samples_changed))
     }
     /// Install a crash-recovery snapshot on top of the on-disk document without
@@ -1147,6 +1175,9 @@ impl App {
         self.sync_loaded_samples();
         self.live.reset_heard(self.doc.project(), self.doc.flags());
         self.normalize_focus();
+        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+            self.select_at_cursor();
+        }
         self.refresh_audio()?;
         self.status = "Recovered unsaved changes · Ctrl+s saves to disk · u reverts".into();
         Ok(())

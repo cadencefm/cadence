@@ -1,4 +1,4 @@
-//! Universal `e` Links/Modulation/Macro/Part P-Lock controller, fuzzy Macro target picker,
+//! Universal `&` Links/Modulation/Macro/Part P-Lock controller, fuzzy Macro target picker,
 //! exact parameter deck jump, and downstream `Values` consumer projection.
 use super::*;
 use crate::drafts::WorkflowContext;
@@ -7,7 +7,7 @@ use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS}
 use cadence_core::material::{ParameterLink, MAX_LINKS};
 use cadence_core::mixer::EffectKind;
 
-/// Action executed when the user chooses an item inside the unified `e` Links menu picker.
+/// Action executed when the user chooses an item inside the unified `&` Links menu picker.
 #[derive(Clone, Debug)]
 pub(crate) enum LinkMenuAction {
     JumpToMacro {
@@ -550,7 +550,7 @@ impl App {
         chips
     }
 
-    /// Universal `e` entry point across Rack (`Panel`/`Patchbay`/`Zones`), `Detail::Channel`,
+    /// Universal `&` entry point across Rack (`Panel`/`Patchbay`/`Zones`), `Detail::Channel`,
     /// `Detail::Effect`, `Detail::Part`, `Mixer` slots, `Macros`, and `Values` patterns.
     pub(crate) fn open_focused_links_menu(&mut self) -> Result<Outcome> {
         if self.macros_focused() {
@@ -645,7 +645,7 @@ impl App {
                 }
                 MixerSlot::Output => {
                     self.status =
-                        "Output bus route · Enter opens bus picker · focus Fader/Pan/Send/FX for links (e)"
+                        "Output bus route · Enter opens bus picker · focus Fader/Pan/Send/FX for links (&)"
                             .into();
                     Ok(Outcome::default())
                 }
@@ -666,7 +666,7 @@ impl App {
         }
 
         self.status =
-            "Focus a continuous parameter, Macro slot, Part, or Values pattern · press e for links"
+            "Focus a continuous parameter, Macro slot, Part, or Values pattern · press & for links"
                 .into();
         Ok(Outcome::default())
     }
@@ -697,14 +697,14 @@ impl App {
             ControlTarget::Effect(dev_id) => self.open_effect_links_overview_menu(dev_id),
             _ => {
                 self.status =
-                    "Focus a continuous parameter or link row · press e to manage Macro/Mod/P-lock links"
+                    "Focus a continuous parameter or link row · press & to manage Macro/Mod/P-lock links"
                         .into();
                 Ok(Outcome::default())
             }
         }
     }
 
-    /// `e` on Macros Dial header (`M1..M8`): attach / edit / unlink / jump to driving Modulation.
+    /// `&` on Macros Dial header (`M1..M8`): attach / edit / unlink / jump to driving Modulation.
     pub(crate) fn open_macro_slot_links_menu(&mut self, slot: u8) -> Result<Outcome> {
         let project = self.project();
         let slot1 = usize::from(slot) + 1;
@@ -754,7 +754,7 @@ impl App {
         self.open_link_menu_picker(format!("LINKS · M{slot1} {mname}"), entries)
     }
 
-    /// `e` on any continuous `ParamAddress`: inspect/jump/edit/unlink active Macros, Modulations,
+    /// `&` on any continuous `ParamAddress`: inspect/jump/edit/unlink active Macros, Modulations,
     /// and Part P-locks, or bind to `M1–M8`, attach Modulation, or add Part P-lock.
     pub(crate) fn open_param_links_menu(&mut self, address: ParamAddress) -> Result<Outcome> {
         let (_, label) = self.format_macro_target(address);
@@ -1225,7 +1225,7 @@ impl App {
         self.open_link_menu_picker(format!("PART P-LOCKS · {}", part.name), entries)
     }
 
-    /// `e` on a `Values` pattern in `gp` or `gb` Material: inspect/jump/edit/unlink consumers or attach new ones.
+    /// `&` on a `Values` pattern in `gp` or `gb` Material: inspect/jump/edit/unlink consumers or attach new ones.
     pub(crate) fn open_pattern_consumers_menu(&mut self, pattern_id: Id) -> Result<Outcome> {
         let project = self.project();
         let pat = self.pattern(pattern_id).context("Pattern missing")?;

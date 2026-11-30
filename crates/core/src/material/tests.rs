@@ -3078,7 +3078,7 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
 /// A four-bar song whose one lane plays `Line` (degrees 1, 3) throughout, with a `Riff`
 /// part (degrees 5, 6, 7) and a 16-step `Chorus` that plays the riff from its step 4 for
 /// 8 steps, placed at steps 16 and 41.
-fn song_with_a_chorus_that_plays_a_riff(phase: ItemPhase) -> Project {
+fn song_with_a_chorus_that_plays_a_riff(phase: PhaseMode) -> Project {
     let mut p = one_lane_song(vec![note_step(1, 0.4), note_step(3, 0.4)]);
     p.bars = 4;
     p.lanes[0].placements[0].length_steps = 64;
@@ -3091,15 +3091,17 @@ fn song_with_a_chorus_that_plays_a_riff(phase: ItemPhase) -> Project {
     });
     p.parts.push(Part::new(21, "Riff", 2, 11));
     let mut chorus = Section::new(40, "Chorus", 16);
-    chorus.items.push(SectionItem {
-        id: 50,
+    chorus.items.push(Item::Play {
         lane: 30,
-        part: 21,
-        start_step: 4,
-        length_steps: 8,
-        phase,
-        offset_steps: 0,
-        exceptions: Vec::new(),
+        placement: Placement {
+            id: 50,
+            part: 21,
+            start_step: 4,
+            length_steps: 8,
+            phase,
+            offset_steps: 0,
+            exceptions: Vec::new(),
+        },
     });
     p.sections.push(chorus);
     for (id, start_step) in [(1, 16), (2, 41)] {
@@ -3123,42 +3125,48 @@ fn midi_at(p: &Project, score: &crate::score::ScoreWindow, step: u64) -> u8 {
 
 #[test]
 fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
-    use super::{Block, Home};
+    use super::{Block, BlockKind, Home};
 
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     let before = p.compile().unwrap();
 
     // The song's own placement is its own home and reads one of the song's two clocks.
     let line = p.block(p.lanes[0].placements[0].id, None).unwrap();
     assert_eq!(line.home, Home::Song);
-    assert_eq!(line.home.phases(), [ItemPhase::Song, ItemPhase::Restart]);
-    assert!(p.put_block_clock(&line, ItemPhase::Section, 0).is_none());
+    assert_eq!(line.home.phases(), [PhaseMode::Song, PhaseMode::Restart]);
+    assert!(p.put_block_clock(&line, PhaseMode::Section, 0).is_none());
 
     // The Chorus's riff lies in each instance; it is given in the one asked for, and in
     // the first when the instance asked for is not one of the Chorus's.
     let Block {
         lane,
-        placement,
+        kind:
+            BlockKind::Play {
+                placement,
+                phase,
+                offset_steps,
+            },
         home,
-        phase,
-        offset_steps,
-    } = p.block(50, Some(2)).unwrap();
+    } = p.block(50, Some(2)).unwrap()
+    else {
+        panic!("expected Play block");
+    };
     assert_eq!(
         (lane, placement.start_step, placement.length_steps),
         (30, 45, 8)
     );
     assert!(matches!(home, Home::Section(at) if at.id == 2 && at.start_step == 41));
-    assert_eq!((phase, offset_steps), (ItemPhase::Section, 0));
-    assert_eq!(home.span(&p), (41, 57));
-    assert_eq!(p.block(50, None).unwrap().placement.start_step, 20);
-    assert_eq!(p.block(50, Some(999)).unwrap().placement.start_step, 20);
+    assert_eq!((phase, offset_steps), (PhaseMode::Section, 0));
+    assert_eq!(home.span(&p), (0, 64));
+    assert_eq!(p.block(50, None).unwrap().start_step(), 20);
+    assert_eq!(p.block(50, Some(999)).unwrap().start_step(), 20);
 
     // Written back unchanged from either instance, the section is what it was.
     for view in [1, 2] {
         let block = p.block(50, Some(view)).unwrap();
         let mut same = p.clone();
         same.apply(
-            p.put_block(block.home, block.lane, block.placement)
+            p.put_block(block.home, block.lane, block.as_play().unwrap().clone())
                 .unwrap(),
         )
         .unwrap();
@@ -3173,10 +3181,10 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
     later
         .apply(p.put_block(home, lane, moved).unwrap())
         .unwrap();
-    let item = &later.sections[0].items[0];
+    let item = later.sections[0].items[0].as_play().unwrap();
     assert_eq!(
         (item.start_step, item.phase, item.offset_steps),
-        (6, ItemPhase::Section, 0)
+        (6, PhaseMode::Section, 0)
     );
     let after = later.compile().unwrap();
     for instance_start in [16, 41] {
@@ -3195,11 +3203,14 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
     restarts
         .apply(
             later
-                .put_block_clock(&block, ItemPhase::Restart, 0)
+                .put_block_clock(&block, PhaseMode::Restart, 0)
                 .unwrap(),
         )
         .unwrap();
-    assert_eq!(restarts.sections[0].items[0].phase, ItemPhase::Restart);
+    assert_eq!(
+        restarts.sections[0].items[0].as_play().unwrap().phase,
+        PhaseMode::Restart
+    );
     let score = restarts.compile().unwrap();
     assert_eq!(
         midi_at(&restarts, &score, 16 + 6),
@@ -3208,19 +3219,19 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
     );
 
     // An item on the song's own clock stays on it when it is written back.
-    let on_song = song_with_a_chorus_that_plays_a_riff(ItemPhase::Song);
+    let on_song = song_with_a_chorus_that_plays_a_riff(PhaseMode::Song);
     let block = on_song.block(50, Some(2)).unwrap();
     let mut same = on_song.clone();
     same.apply(
         on_song
-            .put_block(block.home, block.lane, block.placement)
+            .put_block(block.home, block.lane, block.as_play().unwrap().clone())
             .unwrap(),
     )
     .unwrap();
     assert_eq!(same, on_song);
 
     // A placement that is new to a section is written into it on the section's clock.
-    let mut copy = p.block(50, Some(2)).unwrap().placement;
+    let mut copy = p.block(50, Some(2)).unwrap().as_play().unwrap().clone();
     copy.id = 51;
     copy.start_step = 41;
     copy.length_steps = 4;
@@ -3229,10 +3240,10 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
         .apply(p.put_block(home, lane, copy).unwrap())
         .unwrap();
     with_copy.validate().unwrap();
-    let added = &with_copy.sections[0].items[1];
+    let added = with_copy.sections[0].items[1].as_play().unwrap();
     assert_eq!(
         (added.id, added.start_step, added.phase, added.offset_steps),
-        (51, 0, ItemPhase::Section, 0)
+        (51, 0, PhaseMode::Section, 0)
     );
 
     // A local exception is written on the block wherever it lives.
@@ -3244,16 +3255,29 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
             value: Some(note_step(2, 0.4)),
         })
         .unwrap();
-    assert_eq!(excepted.sections[0].items[0].exceptions.len(), 1);
     assert_eq!(
-        excepted.block(50, None).unwrap().placement.exceptions.len(),
+        excepted.sections[0].items[0]
+            .as_play()
+            .unwrap()
+            .exceptions
+            .len(),
+        1
+    );
+    assert_eq!(
+        excepted
+            .block(50, None)
+            .unwrap()
+            .as_play()
+            .unwrap()
+            .exceptions
+            .len(),
         1
     );
 }
 
 #[test]
 fn a_section_plays_its_items_in_every_instance_over_the_song_beneath() {
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     let score = p.compile().unwrap();
     let degree = |d: i16| crate::music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
     let line = |step: u64| degree(if step.is_multiple_of(2) { 1 } else { 3 });
@@ -3298,18 +3322,18 @@ fn a_section_plays_its_items_in_every_instance_over_the_song_beneath() {
 
     // The resolver says the same thing step by step.
     let sheets = p.sheets();
-    assert_eq!(sheets.at(30, 19).unwrap().placement.id, 31);
-    assert_eq!(sheets.at(30, 20).unwrap().placement.id, 50);
+    assert_eq!(sheets.at(30, 19).unwrap().id(), 31);
+    assert_eq!(sheets.at(30, 20).unwrap().id(), 50);
     assert_eq!(sheets.at(30, 20).unwrap().instance.map(|i| i.id), Some(1));
-    assert_eq!(sheets.at(30, 27).unwrap().placement.id, 50);
-    assert_eq!(sheets.at(30, 28).unwrap().placement.id, 31);
+    assert_eq!(sheets.at(30, 27).unwrap().id(), 50);
+    assert_eq!(sheets.at(30, 28).unwrap().id(), 31);
     assert_eq!(sheets.at(30, 45).unwrap().instance.map(|i| i.id), Some(2));
     assert!(sheets.at(30, 64).is_none());
     assert_eq!(
         sheets
             .lane(30)
             .iter()
-            .map(|played| (played.from, played.until, played.placement.id))
+            .map(|played| (played.from, played.until, played.id()))
             .collect::<Vec<_>>(),
         [
             (0, 20, 31),
@@ -3326,7 +3350,7 @@ fn an_item_reads_its_pattern_on_the_clock_its_phase_names() {
     let degree = |p: &Project, d: i16| crate::music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
 
     // Restart: from the item's own first step, the same in every instance.
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Restart);
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Restart);
     let score = p.compile().unwrap();
     for start in [20, 45] {
         for k in 0..8u64 {
@@ -3338,7 +3362,7 @@ fn an_item_reads_its_pattern_on_the_clock_its_phase_names() {
     }
 
     // Song: on the song's clock, so the two instances land on different notes.
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Song);
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Song);
     let score = p.compile().unwrap();
     for start in [20u64, 45] {
         for k in 0..8u64 {
@@ -3353,7 +3377,7 @@ fn an_item_reads_its_pattern_on_the_clock_its_phase_names() {
 
 #[test]
 fn the_live_window_plays_section_items_like_the_song() {
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     let song = p.compile().unwrap();
     let flags = LiveFlags::default();
     let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
@@ -3381,7 +3405,7 @@ fn the_live_window_plays_section_items_like_the_song() {
 #[test]
 fn a_placement_taken_into_a_section_sounds_there_as_it_did_on_the_song() {
     // The song's line under the first chorus, taken into the chorus as an item.
-    let mut p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
+    let mut p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     p.sections[0].items.clear();
     p.instances.truncate(1);
     p.instances[0].start_step = 17;
@@ -3389,10 +3413,10 @@ fn a_placement_taken_into_a_section_sounds_there_as_it_did_on_the_song() {
 
     let whole = p.lanes[0].placements[0].clone();
     let inside = whole.trimmed(17, 16);
-    let mut taken = SectionItem::from_placed(30, &inside, 17);
-    taken.id = 60;
-    assert_eq!(taken.start_step, 0);
-    assert_eq!(taken.placed(17).length_steps, 16);
+    let mut taken = Item::from_placed(30, &inside, 17);
+    taken.as_play_mut().unwrap().id = 60;
+    assert_eq!(taken.start_step(), 0);
+    assert_eq!(taken.placed(17).unwrap().length_steps, 16);
     p.sections[0].items.push(taken);
     p.lanes[0].placements = vec![whole.trimmed(0, 17), {
         let mut tail = whole.trimmed(33, 31);
@@ -3429,30 +3453,40 @@ fn a_placement_taken_into_a_section_sounds_there_as_it_did_on_the_song() {
 
 #[test]
 fn section_items_are_checked_and_follow_what_they_play_on() {
-    let p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
-    let with = |change: &dyn Fn(&mut SectionItem)| {
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
+    let with = |change: &dyn Fn(&mut Item)| {
         let mut changed = p.clone();
         change(&mut changed.sections[0].items[0]);
         changed.validate()
     };
     assert!(
-        with(&|item| item.length_steps = 13).is_err(),
-        "past the section's end"
+        with(&|item| item.as_play_mut().unwrap().length_steps = 13).is_ok(),
+        "tails overhanging a section's nominal end validate cleanly"
     );
-    assert!(with(&|item| item.length_steps = 0).is_err());
-    assert!(with(&|item| item.lane = 99).is_err());
-    assert!(with(&|item| item.part = 99).is_err());
     assert!(
-        with(&|item| item.id = 31).is_err(),
+        with(&|item| item.as_play_mut().unwrap().start_step = -4).is_ok(),
+        "pickups starting before a section's origin validate cleanly"
+    );
+    assert!(with(&|item| item.as_play_mut().unwrap().length_steps = 0).is_err());
+    assert!(with(&|item| {
+        if let Item::Play { lane, .. } = item {
+            *lane = 99;
+        }
+    })
+    .is_err());
+    assert!(with(&|item| item.as_play_mut().unwrap().part = 99).is_err());
+    assert!(
+        with(&|item| item.as_play_mut().unwrap().id = 31).is_err(),
         "the song's placement has that ID"
     );
 
     // Two items of one section may not lie over each other on a lane.
     let mut overlapping = p.clone();
     let mut second = overlapping.sections[0].items[0].clone();
-    second.id = 51;
-    second.start_step = 8;
-    second.length_steps = 4;
+    let second_pl = second.as_play_mut().unwrap();
+    second_pl.id = 51;
+    second_pl.start_step = 8;
+    second_pl.length_steps = 4;
     overlapping.sections[0].items.push(second);
     assert!(overlapping.validate().is_err());
 
@@ -3476,7 +3510,7 @@ fn section_items_are_checked_and_follow_what_they_play_on() {
 
 #[test]
 fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_song() {
-    let mut p = song_with_a_chorus_that_plays_a_riff(ItemPhase::Section);
+    let mut p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     // A third pattern for the second chorus alone: one held degree.
     p.patterns.push(Pattern {
         id: 3,
@@ -3488,15 +3522,17 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
     p.parts.push(Part::new(22, "Answer", 3, 11));
     // In the chorus at step 41: steps 6..10 of the instance, which lies over the middle
     // of the riff (4..12).
-    p.instances[1].overrides.push(SectionItem {
-        id: 70,
+    p.instances[1].overrides.push(Item::Play {
         lane: 30,
-        part: 22,
-        start_step: 6,
-        length_steps: 4,
-        phase: ItemPhase::Section,
-        offset_steps: 0,
-        exceptions: Vec::new(),
+        placement: Placement {
+            id: 70,
+            part: 22,
+            start_step: 6,
+            length_steps: 4,
+            phase: PhaseMode::Section,
+            offset_steps: 0,
+            exceptions: Vec::new(),
+        },
     });
     p.validate().unwrap();
     let score = p.compile().unwrap();
@@ -3523,7 +3559,7 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
             .lane(30)
             .iter()
             .filter(|played| played.until > 41)
-            .map(|played| (played.from, played.until, played.placement.id, played.sheet))
+            .map(|played| (played.from, played.until, played.id(), played.sheet))
             .collect::<Vec<_>>(),
         [
             (28, 45, 31, Sheet::Song),
@@ -3563,20 +3599,25 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
     assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
     let first = serde_json::to_value(&p.instances[0]).unwrap();
     assert!(first.get("overrides").is_none(), "{first}");
-    assert_eq!(
-        serde_json::to_value(&p.instances[1]).unwrap()["overrides"][0]["part"],
-        22
-    );
+    let ov = &serde_json::to_value(&p.instances[1]).unwrap()["overrides"][0];
+    assert_eq!(ov["kind"], "play");
+    assert_eq!(ov["placement"]["part"], 22);
 
     // An override is checked like an item, is found by its ID, and goes with its lane,
     // its part and its instance.
     assert!(p.part_in_use(22));
     assert_eq!(p.placements_playing(|part| part == 22), [70]);
-    let mut outside = p.clone();
-    outside.instances[1].overrides[0].start_step = 14;
-    assert!(outside.validate().is_err(), "past the end of the instance");
+    let mut overhanging = p.clone();
+    overhanging.instances[1].overrides[0]
+        .as_play_mut()
+        .unwrap()
+        .start_step = 14;
+    assert!(
+        overhanging.validate().is_ok(),
+        "overhang tails on instance overrides validate cleanly"
+    );
     let mut clash = p.clone();
-    clash.instances[1].overrides[0].id = 50;
+    clash.instances[1].overrides[0].as_play_mut().unwrap().id = 50;
     assert!(clash.validate().is_err(), "the riff's item has that ID");
     let mut removed = p.clone();
     removed.apply(Edit::RemovePlacement { id: 70 }).unwrap();
@@ -3587,4 +3628,865 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
     let mut unplaced = p.clone();
     unplaced.apply(Edit::RemoveInstance { id: 2 }).unwrap();
     assert!(!unplaced.part_in_use(22));
+}
+
+#[test]
+fn phase_mode_parses_formats_and_validates_song_placement_rules() {
+    use std::str::FromStr;
+
+    for mode in [PhaseMode::Song, PhaseMode::Section, PhaseMode::Restart] {
+        let label = mode.label();
+        assert_eq!(PhaseMode::from_str(label).unwrap(), mode);
+        assert_eq!(
+            PhaseMode::from_str(&format!("  {}  ", label.to_uppercase())).unwrap(),
+            mode
+        );
+    }
+    assert!(PhaseMode::from_str("unknown").is_err());
+
+    let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
+    let mut neg_song = p.clone();
+    neg_song.lanes[0].placements[0].start_step = -1;
+    assert!(
+        neg_song.validate().is_err(),
+        "song lane placements must reject negative start_step"
+    );
+
+    let mut sec_on_song = p.clone();
+    sec_on_song.lanes[0].placements[0].phase = PhaseMode::Section;
+    assert!(
+        sec_on_song.validate().is_err(),
+        "song lane placements must reject PhaseMode::Section"
+    );
+}
+
+#[test]
+fn silence_items_validate_block_lower_sheets_and_emit_no_events() {
+    let mut p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
+    // Replace the Chorus's Play item with a Silence item on steps 4..12 of Chorus
+    // (song steps 20..28 in instance 1, 45..53 in instance 2).
+    p.sections[0].items = vec![Item::Silence {
+        id: 50,
+        lane: 30,
+        start_step: 4,
+        length_steps: 8,
+    }];
+    p.validate().unwrap();
+
+    let sheets = p.sheets();
+    let spans: Vec<_> = sheets
+        .lane(30)
+        .iter()
+        .map(|pl| (pl.from, pl.until, pl.id(), pl.sheet, pl.is_silence()))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (0, 20, 31, Sheet::Song, false),
+            (20, 28, 50, Sheet::Section, true),
+            (28, 45, 31, Sheet::Song, false),
+            (45, 53, 50, Sheet::Section, true),
+            (53, 64, 31, Sheet::Song, false),
+        ]
+    );
+    let blk = p.block(50, None).unwrap();
+    assert!(matches!(
+        blk.kind,
+        BlockKind::Silence {
+            id: 50,
+            length_steps: 8,
+            ..
+        }
+    ));
+
+    let score = p.compile().unwrap();
+    for step in 0..64u64 {
+        let silenced = (20..28).contains(&step) || (45..53).contains(&step);
+        if silenced {
+            assert!(
+                sounding(&score, step).is_empty(),
+                "section silence must suppress lower song sheet at step {step}"
+            );
+        } else {
+            assert!(
+                !sounding(&score, step).is_empty(),
+                "song sheet must still sound outside silence at step {step}"
+            );
+        }
+    }
+
+    // Live window, playback projection, and arrangement projection all skip silence cleanly.
+    let flags = LiveFlags::default();
+    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let live = p
+        .compile_live_window(
+            &flags,
+            0,
+            4,
+            &[LiveSegment {
+                from: 0,
+                song: &p,
+                flags: &flags,
+                active: &[],
+                timeline: Some(timeline),
+                audition: None,
+                live_values: &[],
+            }],
+        )
+        .unwrap();
+    for step in 0..64 {
+        assert_eq!(sounding(&live, step), sounding(&score, step), "step {step}");
+    }
+    let playback = crate::playback::pattern_playback(
+        &p,
+        &flags,
+        crate::playback::PlaybackRequest {
+            pattern: 1,
+            scope: crate::playback::PlaybackScope::Definition,
+            preferred_placement: None,
+            clock: crate::playback::PlaybackClock::Song { step: 22.0 },
+        },
+    )
+    .unwrap();
+    assert!(playback.markers.is_empty());
+
+    let arr_view = crate::arrangement_view::arrangement_notes(
+        &p,
+        &score,
+        &flags,
+        crate::arrangement_view::ArrangementRequest {
+            start_step: 0,
+            step_count: 64,
+            lane: None,
+        },
+    )
+    .unwrap();
+    assert!(arr_view
+        .notes
+        .iter()
+        .all(|n| !(20..28).contains(&n.key.song_step) && !(45..53).contains(&n.key.song_step)));
+
+    // Instance-sheet Silence blocks a Section-sheet Play in only that instance.
+    let mut inst_silence = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
+    inst_silence.instances[1].overrides.push(Item::Silence {
+        id: 70,
+        lane: 30,
+        start_step: 4,
+        length_steps: 4,
+    });
+    inst_silence.validate().unwrap();
+    let score2 = inst_silence.compile().unwrap();
+    for step in 20..28u64 {
+        assert!(
+            !sounding(&score2, step).is_empty(),
+            "first chorus unaffected at {step}"
+        );
+    }
+    for step in 45..49u64 {
+        assert!(
+            sounding(&score2, step).is_empty(),
+            "second chorus silenced at {step}"
+        );
+    }
+    for step in 49..53u64 {
+        assert!(
+            !sounding(&score2, step).is_empty(),
+            "rest of second chorus sounds at {step}"
+        );
+    }
+
+    // Serde round-trip preserves Silence tag.
+    let json = serde_json::to_string(&inst_silence).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Project>(&json).unwrap(),
+        inst_silence
+    );
+    let ov = &serde_json::to_value(&inst_silence.instances[1]).unwrap()["overrides"][0];
+    assert_eq!(ov["kind"], "silence");
+
+    // Validation catches zero length, duplicate ID, missing lane, and signed overlap.
+    let mut bad_len = p.clone();
+    bad_len.sections[0].items = vec![Item::Silence {
+        id: 50,
+        lane: 30,
+        start_step: 0,
+        length_steps: 0,
+    }];
+    assert!(bad_len.validate().is_err());
+
+    let mut bad_id = p.clone();
+    bad_id.sections[0].items = vec![Item::Silence {
+        id: 31,
+        lane: 30,
+        start_step: 0,
+        length_steps: 4,
+    }];
+    assert!(bad_id.validate().is_err());
+
+    let mut bad_lane = p.clone();
+    bad_lane.sections[0].items = vec![Item::Silence {
+        id: 50,
+        lane: 99,
+        start_step: 0,
+        length_steps: 4,
+    }];
+    assert!(bad_lane.validate().is_err());
+
+    let mut overlap = p.clone();
+    overlap.sections[0].items = vec![
+        Item::Silence {
+            id: 50,
+            lane: 30,
+            start_step: -4,
+            length_steps: 6,
+        },
+        Item::Silence {
+            id: 51,
+            lane: 30,
+            start_step: 1,
+            length_steps: 4,
+        },
+    ];
+    assert!(overlap.validate().is_err());
+}
+
+#[test]
+fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
+    // Pattern 1 (4 steps): degrees 1, 2, 3, 4 — makes local_step / clock bugs immediately visible.
+    let mut p = one_lane_song((1..=4).map(|d| note_step(d, 0.4)).collect());
+    p.bars = 4; // 64 steps
+    p.lanes[0].placements.clear();
+    // Pattern 2 (1 step): held degree 7 ("Tail").
+    p.patterns.push(Pattern {
+        id: 2,
+        name: "Tail".into(),
+        kind: PatternKind::Notes {
+            steps: vec![note_step(7, 0.4)],
+        },
+    });
+    // Pattern 3 (1 step): held degree 9 ("InstOv").
+    p.patterns.push(Pattern {
+        id: 3,
+        name: "InstOv".into(),
+        kind: PatternKind::Notes {
+            steps: vec![note_step(9, 0.4)],
+        },
+    });
+    p.parts.push(Part::new(21, "Tail", 2, 11));
+    p.parts.push(Part::new(22, "InstOv", 3, 11));
+
+    // Section A (length 16):
+    // - Pickup at -2..4 (length 6) in Restart phase:
+    //   - On instance 1 at step 0: spans -2..4, clipped to 0..4 with local_step 2..6!
+    //   - On instance 2 at step 16: spans 14..20, colliding with instance 1's tail 12..22!
+    // - Tail at 12..22 (length 10):
+    //   - On instance 1 at step 0: spans 12..22 (overhangs nominal end 16 by 6).
+    //   - On instance 2 at step 16: spans 28..38.
+    // - Completely-before-song pickup at -8..-4 (length 4):
+    //   - On instance 1 at step 0: spans -8..-4 (skipped cleanly).
+    //   - On instance 2 at step 16: spans 8..12.
+    let mut verse = Section::new(40, "Verse", 16);
+    verse.items = vec![
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 50,
+                part: 20,
+                start_step: -2,
+                length_steps: 6,
+                phase: PhaseMode::Restart,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 51,
+                part: 21,
+                start_step: 12,
+                length_steps: 10,
+                phase: PhaseMode::Restart,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 52,
+                part: 20,
+                start_step: -8,
+                length_steps: 4,
+                phase: PhaseMode::Restart,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+    ];
+    p.sections.push(verse);
+
+    // Section B (length 16) at step 48 (nominal end == 64):
+    // - Tail at 14..24 (song 62..72, clipped to 62..64).
+    // - Completely past-end item at 24..28 (song 72..76, skipped cleanly).
+    let mut outro = Section::new(41, "Outro", 16);
+    outro.items = vec![
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 53,
+                part: 21,
+                start_step: 14,
+                length_steps: 10,
+                phase: PhaseMode::Restart,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 54,
+                part: 20,
+                start_step: 24,
+                length_steps: 4,
+                phase: PhaseMode::Restart,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+    ];
+    p.sections.push(outro);
+
+    p.instances = vec![
+        SectionInstance {
+            id: 1,
+            section: 40,
+            start_step: 0,
+            overrides: Vec::new(),
+        },
+        SectionInstance {
+            id: 2,
+            section: 40,
+            start_step: 16,
+            overrides: Vec::new(),
+        },
+        SectionInstance {
+            id: 3,
+            section: 41,
+            start_step: 48,
+            overrides: Vec::new(),
+        },
+    ];
+    p.validate().unwrap();
+
+    let degree = |d: i16| crate::music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let sheets = p.sheets();
+    let lane_spans: Vec<_> = sheets
+        .lane(30)
+        .iter()
+        .map(|pl| (pl.from, pl.until, pl.id(), pl.instance.map(|i| i.id)))
+        .collect();
+    assert_eq!(
+        lane_spans,
+        [
+            // Clipped pickup of inst 1 (-2..4 -> 0..4); -8..-4 skipped cleanly
+            (0, 4, 50, Some(1)),
+            // Inst 2's -8..-4 pickup at 8..12
+            (8, 12, 52, Some(2)),
+            // Inst 1's tail 12..22 yields 14..20 to Inst 2's pickup (later instance wins!)
+            (12, 14, 51, Some(1)),
+            (14, 20, 50, Some(2)),
+            (20, 22, 51, Some(1)),
+            // Inst 2's tail 28..38
+            (28, 38, 51, Some(2)),
+            // Inst 3's tail clipped to 62..64; 72..76 skipped cleanly
+            (62, 64, 53, Some(3)),
+        ]
+    );
+
+    let score = p.compile().unwrap();
+    // At song step 0..4, clipped pickup (-2..4) has local_step = song_step - (-2) = 2, 3, 4, 5 -> degrees 3, 4, 1, 2!
+    for step in 0..4u64 {
+        let expected = degree(((step + 2) % 4) as i16 + 1);
+        assert_eq!(
+            midi_at(&p, &score, step),
+            expected,
+            "clipped pickup step {step}"
+        );
+    }
+    // At 12..14, inst 1's tail sounds (degree 7); at 14..20, inst 2's pickup wins (Walk 1,2,3,4,1,2);
+    // at 20..22, inst 1's tail resumes (degree 7).
+    assert_eq!(midi_at(&p, &score, 12), degree(7));
+    assert_eq!(midi_at(&p, &score, 14), degree(1));
+    assert_eq!(midi_at(&p, &score, 15), degree(2));
+    assert_eq!(midi_at(&p, &score, 20), degree(7));
+
+    // Later instance's Section pickup beats an earlier instance's Instance override across
+    // cross-instance overlap, while an Instance override on the same instance wins over its Section item.
+    let mut with_inst_override = p.clone();
+    with_inst_override.instances[0].overrides.push(Item::Play {
+        lane: 30,
+        placement: Placement {
+            id: 60,
+            part: 22,
+            start_step: 12,
+            length_steps: 4,
+            phase: PhaseMode::Restart,
+            offset_steps: 0,
+            exceptions: Vec::new(),
+        },
+    });
+    with_inst_override.validate().unwrap();
+    let score_ov = with_inst_override.compile().unwrap();
+    // Steps 12..14 fall strictly inside inst 1, so inst 1's Instance override beats its Section tail.
+    assert_eq!(midi_at(&with_inst_override, &score_ov, 12), degree(9));
+    assert_eq!(midi_at(&with_inst_override, &score_ov, 13), degree(9));
+    // Steps 14..16 overlap inst 2's -2s pickup, so the later instance wins cleanly.
+    assert_eq!(midi_at(&with_inst_override, &score_ov, 14), degree(1));
+    assert_eq!(midi_at(&with_inst_override, &score_ov, 15), degree(2));
+    assert_eq!(midi_at(&with_inst_override, &score_ov, 16), degree(3));
+
+    // Live window agrees across all 64 steps including pickups, clips, and overrides.
+    let flags = LiveFlags::default();
+    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let live = with_inst_override
+        .compile_live_window(
+            &flags,
+            0,
+            4,
+            &[LiveSegment {
+                from: 0,
+                song: &with_inst_override,
+                flags: &flags,
+                active: &[],
+                timeline: Some(timeline),
+                audition: None,
+                live_values: &[],
+            }],
+        )
+        .unwrap();
+    for step in 0..64 {
+        assert_eq!(
+            sounding(&live, step),
+            sounding(&score_ov, step),
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
+    let mut p = one_lane_song(vec![note_step(1, 0.4)]);
+    p.bars = 4; // 64 steps
+    p.root_midi = 60; // C major
+    p.lanes[0].placements.clear();
+
+    // Second instrument & lane playing on the Song sheet across the whole song.
+    p.mixer.channels.push(crate::mixer::Channel::new(
+        12,
+        crate::mixer::ChannelKind::Audio,
+        "Pad",
+    ));
+    p.instruments.push(InstrumentInstance {
+        id: 13,
+        name: "Pad".into(),
+        rack: crate::rack::RackPatch::default_synth(),
+        channel: 12,
+    });
+    p.parts.push(Part::new(21, "PadPart", 1, 13));
+    let mut pad_lane = Lane::new(32, "Pad");
+    pad_lane.placements.push(Placement::new(33, 21, 0, 64));
+    p.lanes.push(pad_lane);
+
+    // Pattern 2: section harmony (period 16): step 0..8 -> +2 deg, step 8..16 -> +5 deg.
+    p.patterns.push(Pattern {
+        id: 2,
+        name: "SecHarm".into(),
+        kind: PatternKind::Values {
+            period: 16,
+            unit: ValueUnit::Degrees,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 2.0,
+                },
+                ValuePoint {
+                    step: 8,
+                    value: 5.0,
+                },
+            ],
+        },
+    });
+    // Pattern 3: song harmony (period 16): 0 deg everywhere.
+    p.patterns.push(Pattern {
+        id: 3,
+        name: "SongHarm".into(),
+        kind: PatternKind::Values {
+            period: 16,
+            unit: ValueUnit::Degrees,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.0,
+            }],
+        },
+    });
+    p.harmony = Some(3);
+
+    // Chorus at step 16..32 in D major (root 62) with SecHarm (+2 on 0..8, +5 on 8..16).
+    let mut chorus = Section::new(40, "Chorus", 16);
+    chorus.key = Some(Key {
+        root_midi: 62,
+        scale: p.scale.clone(),
+    });
+    chorus.harmony = Some(2);
+    chorus.items = vec![
+        // Pickup: song steps 12..20
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 50,
+                part: 20,
+                start_step: -4,
+                length_steps: 8,
+                phase: PhaseMode::Section,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+        // Tail: song steps 28..36
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 51,
+                part: 20,
+                start_step: 12,
+                length_steps: 8,
+                phase: PhaseMode::Section,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        },
+    ];
+    p.sections.push(chorus);
+    p.instances.push(SectionInstance {
+        id: 1,
+        section: 40,
+        start_step: 16,
+        overrides: Vec::new(),
+    });
+    p.validate().unwrap();
+
+    let song_deg = |d: i16| crate::music::pitch_midi(60, &p.scale, d, 0, 0);
+    let chorus_deg = |d: i16| crate::music::pitch_midi(62, &p.scale, d, 0, 0);
+    let score = p.compile().unwrap();
+    let midi_for = |inst_idx: u8, step: u64| -> u8 {
+        score
+            .step_events(step)
+            .iter()
+            .find(|e| e.inst_idx == inst_idx)
+            .map(|e| e.midi)
+            .unwrap()
+    };
+
+    // Pickup steps 12..16: Lead is owned by Chorus, so it uses Chorus's key (62) and
+    // clamps section harmony clock (step - 16).max(0) == 0 -> degree 1 + 2 = 3 (NOT 1 + 5 from wrap!).
+    for step in 12..16u64 {
+        assert_eq!(
+            midi_for(0, step),
+            chorus_deg(3),
+            "pickup must clamp section harmony to step 0 at song step {step}"
+        );
+        // Meanwhile Pad on Song sheet at 12..16 is outside Chorus, so it hears Song key/harmony.
+        assert_eq!(midi_for(1, step), song_deg(1), "song sheet pad at {step}");
+    }
+    // Inside Chorus 16..20: +2 deg -> degree 3.
+    for step in 16..20u64 {
+        assert_eq!(midi_for(0, step), chorus_deg(3));
+        assert_eq!(midi_for(1, step), chorus_deg(3));
+    }
+    // Tail steps 28..32 (inside Chorus second half): +5 deg -> degree 6; 32..36 (overhang past 32):
+    // Lead stays in Chorus context (step 32..36 -> section clock 16..20 -> periodic +2 deg -> degree 3),
+    // while Song-sheet Pad returns to Song context (C major, degree 1).
+    for step in 28..32u64 {
+        assert_eq!(midi_for(0, step), chorus_deg(6));
+    }
+    for step in 32..36u64 {
+        assert_eq!(midi_for(0, step), chorus_deg(3), "tail harmony at {step}");
+        assert_eq!(midi_for(1, step), song_deg(1), "song pad resumes at {step}");
+    }
+
+    // Live window agrees step-for-step with offline compile.
+    let flags = LiveFlags::default();
+    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let live = p
+        .compile_live_window(
+            &flags,
+            0,
+            4,
+            &[LiveSegment {
+                from: 0,
+                song: &p,
+                flags: &flags,
+                active: &[],
+                timeline: Some(timeline),
+                audition: None,
+                live_values: &[],
+            }],
+        )
+        .unwrap();
+    for step in 0..64 {
+        assert_eq!(sounding(&live, step), sounding(&score, step), "step {step}");
+    }
+}
+
+#[test]
+fn negative_section_offsets_wrap_via_euclidean_modulo() {
+    // 5-step Notes pattern: degrees 1, 2, 3, 4, 5.
+    let mut p = one_lane_song((1..=5).map(|d| note_step(d, 0.4)).collect());
+    p.bars = 2; // 32 steps
+    p.lanes[0].placements.clear();
+
+    // Derived NotesFromValues: 4-step Rhythm (all active) + 3-step Values (offsets 1, 3, 5 -> degrees 2, 4, 6).
+    p.patterns.push(Pattern {
+        id: 2,
+        name: "Rhy".into(),
+        kind: PatternKind::Rhythm {
+            steps: vec![true; 4],
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 3,
+        name: "Vals".into(),
+        kind: PatternKind::Values {
+            period: 3,
+            unit: ValueUnit::Degrees,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 1.0,
+                },
+                ValuePoint {
+                    step: 1,
+                    value: 3.0,
+                },
+                ValuePoint {
+                    step: 2,
+                    value: 5.0,
+                },
+            ],
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 4,
+        name: "Comb".into(),
+        kind: PatternKind::NotesFromValues {
+            rhythm: 2,
+            values: 3,
+            degree_offset: 0,
+            velocity: 0.8,
+            gate: 0.4,
+        },
+    });
+    p.parts.push(Part::new(21, "Comb", 4, 11));
+    p.lanes.push(Lane::new(31, "B"));
+
+    // Section at step 16 with pickup start_step = -3 and negative offset_steps = -2
+    // -> section clock at song step `s` is `(s - 16) + (-2) = s - 18`.
+    // For s = 13..20, clock = -5, -4, -3, -2, -1, 0, 1!
+    let mut sec = Section::new(40, "Sec", 16);
+    sec.items = vec![
+        Item::Play {
+            lane: 30,
+            placement: Placement {
+                id: 50,
+                part: 20,
+                start_step: -3,
+                length_steps: 7,
+                phase: PhaseMode::Section,
+                offset_steps: -2,
+                exceptions: Vec::new(),
+            },
+        },
+        Item::Play {
+            lane: 31,
+            placement: Placement {
+                id: 51,
+                part: 21,
+                start_step: -3,
+                length_steps: 7,
+                phase: PhaseMode::Section,
+                offset_steps: -2,
+                exceptions: Vec::new(),
+            },
+        },
+    ];
+    p.sections.push(sec);
+    p.instances.push(SectionInstance {
+        id: 1,
+        section: 40,
+        start_step: 16,
+        overrides: Vec::new(),
+    });
+    p.validate().unwrap();
+    let score = p.compile().unwrap();
+    let deg = |d: i16| crate::music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let vals = [2i16, 4, 6];
+
+    for song_step in 13..20i64 {
+        let clock = (song_step - 16) - 2;
+        let expected_five = deg(clock.rem_euclid(5) as i16 + 1);
+        let expected_comb = deg(vals[clock.rem_euclid(3) as usize]);
+        let events: Vec<u8> = score
+            .step_events(song_step as u64)
+            .iter()
+            .map(|e| e.midi)
+            .collect();
+        assert_eq!(
+            events,
+            vec![expected_five, expected_comb],
+            "negative clock {clock} at song step {song_step}"
+        );
+    }
+}
+
+#[test]
+fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
+    let mut p = Project::empty();
+    p.root_midi = 60; // C major
+    p.patterns.push(Pattern {
+        id: 1,
+        name: "Lead".into(),
+        kind: PatternKind::Notes {
+            steps: vec![
+                Step {
+                    active: true,
+                    pitch: music::Pitch::degree(1),
+                    velocity: 0.9,
+                    gate: 1.5,
+                    ..Step::default()
+                },
+                Step::default(),
+                Step {
+                    active: true,
+                    pitch: music::Pitch::Midi(67), // G4 = degree 5 -> 0-based offset 4
+                    velocity: 0.65,
+                    gate: 0.5,
+                    ..Step::default()
+                },
+                Step {
+                    active: true,
+                    pitch: music::Pitch::degree(3), // 0-based offset 2
+                    velocity: 0.8,
+                    gate: 1.0,
+                    ..Step::default()
+                },
+            ],
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 5,
+        name: "Lift".into(),
+        kind: PatternKind::Values {
+            period: 4,
+            unit: ValueUnit::Degrees,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 2.0,
+            }],
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 2,
+        name: "Lifted".into(),
+        kind: PatternKind::AddDegrees {
+            notes: 1,
+            values: 5,
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 3,
+        name: "Rests".into(),
+        kind: PatternKind::Notes {
+            steps: vec![Step::default(); 4],
+        },
+    });
+    p.patterns.push(Pattern {
+        id: 4,
+        name: "Pulse".into(),
+        kind: PatternKind::Rhythm { steps: vec![true] },
+    });
+    p.validate().unwrap();
+
+    // Literal Notes -> Rhythm preserves exact active/rest steps.
+    let rhy = p.extract_rhythm(1, 10, "LeadRhy".into()).unwrap();
+    let PatternKind::Rhythm { steps } = &rhy.kind else {
+        panic!("expected Rhythm");
+    };
+    assert_eq!(steps, &[true, false, true, true]);
+
+    // Literal Notes -> Contour preserves step positions and 0-based degree offsets (including MIDI->degree).
+    let contour = p.extract_contour(1, 11, "LeadContour".into()).unwrap();
+    let PatternKind::Values {
+        period,
+        unit,
+        mode,
+        points,
+    } = &contour.kind
+    else {
+        panic!("expected Values");
+    };
+    assert_eq!(*period, 4);
+    assert_eq!(*unit, ValueUnit::Degrees);
+    assert_eq!(*mode, ValueMode::Hold);
+    assert_eq!(
+        points
+            .iter()
+            .map(|pt| (pt.step, pt.value.round() as i32))
+            .collect::<Vec<_>>(),
+        [(0, 0), (2, 4), (3, 2)]
+    );
+
+    // Derived Notes (AddDegrees +2): degree 1 -> offset 2, fixed MIDI G4 stays offset 4,
+    // degree 3 -> offset 4 (collapsed with step 2 as consecutive identical hold value).
+    let derived_contour = p.extract_contour(2, 12, "DerivedContour".into()).unwrap();
+    let PatternKind::Values { points, .. } = &derived_contour.kind else {
+        panic!("expected Values");
+    };
+    assert_eq!(
+        points
+            .iter()
+            .map(|pt| (pt.step, pt.value.round() as i32))
+            .collect::<Vec<_>>(),
+        [(0, 2), (2, 4)]
+    );
+
+    // All-rests pattern extracts a valid Rhythm and a valid single-anchor Values contour,
+    // and recombining LeadRhy + LeadContour via NotesFromValues validates and round-trips pitches.
+    let rest_rhy = p.extract_rhythm(3, 13, "RestRhy".into()).unwrap();
+    let rest_contour = p.extract_contour(3, 14, "RestContour".into()).unwrap();
+    p.patterns.push(rhy);
+    p.patterns.push(contour);
+    p.patterns.push(Pattern {
+        id: 15,
+        name: "Rebuilt".into(),
+        kind: PatternKind::NotesFromValues {
+            rhythm: 10,
+            values: 11,
+            degree_offset: 0,
+            velocity: 0.8,
+            gate: 0.75,
+        },
+    });
+    p.patterns.push(rest_rhy);
+    p.patterns.push(rest_contour);
+    p.validate().unwrap();
+
+    // Non-Notes patterns are rejected cleanly.
+    assert!(p.extract_rhythm(4, 20, "Bad".into()).is_err());
+    assert!(p.extract_contour(4, 21, "Bad".into()).is_err());
 }

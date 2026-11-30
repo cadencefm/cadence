@@ -55,7 +55,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 
     // Focus the trailing placement in Arrange and press `d`.
     app.selected_lane = Some(lane0_id);
-    app.arrange_ui.step = with_exc.start_step;
+    app.arrange_ui.step = with_exc.start_step as u32;
     app.selected_placement = Some(with_exc.id);
 
     let count_before = app.lane(lane0_id).unwrap().placements.len();
@@ -67,13 +67,16 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     let dup = placements.last().expect("duplicated placement");
     assert_ne!(dup.id, with_exc.id);
     assert_eq!(dup.part, with_exc.part);
-    assert_eq!(dup.start_step, with_exc.start_step + with_exc.length_steps);
+    assert_eq!(
+        dup.start_step,
+        with_exc.start_step + with_exc.length_steps as i32
+    );
     assert_eq!(dup.length_steps, with_exc.length_steps);
     assert_eq!(dup.phase, with_exc.phase);
     assert_eq!(dup.offset_steps, with_exc.offset_steps);
     assert_eq!(dup.exceptions, with_exc.exceptions);
     assert_eq!(app.selected_placement, Some(dup.id));
-    assert_eq!(app.arrange_ui.step, dup.start_step);
+    assert_eq!(app.arrange_ui.step as i32, dup.start_step);
     assert!(app.status.contains("Duplicated"));
     assert!(
         app.project().bars > bars_before,
@@ -88,7 +91,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     // Duplicating a placement whose next bar is already occupied rejects cleanly without mutating state.
     if app.lane(lane0_id).unwrap().placements.len() >= 2 {
         let first = app.lane(lane0_id).unwrap().placements[0].clone();
-        app.arrange_ui.step = first.start_step;
+        app.arrange_ui.step = first.start_step as u32;
         app.selected_placement = Some(first.id);
         let rev_before = app.revision();
         assert!(app.press_keys(["d"]).is_err());

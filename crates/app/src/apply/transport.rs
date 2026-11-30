@@ -151,7 +151,7 @@ impl App {
 
     pub(super) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
-        if !self.transport.playing {
+        if !self.transport.playing || self.is_solo_auditioning() {
             return self.cue_song(bar * 16, false);
         }
         let now = self.transport.next_step;
@@ -196,10 +196,12 @@ impl App {
             format!("Section '{section_name}' is not placed on the song · place it via the Palette")
         })?;
         let mut out = Outcome::default();
+        let mut exited_solo_audition = false;
         if self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
             out.live_notes_off.extend(stopped.live_notes_off);
             out.changed |= stopped.changed;
+            exited_solo_audition = true;
         }
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
@@ -228,6 +230,9 @@ impl App {
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);
             out.changed = true;
+            if exited_solo_audition {
+                out.transport.push(TransportIntent::Play { playing: false });
+            }
             out.transport.push(TransportIntent::Seek { step: now });
             return Ok(out);
         }
@@ -250,5 +255,82 @@ impl App {
         self.status = format!("{} at bar {bar}", target.name);
         out.changed = true;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{PatternType, Project};
+
+    #[test]
+    fn apply_cue_bar_exits_solo_audition_symmetrically_with_cue_song() {
+        let project = Project::demo();
+        let note_pat = project
+            .patterns
+            .iter()
+            .find(|p| project.pattern_type(p.id).ok() == Some(PatternType::Notes))
+            .expect("demo note pattern")
+            .id;
+
+        let mut via_cue_bar =
+            App::new_in_memory(project.clone(), "cue-bar-audition.json".into()).unwrap();
+        via_cue_bar
+            .apply(Action::Audition {
+                pattern: note_pat,
+                length: None,
+            })
+            .unwrap();
+        assert!(via_cue_bar.is_solo_auditioning());
+        assert!(via_cue_bar.playing());
+        via_cue_bar.advance(4);
+
+        let bar_out = via_cue_bar.apply(Action::CueBar { bar: 2 }).unwrap();
+        assert!(!via_cue_bar.is_solo_auditioning());
+        assert!(!via_cue_bar.is_auditioning());
+        assert!(!via_cue_bar.playing());
+        assert_eq!(via_cue_bar.song_step_heard(), 32);
+        assert!(via_cue_bar.live.pending.is_empty());
+        assert!(bar_out.changed);
+        assert!(bar_out
+            .transport
+            .contains(&TransportIntent::Play { playing: false }));
+        assert!(bar_out
+            .transport
+            .iter()
+            .any(|t| matches!(t, TransportIntent::Seek { .. })));
+        assert!(
+            via_cue_bar.status.contains("003.1.1"),
+            "unexpected status: {}",
+            via_cue_bar.status
+        );
+
+        let mut via_cue_song =
+            App::new_in_memory(project, "cue-song-audition.json".into()).unwrap();
+        via_cue_song
+            .apply(Action::Audition {
+                pattern: note_pat,
+                length: None,
+            })
+            .unwrap();
+        via_cue_song.advance(4);
+        let song_out = via_cue_song
+            .apply(Action::CueSong {
+                step: 32,
+                play: false,
+            })
+            .unwrap();
+
+        assert_eq!(
+            via_cue_bar.is_solo_auditioning(),
+            via_cue_song.is_solo_auditioning()
+        );
+        assert_eq!(via_cue_bar.playing(), via_cue_song.playing());
+        assert_eq!(
+            via_cue_bar.song_step_heard(),
+            via_cue_song.song_step_heard()
+        );
+        assert_eq!(via_cue_bar.status, via_cue_song.status);
+        assert_eq!(bar_out.transport, song_out.transport);
     }
 }

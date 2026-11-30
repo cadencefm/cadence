@@ -183,8 +183,8 @@ impl App {
         })
     }
 
-    /// `\`: loop the region, or else the section under the Arrange cursor, or
-    /// else its bar; from a loop, return to the song.
+    /// `\`: loop the remembered region, or else the section under the Arrange
+    /// cursor, or else the full song; from a loop, return to linear song playback.
     pub(super) fn toggle_song_loop(&mut self) -> Result<Outcome> {
         if self.playing_loop().is_some()
             || self
@@ -195,11 +195,10 @@ impl App {
             return self.disable_loop();
         }
         let cursor = self.arrange_ui.step;
+        let total = self.doc.project().arrangement_steps().max(1) as u32;
         let region = self.transport.loop_region.unwrap_or_else(|| {
             self.placed_section_at(cursor)
-                .map_or((cursor / 16 * 16, cursor / 16 * 16 + 16), |placed| {
-                    placed.region()
-                })
+                .map_or((0, total), |placed| placed.region())
         });
         self.activate_loop(region)
     }

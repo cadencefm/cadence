@@ -15,6 +15,7 @@ mod parse;
 mod prefixes;
 mod route;
 
+pub(crate) use keyboard::midi_note;
 pub use parse::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 
 /// What the keyboard is doing: the mode, a pending count, held notes and the

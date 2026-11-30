@@ -1,6 +1,6 @@
 //! Yank and paste: placements in Arrange; note steps, rhythm hits, and value
-//! breakpoints in Pattern (`[count]y` copies a span). `p` pastes after (after
-//! the placement under the cursor, or into the next step), `P` at the cursor.
+//! breakpoints in Pattern (`[count]y` copies a span). `p` pastes at an empty
+//! cursor cell or after an occupied one; `P` overwrites at the cursor.
 //! Pasting is an ordinary atomic undoable edit.
 use super::*;
 use std::collections::HashSet;
@@ -19,6 +19,21 @@ pub(super) enum Clip {
         span: u32,
         points: Vec<ValuePoint>,
     },
+}
+
+fn format_notes_yank_status(start: usize, take: usize) -> String {
+    if take == 1 {
+        format!(
+            "Yanked step {} · p pastes here/after, P overwrites here",
+            start + 1
+        )
+    } else {
+        format!(
+            "Yanked {take} note steps ({}–{}) · p pastes here/after, P overwrites here",
+            start + 1,
+            start + take
+        )
+    }
 }
 
 impl App {
@@ -41,7 +56,7 @@ impl App {
                 .part(placement.part)
                 .map_or("placement".into(), |b| b.name.clone());
             self.clipboard = Some(Clip::Placement(placement.clone()));
-            self.status = format!("Yanked {name} · p pastes after it, P at the cursor");
+            self.status = format!("Yanked {name} · p pastes here/after, P at the cursor");
             return Ok(Outcome::default());
         }
         ensure!(
@@ -61,18 +76,7 @@ impl App {
                 }
             }
             self.clipboard = Some(Clip::Notes(steps));
-            self.status = if take == 1 {
-                format!(
-                    "Yanked step {} · p pastes into the next step, P here",
-                    start + 1
-                )
-            } else {
-                format!(
-                    "Yanked {take} note steps ({}–{}) · p pastes after, P here",
-                    start + 1,
-                    start + take
-                )
-            };
+            self.status = format_notes_yank_status(start, take);
             return Ok(Outcome::default());
         }
 
@@ -91,18 +95,7 @@ impl App {
                     }
                 }
                 self.clipboard = Some(Clip::Notes(steps));
-                self.status = if take == 1 {
-                    format!(
-                        "Yanked step {} · p pastes into the next step, P here",
-                        start + 1
-                    )
-                } else {
-                    format!(
-                        "Yanked {take} note steps ({}–{}) · p pastes after, P here",
-                        start + 1,
-                        start + take
-                    )
-                };
+                self.status = format_notes_yank_status(start, take);
             }
             PatternType::Rhythm => {
                 let mut hits = Vec::with_capacity(take);
@@ -116,13 +109,13 @@ impl App {
                 self.clipboard = Some(Clip::Rhythm(hits));
                 self.status = if take == 1 {
                     format!(
-                        "Yanked rhythm step {} ({}) · p pastes next, P here",
+                        "Yanked rhythm step {} ({}) · p pastes here/after, P overwrites here",
                         start + 1,
                         if active_count > 0 { "hit" } else { "rest" }
                     )
                 } else {
                     format!(
-                        "Yanked {take} rhythm steps ({active_count} hits) · p pastes after, P here"
+                        "Yanked {take} rhythm steps ({active_count} hits) · p pastes here/after, P overwrites here"
                     )
                 };
             }
@@ -177,12 +170,12 @@ impl App {
                 });
                 self.status = if take == 1 {
                     format!(
-                        "Yanked value at step {} · p pastes into the next step, P here",
+                        "Yanked value at step {} · p pastes here/after, P overwrites here",
                         start + 1
                     )
                 } else {
                     format!(
-                        "Yanked {count_pts} value point{} ({take} steps) · p pastes after, P here",
+                        "Yanked {count_pts} value point{} ({take} steps) · p pastes here/after, P overwrites here",
                         if count_pts == 1 { "" } else { "s" }
                     )
                 };
@@ -204,33 +197,48 @@ impl App {
                     .selected_placement
                     .and_then(|id| self.block(id))
                     .filter(|block| block.lane == lane);
-                placement.start_step = match (after, &under) {
+                let start_i64 = match (after, &under) {
                     (true, Some(block)) => {
-                        block.placement.start_step + block.placement.length_steps
+                        i64::from(block.start_step()) + i64::from(block.length_steps())
                     }
-                    _ => self.arrange_ui.step / 16 * 16,
+                    _ => i64::from(self.arrange_ui.step / 16 * 16),
                 };
+                let start = u32::try_from(start_i64)
+                    .ok()
+                    .context("Paste target is before bar 1")?;
+                let end_step = start
+                    .checked_add(placement.length_steps)
+                    .context("Pasted placement extends past arrangement bounds")?;
+                let end_bar = (end_step as usize).div_ceil(16).max(1);
+                ensure!(
+                    end_bar <= cadence_core::material::MAX_BARS,
+                    "Cannot paste placement past the {}-bar arrangement limit",
+                    cadence_core::material::MAX_BARS
+                );
+                let part_name = self
+                    .part(placement.part)
+                    .map_or_else(|| "placement".into(), |p| p.name.clone());
+                placement.start_step = start as i32;
                 placement.id = self.doc.fresh_ids(1)?[0];
-                let start = placement.start_step;
                 // It is written where the block under the cursor is, so that it is heard
                 // there: under a section's block a placement of the song would not be.
                 let home = under.map_or(Home::Song, |block| block.home);
-                if let Some(placed) = self.placed_section_of(home) {
-                    ensure!(
-                        start >= placed.start_step
-                            && start + placement.length_steps <= placed.end_step(),
-                        "No room there inside {} · edit the section length in Arrange to make it longer",
-                        placed.name
-                    );
-                }
                 // Pasting past the end lengthens the song in the same edit.
-                let end_bar = (start + placement.length_steps).div_ceil(16) as usize;
                 let mut edits = Vec::new();
                 if end_bar > self.doc.project().bars {
                     edits.push(Edit::SetBars { bars: end_bar });
                 }
                 edits.push(self.put_placement_in(home, lane, placement)?);
-                let out = self.apply(Action::Transaction { edits })?;
+                let label = if start.is_multiple_of(16) {
+                    format!("Pasted '{part_name}' at bar {}", start / 16 + 1)
+                } else {
+                    format!(
+                        "Pasted '{part_name}' at bar {} · step {}",
+                        start / 16 + 1,
+                        start % 16 + 1
+                    )
+                };
+                let out = self.commit(edits, label)?;
                 self.arrange_ui.step = start;
                 self.select_at_cursor();
                 Ok(out)
@@ -238,12 +246,15 @@ impl App {
             Clip::Notes(steps) => {
                 ensure!(self.on_steps(), "Paste notes in Pattern");
                 let len = self.current_length().max(1);
+                self.cursor = self.cursor.min(len - 1);
                 if after {
-                    self.cursor = (self.cursor + 1) % len;
-                }
-                if steps.len() == 1 {
-                    let edit = self.edits_for_current_note(steps[0].clone())?;
-                    return self.apply(Action::Edit { edit });
+                    let occupied = matches!(
+                        self.value_of(self.selected_pattern, self.scope, self.cursor),
+                        Ok(PatternValue::Notes(step)) if step.active
+                    );
+                    if occupied {
+                        self.cursor = (self.cursor + 1) % len;
+                    }
                 }
                 let start = self.cursor;
                 let mut edits = Vec::new();
@@ -261,9 +272,12 @@ impl App {
                 build_result?;
                 ensure!(!edits.is_empty(), "Nothing fits at the current step");
                 let pasted = edits.len();
-                let out = self.apply(Action::Transaction { edits })?;
-                self.status = format!("Pasted {pasted} note steps at step {}", start + 1);
-                Ok(out)
+                let label = if pasted == 1 {
+                    format!("Pasted note step at step {}", start + 1)
+                } else {
+                    format!("Pasted {pasted} note steps at step {}", start + 1)
+                };
+                self.commit(edits, label)
             }
             Clip::Rhythm(hits) => {
                 ensure!(self.on_steps(), "Paste rhythm in Pattern");
@@ -279,10 +293,15 @@ impl App {
                 };
                 let pat_id = pat.id;
                 let len = steps.len().max(1);
-                if after {
-                    self.cursor = (self.cursor + 1) % len;
-                }
+                let cur = self.cursor.min(len - 1);
+                let occupied = steps.get(cur).copied().unwrap_or(false);
+                self.cursor = if after && occupied {
+                    (cur + 1) % len
+                } else {
+                    cur
+                };
                 let start = self.cursor;
+                let first_active = hits.first().copied().unwrap_or(false);
                 let edits: Vec<Edit> = hits
                     .into_iter()
                     .enumerate()
@@ -295,16 +314,16 @@ impl App {
                     .collect();
                 ensure!(!edits.is_empty(), "Nothing fits at the current step");
                 let pasted = edits.len();
-                let out = match <[Edit; 1]>::try_from(edits) {
-                    Ok([edit]) => self.apply(Action::Edit { edit })?,
-                    Err(edits) => self.apply(Action::Transaction { edits })?,
-                };
-                self.status = if pasted == 1 {
-                    format!("Pasted rhythm hit at step {}", start + 1)
+                let label = if pasted == 1 {
+                    format!(
+                        "Pasted rhythm {} at step {}",
+                        if first_active { "hit" } else { "rest" },
+                        start + 1
+                    )
                 } else {
                     format!("Pasted {pasted} rhythm steps at step {}", start + 1)
                 };
-                Ok(out)
+                self.commit(edits, label)
             }
             Clip::Values { unit, span, points } => {
                 ensure!(self.on_steps(), "Paste values in Pattern");
@@ -333,8 +352,10 @@ impl App {
                 let pat_id = pat.id;
                 let period = *period;
                 let existing = existing.clone();
-                if after {
-                    self.cursor = (self.cursor + 1) % (period as usize).max(1);
+                let len = (period as usize).max(1);
+                self.cursor = self.cursor.min(len - 1);
+                if after && existing.iter().any(|p| p.step == self.cursor as u32) {
+                    self.cursor = (self.cursor + 1) % len;
                 }
                 let dest_start = self.cursor as u32;
                 let dest_end = dest_start.saturating_add(span).min(period);
@@ -370,16 +391,12 @@ impl App {
                     }
                 }
                 let written = written_steps.len();
-                let out = match <[Edit; 1]>::try_from(edits) {
-                    Ok([edit]) => self.apply(Action::Edit { edit })?,
-                    Err(edits) => self.apply(Action::Transaction { edits })?,
-                };
-                self.status = if written == 1 {
+                let label = if written == 1 {
                     format!("Pasted value point at step {}", dest_start + 1)
                 } else {
                     format!("Pasted {written} value points at step {}", dest_start + 1)
                 };
-                Ok(out)
+                self.commit(edits, label)
             }
         }
     }

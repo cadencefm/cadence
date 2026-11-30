@@ -227,7 +227,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     for lane in &mut project.lanes {
         lane.placements.retain(|p| p.start_step < 32);
         for p in &mut lane.placements {
-            p.length_steps = p.length_steps.min(32 - p.start_step);
+            p.length_steps = p.length_steps.min((32 - p.start_step) as u32);
         }
     }
     project.sections.clear();

@@ -2,13 +2,14 @@
 //!
 //! A draft owns presentation input only. It never allocates authored identities
 //! or edits a Project; its final submission uses the ordinary application action.
-use super::form::{bounded, bounded_integer, parse_midi_note, parse_normalized};
+use super::form::{bounded, bounded_integer, parse_midi_note};
 pub use super::form::{
     DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftOutcome, DraftSubmission,
     DraftView,
 };
 use super::pattern_view::{preview_project, type_label};
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::param_ops::{parse_normalized, parse_percent};
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{
@@ -327,7 +328,7 @@ impl Draft {
                 draft.degrees = Some(*values);
                 draft.rhythm = Some(*rhythm);
                 draft.degree_offset = degree_offset.to_string();
-                draft.velocity = velocity.to_string();
+                draft.velocity = format!("{:.0}%", velocity * 100.0);
                 draft.gate = gate.to_string();
             }
             PatternKind::TimeScale { source, num, den } => {
@@ -474,16 +475,20 @@ impl Draft {
             return DraftOutcome::Continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('u') {
-                if self.field.is_reference() {
-                    self.query.clear();
-                    self.searching = true;
-                    self.ensure_reference(project, self.field);
-                } else if let Some(text) = self.text_mut() {
-                    text.clear();
-                    self.replace_on_type = false;
+            match key.code {
+                KeyCode::Enter => return self.commit_defaults(project),
+                KeyCode::Char('u') => {
+                    if self.field.is_reference() {
+                        self.query.clear();
+                        self.searching = true;
+                        self.ensure_reference(project, self.field);
+                    } else if let Some(text) = self.text_mut() {
+                        text.clear();
+                        self.replace_on_type = false;
+                    }
+                    self.error = None;
                 }
-                self.error = None;
+                _ => {}
             }
             return DraftOutcome::Continue;
         }
@@ -865,6 +870,23 @@ impl Draft {
         {
             self.enter(fields[index - 1], project);
         }
+    }
+
+    fn commit_defaults(&mut self, project: &Project) -> DraftOutcome {
+        if self.field.is_reference() && self.searching {
+            self.searching = false;
+        }
+        for _ in 0..32 {
+            let prev = (self.field, self.extra_cursor);
+            let outcome = self.advance(project);
+            if !matches!(outcome, DraftOutcome::Continue) {
+                return outcome;
+            }
+            if self.error.is_some() || (self.field, self.extra_cursor) == prev {
+                return DraftOutcome::Continue;
+            }
+        }
+        DraftOutcome::Continue
     }
 
     fn advance(&mut self, project: &Project) -> DraftOutcome {
@@ -1297,7 +1319,7 @@ impl Draft {
                 bounded(&self.degree_offset, &DEGREE_OFFSET, "Degree offset")?;
             }
             DraftField::Velocity => {
-                parse_normalized(&self.velocity)?;
+                parse_percent(&self.velocity)?;
             }
             DraftField::Gate => {
                 let gate = self
@@ -1319,7 +1341,7 @@ impl Draft {
                 bounded(&self.time_den, &TIME_SCALE_FACTOR, "Speed denominator")?;
             }
             DraftField::SwingAmount => {
-                let amt = parse_normalized(&self.swing_amount)?;
+                let amt = parse_percent(&self.swing_amount)?;
                 ensure!(
                     SWING_AMOUNT.contains(&amt),
                     "Swing amount must be 0–45% (0.0–0.45)"
@@ -1340,7 +1362,7 @@ impl Draft {
                 );
             }
             DraftField::Probability => {
-                parse_normalized(&self.probability)?;
+                parse_percent(&self.probability)?;
             }
             DraftField::EveryInterval => {
                 bounded(&self.every_interval, &EVERY_INTERVAL, "Every interval")?;
@@ -1434,7 +1456,7 @@ impl Draft {
                     values: self.degrees.context("Choose degree values")?,
                     rhythm: self.rhythm.context("Choose a trigger source")?,
                     degree_offset: bounded(&self.degree_offset, &DEGREE_OFFSET, "Degree offset")?,
-                    velocity: parse_normalized(&self.velocity)?,
+                    velocity: parse_percent(&self.velocity)?,
                     gate: self.gate.trim().parse()?,
                 },
                 Operation::TimeScale => PatternKind::TimeScale {
@@ -1444,7 +1466,7 @@ impl Draft {
                 },
                 Operation::Swing => PatternKind::Swing {
                     source: self.notes.context("Choose notes")?,
-                    amount: parse_normalized(&self.swing_amount)?,
+                    amount: parse_percent(&self.swing_amount)?,
                 },
                 Operation::Ratchet => PatternKind::Ratchet {
                     source: self.notes.context("Choose notes")?,
@@ -1459,7 +1481,7 @@ impl Draft {
                 },
                 Operation::Chance => PatternKind::Chance {
                     source: self.source.context("Choose source pattern")?,
-                    probability: parse_normalized(&self.probability)?,
+                    probability: parse_percent(&self.probability)?,
                     seed: self.seed.trim().parse()?,
                 },
                 Operation::Every => PatternKind::Every {
@@ -1608,5 +1630,143 @@ impl Draft {
             name,
             kind,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Pattern;
+
+    fn send_keys(draft: &mut Draft, project: &Project, keys: &str) -> DraftOutcome {
+        let mut out = DraftOutcome::Continue;
+        for ch in keys.chars() {
+            let code = if ch == '\n' {
+                KeyCode::Enter
+            } else {
+                KeyCode::Char(ch)
+            };
+            out = draft.handle_key(project, KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        out
+    }
+
+    #[test]
+    fn percent_pattern_draft_fields_accept_bare_percent_and_edit_roundtrips_percent() {
+        let mut project = Project::demo();
+        let next_id = project.max_id() + 1;
+        let deg_id = next_id;
+        let rhy_id = next_id + 1;
+        let from_id = next_id + 2;
+        project.patterns.push(Pattern {
+            id: deg_id,
+            name: "TestDeg".into(),
+            kind: PatternKind::Values {
+                unit: ValueUnit::Degrees,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                }],
+            },
+        });
+        project.patterns.push(Pattern {
+            id: rhy_id,
+            name: "TestRhy".into(),
+            kind: PatternKind::Rhythm {
+                steps: vec![true; 16],
+            },
+        });
+        project.patterns.push(Pattern {
+            id: from_id,
+            name: "FullVelFrom".into(),
+            kind: PatternKind::NotesFromValues {
+                values: deg_id,
+                rhythm: rhy_id,
+                degree_offset: 0,
+                velocity: 1.0,
+                gate: 0.5,
+            },
+        });
+
+        // 1. NotesFromValues Velocity accepts bare "60" as 0.60.
+        let mut from_draft = Draft::derive(None);
+        send_keys(&mut from_draft, &project, "BareVel\nf\n\n\n");
+        assert_eq!(from_draft.field, DraftField::Velocity);
+        let DraftOutcome::Submit(sub) = send_keys(&mut from_draft, &project, "60\n0.5\n") else {
+            panic!(
+                "NotesFromValues bare velocity failed: {:?}",
+                from_draft.error
+            );
+        };
+        assert!(matches!(
+            sub.kind,
+            PatternKind::NotesFromValues { velocity, .. } if (velocity - 0.60).abs() < 1e-6
+        ));
+
+        // Editing an existing NotesFromValues with velocity = 1.0 prefills "100%" and preserves 1.0.
+        let mut edit_from = Draft::edit(&project, from_id).unwrap();
+        assert_eq!(edit_from.velocity, "100%");
+        let DraftOutcome::Submit(edit_sub) = edit_from.handle_key(
+            &project,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        ) else {
+            panic!("Edit NotesFromValues failed: {:?}", edit_from.error);
+        };
+        assert!(matches!(
+            edit_sub.kind,
+            PatternKind::NotesFromValues { velocity, .. } if (velocity - 1.0).abs() < 1e-6
+        ));
+
+        // 2. Swing amount accepts bare "20" as 0.20 and rejects bare "60" (> 45%).
+        let mut swing_draft = Draft::derive(None);
+        send_keys(&mut swing_draft, &project, "BareSwing\nw\n");
+        assert_eq!(swing_draft.field, DraftField::SwingAmount);
+        assert_eq!(
+            send_keys(&mut swing_draft, &project, "60\n"),
+            DraftOutcome::Continue
+        );
+        assert!(swing_draft
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("0–45%")));
+        swing_draft.handle_key(
+            &project,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        let DraftOutcome::Submit(swing_sub) = send_keys(&mut swing_draft, &project, "20\n") else {
+            panic!("Swing bare 20 failed: {:?}", swing_draft.error);
+        };
+        assert!(matches!(
+            swing_sub.kind,
+            PatternKind::Swing { amount, .. } if (amount - 0.20).abs() < 1e-6
+        ));
+
+        // 3. Chance probability accepts bare "60" as 0.60.
+        let mut chance_draft = Draft::derive(None);
+        send_keys(&mut chance_draft, &project, "BareChance\nc\n");
+        assert_eq!(chance_draft.field, DraftField::Probability);
+        let DraftOutcome::Submit(chance_sub) = send_keys(&mut chance_draft, &project, "60\n\n")
+        else {
+            panic!("Chance bare 60 failed: {:?}", chance_draft.error);
+        };
+        assert!(matches!(
+            chance_sub.kind,
+            PatternKind::Chance { probability, .. } if (probability - 0.60).abs() < 1e-6
+        ));
+
+        // 4. Normalized SeededValues bounds keep normalized semantics ("0" -> 0.0, "1" -> 1.0).
+        let mut seed_draft = Draft::new_pattern_for_key('s', &project).unwrap();
+        let DraftOutcome::Submit(seed_sub) =
+            send_keys(&mut seed_draft, &project, "NormSeed\n\n\n\n\n")
+        else {
+            panic!("SeededValues defaults failed: {:?}", seed_draft.error);
+        };
+        assert!(matches!(
+            seed_sub.kind,
+            PatternKind::SeededValues { min, max, .. }
+                if (min - 0.0).abs() < 1e-6 && (max - 1.0).abs() < 1e-6
+        ));
     }
 }

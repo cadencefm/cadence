@@ -562,6 +562,7 @@ impl App {
                     solo: !self.effective_lane_solo(lane),
                 }))
             }
+            NormalVerb::ToggleFoldSharedLanes => Some(self.toggle_fold_shared_lanes()),
 
             // --- Mixer / Channel / Effect verbs ---
             NormalVerb::ClearChannelMeters => {
@@ -977,6 +978,9 @@ impl App {
             self.can_edit_current_pattern_notes(),
             "Open a literal note source (Enter/gs) or local occurrence (o from Placement)"
         );
+        if let Some(pat_id) = self.selected_pattern {
+            self.sync_kit_octave_for_pattern(pat_id, self.scope, false);
+        }
         self.clamp_note_voice();
         self.input.mode = Mode::Insert;
         self.status = "STEP INSERT · 1–8 degree · z–, notes · . rest · Esc normal".into();

@@ -136,6 +136,11 @@ impl App {
             Action::Fork { source, name } => self.apply_fork(source, name),
             Action::Wrap { site, kind, name } => self.apply_wrap(site, kind, name),
             Action::Unwrap { site } => self.apply_unwrap(site),
+            Action::ReorderChain { site, index, delta } => {
+                self.apply_reorder_chain(site, index, delta)
+            }
+            Action::ExtractRhythm { pattern, name } => self.apply_extract_rhythm(pattern, name),
+            Action::ExtractContour { pattern, name } => self.apply_extract_contour(pattern, name),
             Action::Freeze {
                 source,
                 name,
@@ -315,6 +320,13 @@ impl App {
             Action::OwnSectionBlock { placement } => self.own_section_block(placement),
             Action::RevertSectionBlock { placement } => self.revert_section_block(placement),
             Action::OpenLocalScope { placement } => self.apply_open_local_scope(placement),
+            Action::SilenceLane {
+                lane,
+                start_step,
+                length_steps,
+                section,
+                instance,
+            } => self.apply_silence_lane(lane, start_step, length_steps, section, instance),
             Action::UpdatePlacement {
                 placement,
                 start_step,

@@ -1,7 +1,6 @@
 //! Pattern audition (solo when stopped, layered on the launch boundary when
 //! playing), cueing, single-note audition, and unified transport observation.
 use super::*;
-use cadence_core::live::position_label;
 use cadence_core::timeline::Segment;
 
 impl App {
@@ -265,7 +264,7 @@ impl App {
             self.refresh_audio()?;
             self.status = format!(
                 "AUDITION (LIVE) · {length} steps · joins at {} · a / Esc stops",
-                position_label(anchor)
+                self.transport_step_position_label(anchor)
             );
             Ok(Outcome {
                 changed: true,
@@ -348,5 +347,37 @@ impl App {
                 ..Outcome::default()
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Boundary;
+
+    #[test]
+    fn live_audition_status_reports_song_bar_position_after_cue() {
+        let mut project = Project::demo();
+        project.bars = 32;
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 0;
+        let pattern = project.parts[0].pattern;
+        let instrument = project.parts[0].instrument;
+        let mut app = App::new_in_memory(project, "audition-song-bar.json".into()).unwrap();
+
+        // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is still in bar 1.
+        app.apply(Action::CueSong {
+            step: 16 * 16,
+            play: true,
+        })
+        .unwrap();
+        app.advance(4);
+
+        app.start_audition_on(pattern, instrument, None).unwrap();
+        assert!(
+            app.status.contains("joins at 018.1.1"),
+            "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
+            app.status
+        );
     }
 }

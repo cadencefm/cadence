@@ -1,20 +1,21 @@
-//! Sheets: which placement plays on a lane at a song step.
+//! Sheets: which item (placed part or explicit silence) occupies a lane at a song step.
 //!
 //! From lowest to highest:
 //!
 //! 1. **Song**: the song's own placements.
-//! 2. **Section**: the items of each section, laid down by each of its instances.
-//! 3. **Instance**: what one instance plays differently from its section.
+//! 2. **Section instances** in ascending `start_step` order, with **Instance** overrides
+//!    layered over **Section** items within each instance.
 //!
-//! On a lane, the highest sheet with something at a step plays there and the sheets
-//! under it do not. A lane a sheet has nothing for shows the sheet beneath, so a placement
-//! of the song runs straight through a section that does not mention its lane.
+//! On a lane, a later section instance wins over an earlier instance across overlaps (such
+//! as a later instance's negative pickup meeting an earlier instance's tail or silence
+//! override), while within a single instance its `Instance` overrides beat its `Section`
+//! items, and all section/instance items beat the `Song` sheet beneath them.
+//! Both `Item::Play` and `Item::Silence` cover lower layers, and all spans clip cleanly to
+//! `[0, song_steps)`.
 //!
 //! [`Project::sheets`] is the one place that decides this. The song compiler, the live
 //! compiler, playback projection and every view read what it returns.
-use super::{
-    Edit, Id, ItemPhase, Lane, PhaseMode, Placement, Project, Section, SectionInstance, SectionItem,
-};
+use super::{Edit, Id, Item, Lane, PhaseMode, Placement, Project, Section, SectionInstance};
 use std::borrow::Cow;
 
 /// The sheet a stretch of a lane comes from.
@@ -46,7 +47,7 @@ impl From<&SectionInstance> for InstanceAt {
     }
 }
 
-/// Where a placement is written.
+/// Where an item is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Home {
     /// On the song.
@@ -75,75 +76,133 @@ impl Home {
         }
     }
 
-    /// The song steps a block written here has to stay inside.
+    /// The song steps a block written here can move across (`(0, song_steps)`).
+    /// Section and instance items may extend into pickup or tail territory beyond their
+    /// section's nominal span.
     pub fn span(&self, project: &Project) -> (u32, u32) {
-        let whole = (0, project.arrangement_steps() as u32);
-        match self.instance() {
-            None => whole,
-            Some(instance) => project.section(instance.section).map_or(whole, |section| {
-                (
-                    instance.start_step,
-                    instance.start_step + section.length_steps,
-                )
-            }),
-        }
+        (0, project.arrangement_steps() as u32)
     }
-}
 
-/// A placement on any sheet, as it lies on the song.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Block {
-    pub lane: Id,
-    /// With `start_step` a song step. A section's item is laid in the instance of `home`.
-    pub placement: Placement,
-    pub home: Home,
-    /// The clock it reads its pattern on, as written. `placement` already reads that
-    /// clock; this says which one it is.
-    pub phase: ItemPhase,
-    /// The offset on that clock, as written.
-    pub offset_steps: i32,
-}
-
-impl Home {
     /// The clocks a placement written here can read, in the order a control steps
     /// through them. The first is the one a new placement gets.
-    pub fn phases(&self) -> &'static [ItemPhase] {
+    pub fn phases(&self) -> &'static [PhaseMode] {
         match self {
-            Self::Song => &[ItemPhase::Song, ItemPhase::Restart],
+            Self::Song => &[PhaseMode::Song, PhaseMode::Restart],
             Self::Section(_) | Self::Instance(_) => {
-                &[ItemPhase::Section, ItemPhase::Restart, ItemPhase::Song]
+                &[PhaseMode::Section, PhaseMode::Restart, PhaseMode::Song]
             }
         }
     }
 }
 
-impl ItemPhase {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Section => "Section",
-            Self::Restart => "Restart",
-            Self::Song => "Song",
+/// What a block on any sheet carries, laid on the song.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlockKind {
+    Play {
+        /// With `start_step` in song steps (possibly negative for clipped pickups).
+        /// A section's item is laid in the instance of `home`.
+        placement: Placement,
+        /// The clock it reads its pattern on, as written. `placement` already reads that
+        /// clock; this says which one it is.
+        phase: PhaseMode,
+        /// The offset on that clock, as written.
+        offset_steps: i32,
+    },
+    Silence {
+        id: Id,
+        /// Start step in song steps (possibly negative for clipped pickups).
+        start_step: i32,
+        length_steps: u32,
+    },
+}
+
+/// An item on any sheet, as it lies on the song.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub lane: Id,
+    pub kind: BlockKind,
+    pub home: Home,
+}
+
+impl Block {
+    pub fn id(&self) -> Id {
+        match &self.kind {
+            BlockKind::Play { placement, .. } => placement.id,
+            BlockKind::Silence { id, .. } => *id,
         }
+    }
+
+    pub fn start_step(&self) -> i32 {
+        match &self.kind {
+            BlockKind::Play { placement, .. } => placement.start_step,
+            BlockKind::Silence { start_step, .. } => *start_step,
+        }
+    }
+
+    pub fn length_steps(&self) -> u32 {
+        match &self.kind {
+            BlockKind::Play { placement, .. } => placement.length_steps,
+            BlockKind::Silence { length_steps, .. } => *length_steps,
+        }
+    }
+
+    pub fn as_play(&self) -> Option<&Placement> {
+        match &self.kind {
+            BlockKind::Play { placement, .. } => Some(placement),
+            BlockKind::Silence { .. } => None,
+        }
+    }
+
+    pub fn phase(&self) -> Option<PhaseMode> {
+        match &self.kind {
+            BlockKind::Play { phase, .. } => Some(*phase),
+            BlockKind::Silence { .. } => None,
+        }
+    }
+
+    pub fn offset_steps(&self) -> Option<i32> {
+        match &self.kind {
+            BlockKind::Play { offset_steps, .. } => Some(*offset_steps),
+            BlockKind::Silence { .. } => None,
+        }
+    }
+
+    pub fn is_silence(&self) -> bool {
+        matches!(self.kind, BlockKind::Silence { .. })
     }
 }
 
-/// One stretch of a lane and the placement that plays it.
+/// What one stretch of a lane carries: either a sounding placement or explicit silence.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayedKind<'a> {
+    /// The placement as it lies on the song: its `start_step` is in song steps (possibly
+    /// negative when a pickup is clipped at song step `0`). An item or override is given
+    /// here as the placement it makes in its instance.
+    Play(Cow<'a, Placement>),
+    /// Explicit silence covering lower sheets on this lane.
+    Silence {
+        id: Id,
+        /// Start step in song steps (possibly negative when clipped at song step `0`).
+        start_step: i32,
+        length_steps: u32,
+    },
+}
+
+/// One stretch of a lane and the item that occupies it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Played<'a> {
-    /// The placement as it lies on the song: its `start_step` is a song step. An item or
-    /// an override is given here as the placement it makes in its instance.
-    pub placement: Cow<'a, Placement>,
-    /// The first song step of the placement that is heard.
+    pub kind: PlayedKind<'a>,
+    /// The first song step of the stretch inside `[0, song_steps)`.
     pub from: u32,
-    /// The song step after the last one that is heard.
+    /// The song step after the last one inside `[0, song_steps)`.
     pub until: u32,
-    /// The sheet the placement is on.
+    /// The sheet the item is on.
     pub sheet: Sheet,
     /// The instance it lies in, unless it is a placement of the song.
     pub instance: Option<InstanceAt>,
-    /// The clock an item or override was written on. The placement above already reads
-    /// that clock; this says which one it is.
-    pub item_phase: Option<ItemPhase>,
+    /// The clock a section or instance `Play` item was written on. `None` for Song
+    /// placements or explicit silence.
+    pub item_phase: Option<PhaseMode>,
 }
 
 impl Played<'_> {
@@ -151,10 +210,55 @@ impl Played<'_> {
     pub fn covers(&self, song_step: u64) -> bool {
         (u64::from(self.from)..u64::from(self.until)).contains(&song_step)
     }
+
+    pub fn id(&self) -> Id {
+        match &self.kind {
+            PlayedKind::Play(p) => p.id,
+            PlayedKind::Silence { id, .. } => *id,
+        }
+    }
+
+    pub fn as_play(&self) -> Option<&Placement> {
+        match &self.kind {
+            PlayedKind::Play(p) => Some(p.as_ref()),
+            PlayedKind::Silence { .. } => None,
+        }
+    }
+
+    pub fn is_silence(&self) -> bool {
+        matches!(self.kind, PlayedKind::Silence { .. })
+    }
+}
+
+fn block_from_item(item: &Item, instance: &SectionInstance, home: Home) -> Block {
+    let kind = match item {
+        Item::Play { placement, .. } => BlockKind::Play {
+            placement: item
+                .placed(instance.start_step)
+                .expect("Item::Play always yields a Placement"),
+            phase: placement.phase,
+            offset_steps: placement.offset_steps,
+        },
+        Item::Silence {
+            id,
+            start_step,
+            length_steps,
+            ..
+        } => BlockKind::Silence {
+            id: *id,
+            start_step: instance.start_step as i32 + *start_step,
+            length_steps: *length_steps,
+        },
+    };
+    Block {
+        lane: item.lane(),
+        kind,
+        home,
+    }
 }
 
 impl Project {
-    /// The placement with `id` on whichever sheet holds it.
+    /// The block (placement or explicit silence) with `id` on whichever sheet holds it.
     ///
     /// A section's item lies in every instance of the section; it is given in `view` when
     /// that is one of them, otherwise in the section's first instance.
@@ -163,29 +267,26 @@ impl Project {
             if let Some(placement) = lane.placements.iter().find(|p| p.id == id) {
                 return Some(Block {
                     lane: lane.id,
-                    placement: placement.clone(),
-                    home: Home::Song,
-                    phase: match placement.phase {
-                        PhaseMode::Song => ItemPhase::Song,
-                        PhaseMode::Restart => ItemPhase::Restart,
+                    kind: BlockKind::Play {
+                        placement: placement.clone(),
+                        phase: placement.phase,
+                        offset_steps: placement.offset_steps,
                     },
-                    offset_steps: placement.offset_steps,
+                    home: Home::Song,
                 });
             }
         }
         for instance in &self.instances {
-            if let Some(item) = instance.overrides.iter().find(|item| item.id == id) {
-                return Some(Block {
-                    lane: item.lane,
-                    placement: item.placed(instance.start_step),
-                    home: Home::Instance(instance.into()),
-                    phase: item.phase,
-                    offset_steps: item.offset_steps,
-                });
+            if let Some(item) = instance.overrides.iter().find(|item| item.id() == id) {
+                return Some(block_from_item(
+                    item,
+                    instance,
+                    Home::Instance(instance.into()),
+                ));
             }
         }
         let (section, item) = self.sections.iter().find_map(|section| {
-            let item = section.items.iter().find(|item| item.id == id)?;
+            let item = section.items.iter().find(|item| item.id() == id)?;
             Some((section, item))
         })?;
         let instances = self.instances_of(section.id);
@@ -193,44 +294,40 @@ impl Project {
             .iter()
             .find(|instance| Some(instance.id) == view)
             .or(instances.first())?;
-        Some(Block {
-            lane: item.lane,
-            placement: item.placed(instance.start_step),
-            home: Home::Section((*instance).into()),
-            phase: item.phase,
-            offset_steps: item.offset_steps,
-        })
+        Some(block_from_item(
+            item,
+            instance,
+            Home::Section((*instance).into()),
+        ))
     }
 
     /// The edit that sets the clock `block` reads its pattern on and its offset there.
-    /// `None` when the block's home has no such clock.
+    /// `None` when the block is silence or its home has no such clock.
     pub fn put_block_clock(
         &self,
         block: &Block,
-        phase: ItemPhase,
+        phase: PhaseMode,
         offset_steps: i32,
     ) -> Option<Edit> {
         if !block.home.phases().contains(&phase) {
             return None;
         }
-        let id = block.placement.id;
-        let set = |items: &mut Vec<SectionItem>| {
-            let item = items.iter_mut().find(|item| item.id == id)?;
-            item.phase = phase;
-            item.offset_steps = offset_steps;
+        let placement = block.as_play()?;
+        let id = placement.id;
+        let set = |items: &mut Vec<Item>| {
+            let item = items.iter_mut().find(|item| item.id() == id)?;
+            let target = item.as_play_mut()?;
+            target.phase = phase;
+            target.offset_steps = offset_steps;
             Some(())
         };
         match block.home {
             Home::Song => Some(Edit::PutPlacement {
                 lane: block.lane,
                 placement: Placement {
-                    phase: if phase == ItemPhase::Restart {
-                        PhaseMode::Restart
-                    } else {
-                        PhaseMode::Song
-                    },
+                    phase,
                     offset_steps,
-                    ..block.placement.clone()
+                    ..placement.clone()
                 },
             }),
             Home::Section(at) => {
@@ -247,14 +344,14 @@ impl Project {
     }
 
     /// The edit that writes `placement`, given as it lies on the song, to `home` on
-    /// `lane`: replacing the placement with its ID there, or adding it.
+    /// `lane`: replacing the item with its ID there, or adding it.
     pub fn put_block(&self, home: Home, lane: Id, placement: Placement) -> Option<Edit> {
-        let rewrite = |items: &mut Vec<SectionItem>, start: u32| match items
+        let rewrite = |items: &mut Vec<Item>, start: u32| match items
             .iter_mut()
-            .find(|item| item.id == placement.id)
+            .find(|item| item.id() == placement.id)
         {
             Some(item) => *item = item.rewritten(lane, &placement, start),
-            None => items.push(SectionItem::from_placed(lane, &placement, start)),
+            None => items.push(Item::from_placed(lane, &placement, start)),
         };
         match home {
             Home::Song => Some(Edit::PutPlacement { lane, placement }),
@@ -270,16 +367,54 @@ impl Project {
             }
         }
     }
+
+    /// The edit that writes an explicit silence block (given in song steps) to a section
+    /// or instance `home` on `lane`: replacing the item with `id` there, or adding it.
+    /// Returns `None` for `Home::Song` (silence on the base sheet removes song placements).
+    pub fn put_silence(
+        &self,
+        home: Home,
+        id: Id,
+        lane: Id,
+        start_step: i32,
+        length_steps: u32,
+    ) -> Option<Edit> {
+        let write = |items: &mut Vec<Item>, origin: u32| {
+            let item = Item::Silence {
+                id,
+                lane,
+                start_step: start_step - origin as i32,
+                length_steps,
+            };
+            match items.iter_mut().find(|existing| existing.id() == id) {
+                Some(slot) => *slot = item,
+                None => items.push(item),
+            }
+        };
+        match home {
+            Home::Song => None,
+            Home::Section(at) => {
+                let mut section = self.section(at.section)?.clone();
+                write(&mut section.items, at.start_step);
+                Some(Edit::PutSection { section })
+            }
+            Home::Instance(at) => {
+                let mut instance = self.instances.iter().find(|i| i.id == at.id)?.clone();
+                write(&mut instance.overrides, at.start_step);
+                Some(Edit::PutInstance { instance })
+            }
+        }
+    }
 }
 
-/// What every lane of a song plays, sheet over sheet.
+/// What every lane of a song plays or silences, sheet over sheet.
 #[derive(Clone, Debug, Default)]
 pub struct Sheets<'a> {
     lanes: Vec<(Id, Vec<Played<'a>>)>,
 }
 
 impl<'a> Sheets<'a> {
-    /// What `lane` plays, in song order.
+    /// What `lane` plays or silences, in song order.
     pub fn lane(&self, lane: Id) -> &[Played<'a>] {
         self.lanes
             .iter()
@@ -287,7 +422,7 @@ impl<'a> Sheets<'a> {
             .map_or(&[], |(_, played)| played.as_slice())
     }
 
-    /// What `lane` plays at `song_step`, if anything.
+    /// What `lane` plays or silences at `song_step`, if anything.
     pub fn at(&self, lane: Id, song_step: u64) -> Option<&Played<'a>> {
         let played = self.lane(lane);
         let index = played.partition_point(|p| u64::from(p.until) <= song_step);
@@ -317,8 +452,27 @@ fn showing_through(from: u32, until: u32, covered: &[(u32, u32)]) -> Vec<(u32, u
     shown
 }
 
+/// Insert `(from, until)` into sorted, disjoint `covered` spans, merging any overlaps or
+/// touching edges so `showing_through` always sees canonical sorted disjoint intervals.
+fn add_covered(covered: &mut Vec<(u32, u32)>, from: u32, until: u32) {
+    if from >= until {
+        return;
+    }
+    covered.push((from, until));
+    covered.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(covered.len());
+    for (a, b) in covered.drain(..) {
+        if let Some(last) = merged.last_mut().filter(|last| a <= last.1) {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    *covered = merged;
+}
+
 impl Project {
-    /// What every lane plays once the sheets lie over one another.
+    /// What every lane plays or silences once the sheets lie over one another.
     pub fn sheets(&self) -> Sheets<'_> {
         Sheets {
             lanes: self
@@ -329,55 +483,89 @@ impl Project {
         }
     }
 
-    /// What one lane plays, in song order.
+    /// What one lane plays or silences, in song order.
     fn played<'a>(&'a self, lane: &'a Lane) -> Vec<Played<'a>> {
-        // One sheet's items on this lane, as the placements they make in their instances.
-        let laid = |sheet: Sheet,
-                    items_of: &dyn Fn(&'a SectionInstance, &'a Section) -> &'a [SectionItem]|
-         -> Vec<Played<'a>> {
-            let mut laid: Vec<Played<'a>> = self
-                .placed_sections()
-                .flat_map(|(instance, section)| {
-                    items_of(instance, section)
-                        .iter()
-                        .filter(|item| item.lane == lane.id)
-                        .map(move |item| {
-                            let placement = item.placed(instance.start_step);
-                            Played {
-                                from: placement.start_step,
-                                until: placement.start_step + placement.length_steps,
-                                placement: Cow::Owned(placement),
-                                sheet,
-                                instance: Some(InstanceAt::from(instance)),
-                                item_phase: Some(item.phase),
-                            }
-                        })
-                })
-                .collect();
-            laid.sort_by_key(|p| p.from);
-            laid
+        let song_steps = self.arrangement_steps() as i64;
+        let clip = |abs_start: i32, length: u32| -> Option<(u32, u32)> {
+            let raw_from = i64::from(abs_start);
+            let raw_until = raw_from + i64::from(length);
+            let from = raw_from.max(0);
+            let until = raw_until.min(song_steps);
+            (from < until).then_some((from as u32, until as u32))
         };
-        // Each sheet shows only where the sheets above it have nothing.
-        let mut played = laid(Sheet::Instance, &|instance, _| &instance.overrides);
-        let mut covered: Vec<(u32, u32)> = played.iter().map(|p| (p.from, p.until)).collect();
 
-        for item in laid(Sheet::Section, &|_, section| &section.items) {
-            for (from, until) in showing_through(item.from, item.until, &covered) {
-                played.push(Played {
-                    from,
-                    until,
-                    ..item.clone()
-                });
+        // Process instances in descending `start_step` order, layering each instance's
+        // `Sheet::Instance` overrides ahead of its `Sheet::Section` items. This preserves
+        // `Instance > Section` within each instance while ensuring later instances
+        // consistently beat earlier instances across overlaps (such as a negative pickup
+        // beating an earlier instance's tail or silence override).
+        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
+            self.placed_sections().collect();
+        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
+
+        let mut played: Vec<Played<'a>> = Vec::new();
+        let mut covered: Vec<(u32, u32)> = Vec::new();
+
+        let mut layer_items = |sheet: Sheet, instance: &'a SectionInstance, items: &'a [Item]| {
+            let inst_at = InstanceAt::from(instance);
+            for item in items.iter().filter(|item| item.lane() == lane.id) {
+                let abs_start = instance.start_step as i32 + item.start_step();
+                let Some((raw_from, raw_until)) = clip(abs_start, item.length_steps()) else {
+                    continue;
+                };
+                let visible = showing_through(raw_from, raw_until, &covered);
+                if visible.is_empty() {
+                    continue;
+                }
+                let (kind, item_phase) = match item {
+                    Item::Play { placement, .. } => (
+                        PlayedKind::Play(Cow::Owned(
+                            item.placed(instance.start_step)
+                                .expect("Item::Play always yields a Placement"),
+                        )),
+                        Some(placement.phase),
+                    ),
+                    Item::Silence {
+                        id, length_steps, ..
+                    } => (
+                        PlayedKind::Silence {
+                            id: *id,
+                            start_step: abs_start,
+                            length_steps: *length_steps,
+                        },
+                        None,
+                    ),
+                };
+                for (from, until) in visible {
+                    played.push(Played {
+                        kind: kind.clone(),
+                        from,
+                        until,
+                        sheet,
+                        instance: Some(inst_at),
+                        item_phase,
+                    });
+                    add_covered(&mut covered, from, until);
+                }
             }
+        };
+
+        // Precedence from highest to lowest:
+        // later instance (Instance > Section) > earlier instance (Instance > Section) > Song.
+        // Both `Play` and `Silence` items add to `covered`, blocking lower layers.
+        for &(instance, section) in &instances_desc {
+            layer_items(Sheet::Instance, instance, &instance.overrides);
+            layer_items(Sheet::Section, instance, &section.items);
         }
-        covered = played.iter().map(|p| (p.from, p.until)).collect();
-        covered.sort_unstable();
 
         for placement in &lane.placements {
-            let end = placement.start_step + placement.length_steps;
-            for (from, until) in showing_through(placement.start_step, end, &covered) {
+            let Some((raw_from, raw_until)) = clip(placement.start_step, placement.length_steps)
+            else {
+                continue;
+            };
+            for (from, until) in showing_through(raw_from, raw_until, &covered) {
                 played.push(Played {
-                    placement: Cow::Borrowed(placement),
+                    kind: PlayedKind::Play(Cow::Borrowed(placement)),
                     from,
                     until,
                     sheet: Sheet::Song,
@@ -388,5 +576,264 @@ impl Project {
         }
         played.sort_by_key(|p| p.from);
         played
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::{InstrumentInstance, Part, Pattern, PatternKind};
+    use crate::mixer::{Channel, ChannelKind};
+    use crate::music::{Pitch, Step};
+    use crate::rack::RackPatch;
+
+    fn two_section_project() -> Project {
+        let mut p = Project::empty();
+        p.bars = 12; // 192 steps: Verse at 0..128, Chorus at 128..192
+        p.mixer
+            .channels
+            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+        p.instruments.push(InstrumentInstance {
+            id: 10,
+            name: "Lead".into(),
+            rack: RackPatch::default_synth(),
+            channel: 1,
+        });
+        for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {
+            p.patterns.push(Pattern {
+                id,
+                name: format!("Pat {id}"),
+                kind: PatternKind::Notes {
+                    steps: vec![Step {
+                        active: true,
+                        pitch: Pitch::degree(degree),
+                        velocity: 0.8,
+                        gate: 0.5,
+                        ..Step::default()
+                    }],
+                },
+            });
+            p.parts.push(Part {
+                id: 100 + id,
+                name: format!("Part {id}"),
+                pattern: id,
+                instrument: 10,
+                transpose: 0,
+                velocity_scale: 1.0,
+                parameter_links: Vec::new(),
+            });
+        }
+        p.lanes.push(Lane {
+            id: 20,
+            name: "Lead".into(),
+            parts: Vec::new(),
+            placements: Vec::new(),
+        });
+        p.sections = vec![
+            Section {
+                id: 30,
+                name: "Verse".into(),
+                length_steps: 128,
+                items: Vec::new(),
+                key: None,
+                harmony: None,
+            },
+            Section {
+                id: 31,
+                name: "Chorus".into(),
+                length_steps: 64,
+                items: Vec::new(),
+                key: None,
+                harmony: None,
+            },
+        ];
+        p.instances = vec![
+            SectionInstance {
+                id: 40,
+                section: 30,
+                start_step: 0,
+                overrides: Vec::new(),
+            },
+            SectionInstance {
+                id: 41,
+                section: 31,
+                start_step: 128,
+                overrides: Vec::new(),
+            },
+        ];
+        p
+    }
+
+    fn play_item(id: Id, part: Id, start_step: i32, length_steps: u32) -> Item {
+        Item::Play {
+            lane: 20,
+            placement: Placement {
+                id,
+                part,
+                start_step,
+                length_steps,
+                phase: PhaseMode::Section,
+                offset_steps: 0,
+                exceptions: Vec::new(),
+            },
+        }
+    }
+
+    fn silence_item(id: Id, start_step: i32, length_steps: u32) -> Item {
+        Item::Silence {
+            id,
+            lane: 20,
+            start_step,
+            length_steps,
+        }
+    }
+
+    #[test]
+    fn later_instance_pickup_beats_earlier_instance_override() {
+        let mut p = two_section_project();
+        // Earlier instance (Verse, 0..128) has an instance-level Silence override across its full span.
+        p.sections[0].items.push(play_item(50, 101, 0, 128));
+        p.instances[0].overrides.push(silence_item(51, 0, 128));
+        // Later instance (Chorus, 128..192) has a -4s Section Play pickup (song steps 124..192).
+        p.sections[1].items.push(play_item(52, 102, -4, 68));
+        p.validate().unwrap();
+
+        let sheets = p.sheets();
+        let spans: Vec<_> = sheets
+            .lane(20)
+            .iter()
+            .map(|pl| {
+                (
+                    pl.from,
+                    pl.until,
+                    pl.id(),
+                    pl.sheet,
+                    pl.is_silence(),
+                    pl.instance.map(|i| i.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 124, 51, Sheet::Instance, true, Some(40)),
+                (124, 192, 52, Sheet::Section, false, Some(41)),
+            ]
+        );
+
+        // Symmetric check: later instance's -4s Section Silence pickup also beats an earlier
+        // instance's Instance Play override.
+        let mut p_sil = two_section_project();
+        p_sil.instances[0]
+            .overrides
+            .push(play_item(60, 101, 0, 128));
+        p_sil.sections[1].items.push(silence_item(61, -4, 16));
+        p_sil.validate().unwrap();
+
+        let spans_sil: Vec<_> = p_sil
+            .sheets()
+            .lane(20)
+            .iter()
+            .map(|pl| {
+                (
+                    pl.from,
+                    pl.until,
+                    pl.id(),
+                    pl.sheet,
+                    pl.is_silence(),
+                    pl.instance.map(|i| i.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans_sil,
+            [
+                (0, 124, 60, Sheet::Instance, false, Some(40)),
+                (124, 140, 61, Sheet::Section, true, Some(41)),
+            ]
+        );
+    }
+
+    #[test]
+    fn instance_override_beats_section_item_within_same_instance() {
+        let mut p = two_section_project();
+        // Song placement runs across the full arrangement beneath sections.
+        p.lanes[0].placements.push(Placement {
+            id: 70,
+            part: 104,
+            start_step: 0,
+            length_steps: 192,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            exceptions: Vec::new(),
+        });
+        // Verse plays on Section sheet across 0..128, with both Play and Silence Instance overrides.
+        p.sections[0].items.push(play_item(71, 101, 0, 128));
+        p.instances[0].overrides.push(play_item(72, 102, 16, 16));
+        p.instances[0].overrides.push(silence_item(73, 48, 16));
+        p.validate().unwrap();
+
+        let spans: Vec<_> = p
+            .sheets()
+            .lane(20)
+            .iter()
+            .map(|pl| {
+                (
+                    pl.from,
+                    pl.until,
+                    pl.id(),
+                    pl.sheet,
+                    pl.is_silence(),
+                    pl.instance.map(|i| i.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 16, 71, Sheet::Section, false, Some(40)),
+                (16, 32, 72, Sheet::Instance, false, Some(40)),
+                (32, 48, 71, Sheet::Section, false, Some(40)),
+                (48, 64, 73, Sheet::Instance, true, Some(40)),
+                (64, 128, 71, Sheet::Section, false, Some(40)),
+                (128, 192, 70, Sheet::Song, false, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn earlier_instance_overhang_tail_yields_to_later_instance_section_and_override() {
+        let mut p = two_section_project();
+        // Verse has a Section item overhanging 16 steps into Chorus (112..144).
+        p.sections[0].items.push(play_item(80, 101, 112, 32));
+        // Chorus has a Section Play at 0..8 (128..136) and an Instance Silence override at 8..12 (136..140).
+        p.sections[1].items.push(play_item(81, 102, 0, 8));
+        p.instances[1].overrides.push(silence_item(82, 8, 4));
+        p.validate().unwrap();
+
+        let spans: Vec<_> = p
+            .sheets()
+            .lane(20)
+            .iter()
+            .map(|pl| {
+                (
+                    pl.from,
+                    pl.until,
+                    pl.id(),
+                    pl.sheet,
+                    pl.is_silence(),
+                    pl.instance.map(|i| i.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (112, 128, 80, Sheet::Section, false, Some(40)),
+                (128, 136, 81, Sheet::Section, false, Some(41)),
+                (136, 140, 82, Sheet::Instance, true, Some(41)),
+                (140, 144, 80, Sheet::Section, false, Some(40)),
+            ]
+        );
     }
 }

@@ -98,6 +98,7 @@ impl Draft {
                 ("j/k", "select"),
                 ("/", "filter"),
                 ("Enter", "add / done"),
+                ("Ctrl+Enter", "commit"),
                 ("x", "pop extra"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
@@ -107,6 +108,7 @@ impl Draft {
                 ("j/k", "select"),
                 ("/", "filter"),
                 ("Enter", "choose"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -124,6 +126,7 @@ impl Draft {
                 ),
                 ("j/k", "select"),
                 ("Enter", "accept"),
+                ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
             ]
@@ -148,6 +151,7 @@ impl Draft {
                         "accept"
                     },
                 ),
+                ("Ctrl+Enter", "commit"),
                 ("Ctrl+u", "clear"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),

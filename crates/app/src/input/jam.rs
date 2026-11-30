@@ -32,7 +32,19 @@ impl App {
         self.input.lane_layer = None;
         // Notes go to what you are on until a lane key names a lane.
         self.input.focused_lane = None;
-        self.status = match self.jam_instrument().and_then(|id| self.instrument(id)) {
+        let jam_inst = self.jam_instrument();
+        if let Some(layout) =
+            jam_inst.and_then(|id| crate::navigation::kit_zone_layout(self.doc.project(), id))
+        {
+            if !crate::navigation::octave_overlaps_range(
+                self.input.octave,
+                layout.raw_min_midi,
+                layout.raw_max_midi,
+            ) {
+                self.input.octave = layout.default_octave;
+            }
+        }
+        self.status = match jam_inst.and_then(|id| self.instrument(id)) {
             Some(instrument) => format!("Jam · notes play {}", instrument.name),
             None => "Jam".into(),
         };
@@ -232,5 +244,78 @@ impl App {
             }],
             ..Outcome::default()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{InstrumentInstance, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::rack::{RackPatch, RackZone};
+
+    fn make_kit(pads: &[(u8, &str)]) -> RackPatch {
+        let zones = pads
+            .iter()
+            .enumerate()
+            .map(|(i, &(midi, name))| {
+                let mut z = RackZone::blank_sample((i + 1) as u16, name);
+                z.low_midi = midi;
+                z.high_midi = midi;
+                z.root_midi = midi;
+                z
+            })
+            .collect();
+        RackPatch {
+            kit_name: "Kit".into(),
+            zones,
+            panel_pins: Vec::new(),
+            ..RackPatch::default_synth()
+        }
+    }
+
+    #[test]
+    fn enter_jam_snaps_out_of_range_octave_for_kit_and_preserves_in_range_or_synth() {
+        let mut project = Project::empty();
+        let ch = 1;
+        project
+            .mixer
+            .channels
+            .push(Channel::new(ch, ChannelKind::Audio, "Main"));
+        let synth_id = 2;
+        let kit_id = 3;
+        project.instruments.push(InstrumentInstance {
+            id: synth_id,
+            name: "Lead".into(),
+            channel: ch,
+            rack: RackPatch::default_synth(),
+        });
+        project.instruments.push(InstrumentInstance {
+            id: kit_id,
+            name: "Drums".into(),
+            channel: ch,
+            rack: make_kit(&[(36, "Kick"), (38, "Snare"), (42, "Hat"), (51, "Ride")]),
+        });
+
+        let mut app = App::new_in_memory(project, "jam-kit-octave.json".into()).unwrap();
+
+        // Single-zone synth keeps current octave untouched.
+        app.selected_instrument = Some(synth_id);
+        app.input.octave = 4;
+        app.enter_jam();
+        assert_eq!(app.note_octave(), 4);
+        app.leave_jam();
+
+        // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
+        app.selected_instrument = Some(kit_id);
+        app.input.octave = 4;
+        app.enter_jam();
+        assert_eq!(app.note_octave(), 2);
+        app.leave_jam();
+
+        // Multi-zone kit with overlapping octave (3 = MIDI 48..59 overlaps Ride 51) preserves 3.
+        app.input.octave = 3;
+        app.enter_jam();
+        assert_eq!(app.note_octave(), 3);
     }
 }

@@ -526,7 +526,7 @@ impl<'a> Resolver<'a> {
         let sheets = self.project.sheets();
         let placement = sheets
             .at(lane.id, u64::from(origin.song_step))
-            .map(|played| played.placement.as_ref())
+            .and_then(|played| played.as_play())
             .filter(|p| p.id == origin.placement)
             .context("Prepared placement missing")?;
         let part = self
@@ -541,16 +541,16 @@ impl<'a> Resolver<'a> {
             .project
             .channel(instrument.channel)
             .context("Prepared channel missing")?;
-        let local_step = origin
-            .song_step
-            .checked_sub(placement.start_step)
-            .context("Prepared event precedes placement")?;
+        let local_step =
+            u32::try_from(i64::from(origin.song_step) - i64::from(placement.start_step))
+                .ok()
+                .context("Prepared event precedes placement")?;
         ensure!(
             local_step < placement.length_steps
                 && placement.part == part.id
                 && part.pattern == origin.pattern
                 && part.instrument == instrument.id
-                && origin.pattern_time == placement.pattern_time(origin.song_step)
+                && origin.pattern_time == placement.pattern_time(i64::from(origin.song_step))
                 && origin.local_exception
                     == placement.exceptions.iter().any(|o| o.step == local_step),
             "Prepared event does not match its authored placement"

@@ -1,7 +1,7 @@
 //! Project-to-`ScoreWindow` compilation, static/automated Macro resolution, and Filter patterns.
 
 use super::{
-    EvalContext, EventOrigin, Id, Inheritance, LiveFlags, MacroControl, Modulation,
+    EvalContext, EventOrigin, Id, Inheritance, InstanceAt, LiveFlags, MacroControl, Modulation,
     ModulationTarget, Part, PatternKind, PatternType, PatternValue, Project, ValueUnit,
     STEPS_PER_BAR,
 };
@@ -192,20 +192,27 @@ impl Project {
                 continue;
             }
             for played in sheets.lane(lane.id) {
-                let place = played.placement.as_ref();
+                let Some(place) = played.as_play() else {
+                    continue;
+                };
                 let part = self.part(place.part).expect("validated part");
                 let inherits = self.inheritance(part.pattern);
-                let source = |local_step: u32| StepSource {
-                    time: place.pattern_time(place.start_step + local_step),
-                    song_step: Some(u64::from(place.start_step + local_step)),
-                    exception: place
-                        .exceptions
-                        .iter()
-                        .find(|o| o.step == local_step)
-                        .map(|o| &o.value),
+                let owner = played.instance;
+                let source = |local_step: u32| {
+                    let at_step = i64::from(place.start_step) + i64::from(local_step);
+                    StepSource {
+                        time: place.pattern_time(at_step),
+                        song_step: u64::try_from(at_step).ok(),
+                        owner,
+                        exception: place
+                            .exceptions
+                            .iter()
+                            .find(|o| o.step == local_step)
+                            .map(|o| &o.value),
+                    }
                 };
                 for song_step in played.from..played.until {
-                    let local_step = song_step - place.start_step;
+                    let local_step = (i64::from(song_step) - i64::from(place.start_step)) as u32;
                     sounding.clear();
                     self.sounding_events(
                         part,
@@ -364,6 +371,7 @@ impl Project {
         let source = |song_step: u64, time: i64| StepSource {
             time,
             song_step: Some(song_step),
+            owner: None,
             exception: None,
         };
         let mut sounding = Vec::with_capacity(4);
@@ -406,7 +414,7 @@ impl Project {
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
         let ctx = match source.song_step {
-            Some(song_step) => self.context_at(song_step, inherits),
+            Some(song_step) => self.context_for(song_step, source.owner, inherits),
             None => self.definition_context(),
         };
         if let Some(written) = source.exception {
@@ -469,6 +477,9 @@ pub(super) struct StepSource<'a> {
     /// The song step the events sound at, which decides the key and harmony. `None` away
     /// from the arrangement's clock.
     pub(super) song_step: Option<u64>,
+    /// Owning section instance for `Own`-context section/instance items (including pickups
+    /// and tails), or `None` for Song placements and live overrides that follow by time.
+    pub(super) owner: Option<InstanceAt>,
     /// A literal note that replaces the chain on this step.
     pub(super) exception: Option<&'a Step>,
 }

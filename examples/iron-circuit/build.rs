@@ -3028,7 +3028,7 @@ fn build_iron_circuit() -> Result<Project> {
     let place = |part: Id, start_bar: u32, bars: u32| Placement {
         id: ids.next(),
         part,
-        start_step: start_bar * 16,
+        start_step: (start_bar * 16) as i32,
         length_steps: bars * 16,
         phase: PhaseMode::Song,
         offset_steps: 0,

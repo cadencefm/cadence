@@ -644,12 +644,12 @@ impl Project {
             Edit::PutLane { lane } => upsert(&mut self.lanes, lane.clone(), |p| p.id),
             Edit::RemoveLane { id } => {
                 remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
-                // What sections and their instances played on the lane goes with it.
+                // What sections and their instances played or silenced on the lane goes with it.
                 for section in &mut self.sections {
-                    section.items.retain(|item| item.lane != *id);
+                    section.items.retain(|item| item.lane() != *id);
                 }
                 for instance in &mut self.instances {
-                    instance.overrides.retain(|item| item.lane != *id);
+                    instance.overrides.retain(|item| item.lane() != *id);
                 }
             }
             Edit::ReorderLane { lane, target_index } => {
@@ -701,17 +701,18 @@ impl Project {
             }
             Edit::RemovePlacement { id } => {
                 ensure!(
-                    self.placement(*id).is_some() || self.sheet_items().any(|item| item.id == *id),
+                    self.placement(*id).is_some()
+                        || self.sheet_items().any(|item| item.id() == *id),
                     "Placement is missing"
                 );
                 for lane in &mut self.lanes {
                     lane.placements.retain(|p| p.id != *id);
                 }
                 for section in &mut self.sections {
-                    section.items.retain(|item| item.id != *id);
+                    section.items.retain(|item| item.id() != *id);
                 }
                 for instance in &mut self.instances {
-                    instance.overrides.retain(|item| item.id != *id);
+                    instance.overrides.retain(|item| item.id() != *id);
                 }
             }
             Edit::SetException {

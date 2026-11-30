@@ -5,7 +5,9 @@ use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
-use cadence_app::view::{BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, UiModeKind};
+use cadence_app::view::{
+    BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, BankSectionItem, UiModeKind,
+};
 use cadence_app::BankMode;
 use cadence_core::material::PhaseMode;
 
@@ -58,15 +60,28 @@ pub fn draw_bank(
     dl.push_clip(inner);
     let mut y = inner.y;
 
-    // 1. Sections quick-jump strip (⌥1..0 in Normal, bright 1..0 in Jam).
+    // 1. Sections quick-jump strip (⌥1..0 in Normal, bright 1..0 in Jam), row-paginated so
+    // the active/queued/staged section stays visible even in large multi-section arrangements.
     if !view.sections.is_empty() && inner.h >= 160.0 {
+        let cw = theme.char_width(theme.font.small);
+        let max_rows = if view.zoomed { 3 } else { 2 };
+        let section_window =
+            paginate_section_pills(&view.sections, view.jam_active, inner.w, cw, max_rows);
+
+        let range_font = theme.font.small - 1.0;
+        let range_w = section_window.range_label.as_ref().map_or(0.0, |txt| {
+            (txt.chars().count() as f32 * theme.char_width(range_font) + 8.0).min(inner.w * 0.55)
+        });
+        let sec_hdr = if view.jam_active {
+            "SECTIONS  (1..0 JAM)"
+        } else {
+            "SECTIONS  (⌥1..0)"
+        };
+        let hdr_w = (inner.w - range_w).max(0.0);
+        let max_sec_hdr = (hdr_w / cw) as usize;
         dl.text(
-            Rect::new(inner.x, y, inner.w, 16.0),
-            if view.jam_active {
-                "SECTIONS  (1..0 JAM)"
-            } else {
-                "SECTIONS  (⌥1..0)"
-            },
+            Rect::new(inner.x, y, hdr_w, 16.0),
+            trim_label(sec_hdr, max_sec_hdr),
             theme.font.small,
             true,
             if view.jam_active {
@@ -76,82 +91,82 @@ pub fn draw_bank(
             },
             TextAlign::Left,
         );
-        y += 18.0;
-        let mut sx = inner.x;
-        let pill_h = 20.0;
-        let cw = theme.char_width(theme.font.small);
-        for sec in &view.sections {
-            let key_prefix = match sec.key_char {
-                Some(k) if view.jam_active => format!("{k} "),
-                Some(k) => format!("⌥{k} "),
-                None => String::new(),
-            };
-            let staged_prefix = if sec.staged { "◇ " } else { "" };
-            // How often the section is placed: nothing for once, `×3`, or `–` for never.
-            let placed = match sec.placed {
-                0 => " –".to_string(),
-                1 => String::new(),
-                n => format!(" ×{n}"),
-            };
-            let label = format!(
-                "{staged_prefix}{key_prefix}{}{placed}",
-                trim_label(&sec.name, 10)
-            );
-            let pw = (label.chars().count() as f32 * cw + 14.0).clamp(44.0, inner.w * 0.48);
-            if sx + pw > inner.right() {
-                sx = inner.x;
-                y += pill_h + 4.0;
-                if y + pill_h > inner.y + 84.0 {
-                    break;
-                }
-            }
-            let r = Rect::new(sx, y, pw, pill_h);
-            let (bg, border, fg, glow) = if sec.staged {
-                (
-                    theme.accent.modulation.with_alpha(0.24),
-                    theme.accent.modulation,
-                    theme.accent.modulation,
-                    0.28,
-                )
-            } else if sec.queued {
-                (
-                    theme.accent.warning_key.with_alpha(0.22),
-                    theme.accent.warning_key,
-                    theme.accent.warning_key,
-                    0.35,
-                )
-            } else if sec.active {
-                (
-                    theme.accent.playhead.with_alpha(0.20),
-                    theme.accent.playhead,
-                    theme.accent.playhead,
-                    0.25,
-                )
-            } else {
-                (
-                    theme.surface.recessed,
-                    theme.border.subtle,
-                    theme.text.secondary,
-                    0.0,
-                )
-            };
-            if sec.staged {
-                dl.rounded_glow(r, bg, theme.radii.badge, glow);
-                draw_dashed_rect(dl, r, border, 4.0, 2.5, 1.2);
-            } else {
-                dl.panel(r, bg, border, theme.radii.badge, 1.0, glow);
-            }
+        if let Some(range_txt) = &section_window.range_label {
             dl.text(
-                r.inset(5.0, 0.0),
-                label,
-                theme.font.small,
-                sec.active || sec.queued || sec.staged,
-                fg,
-                TextAlign::Left,
+                Rect::new(inner.right() - range_w, y, range_w, 16.0),
+                range_txt.as_str(),
+                range_font,
+                view.jam_active || focused,
+                if view.jam_active {
+                    theme.accent.warning_key
+                } else if focused {
+                    theme.accent.focus
+                } else {
+                    theme.text.secondary
+                },
+                TextAlign::Right,
             );
-            sx += pw + 4.0;
         }
-        y += pill_h + 8.0;
+        y += 18.0;
+
+        let pill_h = 20.0;
+        let row_gap = 4.0;
+        for (row_idx, row) in section_window.rows.iter().enumerate() {
+            let ry = y + row_idx as f32 * (pill_h + row_gap);
+            for pill in row {
+                let sec = &view.sections[pill.index];
+                let r = Rect::new(inner.x + pill.x_offset, ry, pill.width, pill_h);
+                let (bg, border, fg, glow) = if sec.staged {
+                    (
+                        theme.accent.modulation.with_alpha(0.24),
+                        theme.accent.modulation,
+                        theme.accent.modulation,
+                        0.28,
+                    )
+                } else if sec.queued {
+                    (
+                        theme.accent.warning_key.with_alpha(0.22),
+                        theme.accent.warning_key,
+                        theme.accent.warning_key,
+                        0.35,
+                    )
+                } else if sec.active {
+                    (
+                        theme.accent.playhead.with_alpha(0.20),
+                        theme.accent.playhead,
+                        theme.accent.playhead,
+                        0.25,
+                    )
+                } else {
+                    (
+                        theme.surface.recessed,
+                        theme.border.subtle,
+                        theme.text.secondary,
+                        0.0,
+                    )
+                };
+                if sec.staged {
+                    dl.rounded_glow(r, bg, theme.radii.badge, glow);
+                    draw_dashed_rect(dl, r, border, 4.0, 2.5, 1.2);
+                } else {
+                    dl.panel(r, bg, border, theme.radii.badge, 1.0, glow);
+                }
+                let max_pill_c = ((r.w - 10.0).max(0.0) / cw).floor().max(1.0) as usize;
+                dl.text(
+                    r.inset(5.0, 0.0),
+                    trim_label(&pill.label, max_pill_c),
+                    theme.font.small,
+                    sec.active || sec.queued || sec.staged,
+                    fg,
+                    TextAlign::Left,
+                );
+            }
+        }
+        if !section_window.rows.is_empty() {
+            y += section_window.rows.len() as f32 * pill_h
+                + section_window.rows.len().saturating_sub(1) as f32 * row_gap
+                + 8.0;
+        }
     }
 
     // 2. Zoomed (`zz`) full-screen row-oriented Launchpad Matrix (Lanes = rows, Parts = horizontal cards).
@@ -503,14 +518,14 @@ fn draw_lane_row_header(
         },
     );
 
-    let kw = if jam_active { 18.0 } else { 24.0 };
+    let kw = if jam_active { 18.0 } else { 22.0 };
     let key_h = 16.0_f32.min((hdr.h - 4.0).max(12.0));
     let key_y = if zoomed || hdr.h >= 32.0 {
         hdr.y + 4.0
     } else {
         hdr.y + (hdr.h - key_h) * 0.5
     };
-    let key_r = Rect::new(hdr.x + 7.0, key_y, kw, key_h);
+    let key_r = Rect::new(hdr.x + 6.0, key_y, kw, key_h);
     if let Some(k) = lane.key_char {
         let klbl = if jam_active {
             k.to_string()
@@ -542,32 +557,12 @@ fn draw_lane_row_header(
         );
     }
 
-    let mut flags = String::new();
-    if let Some(m) = lane.staged_mute {
-        flags.push_str(if m { " ◇M" } else { " ◇!M" });
-    } else if lane.muted {
-        flags.push_str(" [M]");
-    }
-    if let Some(s) = lane.staged_solo {
-        flags.push_str(if s { " ◇S" } else { " ◇!S" });
-    } else if lane.solo {
-        flags.push_str(" [S]");
-    }
-    if lane.staged_release {
-        flags.push_str(" □REL");
-    }
-
-    let text_x = key_r.right() + 5.0;
-    let text_w = (hdr.right() - text_x - 4.0).max(0.0);
-    let max_c = (text_w / theme.char_width(theme.font.small)) as usize;
-    let name_color = if hdr_staged {
-        theme.accent.modulation
-    } else if lane.muted {
-        theme.text.muted
-    } else if lane_sel {
-        theme.text.primary
+    let badges = collect_lane_flag_badges(lane, theme);
+    let badge_gap = if zoomed { 3.0 } else { 2.0 };
+    let badge_h = if zoomed {
+        16.0
     } else {
-        theme.text.secondary
+        14.0_f32.min((hdr.h - 4.0).max(11.0))
     };
     let name_h = if zoomed {
         17.0
@@ -583,14 +578,61 @@ fn draw_lane_row_header(
     } else {
         hdr.y
     };
-    dl.text(
-        Rect::new(text_x, name_y, text_w, name_h),
-        trim_label(&format!("{}{flags}", lane.lane_name), max_c),
-        theme.font.small,
-        hdr_staged || lane_sel,
-        name_color,
-        TextAlign::Left,
-    );
+    let badge_y = name_y + (name_h - badge_h) * 0.5;
+    let total_badges_w: f32 = if badges.is_empty() {
+        0.0
+    } else {
+        badges
+            .iter()
+            .map(|b| lane_flag_badge_width(b.label, zoomed))
+            .sum::<f32>()
+            + badge_gap * (badges.len() - 1) as f32
+    };
+    let right_pad = 3.0;
+    let badges_start_x = (hdr.right() - right_pad - total_badges_w).max(key_r.right() + 2.0);
+    if !badges.is_empty() {
+        let mut bx = badges_start_x;
+        for badge in &badges {
+            let bw = lane_flag_badge_width(badge.label, zoomed);
+            if bx + bw > hdr.right() - 1.0 {
+                break;
+            }
+            let br = Rect::new(bx, badge_y, bw, badge_h);
+            draw_lane_flag_badge(dl, br, badge, zoomed, theme);
+            bx += bw + badge_gap;
+        }
+    }
+
+    let text_x = key_r.right() + 4.0;
+    let sub_w = (hdr.right() - text_x - right_pad).max(0.0);
+    let name_right = if badges.is_empty() {
+        hdr.right() - right_pad
+    } else {
+        badges_start_x - 3.0
+    };
+    let name_w = (name_right - text_x).max(0.0);
+    let max_c = (name_w / theme.char_width(theme.font.small))
+        .floor()
+        .max(0.0) as usize;
+    let name_color = if hdr_staged {
+        theme.accent.modulation
+    } else if lane.muted {
+        theme.text.muted
+    } else if lane_sel {
+        theme.text.primary
+    } else {
+        theme.text.secondary
+    };
+    if name_w > 0.0 && max_c > 0 {
+        dl.text(
+            Rect::new(text_x, name_y, name_w, name_h),
+            trim_label(&lane.lane_name, max_c),
+            theme.font.small,
+            hdr_staged || lane_sel,
+            name_color,
+            TextAlign::Left,
+        );
+    }
 
     if zoomed || hdr.h >= 32.0 {
         let sub = if lane.total_parts == 0 {
@@ -616,15 +658,10 @@ fn draw_lane_row_header(
                 if lane.total_parts == 1 { "" } else { "s" }
             )
         };
-        let sub_max = (text_w / theme.char_width(theme.font.small - 1.0)) as usize;
+        let sub_max = (sub_w / theme.char_width(theme.font.small - 1.0)) as usize;
         let sub_y = if zoomed { hdr.y + 24.0 } else { hdr.y + 17.0 };
         dl.text(
-            Rect::new(
-                text_x,
-                sub_y,
-                text_w,
-                (hdr.bottom() - sub_y - 2.0).max(11.0),
-            ),
+            Rect::new(text_x, sub_y, sub_w, (hdr.bottom() - sub_y - 2.0).max(11.0)),
             trim_label(&sub, sub_max),
             theme.font.small - 1.0,
             false,
@@ -636,6 +673,119 @@ fn draw_lane_row_header(
             TextAlign::Left,
         );
     }
+}
+
+struct LaneFlagBadge {
+    label: &'static str,
+    accent: crate::theme::Color,
+    staged: bool,
+}
+
+fn collect_lane_flag_badges(lane: &BankLaneGroup, theme: &Theme) -> Vec<LaneFlagBadge> {
+    let mut badges = Vec::with_capacity(3);
+    if let Some(next_muted) = lane.staged_mute {
+        badges.push(LaneFlagBadge {
+            label: if next_muted { "M" } else { "!M" },
+            accent: if next_muted {
+                theme.accent.alert
+            } else {
+                theme.accent.modulation
+            },
+            staged: true,
+        });
+    } else if lane.muted {
+        badges.push(LaneFlagBadge {
+            label: "M",
+            accent: theme.accent.alert,
+            staged: false,
+        });
+    }
+    if let Some(next_solo) = lane.staged_solo {
+        badges.push(LaneFlagBadge {
+            label: if next_solo { "S" } else { "!S" },
+            accent: if next_solo {
+                theme.accent.warning_key
+            } else {
+                theme.accent.modulation
+            },
+            staged: true,
+        });
+    } else if lane.solo {
+        badges.push(LaneFlagBadge {
+            label: "S",
+            accent: theme.accent.warning_key,
+            staged: false,
+        });
+    }
+    if lane.staged_release {
+        badges.push(LaneFlagBadge {
+            label: "REL",
+            accent: theme.accent.alert,
+            staged: true,
+        });
+    }
+    badges
+}
+
+fn lane_flag_badge_width(label: &str, zoomed: bool) -> f32 {
+    match label.len() {
+        1 => {
+            if zoomed {
+                17.0
+            } else {
+                14.0
+            }
+        }
+        2 => {
+            if zoomed {
+                22.0
+            } else {
+                19.0
+            }
+        }
+        _ => {
+            if zoomed {
+                28.0
+            } else {
+                24.0
+            }
+        }
+    }
+}
+
+fn draw_lane_flag_badge(
+    dl: &mut DisplayList,
+    rect: Rect,
+    badge: &LaneFlagBadge,
+    zoomed: bool,
+    theme: &Theme,
+) {
+    let fill = theme.surface.recessed.mix(badge.accent, 0.22);
+    if badge.staged {
+        dl.rounded(rect, fill, theme.radii.badge);
+        draw_dashed_rect(dl, rect, theme.accent.modulation, 3.0, 2.0, 1.0);
+    } else {
+        dl.panel(
+            rect,
+            fill,
+            badge.accent.with_alpha(0.85),
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+    }
+    dl.text(
+        rect,
+        badge.label,
+        if zoomed {
+            theme.font.small - 1.0
+        } else {
+            theme.font.small - 1.5
+        },
+        true,
+        badge.accent,
+        TextAlign::Center,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -993,11 +1143,135 @@ fn visible_part_slice(
     (visible, has_left, has_right)
 }
 
+struct SectionPillLayout {
+    index: usize,
+    label: String,
+    x_offset: f32,
+    width: f32,
+}
+
+struct SectionRowsWindow {
+    rows: Vec<Vec<SectionPillLayout>>,
+    range_label: Option<String>,
+}
+
+/// Lay out all section pills into logical rows inside `inner_w`, choose a visible page of up
+/// to `max_rows` rows (2 in split view, up to 3 when zoomed) containing the staged/queued/active
+/// section, and format a right-aligned overflow range indicator when sections span multiple pages.
+fn paginate_section_pills(
+    sections: &[BankSectionItem],
+    jam_active: bool,
+    inner_w: f32,
+    char_w: f32,
+    max_rows: usize,
+) -> SectionRowsWindow {
+    if sections.is_empty() || max_rows == 0 {
+        return SectionRowsWindow {
+            rows: Vec::new(),
+            range_label: None,
+        };
+    }
+
+    let pill_gap = 4.0;
+    let max_pw = (inner_w * 0.48).max(44.0).min(inner_w);
+    let min_pw = 44.0_f32.min(max_pw);
+
+    let mut all_rows: Vec<Vec<SectionPillLayout>> = Vec::new();
+    let mut current_row: Vec<SectionPillLayout> = Vec::new();
+    let mut sx = 0.0_f32;
+
+    for (index, sec) in sections.iter().enumerate() {
+        let key_prefix = match sec.key_char {
+            Some(k) if jam_active => format!("{k} "),
+            Some(k) => format!("⌥{k} "),
+            None => String::new(),
+        };
+        let staged_prefix = if sec.staged { "◇ " } else { "" };
+        // How often the section is placed: nothing for once, `×3`, or `–` for never.
+        let placed = match sec.placed {
+            0 => " –".to_string(),
+            1 => String::new(),
+            n => format!(" ×{n}"),
+        };
+        let label = format!(
+            "{staged_prefix}{key_prefix}{}{placed}",
+            trim_label(&sec.name, 10)
+        );
+        let pw = (label.chars().count() as f32 * char_w + 14.0).clamp(min_pw, max_pw);
+        if !current_row.is_empty() && sx + pw > inner_w {
+            all_rows.push(std::mem::take(&mut current_row));
+            sx = 0.0;
+        }
+        current_row.push(SectionPillLayout {
+            index,
+            label,
+            x_offset: sx,
+            width: pw,
+        });
+        sx += pw + pill_gap;
+    }
+    if !current_row.is_empty() {
+        all_rows.push(current_row);
+    }
+
+    let focus_section = sections
+        .iter()
+        .position(|s| s.staged)
+        .or_else(|| sections.iter().position(|s| s.queued))
+        .or_else(|| sections.iter().position(|s| s.active));
+    let focus_row = focus_section
+        .and_then(|sec_idx| {
+            all_rows
+                .iter()
+                .position(|row| row.iter().any(|pill| pill.index == sec_idx))
+        })
+        .unwrap_or(0);
+
+    let start_row = (focus_row / max_rows) * max_rows;
+    let end_row = (start_row + max_rows).min(all_rows.len());
+    let has_prev = start_row > 0;
+    let has_next = end_row < all_rows.len();
+
+    let visible_rows: Vec<Vec<SectionPillLayout>> = all_rows
+        .into_iter()
+        .skip(start_row)
+        .take(end_row - start_row)
+        .collect();
+
+    let range_label = if has_prev || has_next {
+        let first_num = visible_rows
+            .first()
+            .and_then(|r| r.first())
+            .map_or(1, |p| p.index + 1);
+        let last_num = visible_rows
+            .last()
+            .and_then(|r| r.last())
+            .map_or(first_num, |p| p.index + 1);
+        let lt = if has_prev { "◀ " } else { "" };
+        let rt = if has_next { " ▶" } else { "" };
+        let span = if first_num == last_num {
+            format!("{first_num}")
+        } else {
+            format!("{first_num}–{last_num}")
+        };
+        Some(format!("{lt}{span} / {}{rt}", sections.len()))
+    } else {
+        None
+    };
+
+    SectionRowsWindow {
+        rows: visible_rows,
+        range_label,
+    }
+}
+
 fn format_phase_offset_badge(phase: PhaseMode, offset_steps: i32) -> Option<String> {
     match (phase, offset_steps) {
         (PhaseMode::Song, 0) => None,
+        (PhaseMode::Section, 0) => Some("SEC".into()),
         (PhaseMode::Restart, 0) => Some("RST".into()),
         (PhaseMode::Song, off) => Some(format!("{off:+}s")),
+        (PhaseMode::Section, off) => Some(format!("SEC {off:+}s")),
         (PhaseMode::Restart, off) => Some(format!("RST {off:+}s")),
     }
 }
@@ -1304,5 +1578,250 @@ mod tests {
             "lane outside active key bank should display its 1-based numeric index badge"
         );
         assert!(dl.base.texts.iter().any(|t| t.text.contains("Lane 11")));
+    }
+
+    fn sample_sections(count: usize, active_idx: Option<usize>) -> Vec<BankSectionItem> {
+        (0..count)
+            .map(|i| BankSectionItem {
+                key_char: cadence_app::SECTION_KEYS.get(i).copied(),
+                name: format!("Sec {:02}", i + 1),
+                start_bar: Some(i * 4 + 1),
+                placed: 1,
+                bars: 4,
+                active: active_idx == Some(i),
+                queued: false,
+                staged: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bank_sections_paginate_fourteen_sections_and_scroll_active_seven_and_fourteen_into_view() {
+        let theme = Theme::cadence_dark();
+        let lane = sample_lane(
+            1,
+            'q',
+            "Lead",
+            vec![sample_part(1, "Hook", BankPartStatus::Idle)],
+        );
+
+        // Split view width where 14 section pills (`⌥1 Sec 01` .. `Sec 14`) wrap into 5 rows
+        // (3 pills per row on rows 0..4, 2 pills on row 4), showing 2 rows per page:
+        // page 1 = 1..6, page 2 = 7..12, page 3 = 13..14.
+        let area = Rect::new(0.0, 0.0, 260.0, 460.0);
+
+        let render_sections = |sections: Vec<BankSectionItem>, zoomed: bool, rect: Rect| {
+            let mut view = sample_bank_view(BankMode::Parts, zoomed, vec![lane.clone()]);
+            view.sections = sections;
+            let mut dl = DisplayList::new(rect.w, rect.h, 1.0);
+            draw_bank(&mut dl, rect, &view, true, UiModeKind::Normal, &theme);
+            assert_eq!(dl.current_clip(), dl.viewport);
+            dl
+        };
+
+        // Page 1 (active section #1): shows Sec 01..Sec 06 and right-aligned `1–6 / 14 ▶`.
+        let dl_p1 = render_sections(sample_sections(14, Some(0)), false, area);
+        assert!(dl_p1.base.texts.iter().any(|t| t.text.contains("Sec 01")));
+        assert!(dl_p1.base.texts.iter().any(|t| t.text.contains("Sec 06")));
+        assert!(!dl_p1.base.texts.iter().any(|t| t.text.contains("Sec 07")));
+        assert!(
+            dl_p1
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "1–6 / 14 ▶" && t.align == TextAlign::Right),
+            "page 1 range indicator missing: {:?}",
+            dl_p1.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        // Page 2 (active section #7): scrolls Sec 07 into view with `◀ 7–12 / 14 ▶`.
+        let dl_p2 = render_sections(sample_sections(14, Some(6)), false, area);
+        assert!(dl_p2.base.texts.iter().any(|t| t.text.contains("Sec 07")));
+        assert!(dl_p2.base.texts.iter().any(|t| t.text.contains("Sec 12")));
+        assert!(!dl_p2.base.texts.iter().any(|t| t.text.contains("Sec 01")));
+        assert!(!dl_p2.base.texts.iter().any(|t| t.text.contains("Sec 14")));
+        assert!(
+            dl_p2
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "◀ 7–12 / 14 ▶" && t.align == TextAlign::Right),
+            "page 2 range indicator missing: {:?}",
+            dl_p2.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        // Page 3 (active section #14): scrolls Sec 14 into view with `◀ 13–14 / 14`.
+        let dl_p3 = render_sections(sample_sections(14, Some(13)), false, area);
+        assert!(dl_p3.base.texts.iter().any(|t| t.text.contains("Sec 13")));
+        assert!(dl_p3.base.texts.iter().any(|t| t.text.contains("Sec 14")));
+        assert!(!dl_p3.base.texts.iter().any(|t| t.text.contains("Sec 12")));
+        assert!(
+            dl_p3
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "◀ 13–14 / 14" && t.align == TextAlign::Right),
+            "page 3 range indicator missing: {:?}",
+            dl_p3.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        // Queued & staged sections take scroll focus over an active section on another page.
+        let mut staged_sections = sample_sections(14, Some(0));
+        staged_sections[6].queued = true;
+        let dl_queued = render_sections(staged_sections.clone(), false, area);
+        assert!(dl_queued
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Sec 07")));
+        assert!(dl_queued
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text == "◀ 7–12 / 14 ▶" && t.align == TextAlign::Right));
+
+        staged_sections[13].staged = true;
+        let dl_staged = render_sections(staged_sections, false, area);
+        assert!(dl_staged
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Sec 14")));
+        assert!(dl_staged
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text == "◀ 13–14 / 14" && t.align == TextAlign::Right));
+
+        // Zoomed view allows up to 3 rows per page (so 9 sections fit on page 1 at this width).
+        let zoom_rect = Rect::new(0.0, 0.0, 260.0, 520.0);
+        let dl_zoom_p1 = render_sections(sample_sections(14, Some(0)), true, zoom_rect);
+        assert!(dl_zoom_p1
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Sec 09")));
+        assert!(
+            dl_zoom_p1
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text == "1–9 / 14 ▶" && t.align == TextAlign::Right),
+            "zoomed 3-row page 1 range indicator missing: {:?}",
+            dl_zoom_p1
+                .base
+                .texts
+                .iter()
+                .map(|t| &t.text)
+                .collect::<Vec<_>>()
+        );
+
+        // When all sections fit within the visible rows, no overflow range label is emitted.
+        let dl_small = render_sections(sample_sections(4, Some(1)), false, area);
+        assert!(!dl_small.base.texts.iter().any(|t| t.text.contains(" / 4")));
+    }
+
+    #[test]
+    fn bank_parts_lane_mute_solo_and_staged_badges_never_truncate_on_narrow_sidebar() {
+        let theme = Theme::cadence_dark();
+        let mut kick = sample_lane(
+            1,
+            'q',
+            "Kick",
+            vec![sample_part(1, "4x4", BankPartStatus::Idle)],
+        );
+        kick.muted = true;
+
+        let mut bass = sample_lane(
+            2,
+            'w',
+            "Bass",
+            vec![sample_part(1, "Sub", BankPartStatus::Idle)],
+        );
+        bass.solo = true;
+
+        let mut synth = sample_lane(
+            3,
+            'e',
+            "Long Synth Lead",
+            vec![sample_part(1, "Hook", BankPartStatus::Idle)],
+        );
+        synth.muted = true;
+        synth.solo = true;
+
+        let mut drums = sample_lane(
+            4,
+            'r',
+            "Drums",
+            vec![sample_part(1, "Kit", BankPartStatus::Overriding)],
+        );
+        drums.staged_release = true;
+
+        let lanes = vec![kick, bass, synth, drums];
+
+        // Compact Parts-focused narrow right sidebar (296 px), Material-focused compact (296 px),
+        // and zoomed full-screen Launchpad Matrix (1100 px).
+        for (mode, zoomed, area) in [
+            (BankMode::Parts, false, Rect::new(0.0, 0.0, 296.0, 480.0)),
+            (BankMode::Material, false, Rect::new(0.0, 0.0, 296.0, 480.0)),
+            (BankMode::Parts, true, Rect::new(0.0, 0.0, 1100.0, 520.0)),
+        ] {
+            let view = sample_bank_view(mode, zoomed, lanes.clone());
+            let mut dl = DisplayList::new(area.w, area.h, 1.0);
+            draw_bank(&mut dl, area, &view, true, UiModeKind::Normal, &theme);
+            assert_eq!(dl.current_clip(), dl.viewport);
+
+            // Never emit truncated bracket flags like `Kick […` or `Bass […`.
+            assert!(
+                !dl.base.texts.iter().any(|t| t.text.contains('[')),
+                "unexpected truncated bracket flag in {mode:?} zoomed={zoomed}: {:?}",
+                dl.base.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+            );
+
+            // Crisp right-aligned M, S, and REL badge pills are rendered intact.
+            let m_badges: Vec<_> = dl
+                .base
+                .texts
+                .iter()
+                .filter(|t| t.text == "M" && t.align == TextAlign::Center)
+                .collect();
+            let s_badges: Vec<_> = dl
+                .base
+                .texts
+                .iter()
+                .filter(|t| t.text == "S" && t.align == TextAlign::Center)
+                .collect();
+            let rel_badges: Vec<_> = dl
+                .base
+                .texts
+                .iter()
+                .filter(|t| t.text == "REL" && t.align == TextAlign::Center)
+                .collect();
+            assert_eq!(m_badges.len(), 2, "expected 2 M badges (Kick + Synth)");
+            assert_eq!(s_badges.len(), 2, "expected 2 S badges (Bass + Synth)");
+            assert_eq!(rel_badges.len(), 1, "expected 1 REL badge (Drums)");
+
+            // Short lane names (`Kick`, `Bass`) still fit intact next to their badge.
+            assert!(dl.base.texts.iter().any(|t| t.text == "Kick"));
+            assert!(dl.base.texts.iter().any(|t| t.text == "Bass"));
+
+            // Every lane name ends strictly to the left of its row's M/S badge.
+            let kick_name = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == "Kick")
+                .expect("Kick lane name");
+            let kick_m = m_badges
+                .iter()
+                .find(|b| (b.rect.y - kick_name.rect.y).abs() < 6.0)
+                .expect("Kick M badge on same row");
+            assert!(
+                kick_name.rect.right() <= kick_m.rect.x,
+                "lane name must not overlap its M badge: name={:?}, badge={:?}",
+                kick_name.rect,
+                kick_m.rect
+            );
+        }
     }
 }

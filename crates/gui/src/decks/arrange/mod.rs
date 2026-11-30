@@ -12,6 +12,150 @@ use crate::theme::{Color, Theme};
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
 
+/// Vertical scroll window state shared by Arrange's ruler header badge and row renderers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ArrangeScrollWindow {
+    pub row_h: f32,
+    pub total_rows: usize,
+    pub visible_rows: usize,
+    pub first_row: usize,
+    pub above_lanes: usize,
+    pub below_lanes: usize,
+}
+
+impl ArrangeScrollWindow {
+    pub(super) fn overflows(self) -> bool {
+        self.total_rows > self.visible_rows
+    }
+
+    pub(super) fn badge_label(self) -> Option<String> {
+        match (self.above_lanes > 0, self.below_lanes > 0) {
+            (true, true) => Some(format!("▲{} ▼{}", self.above_lanes, self.below_lanes)),
+            (true, false) => Some(format!("▲{}", self.above_lanes)),
+            (false, true) => Some(format!("▼{}", self.below_lanes)),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Build the visual row table for Arrange Placements: each lane plus an optional dimmed `arr.`
+/// underlay row when a live override is active on that lane.
+pub(super) fn placement_rows(view: &ArrangeDeckView) -> Vec<(usize, bool)> {
+    let mut rows = Vec::with_capacity(view.lanes.len());
+    for (i, lane) in view.lanes.iter().enumerate() {
+        rows.push((i, false));
+        if lane.override_info.is_some() {
+            rows.push((i, true));
+        }
+    }
+    rows
+}
+
+/// Compute the clamped vertical scroll window and hidden lane counts for Arrange Placements.
+pub(super) fn compute_placements_scroll(
+    view: &ArrangeDeckView,
+    rows: &[(usize, bool)],
+    body: Rect,
+) -> ArrangeScrollWindow {
+    let total_rows = rows.len();
+    if total_rows == 0 {
+        return ArrangeScrollWindow {
+            row_h: 24.0,
+            total_rows: 0,
+            visible_rows: 0,
+            first_row: 0,
+            above_lanes: 0,
+            below_lanes: 0,
+        };
+    }
+    let row_h = (body.h / total_rows as f32).clamp(24.0, 42.0);
+    let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
+    let sel_row = rows
+        .iter()
+        .position(|&(i, arr)| !arr && view.lanes[i].selected)
+        .unwrap_or(0);
+    let first_row = sel_row
+        .saturating_sub(visible_rows / 2)
+        .min(total_rows.saturating_sub(visible_rows));
+    let end_row = (first_row + visible_rows).min(total_rows);
+    let above_lanes = rows[..first_row].iter().filter(|&&(_, arr)| !arr).count();
+    let below_lanes = rows[end_row..].iter().filter(|&&(_, arr)| !arr).count();
+    ArrangeScrollWindow {
+        row_h,
+        total_rows,
+        visible_rows,
+        first_row,
+        above_lanes,
+        below_lanes,
+    }
+}
+
+/// Compute the clamped vertical scroll window and hidden lane counts for Arrange Overview.
+pub(super) fn compute_overview_scroll(view: &ArrangeDeckView, body: Rect) -> ArrangeScrollWindow {
+    let total_rows = view.lanes.len();
+    if total_rows == 0 {
+        return ArrangeScrollWindow {
+            row_h: 24.0,
+            total_rows: 0,
+            visible_rows: 0,
+            first_row: 0,
+            above_lanes: 0,
+            below_lanes: 0,
+        };
+    }
+    let row_h = (body.h / total_rows as f32).clamp(24.0, 72.0);
+    let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
+    let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
+    let first_row = sel_row
+        .saturating_sub(visible_rows / 2)
+        .min(total_rows.saturating_sub(visible_rows));
+    let end_row = (first_row + visible_rows).min(total_rows);
+    ArrangeScrollWindow {
+        row_h,
+        total_rows,
+        visible_rows,
+        first_row,
+        above_lanes: first_row,
+        below_lanes: total_rows.saturating_sub(end_row),
+    }
+}
+
+/// Draw a subtle vertical scrollbar track and thumb along the right edge of the Arrange lane
+/// gutter whenever rows overflow the viewport vertically.
+pub(super) fn draw_gutter_scrollbar(
+    dl: &mut DisplayList,
+    body: Rect,
+    geom: TimelineGeom,
+    scroll: ArrangeScrollWindow,
+    focused: bool,
+    theme: &Theme,
+) {
+    if !scroll.overflows() || body.h < 12.0 {
+        return;
+    }
+    let track = Rect::new(
+        body.x + geom.gutter_w - 2.5,
+        body.y + 2.0,
+        3.0,
+        (body.h - 4.0).max(8.0),
+    );
+    dl.rounded(track, theme.meter.track_bg, 1.5);
+    let frac = (scroll.visible_rows as f32 / scroll.total_rows as f32).clamp(0.14, 1.0);
+    let thumb_h = (track.h * frac).max(12.0).min(track.h);
+    let max_first = scroll.total_rows.saturating_sub(scroll.visible_rows).max(1);
+    let thumb_y = track.y + (scroll.first_row as f32 / max_first as f32) * (track.h - thumb_h);
+    let thumb_col = if focused {
+        theme.accent.focus.with_alpha(0.75)
+    } else {
+        theme.text.secondary.with_alpha(0.45)
+    };
+    dl.rounded(
+        Rect::new(track.x, thumb_y, track.w, thumb_h),
+        thumb_col,
+        1.5,
+    );
+}
+
 /// Shared horizontal timeline geometry passed to the Arrange sub-views.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TimelineGeom {
@@ -87,6 +231,69 @@ pub(crate) fn draw_dashed_vline(dl: &mut DisplayList, x: f32, y0: f32, y1: f32, 
         dl.fill(Rect::new(x, y, 1.5, h), color);
         y += 9.0;
     }
+}
+
+/// Draw a left-edge gutter bracket joining adjacent Arrange lanes that share an instrument.
+pub(super) fn draw_shared_instrument_bracket(
+    dl: &mut DisplayList,
+    x: f32,
+    y: f32,
+    row_h: f32,
+    shares_above: bool,
+    shares_below: bool,
+    theme: &Theme,
+) {
+    if !shares_above && !shares_below {
+        return;
+    }
+    let top = if shares_above { y } else { y + 5.0 };
+    let bottom = if shares_below {
+        y + row_h
+    } else {
+        y + row_h - 5.0
+    };
+    let bracket = theme.text.secondary;
+    dl.fill(
+        Rect::new(x + 1.0, top, 2.0, (bottom - top).max(1.0)),
+        bracket,
+    );
+    if !shares_above {
+        dl.fill(Rect::new(x + 1.0, top, 5.0, 2.0), bracket);
+    }
+    if !shares_below {
+        dl.fill(Rect::new(x + 1.0, bottom - 2.0, 5.0, 2.0), bracket);
+    }
+}
+
+/// Draw a compact `×N` badge pill on a folded shared-instrument Arrange row.
+pub(super) fn draw_folded_badge(
+    dl: &mut DisplayList,
+    rect: Rect,
+    count: usize,
+    selected: bool,
+    theme: &Theme,
+) {
+    let accent = if selected {
+        theme.accent.focus
+    } else {
+        theme.text.secondary
+    };
+    dl.panel(
+        rect,
+        accent.with_alpha(0.16),
+        accent.with_alpha(0.65),
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+    dl.text(
+        rect,
+        format!("×{count}"),
+        theme.font.small - 1.5,
+        true,
+        accent,
+        TextAlign::Center,
+    );
 }
 
 /// Draw a compact vertical dual-channel (L/R) peak meter pill inside an Arrange lane gutter.
@@ -205,13 +412,22 @@ pub fn draw_arrange(
         span_steps: view.page_steps.max(1) as f64,
     };
 
+    let scroll = match view.mode {
+        ArrangeView::Placements => {
+            let rows = placement_rows(view);
+            Some(compute_placements_scroll(view, &rows, body))
+        }
+        ArrangeView::Overview => Some(compute_overview_scroll(view, body)),
+        ArrangeView::Roll => None,
+    };
+
     // 1. Optional section bands strip.
     if has_sections {
         draw_section_strip(dl, sec_row, inner.right(), view, geom, theme);
     }
 
-    // 2. Bar ruler + active/pending loop bands + pending edit markers.
-    draw_bar_ruler(dl, ruler_row, inner, view, geom, theme);
+    // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
+    draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
 
     // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
     //    then foreground blocks/notes so opaque row fills never cover the time grid).
@@ -511,23 +727,66 @@ fn draw_bar_ruler(
     inner: Rect,
     view: &ArrangeDeckView,
     geom: TimelineGeom,
+    scroll: Option<ArrangeScrollWindow>,
     theme: &Theme,
 ) {
     dl.fill(ruler_row, theme.surface.recessed);
+    let badge_text = scroll.and_then(ArrangeScrollWindow::badge_label);
+    let badge_font = theme.font.small - 1.5;
+    let badge_w = badge_text.as_deref().map_or(0.0, |b| {
+        (b.chars().count() as f32 * theme.char_width(badge_font) + 10.0)
+            .clamp(24.0, (geom.gutter_w * 0.52).max(24.0))
+    });
+    let gutter_text_w = if badge_w > 0.0 {
+        (geom.gutter_w - badge_w - 12.0).max(16.0)
+    } else {
+        (geom.gutter_w - 8.0).max(16.0)
+    };
+    let full_hdr = if view.mode == ArrangeView::Roll {
+        "PITCH"
+    } else if view.jam_active {
+        "LANE (q..p JAM)"
+    } else {
+        "LANE (⌥q..p)"
+    };
+    let max_hdr_chars = (gutter_text_w / theme.char_width(theme.font.small)).floor() as usize;
+    let hdr_label = if full_hdr.chars().count() <= max_hdr_chars {
+        full_hdr.to_string()
+    } else if view.mode != ArrangeView::Roll && max_hdr_chars >= 4 {
+        "LANE".to_string()
+    } else {
+        trim_label(full_hdr, max_hdr_chars)
+    };
     dl.text(
-        Rect::new(inner.x + 6.0, ruler_row.y, geom.gutter_w - 8.0, ruler_row.h),
-        if view.mode == ArrangeView::Roll {
-            "PITCH"
-        } else if view.jam_active {
-            "LANE (q..p JAM)"
-        } else {
-            "LANE (⌥q..p)"
-        },
+        Rect::new(inner.x + 6.0, ruler_row.y, gutter_text_w, ruler_row.h),
+        hdr_label,
         theme.font.small,
         true,
         theme.text.muted,
         TextAlign::Left,
     );
+    if let Some(badge) = badge_text {
+        let pill = Rect::new(
+            inner.x + geom.gutter_w - badge_w - 2.0,
+            ruler_row.y + 3.0,
+            badge_w,
+            (ruler_row.h - 6.0).max(12.0),
+        );
+        let accent = if view.focused {
+            theme.accent.focus
+        } else {
+            theme.text.secondary
+        };
+        dl.panel(
+            pill,
+            accent.with_alpha(0.14),
+            accent.with_alpha(0.62),
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(pill, badge, badge_font, true, accent, TextAlign::Center);
+    }
 
     // Loop bands on ruler.
     if let Some((from, to)) = view.loop_region {

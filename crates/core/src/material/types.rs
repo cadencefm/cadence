@@ -317,12 +317,42 @@ pub struct Part {
     pub parameter_links: Vec<ParameterLink>,
 }
 
+/// The clock a placement or launch slot reads its pattern on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PhaseMode {
+    /// Counts on the song's clock, so the material keeps its place against the song.
     #[default]
     Song,
+    /// Counts from the first step of the section instance, so every instance sounds the same.
+    Section,
+    /// Counts from the placement's or launch's own first step.
     Restart,
+}
+
+impl PhaseMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Song => "Song",
+            Self::Section => "Section",
+            Self::Restart => "Restart",
+        }
+    }
+}
+
+impl std::str::FromStr for PhaseMode {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "song" => Ok(Self::Song),
+            "section" | "sec" => Ok(Self::Section),
+            "restart" | "rst" => Ok(Self::Restart),
+            other => {
+                anyhow::bail!("Unknown phase mode '{other}'; expected song, section, or restart")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -337,9 +367,13 @@ pub struct Exception {
 pub struct Placement {
     pub id: Id,
     pub part: Id,
-    pub start_step: u32,
+    /// Start step in its sheet's clock: non-negative on the song (`Lane.placements`),
+    /// signed inside a section or instance (negative for pickups).
+    pub start_step: i32,
     pub length_steps: u32,
+    #[serde(default)]
     pub phase: PhaseMode,
+    #[serde(default, skip_serializing_if = "offset_is_zero")]
     pub offset_steps: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<Exception>,
@@ -379,10 +413,10 @@ pub struct Section {
     /// first step. Without one the song's harmony applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harmony: Option<Id>,
-    /// What the section plays, lane by lane. In every instance an item plays in place of
+    /// What the section plays or silences, lane by lane. In every instance an item covers
     /// whatever the song has on that lane under it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<SectionItem>,
+    pub items: Vec<Item>,
 }
 
 impl Section {
@@ -399,85 +433,126 @@ impl Section {
     }
 }
 
-/// The clock a section's item reads its pattern on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemPhase {
-    /// Counts from the first step of the instance, so every instance sounds the same.
-    #[default]
-    Section,
-    /// Counts from the item's own first step.
-    Restart,
-    /// Counts on the song's clock, so the material keeps its place against the song and
-    /// may land differently in each instance.
-    Song,
-}
-
-/// A part placed on a lane inside a section, in the section's own time.
+/// One entry on a section or instance sheet: either a placed part or explicit silence
+/// that covers lower sheets on its lane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SectionItem {
-    pub id: Id,
-    pub lane: Id,
-    pub part: Id,
-    /// Counted from the section's first step.
-    pub start_step: u32,
-    pub length_steps: u32,
-    #[serde(default)]
-    pub phase: ItemPhase,
-    #[serde(default, skip_serializing_if = "offset_is_zero")]
-    pub offset_steps: i32,
-    /// Keyed by the item's own step, like a placement's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exceptions: Vec<Exception>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Item {
+    Play {
+        lane: Id,
+        placement: Placement,
+    },
+    Silence {
+        id: Id,
+        lane: Id,
+        start_step: i32,
+        length_steps: u32,
+    },
 }
 
 fn offset_is_zero(offset: &i32) -> bool {
     *offset == 0
 }
 
-impl SectionItem {
-    /// The placement this item makes in an instance that starts at `instance_start`.
-    pub fn placed(&self, instance_start: u32) -> Placement {
-        let (phase, offset_steps) = match self.phase {
-            // The section's clock is the song's clock counted from the instance's first
-            // step, so the placement keeps its place against the section when it is moved.
-            ItemPhase::Section => (PhaseMode::Song, self.offset_steps - instance_start as i32),
-            ItemPhase::Restart => (PhaseMode::Restart, self.offset_steps),
-            ItemPhase::Song => (PhaseMode::Song, self.offset_steps),
-        };
-        Placement {
-            id: self.id,
-            part: self.part,
-            start_step: instance_start + self.start_step,
-            length_steps: self.length_steps,
-            phase,
-            offset_steps,
-            exceptions: self.exceptions.clone(),
+impl Item {
+    pub fn id(&self) -> Id {
+        match self {
+            Self::Play { placement, .. } => placement.id,
+            Self::Silence { id, .. } => *id,
         }
     }
 
-    /// The item that plays, in an instance starting at `instance_start`, what `placement`
-    /// plays on the song there.
-    pub fn from_placed(lane: Id, placement: &Placement, instance_start: u32) -> Self {
-        let start_step = placement.start_step - instance_start;
-        let (phase, offset_steps) = match placement.phase {
-            // The song's clock at the instance's first step, carried in the offset.
-            PhaseMode::Song => (
-                ItemPhase::Section,
-                placement.offset_steps + instance_start as i32,
-            ),
-            PhaseMode::Restart => (ItemPhase::Restart, placement.offset_steps),
+    pub fn lane(&self) -> Id {
+        match self {
+            Self::Play { lane, .. } | Self::Silence { lane, .. } => *lane,
+        }
+    }
+
+    pub fn start_step(&self) -> i32 {
+        match self {
+            Self::Play { placement, .. } => placement.start_step,
+            Self::Silence { start_step, .. } => *start_step,
+        }
+    }
+
+    pub fn length_steps(&self) -> u32 {
+        match self {
+            Self::Play { placement, .. } => placement.length_steps,
+            Self::Silence { length_steps, .. } => *length_steps,
+        }
+    }
+
+    pub fn end_step(&self) -> Option<i32> {
+        i32::try_from(self.length_steps())
+            .ok()
+            .and_then(|len| self.start_step().checked_add(len))
+    }
+
+    pub fn as_play(&self) -> Option<&Placement> {
+        match self {
+            Self::Play { placement, .. } => Some(placement),
+            Self::Silence { .. } => None,
+        }
+    }
+
+    pub fn as_play_mut(&mut self) -> Option<&mut Placement> {
+        match self {
+            Self::Play { placement, .. } => Some(placement),
+            Self::Silence { .. } => None,
+        }
+    }
+
+    pub fn is_silence(&self) -> bool {
+        matches!(self, Self::Silence { .. })
+    }
+
+    /// The placement this item makes in an instance that starts at `instance_start`,
+    /// or `None` when this item is explicit silence.
+    pub fn placed(&self, instance_start: u32) -> Option<Placement> {
+        let Self::Play { placement, .. } = self else {
+            return None;
         };
-        Self {
+        let origin = instance_start as i32;
+        let (phase, offset_steps) = match placement.phase {
+            // The section's clock is the song's clock counted from the instance's first
+            // step, so the placement keeps its place against the section when it is moved.
+            PhaseMode::Section => (PhaseMode::Song, placement.offset_steps - origin),
+            PhaseMode::Restart => (PhaseMode::Restart, placement.offset_steps),
+            PhaseMode::Song => (PhaseMode::Song, placement.offset_steps),
+        };
+        Some(Placement {
             id: placement.id,
-            lane,
             part: placement.part,
-            start_step,
+            start_step: origin + placement.start_step,
             length_steps: placement.length_steps,
             phase,
             offset_steps,
             exceptions: placement.exceptions.clone(),
+        })
+    }
+
+    /// The `Play` item that plays, in an instance starting at `instance_start`, what
+    /// `placement` plays on the song there.
+    pub fn from_placed(lane: Id, placement: &Placement, instance_start: u32) -> Self {
+        let origin = instance_start as i32;
+        let start_step = placement.start_step - origin;
+        let (phase, offset_steps) = match placement.phase {
+            // The song's clock at the instance's first step, carried in the offset.
+            PhaseMode::Song => (PhaseMode::Section, placement.offset_steps + origin),
+            PhaseMode::Section => (PhaseMode::Section, placement.offset_steps),
+            PhaseMode::Restart => (PhaseMode::Restart, placement.offset_steps),
+        };
+        Self::Play {
+            lane,
+            placement: Placement {
+                id: placement.id,
+                part: placement.part,
+                start_step,
+                length_steps: placement.length_steps,
+                phase,
+                offset_steps,
+                exceptions: placement.exceptions.clone(),
+            },
         }
     }
 
@@ -485,9 +560,19 @@ impl SectionItem {
     /// `instance_start`. An item on the song's own clock stays on it.
     pub fn rewritten(&self, lane: Id, placement: &Placement, instance_start: u32) -> Self {
         let mut item = Self::from_placed(lane, placement, instance_start);
-        if self.phase == ItemPhase::Song && placement.phase == PhaseMode::Song {
-            item.phase = ItemPhase::Song;
-            item.offset_steps = placement.offset_steps;
+        if let (
+            Self::Play {
+                placement: prev, ..
+            },
+            Self::Play {
+                placement: next, ..
+            },
+        ) = (self, &mut item)
+        {
+            if prev.phase == PhaseMode::Song && placement.phase == PhaseMode::Song {
+                next.phase = PhaseMode::Song;
+                next.offset_steps = placement.offset_steps;
+            }
         }
         item
     }
@@ -500,11 +585,10 @@ pub struct SectionInstance {
     pub id: Id,
     pub section: Id,
     pub start_step: u32,
-    /// What this instance plays differently from its section, in the instance's own
-    /// time: on its lane and for its span an override plays in place of the section's
-    /// items and of the song.
+    /// What this instance plays or silences differently from its section, in the instance's
+    /// own time: on its lane and for its span an override covers the section's items and the song.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overrides: Vec<SectionItem>,
+    pub overrides: Vec<Item>,
 }
 
 impl SectionInstance {
@@ -1228,7 +1312,7 @@ impl Lane {
     }
 }
 impl Placement {
-    pub fn new(id: Id, part: Id, start_step: u32, length_steps: u32) -> Self {
+    pub fn new(id: Id, part: Id, start_step: i32, length_steps: u32) -> Self {
         Self {
             id,
             part,
@@ -1239,20 +1323,23 @@ impl Placement {
             exceptions: Vec::new(),
         }
     }
-    pub fn pattern_time(&self, song_step: u32) -> i64 {
-        i64::from(match self.phase {
-            PhaseMode::Song => song_step,
-            PhaseMode::Restart => song_step.saturating_sub(self.start_step),
-        }) + i64::from(self.offset_steps)
+    pub fn pattern_time(&self, song_step: i64) -> i64 {
+        let base = match self.phase {
+            PhaseMode::Song | PhaseMode::Section => song_step,
+            PhaseMode::Restart => song_step - i64::from(self.start_step),
+        };
+        base + i64::from(self.offset_steps)
     }
-    pub fn end_step(&self) -> Option<u32> {
-        self.start_step.checked_add(self.length_steps)
+    pub fn end_step(&self) -> Option<i32> {
+        i32::try_from(self.length_steps)
+            .ok()
+            .and_then(|len| self.start_step.checked_add(len))
     }
     /// The part of this placement from `skip` steps in, `length` steps long, sounding as
     /// it did inside the whole.
     pub fn trimmed(&self, skip: u32, length: u32) -> Placement {
         let mut part = self.clone();
-        part.start_step += skip;
+        part.start_step += skip as i32;
         part.length_steps = length;
         if part.phase == PhaseMode::Restart {
             part.offset_steps += skip as i32;
@@ -1337,7 +1424,10 @@ impl Project {
                     .iter_mut()
                     .flat_map(|instance| instance.overrides.iter_mut()),
             )
-            .map(|item| (item.id, item.length_steps, &mut item.exceptions));
+            .filter_map(|item| {
+                item.as_play_mut()
+                    .map(|p| (p.id, p.length_steps, &mut p.exceptions))
+            });
         on_the_song
             .chain(above)
             .find(|(found, _, _)| *found == id)
@@ -1410,13 +1500,13 @@ impl Project {
             .chain(
                 self.sections
                     .iter()
-                    .flat_map(|s| s.items.iter().map(|x| x.id)),
+                    .flat_map(|s| s.items.iter().map(Item::id)),
             )
             .chain(self.instances.iter().map(|x| x.id))
             .chain(
                 self.instances
                     .iter()
-                    .flat_map(|i| i.overrides.iter().map(|x| x.id)),
+                    .flat_map(|i| i.overrides.iter().map(Item::id)),
             )
             .chain(self.mixer.channels.iter().map(|x| x.id))
             .chain(self.all_inserts().map(|x| x.id))

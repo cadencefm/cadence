@@ -7,6 +7,9 @@
 use super::layout::{Deck, DeckKind, DeckState, Direction, Layout, Spot, Target};
 use super::*;
 
+/// Maximum number of breadcrumb entries projected into the UI trail bar.
+const MAX_TRAIL_CRUMBS: usize = 6;
+
 impl App {
     pub fn layout(&self) -> &Layout {
         &self.layout
@@ -279,9 +282,14 @@ impl App {
             }),
             Target::Instrument(id) => self.instrument(id).map(|i| i.name.clone()),
             Target::Part(id) => self.part(id).map(|b| b.name.clone()),
-            Target::Placement(id) => self.placement(id).and_then(|(lane, placement)| {
-                self.part(placement.part)
-                    .map(|b| format!("{} on {}", b.name, lane.name))
+            Target::Placement(id) => self.block(id).and_then(|block| {
+                let lane = self.lane(block.lane)?;
+                match &block.kind {
+                    BlockKind::Play { placement, .. } => self
+                        .part(placement.part)
+                        .map(|b| format!("{} on {}", b.name, lane.name)),
+                    BlockKind::Silence { .. } => Some(format!("Silence on {}", lane.name)),
+                }
             }),
             Target::Channel(channel) => Some(self.channel_name(channel).to_string()),
             Target::Effect(id) => self.effect(id).map(|(_, d)| d.name.clone()),
@@ -293,18 +301,26 @@ impl App {
     }
 
     /// The trail: the working decks back navigation returns through, then the
-    /// current one.
+    /// current one, with revisit cycles collapsed and bounded to recent entries.
     pub fn trail(&self) -> Vec<String> {
-        let mut crumbs: Vec<String> = self
+        let raw = self
             .back
             .iter()
             .filter_map(|n| n.layout.working().or(n.layout.focused()))
-            .map(|d| self.deck_label(d))
-            .collect();
-        if let Some(deck) = self.layout.working().or(self.layout.focused()) {
-            crumbs.push(self.deck_label(deck));
+            .chain(self.layout.working().or(self.layout.focused()));
+        let mut crumbs: Vec<String> = Vec::new();
+        for deck in raw {
+            let label = self.deck_label(deck);
+            if let Some(pos) = crumbs.iter().position(|c| c == &label) {
+                crumbs.truncate(pos + 1);
+            } else {
+                crumbs.push(label);
+            }
         }
-        crumbs.dedup();
+        if crumbs.len() > MAX_TRAIL_CRUMBS {
+            let drop = crumbs.len() - MAX_TRAIL_CRUMBS;
+            crumbs.drain(..drop);
+        }
         crumbs
     }
 
@@ -462,5 +478,90 @@ impl App {
     /// Whether a deck kind is shown, for views that adapt to their neighbours.
     pub fn deck_visible_kind(&self, kind: DeckKind) -> bool {
         self.layout.find_kind(kind).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{PatternKind, Project};
+    use cadence_core::music::{Pitch, Step};
+
+    fn test_app() -> App {
+        App::new_in_memory(Project::demo(), PathBuf::from("decks_test.json")).unwrap()
+    }
+
+    #[test]
+    fn trail_collapses_revisit_cycles_while_preserving_esc_back_navigation() {
+        let mut app = test_app();
+        let pat_id = app.project().patterns[0].id;
+        let pat_name = app.project().patterns[0].name.clone();
+        app.apply(Action::SelectPattern { pattern: pat_id })
+            .unwrap();
+
+        for _ in 0..8 {
+            app.go_to_deck(Deck::song(DeckKind::Mixer));
+            app.go_to_deck(Deck::song(DeckKind::Graph));
+            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Pattern(pat_id)));
+        }
+
+        let trail = app.trail();
+        assert_eq!(
+            trail,
+            vec!["ARRANGE".to_string(), format!("PATTERN {pat_name}")],
+            "revisit cycles must collapse back to the revisited crumb"
+        );
+
+        // Esc still unwinds back through the immediately preceding navigation steps.
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Graph));
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    }
+
+    #[test]
+    fn trail_bounds_long_distinct_chains_keeping_recent_crumbs() {
+        let mut app = test_app();
+        let mut created = Vec::new();
+        for i in 1..=9 {
+            let name = format!("Phrase {i}");
+            app.apply(Action::CreatePattern {
+                name: name.clone(),
+                kind: PatternKind::Notes {
+                    steps: vec![Step {
+                        active: true,
+                        pitch: Pitch::degree(0),
+                        ..Step::default()
+                    }],
+                },
+            })
+            .unwrap();
+            let id = app
+                .project()
+                .patterns
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .id;
+            created.push((id, name));
+        }
+
+        for &(id, _) in &created {
+            app.apply(Action::SelectPattern { pattern: id }).unwrap();
+        }
+
+        let trail = app.trail();
+        assert_eq!(trail.len(), MAX_TRAIL_CRUMBS);
+        let expected: Vec<String> = created[created.len() - MAX_TRAIL_CRUMBS..]
+            .iter()
+            .map(|(_, name)| format!("PATTERN {name}"))
+            .collect();
+        assert_eq!(trail, expected);
+
+        // Esc still returns to the immediately previous distinct pattern.
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.selected_pattern, Some(created[created.len() - 2].0));
     }
 }

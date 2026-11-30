@@ -7848,52 +7848,70 @@
       "length_steps": 128,
       "items": [
         {
-          "id": 46,
+          "kind": "play",
           "lane": 3,
-          "part": 6,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 46,
+            "part": 6,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 47,
+          "kind": "play",
           "lane": 9,
-          "part": 12,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 47,
+            "part": 12,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 48,
+          "kind": "play",
           "lane": 15,
-          "part": 18,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 48,
+            "part": 18,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 49,
+          "kind": "play",
           "lane": 21,
-          "part": 24,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 49,
+            "part": 24,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 50,
+          "kind": "play",
           "lane": 27,
-          "part": 30,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 50,
+            "part": 30,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 51,
+          "kind": "play",
           "lane": 33,
-          "part": 36,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section"
+          "placement": {
+            "id": 51,
+            "part": 36,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         }
       ]
     },
@@ -7916,58 +7934,71 @@
       "harmony": 45,
       "items": [
         {
-          "id": 52,
+          "kind": "play",
           "lane": 3,
-          "part": 6,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 52,
+            "part": 6,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 53,
+          "kind": "play",
           "lane": 9,
-          "part": 12,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 53,
+            "part": 12,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "offset_steps": 128
+          }
         },
         {
-          "id": 54,
+          "kind": "play",
           "lane": 15,
-          "part": 18,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 54,
+            "part": 18,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 55,
+          "kind": "play",
           "lane": 21,
-          "part": 24,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 55,
+            "part": 24,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 56,
+          "kind": "play",
           "lane": 27,
-          "part": 30,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 56,
+            "part": 30,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         },
         {
-          "id": 57,
+          "kind": "play",
           "lane": 33,
-          "part": 36,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "section",
-          "offset_steps": 128
+          "placement": {
+            "id": 57,
+            "part": 36,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section"
+          }
         }
       ]
     }

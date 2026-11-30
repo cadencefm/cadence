@@ -239,10 +239,10 @@ impl App {
         match self.view_state.mixer_slot {
             MixerSlot::Fader => {
                 let db = self.strip(ch).map_or_else(
-                    || "0.0".into(),
+                    || "0.0 dB".into(),
                     |s| cadence_core::dsp::format_gain_db(s.gain),
                 );
-                format!("{name} · Fader {db} dB")
+                format!("{name} · Fader {db}")
             }
             MixerSlot::Pan => {
                 let pan = self
@@ -1120,90 +1120,133 @@ impl App {
                 }
             }
             Detail::Placement(id) => {
-                if let Some((_, p)) = self.placement(id) {
-                    if let Some(b) = self.part(p.part) {
-                        result.push(text(
-                            "LINKS",
-                            "Part",
-                            b.name.clone(),
-                            ControlTarget::Part(b.id),
-                        ));
-                        result.push(text(
-                            "LINKS",
-                            "Pattern",
-                            self.pattern(b.pattern)
-                                .map_or("Missing", |p| p.name.as_str())
-                                .into(),
-                            ControlTarget::Pattern(b.pattern),
-                        ));
-                        result.push(text(
-                            "LINKS",
-                            "Instrument",
-                            self.instrument(b.instrument)
-                                .map_or("Missing", |i| i.name.as_str())
-                                .into(),
-                            ControlTarget::Instrument(b.instrument),
-                        ));
-                    }
-                    if let Some(block) = self.block(id) {
-                        if let Some(placed) = self.placed_section_of(block.home) {
-                            let scope_label = match block.home {
-                                Home::Instance(_) => format!("this {} (‡)", placed.name),
-                                Home::Section(_) => format!("every {} (§)", placed.name),
-                                Home::Song => String::new(),
-                            };
+                if let Some(block) = self.block(id) {
+                    if let BlockKind::Play { placement: p, .. } = &block.kind {
+                        if let Some(b) = self.part(p.part) {
                             result.push(text(
-                                "SECTION",
-                                "Scope",
-                                scope_label,
-                                ControlTarget::PlacementScope(id),
+                                "LINKS",
+                                "Part",
+                                b.name.clone(),
+                                ControlTarget::Part(b.id),
+                            ));
+                            result.push(text(
+                                "LINKS",
+                                "Pattern",
+                                self.pattern(b.pattern)
+                                    .map_or("Missing", |p| p.name.as_str())
+                                    .into(),
+                                ControlTarget::Pattern(b.pattern),
+                            ));
+                            result.push(text(
+                                "LINKS",
+                                "Instrument",
+                                self.instrument(b.instrument)
+                                    .map_or("Missing", |i| i.name.as_str())
+                                    .into(),
+                                ControlTarget::Instrument(b.instrument),
                             ));
                         }
+                    }
+                    if let Some(placed) = self.placed_section_of(block.home) {
+                        let scope_label = match block.home {
+                            Home::Instance(_) => format!("this {} (‡)", placed.name),
+                            Home::Section(_) => format!("every {} (§)", placed.name),
+                            Home::Song => String::new(),
+                        };
+                        result.push(text(
+                            "SECTION",
+                            "Scope",
+                            scope_label,
+                            ControlTarget::PlacementScope(id),
+                        ));
                     }
                     result.push(text(
                         "TIMING",
                         "Starts",
-                        format!(
-                            "bar {} · step {}",
-                            p.start_step / 16 + 1,
-                            p.start_step % 16 + 1
-                        ),
+                        self.format_placement_starts(block.start_step(), block.home),
                         ControlTarget::PlacementStart(id),
                     ));
                     result.push(text(
                         "TIMING",
                         "Length",
-                        format!("{} steps", p.length_steps),
+                        format!("{} steps", block.length_steps()),
                         ControlTarget::PlacementLength(id),
                     ));
-                    let (phase, offset_steps) =
-                        self.block(id).map_or((ItemPhase::Song, 0), |block| {
-                            (block.phase, block.offset_steps)
-                        });
-                    result.push(text(
-                        "TIMING",
-                        "Phase",
-                        phase.label().into(),
-                        ControlTarget::PlacementPhase(id),
-                    ));
-                    result.push(text(
-                        "TIMING",
-                        "Offset",
-                        format!("{offset_steps:+} steps"),
-                        ControlTarget::PlacementOffset(id),
-                    ));
-                    result.push(text(
-                        "TIMING",
-                        "Exceptions",
-                        p.exceptions.len().to_string(),
-                        ControlTarget::Placement(id),
-                    ));
+                    if let BlockKind::Play {
+                        placement: p,
+                        phase,
+                        offset_steps,
+                    } = &block.kind
+                    {
+                        result.push(text(
+                            "TIMING",
+                            "Phase",
+                            phase.label().into(),
+                            ControlTarget::PlacementPhase(id),
+                        ));
+                        let displayed_offset = if *phase == PhaseMode::Section {
+                            self.doc
+                                .project()
+                                .strictly_periodic_period(p.part)
+                                .filter(|&period| i64::from(*offset_steps).abs() >= period as i64)
+                                .map_or(*offset_steps, |period| {
+                                    i64::from(*offset_steps).rem_euclid(period as i64) as i32
+                                })
+                        } else {
+                            *offset_steps
+                        };
+                        result.push(text(
+                            "TIMING",
+                            "Offset",
+                            format!("{displayed_offset:+} steps"),
+                            ControlTarget::PlacementOffset(id),
+                        ));
+                        result.push(text(
+                            "TIMING",
+                            "Exceptions",
+                            p.exceptions.len().to_string(),
+                            ControlTarget::Placement(id),
+                        ));
+                    }
                 }
             }
             Detail::None => {}
         }
         result
     }
+
+    pub(crate) fn format_placement_starts(&self, start_step: i32, home: Home) -> String {
+        let song_pos = if start_step < 0 {
+            let steps = -start_step;
+            format!(
+                "{steps} step{} before bar 1",
+                if steps == 1 { "" } else { "s" }
+            )
+        } else {
+            format!("bar {} · step {}", start_step / 16 + 1, start_step % 16 + 1)
+        };
+        let Some(placed) = self.placed_section_of(home) else {
+            return song_pos;
+        };
+        let local = i64::from(start_step) - i64::from(placed.start_step);
+        if local < 0 {
+            let steps = -local;
+            let suffix = if steps == 1 { "" } else { "s" };
+            format!("{song_pos} (-{steps} step{suffix} before {})", placed.name)
+        } else {
+            let sec_bar = local / 16 + 1;
+            let sec_step = local % 16 + 1;
+            if sec_step == 1 {
+                format!("{song_pos} ({} bar {sec_bar})", placed.name)
+            } else {
+                format!(
+                    "{song_pos} ({} bar {sec_bar} · step {sec_step})",
+                    placed.name
+                )
+            }
+        }
+    }
+
     fn macro_binding_link_control(
         &self,
         mac: &cadence_core::macros::MacroControl,
@@ -1270,7 +1313,10 @@ impl App {
                 let (key, label) = if matches!(control.target, ControlTarget::PartTranspose(_)) {
                     part.transpose = (part.transpose
                         + i16::from(direction) * if coarse { 12 } else { 1 })
-                    .clamp(-96, 96);
+                    .clamp(
+                        *cadence_core::material::TRANSPOSE_SEMITONES.start(),
+                        *cadence_core::material::TRANSPOSE_SEMITONES.end(),
+                    );
                     (
                         document::CoalesceKey::PartTranspose(id),
                         format!("{} transpose → {:+}st", part.name, part.transpose),
@@ -1346,22 +1392,26 @@ impl App {
             }
             ControlTarget::PlacementPhase(id) => {
                 let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no phase")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
                 let phases = block.home.phases();
-                let at = phases.iter().position(|phase| *phase == block.phase);
+                let at = phases.iter().position(|phase| *phase == cur_phase);
                 let next = phases[at.map_or(0, |at| {
                     (at as i64 + i64::from(direction)).rem_euclid(phases.len() as i64) as usize
                 })];
                 self.commit(
-                    vec![self.put_placement_clock(id, next, block.offset_steps)?],
+                    vec![self.put_placement_clock(id, next, cur_offset)?],
                     format!("Placement phase → {}", next.label()),
                 )
             }
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no offset")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
                 let step = i32::from(direction) * if coarse { 16 } else { 1 };
-                let offset = (block.offset_steps + step).clamp(-1_048_576, 1_048_576);
+                let offset = (cur_offset + step).clamp(-1_048_576, 1_048_576);
                 self.commit_coalesced(
-                    vec![self.put_placement_clock(id, block.phase, offset)?],
+                    vec![self.put_placement_clock(id, cur_phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
                     document::CoalesceKey::PlacementOffset(id),
                     coalesce,
@@ -1552,16 +1602,18 @@ impl App {
             }
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no offset")?;
                 self.commit(
-                    vec![self.put_placement_clock(id, block.phase, 0)?],
+                    vec![self.put_placement_clock(id, cur_phase, 0)?],
                     "Reset placement offset → 0 steps".into(),
                 )
             }
             ControlTarget::PlacementPhase(id) => {
                 let block = self.block(id).context("Placement missing")?;
+                let cur_offset = block.offset_steps().unwrap_or(0);
                 let phase = block.home.phases()[0];
                 self.commit(
-                    vec![self.put_placement_clock(id, phase, block.offset_steps)?],
+                    vec![self.put_placement_clock(id, phase, cur_offset)?],
                     format!("Reset placement phase → {}", phase.label()),
                 )
             }

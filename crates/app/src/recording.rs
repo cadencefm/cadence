@@ -8,7 +8,6 @@
 //! `Placement` or target `RackZone` via the shared `land_recorded_sample` pipeline.
 use crate::bounce::{BounceTarget, SampleLandingSpec};
 use crate::*;
-use cadence_core::live::position_label;
 use cadence_core::music::note_name;
 use cadence_core::runtime::{AudioInputStatus, AudioSnapshot, CaptureArmSpec, CapturePhase};
 
@@ -137,14 +136,7 @@ impl App {
             target,
             &self.assets.presets,
         );
-        self.modal = ActiveModal::Workflow {
-            draft: Box::new(draft),
-            origin,
-        };
-        self.input.mode = Mode::Workflow;
-        self.status =
-            "Record Audio · Enter starts now · m mode · b bars · t target · n name · p arrange · Esc cancel"
-                .into();
+        self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
 
@@ -371,7 +363,7 @@ impl App {
             }
             RecordingMode::CountIn => format!(
                 "○ Count-in armed for {instrument_name} · punches in at {} · t a cancels",
-                position_label(punch_in_abs_step)
+                self.transport_step_position_label(punch_in_abs_step)
             ),
             RecordingMode::Quantized => {
                 if let Some(end) = punch_out_abs_step {
@@ -379,12 +371,12 @@ impl App {
                     format!(
                         "○ Armed {instrument_name} ({bars} bar{}) · punches in at {} · t a cancels",
                         if bars == 1 { "" } else { "s" },
-                        position_label(punch_in_abs_step)
+                        self.transport_step_position_label(punch_in_abs_step)
                     )
                 } else {
                     format!(
                         "○ Armed {instrument_name} · punches in at {} · t a cancels",
-                        position_label(punch_in_abs_step)
+                        self.transport_step_position_label(punch_in_abs_step)
                     )
                 }
             }
@@ -619,5 +611,75 @@ impl App {
         } else {
             now.saturating_add(song_len.saturating_sub(cur_song) + target_song_step)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Boundary;
+
+    #[test]
+    fn armed_recording_status_and_sample_monitor_report_song_position_after_cue() {
+        let mut project = Project::demo();
+        project.bars = 32;
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 0;
+        let mut app = App::new_in_memory(project, "recording-song-bar.json".into()).unwrap();
+        app.apply(Action::CreateInstrument {
+            name: "Rec".into(),
+            sound: workflow::SoundChoice::Template(RackTemplate::Sampler),
+            channel: None,
+        })
+        .unwrap();
+        app.config.audio_input_device = Some("Built-in Mic".into());
+
+        // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is in bar 1.
+        app.apply(Action::CueSong {
+            step: 16 * 16,
+            play: true,
+        })
+        .unwrap();
+        app.advance(4);
+
+        // Quantized (fixed 2 bars): punches in at song bar 18.1.1 (not raw 2.1.1).
+        app.start_audio_recording(StartRecordingOpts {
+            mode: Some(RecordingMode::Quantized),
+            bars: Some(2),
+            ..StartRecordingOpts::default()
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("punches in at 018.1.1"),
+            "quantized armed status must report song position 018.1.1, got: {}",
+            app.status
+        );
+        app.open_deck(DeckKind::Sample).unwrap();
+        let frame = app.frame_view(&AudioSnapshot::default(), "ready");
+        let punch_label = frame.decks.iter().find_map(|d| match &d.view {
+            crate::view::DeckView::Sample(v) => v
+                .record_monitor
+                .as_ref()
+                .and_then(|m| m.punch_in_label.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            punch_label.as_deref(),
+            Some("018.1.1"),
+            "Sample deck armed punch-in label must match song position 018.1.1"
+        );
+        app.cancel_audio_recording().unwrap();
+
+        // Count-in (1 bar after next boundary): punches in at song bar 019.1.1 (not raw 003.1.1).
+        app.start_audio_recording(StartRecordingOpts {
+            mode: Some(RecordingMode::CountIn),
+            ..StartRecordingOpts::default()
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("punches in at 019.1.1"),
+            "count-in armed status must report song position 019.1.1, got: {}",
+            app.status
+        );
     }
 }

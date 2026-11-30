@@ -51,7 +51,7 @@ pub use gain::{
     pan_mono_equal_power, pan_mono_equal_power_f64, pan_stereo_balance, pan_stereo_balance_f64,
     stereo_mid_f32, stereo_mid_f64, stereo_ms_decode_f64, stereo_ms_encode_f64,
     stereo_ms_width_uncorrelated, stereo_ms_width_uncorrelated_f64, CHANNEL_GAIN_UNITY_NORM,
-    MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_DB,
+    MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_CHANNEL_GAIN_DB,
 };
 pub use lofi::{
     lofi_quantize, lofi_quantize_f64, lofi_transfer_sample, LoFiProcessor, LOFI_BYPASS_BITS,

@@ -4,11 +4,36 @@
 //! `ParamAddress` controls, Rack structural zone fields, Macro dials, Placement offsets,
 //! and Song Properties (BPM, Key Root, Length) with live keystroke parse validation.
 use super::*;
-use crate::param_ops::parse_normalized;
-use cadence_core::material::MAX_BARS;
+use crate::param_ops::{parse_normalized, parse_percent};
+use cadence_core::material::{MAX_BARS, TRANSPOSE_SEMITONES};
 use cadence_core::music::{note_name, parse_root_midi};
 
 const MAX_COUNT: usize = 1_000_000;
+
+fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
+    let norm = parse_percent(trimmed).context("Enter 5%..100% (e.g. 60, 60%, or 0.6)")?;
+    ensure!(
+        (0.05..=1.0).contains(&norm),
+        "Sensitivity must be 5%..100% (0.05..1.0)"
+    );
+    Ok(norm)
+}
+
+fn parse_part_transpose_st(trimmed: &str) -> Result<i16> {
+    let lo = *TRANSPOSE_SEMITONES.start();
+    let hi = *TRANSPOSE_SEMITONES.end();
+    let st: i16 = trimmed
+        .trim_end_matches("st")
+        .trim_end_matches("ST")
+        .trim()
+        .parse()
+        .with_context(|| format!("Enter signed semitones ({lo}..{hi})"))?;
+    ensure!(
+        TRANSPOSE_SEMITONES.contains(&st),
+        "Part transpose must be {lo}..{hi} semitones"
+    );
+    Ok(st)
+}
 
 fn parse_late_tolerance_steps(trimmed: &str) -> Result<u32> {
     let steps: u32 = trimmed
@@ -96,7 +121,8 @@ pub(super) enum ValueInputTarget {
     PlacementStart {
         placement: Id,
         title: String,
-        current_start: u32,
+        current_display: String,
+        section_name: Option<String>,
     },
     PlacementLength {
         placement: Id,
@@ -303,7 +329,7 @@ impl App {
             } => (
                 title.clone(),
                 "MACRO DIAL".into(),
-                "0..1 or 0%..100%".into(),
+                "0–100% (e.g. 60, 60%, or 0.6)".into(),
                 current_display.clone(),
             ),
             ValueInputTarget::DuckDepth {
@@ -313,7 +339,7 @@ impl App {
             } => (
                 title.clone(),
                 "SIDECHAIN DUCK DEPTH".into(),
-                "0..1 or 0%..100% (e.g. 0.65, 65%)".into(),
+                "0–100% (e.g. 65, 65%, or 0.65)".into(),
                 current_display.clone(),
             ),
             ValueInputTarget::DuckRecovery {
@@ -328,18 +354,25 @@ impl App {
             ),
             ValueInputTarget::PlacementStart {
                 title,
-                current_start,
+                current_display,
+                section_name,
                 ..
-            } => (
-                title.clone(),
-                "PLACEMENT START POSITION".into(),
-                format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
-                format!(
-                    "Bar {} · step {}",
-                    current_start / 16 + 1,
-                    current_start % 16 + 1
-                ),
-            ),
+            } => {
+                let hint = match section_name {
+                    Some(sec) => {
+                        format!(
+                            "bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"
+                        )
+                    }
+                    None => format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
+                };
+                (
+                    title.clone(),
+                    "PLACEMENT START POSITION".into(),
+                    hint,
+                    current_display.clone(),
+                )
+            }
             ValueInputTarget::PlacementLength {
                 title,
                 current_length,
@@ -367,7 +400,11 @@ impl App {
             } => (
                 title.clone(),
                 "PART TRANSPOSE".into(),
-                "signed semitones (-96..96)".into(),
+                format!(
+                    "signed semitones ({}..{})",
+                    TRANSPOSE_SEMITONES.start(),
+                    TRANSPOSE_SEMITONES.end()
+                ),
                 format!("{current_transpose:+} st"),
             ),
             ValueInputTarget::PartVelocity {
@@ -377,7 +414,7 @@ impl App {
             } => (
                 title.clone(),
                 "PART VELOCITY SCALE".into(),
-                "0..1 or 0%..100%".into(),
+                "0–100% (e.g. 80, 80%, or 0.8)".into(),
                 format!("{:.0}%", current_velocity * 100.0),
             ),
             ValueInputTarget::CueBar {
@@ -500,7 +537,7 @@ impl App {
                 current_display,
             } => {
                 let hint = match field {
-                    SampleToolbarField::Sensitivity => "5%..100% or 0.05..1.0",
+                    SampleToolbarField::Sensitivity => "5–100% (e.g. 60, 60%, or 0.6)",
                     SampleToolbarField::MinGap => "10..500 ms (refractory gap)",
                     SampleToolbarField::GridDivisions => "2..32 equal divisions",
                     _ => "Value",
@@ -688,8 +725,7 @@ impl App {
             .context("Duck missing")?;
         let title = format!("{} Depth", d.name);
         let cur = format!("{:.0}%", d.depth * 100.0);
-        let status =
-            format!("Exact {title} ({cur}) · 0..1 or 0%..100% · Enter applies · Esc cancels");
+        let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
         self.open_value_input_state(
             ValueInputTarget::DuckDepth {
                 duck,
@@ -738,22 +774,35 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
-        let current_start = pl.start_step;
+        let block = self.block(placement).context("Placement missing")?;
+        let part_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self
+                .part(placement.part)
+                .map_or("Placement", |p| p.name.as_str())
+                .to_string(),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
+        let current_display = self.format_placement_starts(block.start_step(), block.home);
+        let section_name = self.placed_section_of(block.home).map(|p| p.name);
+        let status = match &section_name {
+            Some(sec) => format!(
+                "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec}) · Enter applies · Esc cancels"
+            ),
+            None => {
+                "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
+                    .into()
+            }
+        };
         self.open_value_input_state(
             ValueInputTarget::PlacementStart {
                 placement,
                 title: format!("{part_name} Start"),
-                current_start,
+                current_display,
+                section_name,
             },
             initial,
             Mode::Normal,
-            "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
-                .into(),
+            status,
         )
     }
 
@@ -762,12 +811,15 @@ impl App {
         placement: Id,
         initial: String,
     ) -> Result<Outcome> {
-        let (_, pl) = self.placement(placement).context("Placement missing")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
-        let current_length = pl.length_steps;
+        let block = self.block(placement).context("Placement missing")?;
+        let part_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self
+                .part(placement.part)
+                .map_or("Placement", |p| p.name.as_str())
+                .to_string(),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
+        let current_length = block.length_steps();
         self.open_value_input_state(
             ValueInputTarget::PlacementLength {
                 placement,
@@ -787,11 +839,14 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
+        let pl = block
+            .as_play()
+            .context("Silence block does not have a pattern offset")?;
         let part_name = self
-            .part(block.placement.part)
+            .part(pl.part)
             .map_or("Placement", |p| p.name.as_str())
             .to_string();
-        let current_offset = block.offset_steps;
+        let current_offset = block.offset_steps().unwrap_or(0);
         self.open_value_input_state(
             ValueInputTarget::PlacementOffset {
                 placement,
@@ -820,7 +875,11 @@ impl App {
             },
             initial,
             Mode::Normal,
-            "Exact part transpose (-96..96 st) · Enter applies · Esc cancels".into(),
+            format!(
+                "Exact part transpose ({}..{} st) · Enter applies · Esc cancels",
+                TRANSPOSE_SEMITONES.start(),
+                TRANSPOSE_SEMITONES.end()
+            ),
         )
     }
 
@@ -840,7 +899,7 @@ impl App {
             },
             initial,
             Mode::Normal,
-            "Exact part velocity scale (0..1 or 0%..100%) · Enter applies · Esc cancels".into(),
+            "Exact part velocity scale (0–100%) · Enter applies · Esc cancels".into(),
         )
     }
 
@@ -1074,6 +1133,38 @@ impl App {
         )
     }
 
+    fn resolve_placement_start_input(&self, placement: Id, trimmed: &str) -> Result<i32> {
+        let block = self.block(placement).context("Placement missing")?;
+        let placed = self.placed_section_of(block.home);
+        let start = match drafts::form::parse_placement_position(trimmed)? {
+            drafts::form::PlacementPosition::Absolute(step) => i64::from(step),
+            drafts::form::PlacementPosition::Pickup(offset) => {
+                let Some(placed) = &placed else {
+                    bail!("Song placements cannot start before bar 1");
+                };
+                i64::from(placed.start_step) + i64::from(offset)
+            }
+        };
+        let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
+        let end_step = start
+            .checked_add(i64::from(block.length_steps()))
+            .context("Placement extends past arrangement bounds")?;
+        ensure!(end_step > 0, "Placement must end after bar 1");
+        let end_bar = (end_step as usize).div_ceil(16).max(1);
+        ensure!(
+            end_bar <= MAX_BARS,
+            "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
+        );
+        if let Some(placed) = &placed {
+            let local = start - i64::from(placed.start_step);
+            ensure!(
+                local.unsigned_abs() <= (MAX_BARS * 16) as u64,
+                "Placement start exceeds arrangement bounds"
+            );
+        }
+        Ok(start_i32)
+    }
+
     fn preview_value_input(&self, target: &ValueInputTarget, raw: &str) -> Result<Option<String>> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -1103,7 +1194,7 @@ impl App {
                 .preview_zone_field_text(*instrument, *field, trimmed)
                 .map(Some),
             ValueInputTarget::Macro { .. } | ValueInputTarget::DuckDepth { .. } => {
-                let v = parse_normalized(trimmed)?;
+                let v = parse_percent(trimmed)?;
                 Ok(Some(format!("{:.0}%", v * 100.0)))
             }
             ValueInputTarget::DuckRecovery { .. } => {
@@ -1120,21 +1211,9 @@ impl App {
                 Ok(Some(format!("{ms:.0}ms")))
             }
             ValueInputTarget::PlacementStart { placement, .. } => {
-                let start_step = drafts::form::parse_position(trimmed)?;
-                let (_, pl) = self.placement(*placement).context("Placement missing")?;
-                let end_step = start_step
-                    .checked_add(pl.length_steps)
-                    .context("Placement extends past arrangement bounds")?;
-                let end_bar = (end_step as usize).div_ceil(16).max(1);
-                ensure!(
-                    end_bar <= MAX_BARS,
-                    "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
-                );
-                Ok(Some(format!(
-                    "Bar {} · step {}",
-                    start_step / 16 + 1,
-                    start_step % 16 + 1
-                )))
+                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
+                let block = self.block(*placement).context("Placement missing")?;
+                Ok(Some(self.format_placement_starts(start_i32, block.home)))
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
                 let length = drafts::form::parse_duration(trimmed)?;
@@ -1142,15 +1221,15 @@ impl App {
                     length >= 4,
                     "A placement is at least one beat (4 steps) long"
                 );
-                let (_, pl) = self.placement(*placement).context("Placement missing")?;
-                ensure!(
-                    pl.exceptions.iter().all(|e| e.step < length),
-                    "Local exception lies past the shortened end"
-                );
-                let end_step = pl
-                    .start_step
-                    .checked_add(length)
-                    .context("Placement extends past arrangement bounds")?;
+                let block = self.block(*placement).context("Placement missing")?;
+                if let Some(pl) = block.as_play() {
+                    ensure!(
+                        pl.exceptions.iter().all(|e| e.step < length),
+                        "Local exception lies past the shortened end"
+                    );
+                }
+                let end_step = i64::from(block.start_step()) + i64::from(length);
+                ensure!(end_step > 0, "Placement must end after bar 1");
                 let end_bar = (end_step as usize).div_ceil(16).max(1);
                 ensure!(
                     end_bar <= MAX_BARS,
@@ -1178,20 +1257,11 @@ impl App {
                 Ok(Some(format!("{offset:+} steps")))
             }
             ValueInputTarget::PartTranspose { .. } => {
-                let st: i16 = trimmed
-                    .trim_end_matches("st")
-                    .trim_end_matches("ST")
-                    .trim()
-                    .parse()
-                    .context("Enter signed semitones (-96..96)")?;
-                ensure!(
-                    (-96..=96).contains(&st),
-                    "Part transpose must be -96..96 semitones"
-                );
+                let st = parse_part_transpose_st(trimmed)?;
                 Ok(Some(format!("{st:+} st")))
             }
             ValueInputTarget::PartVelocity { .. } => {
-                let v = parse_normalized(trimmed)?;
+                let v = parse_percent(trimmed)?;
                 Ok(Some(format!("{:.0}%", v * 100.0)))
             }
             ValueInputTarget::CueBar { max_bars, .. } => {
@@ -1318,20 +1388,7 @@ impl App {
             }
             ValueInputTarget::SampleToolbar { field, .. } => match field {
                 SampleToolbarField::Sensitivity => {
-                    let v: f32 = trimmed
-                        .trim_end_matches('%')
-                        .trim()
-                        .parse()
-                        .context("Enter 5%..100% or 0.05..1.0")?;
-                    let norm = if trimmed.ends_with('%') || v > 1.0 {
-                        v / 100.0
-                    } else {
-                        v
-                    };
-                    ensure!(
-                        (0.05..=1.0).contains(&norm),
-                        "Sensitivity must be 5%..100% (0.05..1.0)"
-                    );
+                    let norm = parse_sample_sensitivity(trimmed)?;
                     Ok(Some(format!("{:.0}%", norm * 100.0)))
                 }
                 SampleToolbarField::MinGap => {
@@ -1494,10 +1551,12 @@ impl App {
                     let (_, name) = self.format_macro_target(*address);
                     return self.ride(target, &name, norm);
                 }
-                self.apply(Action::SetParam {
+                let out = self.apply(Action::SetParam {
                     address: *address,
                     value: native,
-                })
+                })?;
+                self.append_macro_override_status(*address);
+                Ok(out)
             }
             ValueInputTarget::ZoneField {
                 instrument, field, ..
@@ -1513,7 +1572,7 @@ impl App {
                     self.status = "Kept current macro value".into();
                     return Ok(Outcome::default());
                 }
-                let val = parse_normalized(trimmed)?;
+                let val = parse_percent(trimmed)?;
                 self.set_macro_by_hand(*index, val, false)
             }
             ValueInputTarget::DuckDepth { duck, .. } => {
@@ -1521,7 +1580,7 @@ impl App {
                     self.status = "Kept current duck depth".into();
                     return Ok(Outcome::default());
                 }
-                let depth = parse_normalized(trimmed)?;
+                let depth = parse_percent(trimmed)?;
                 let mut updated = self
                     .doc
                     .project()
@@ -1566,18 +1625,38 @@ impl App {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
-                let start_step = drafts::form::parse_position(trimmed)?;
-                let current_start = self
-                    .placement(*placement)
-                    .context("Placement missing")?
-                    .1
-                    .start_step;
-                let shift = i64::from(start_step) - i64::from(current_start);
+                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
+                let block = self.block(*placement).context("Placement missing")?;
+                let shift = i64::from(start_i32) - i64::from(block.start_step());
                 if shift == 0 {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
-                self.reshape_placement(*placement, shift, 0, false)
+                if start_i32 >= 0 {
+                    return self.reshape_placement(*placement, shift, 0, false);
+                }
+                let placed = self
+                    .placed_section_of(block.home)
+                    .context("Song placements cannot start before bar 1")?;
+                let local = i64::from(start_i32) - i64::from(placed.start_step);
+                let what = self.block_label(&block);
+                let label = format!("Moved {what} → pickup {local} steps before {}", placed.name);
+                let length = block.length_steps();
+                let edit = match block.kind {
+                    BlockKind::Play { mut placement, .. } => {
+                        placement.start_step = start_i32;
+                        self.put_placement_in(block.home, block.lane, placement)?
+                    }
+                    BlockKind::Silence { id, .. } => self
+                        .doc
+                        .project()
+                        .put_silence(block.home, id, block.lane, start_i32, length)
+                        .context("The section this silence block belongs to is gone")?,
+                };
+                let out = self.commit(vec![edit], label)?;
+                self.arrange_ui.step = 0;
+                self.selected_placement = Some(*placement);
+                Ok(out)
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
                 if trimmed.is_empty() {
@@ -1586,10 +1665,9 @@ impl App {
                 }
                 let length = drafts::form::parse_duration(trimmed)?;
                 let current_length = self
-                    .placement(*placement)
+                    .block(*placement)
                     .context("Placement missing")?
-                    .1
-                    .length_steps;
+                    .length_steps();
                 let resize = i64::from(length) - i64::from(current_length);
                 if resize == 0 {
                     self.status = "Kept current placement length".into();
@@ -1609,7 +1687,11 @@ impl App {
                     offset.unsigned_abs() <= 1_048_576,
                     "Offset must be within ±1048576 steps"
                 );
-                let phase = self.block(*placement).context("Placement missing")?.phase;
+                let phase = self
+                    .block(*placement)
+                    .context("Placement missing")?
+                    .phase()
+                    .context("Silence block has no offset")?;
                 self.commit(
                     vec![self.put_placement_clock(*placement, phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
@@ -1620,16 +1702,7 @@ impl App {
                     self.status = "Kept current part transpose".into();
                     return Ok(Outcome::default());
                 }
-                let st: i16 = trimmed
-                    .trim_end_matches("st")
-                    .trim_end_matches("ST")
-                    .trim()
-                    .parse()
-                    .context("Enter signed semitones (-96..96)")?;
-                ensure!(
-                    (-96..=96).contains(&st),
-                    "Part transpose must be -96..96 semitones"
-                );
+                let st = parse_part_transpose_st(trimmed)?;
                 let mut updated = self.part(*part).context("Part missing")?.clone();
                 updated.transpose = st;
                 self.commit(
@@ -1642,7 +1715,7 @@ impl App {
                     self.status = "Kept current part velocity".into();
                     return Ok(Outcome::default());
                 }
-                let v = parse_normalized(trimmed)?;
+                let v = parse_percent(trimmed)?;
                 let mut updated = self.part(*part).context("Part missing")?.clone();
                 updated.velocity_scale = v;
                 self.commit(
@@ -1893,20 +1966,7 @@ impl App {
                 }
                 match field {
                     SampleToolbarField::Sensitivity => {
-                        let v: f32 = trimmed
-                            .trim_end_matches('%')
-                            .trim()
-                            .parse()
-                            .context("Enter 5%..100% or 0.05..1.0")?;
-                        let norm = if trimmed.ends_with('%') || v > 1.0 {
-                            v / 100.0
-                        } else {
-                            v
-                        };
-                        ensure!(
-                            (0.05..=1.0).contains(&norm),
-                            "Sensitivity must be 5%..100% (0.05..1.0)"
-                        );
+                        let norm = parse_sample_sensitivity(trimmed)?;
                         self.sample_ui.sensitivity = norm;
                         self.status = format!(
                             "Transient sensitivity → {:.0}% · press d to re-slice",
@@ -2076,11 +2136,15 @@ impl App {
             }
         }
         self.clamp_note_voice();
-        self.status = format!(
-            "Step {} / offset {} · navigation only",
-            self.cursor + 1,
-            self.cursor
-        );
+        self.status = if self.input.mode == Mode::Normal {
+            format!(
+                "Step {} / offset {} · navigation only",
+                self.cursor + 1,
+                self.cursor
+            )
+        } else {
+            format!("Step {} / offset {}", self.cursor + 1, self.cursor)
+        };
         Ok(Outcome::default())
     }
 
@@ -2280,5 +2344,296 @@ impl App {
         )?;
         self.cursor = target as usize;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::{Item, Placement, Section, SectionInstance};
+
+    #[test]
+    fn percent_value_input_targets_accept_bare_percent_and_prompt_uniformly() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pct-vi.json"))
+            .expect("init app");
+        let inst_id = app.doc.project().instruments[0].id;
+        let part_id = app.doc.project().parts[0].id;
+        let ch_id = app.doc.project().mixer.channels[0].id;
+        app.apply(Action::CreateChannel {
+            name: "Verb".into(),
+            kind: cadence_core::mixer::ChannelKind::Return,
+        })
+        .unwrap();
+        let ret_id = app
+            .doc
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .find(|c| c.name == "Verb")
+            .unwrap()
+            .id;
+        app.apply(Action::CreateDuck {
+            name: "Pump".into(),
+            source_part: part_id,
+            target: ChannelRef::Channel(ch_id),
+            depth: 0.25,
+            recovery_ms: 120.0,
+        })
+        .unwrap();
+        let duck_id = app.doc.project().ducks.last().unwrap().id;
+
+        // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
+        app.begin_macro_value_input(0, String::new()).unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let mac_val = app.doc.project().macro_control(0).unwrap().value;
+        assert!((mac_val - 0.60).abs() < 1e-6);
+
+        // 2. Send (`ParamAddress::Send`): bare "60" -> 0.60.
+        let send_addr = ParamAddress::Send {
+            channel: ChannelRef::Channel(ch_id),
+            target: ret_id,
+        };
+        app.begin_param_value_input(send_addr, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.read_param_normalized(send_addr).unwrap() - 0.60).abs() < 1e-6);
+
+        // 3. DuckDepth: bare "60" -> 0.60.
+        app.begin_duck_depth_value_input(duck_id, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let depth = app
+            .doc
+            .project()
+            .ducks
+            .iter()
+            .find(|d| d.id == duck_id)
+            .unwrap()
+            .depth;
+        assert!((depth - 0.60).abs() < 1e-6);
+
+        // 4. PartVelocity: bare "60" -> 0.60.
+        app.begin_part_velocity_value_input(part_id, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.part(part_id).unwrap().velocity_scale - 0.60).abs() < 1e-6);
+
+        // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
+        app.begin_zone_field_value_input(inst_id, ZoneControl::LowVel, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        app.begin_zone_field_value_input(inst_id, ZoneControl::HighVel, String::new())
+            .unwrap();
+        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
+        app.press_keys([KeyStep::text("85"), KeyStep::stroke("Enter")])
+            .unwrap();
+        let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+        assert!((zone.low_vel - 0.60).abs() < 1e-6);
+        assert!((zone.high_vel - 0.85).abs() < 1e-6);
+
+        // 6. Sample toolbar Sensitivity: bare "60" -> 0.60.
+        app.begin_sample_toolbar_value_input(SampleToolbarField::Sensitivity)
+            .unwrap();
+        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn placement_start_value_input_accepts_signed_pickups_in_sections_and_rejects_on_song() {
+        use drafts::form::{parse_placement_position, PlacementPosition};
+
+        assert_eq!(
+            parse_placement_position("1").unwrap(),
+            PlacementPosition::Absolute(0)
+        );
+        assert_eq!(
+            parse_placement_position("2b").unwrap(),
+            PlacementPosition::Absolute(16)
+        );
+        assert_eq!(
+            parse_placement_position("17s").unwrap(),
+            PlacementPosition::Absolute(16)
+        );
+        assert_eq!(
+            parse_placement_position("-4s").unwrap(),
+            PlacementPosition::Pickup(-4)
+        );
+        assert_eq!(
+            parse_placement_position("-2").unwrap(),
+            PlacementPosition::Pickup(-2)
+        );
+        assert_eq!(
+            parse_placement_position("-1b").unwrap(),
+            PlacementPosition::Pickup(-16)
+        );
+        for bad in ["0", "-0", "-0s", "-0b", "-+4s", "--4s", "-"] {
+            assert!(
+                parse_placement_position(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+
+        // 1. Song placement (`Home::Song`) rejects negative pickup entry and stays >= 0.
+        let mut song_app =
+            App::new_in_memory(Project::demo(), PathBuf::from("/tmp/song-start.json"))
+                .expect("init app");
+        let song_pl_id = song_app.doc.project().lanes[0].placements[0].id;
+        let orig_start = song_app.block(song_pl_id).unwrap().start_step();
+        song_app
+            .begin_placement_start_value_input(song_pl_id, String::new())
+            .unwrap();
+        song_app
+            .press_keys([KeyStep::text("-4s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(song_app.mode_name(), "VALUE ENTRY");
+        assert!(
+            song_app
+                .value_input_view()
+                .unwrap()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Song placements cannot start before bar 1")),
+            "song placement must reject negative pickup"
+        );
+        song_app.press_keys(["Esc"]).unwrap();
+        assert_eq!(song_app.block(song_pl_id).unwrap().start_step(), orig_start);
+
+        // 2. Section at bar 9 (step 128) accepts `-4s`, `-2`, `-1b`, and positive `"9"`.
+        let mut proj = Project::demo();
+        proj.sections.clear();
+        proj.instances.clear();
+        let lane_id = proj.lanes[0].id;
+        let part_id = proj.parts[0].id;
+        let base_id = proj.max_id() + 1;
+        let chorus_sec_id = base_id;
+        let chorus_inst_id = base_id + 1;
+        let chorus_item_id = base_id + 2;
+        let intro_sec_id = base_id + 3;
+        let intro_inst_id = base_id + 4;
+        let intro_item_id = base_id + 5;
+        let mut chorus = Section::new(chorus_sec_id, "Chorus", 64);
+        chorus.items.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(chorus_item_id, part_id, 0, 32),
+        });
+        let mut intro = Section::new(intro_sec_id, "Intro", 32);
+        intro.items.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(intro_item_id, part_id, 0, 24),
+        });
+        proj.sections.push(chorus);
+        proj.sections.push(intro);
+        proj.instances
+            .push(SectionInstance::new(intro_inst_id, intro_sec_id, 0));
+        proj.instances
+            .push(SectionInstance::new(chorus_inst_id, chorus_sec_id, 128));
+
+        let mut app =
+            App::new_in_memory(proj, PathBuf::from("/tmp/sec-pickup.json")).expect("init app");
+
+        // `-4s` on Chorus (bar 9 = step 128) -> song step 124 (local -4).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s")]).unwrap();
+        assert_eq!(
+            app.value_input_view().unwrap().live_preview.as_deref(),
+            Some("bar 8 · step 13 (-4 steps before Chorus)")
+        );
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -4
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 124);
+
+        // `-2` -> song step 126 (local -2).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-2"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -2
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 126);
+
+        // `-1b` -> song step 112 (local -16).
+        app.begin_placement_start_value_input(chorus_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-1b"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            -16
+        );
+        assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 112);
+
+        // 3. Section at bar 1 (step 0) accepts `-4s` (clipped bar-1 pickup at song step -4)
+        //    and rejects `-24s` (would end at step 0).
+        app.begin_placement_start_value_input(intro_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s")]).unwrap();
+        assert_eq!(
+            app.value_input_view().unwrap().live_preview.as_deref(),
+            Some("4 steps before bar 1 (-4 steps before Intro)")
+        );
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(
+            app.doc.project().section(intro_sec_id).unwrap().items[0].start_step(),
+            -4
+        );
+        assert_eq!(app.block(intro_item_id).unwrap().start_step(), -4);
+
+        app.begin_placement_start_value_input(intro_item_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-24s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
+        assert!(app
+            .value_input_view()
+            .unwrap()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Placement must end after bar 1")));
+        app.press_keys(["Esc"]).unwrap();
+
+        // 4. Instance override (`Home::Instance`) also accepts `-4s` pickup cleanly.
+        app.apply(Action::SelectPlacement {
+            placement: chorus_item_id,
+        })
+        .unwrap();
+        app.apply(Action::OwnSectionBlock {
+            placement: Some(chorus_item_id),
+        })
+        .unwrap();
+        let own_id = app
+            .doc
+            .project()
+            .instances
+            .iter()
+            .find(|i| i.id == chorus_inst_id)
+            .unwrap()
+            .overrides[0]
+            .id();
+        app.begin_placement_start_value_input(own_id, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("-4s"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.block(own_id).unwrap().start_step(), 124);
     }
 }

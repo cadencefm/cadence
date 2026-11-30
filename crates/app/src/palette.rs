@@ -126,6 +126,11 @@ enum PaletteAction {
     OwnSectionBlock,
     /// Revert an instance-owned override block back to the section's shared block.
     RevertSectionBlock(Id),
+    SilenceLaneAtCursor,
+    ToggleFoldSharedLanes,
+    WrapTransform,
+    ExtractRhythm,
+    ExtractContour,
     OpenPattern(Id),
     OpenInstrument(Id),
     OpenPart(Id),
@@ -464,7 +469,7 @@ impl App {
             "Reverse Sample Audio & Slices",
             "Reverse audio frames, crop bounds, loop points, and slices into a new WAV",
             "sample reverse rev backwards flip wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::Reverse),
         );
         push(
@@ -473,7 +478,7 @@ impl App {
             "Fade In Sample",
             "Apply raised-cosine (Hann) fade-in to active crop into a new portable WAV",
             "sample fade in ramp attack smooth wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::FadeIn { duration_ms: None }),
         );
         push(
@@ -482,7 +487,7 @@ impl App {
             "Fade Out Sample",
             "Apply raised-cosine (Hann) fade-out to active crop into a new portable WAV",
             "sample fade out tail decay smooth wav offline edit",
-            "Sample: e",
+            "Sample: E",
             PaletteAction::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
         );
         push(
@@ -654,6 +659,92 @@ impl App {
             "derive transform pattern transpose mask arp swing",
             "d",
             PaletteAction::DerivePattern,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Wrap / Add Transform",
+            "Insert a non-destructive transform onto the active Arrange, Bank, Part, or Pattern chain",
+            "wrap add transform chain derive transpose shift swing mask arp chance rangefold arrange bank pattern",
+            "e: w / d",
+            PaletteAction::WrapTransform,
+        );
+        let extract_target_name = self
+            .active_pattern_for_extract()
+            .and_then(|id| self.pattern(id))
+            .map(|pat| pat.name.clone());
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Extract Rhythm from Pattern",
+            extract_target_name.as_deref().map_or_else(
+                || "Extract a literal Rhythm pattern from the active Notes pattern".into(),
+                |name| format!("Extract literal Rhythm hits from '{name}'"),
+            ),
+            "extract rhythm hits trigger pattern notes derive separate",
+            "Palette",
+            PaletteAction::ExtractRhythm,
+        );
+        push(
+            &mut entries,
+            "AUTHOR",
+            "Extract Contour from Pattern",
+            extract_target_name.as_deref().map_or_else(
+                || "Extract a literal Degrees Values contour from the active Notes pattern".into(),
+                |name| format!("Extract literal Degrees Values contour from '{name}'"),
+            ),
+            "extract contour degrees values melody pitch pattern notes derive separate",
+            "Palette",
+            PaletteAction::ExtractContour,
+        );
+        let silence_detail = self.selected_lane.and_then(|id| self.lane(id)).map_or_else(
+            || "Silence the focused Arrange lane over the highlighted block or section".into(),
+            |lane| {
+                format!(
+                    "Toggle silence on '{}' at bar {}",
+                    lane.name,
+                    self.arrange_ui.step / 16 + 1
+                )
+            },
+        );
+        push(
+            &mut entries,
+            "ARRANGE",
+            "Silence Lane at Cursor",
+            silence_detail,
+            "silence lane mute gap block rest section override arrange",
+            "e: s",
+            PaletteAction::SilenceLaneAtCursor,
+        );
+        let fold_detail = self
+            .selected_lane
+            .and_then(|id| self.lane(id))
+            .and_then(|lane| {
+                self.lane_instruments(lane).into_iter().find_map(|inst_id| {
+                    let count = self.shared_instrument_lanes(inst_id).len();
+                    (count >= 2).then(|| {
+                        let inst_name = self
+                            .instrument(inst_id)
+                            .map_or("Instrument", |i| i.name.as_str());
+                        if self.arrange_ui.folded_instruments.contains(&inst_id) {
+                            format!("Unfold {inst_name} ({count} shared lanes)")
+                        } else {
+                            format!("Fold {count} lanes sharing {inst_name} into one row")
+                        }
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                "Collapse or expand Arrange lanes sharing the same instrument".into()
+            });
+        push(
+            &mut entries,
+            "ARRANGE",
+            "Fold / Unfold Shared Instrument Lanes",
+            fold_detail,
+            "fold unfold collapse expand shared instrument lanes arrange group",
+            "f",
+            PaletteAction::ToggleFoldSharedLanes,
         );
         push(
             &mut entries,
@@ -1448,7 +1539,7 @@ impl App {
                     format!("Capture Into Section: {}", sec.name),
                     "Take what the song plays under it here; every instance plays it",
                     format!("capture section own take {}", sec.name),
-                    "",
+                    "e: c",
                     PaletteAction::CaptureSection(sec.id),
                 );
                 if self.section_block_at_cursor().is_some() {
@@ -1458,7 +1549,7 @@ impl App {
                         format!("Make This Block This {}'s Own", sec.name),
                         "Edits then stay on this instance only; Scope or x reverts to every instance",
                         format!("own vary override instance block {}", sec.name),
-                        "",
+                        "e: o",
                         PaletteAction::OwnSectionBlock,
                     );
                 }
@@ -1469,8 +1560,8 @@ impl App {
                         format!("Revert This Block To Every {}", sec.name),
                         "Remove this instance's override so the section's shared block plays again",
                         format!("revert shared section block override {}", sec.name),
-                        "",
-                        PaletteAction::RevertSectionBlock(block.placement.id),
+                        "e: o",
+                        PaletteAction::RevertSectionBlock(block.id()),
                     );
                 }
                 push(
@@ -1479,7 +1570,7 @@ impl App {
                     format!("Detach Section Here: {}", sec.name),
                     "These bars become the song's own placements again",
                     format!("detach section unfold edit {}", sec.name),
-                    "",
+                    "e: D",
                     PaletteAction::DetachSection(sec.id),
                 );
                 push(
@@ -2200,6 +2291,27 @@ impl App {
             }
             PaletteAction::RevertSectionBlock(placement) => {
                 self.apply(Action::RevertSectionBlock { placement })
+            }
+            PaletteAction::SilenceLaneAtCursor => self.silence_lane_at_cursor(),
+            PaletteAction::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
+            PaletteAction::WrapTransform => self.wrap_active_target(),
+            PaletteAction::ExtractRhythm => {
+                let pattern = self
+                    .active_pattern_for_extract()
+                    .context("Select a Notes pattern to extract rhythm from")?;
+                self.apply(Action::ExtractRhythm {
+                    pattern,
+                    name: None,
+                })
+            }
+            PaletteAction::ExtractContour => {
+                let pattern = self
+                    .active_pattern_for_extract()
+                    .context("Select a Notes pattern to extract contour from")?;
+                self.apply(Action::ExtractContour {
+                    pattern,
+                    name: None,
+                })
             }
             PaletteAction::OpenPattern(id) => {
                 self.select_pattern(id)?;

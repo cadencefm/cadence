@@ -261,9 +261,19 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
             TextAlign::Left,
         );
     }
+    let supports_commit =
+        !draft.fields.is_empty() || draft.hints.iter().any(|&(k, _)| k == "Ctrl+Enter");
+    let footer_legend = if supports_commit {
+        "Enter accept  ·  Ctrl+Enter commit  ·  Shift+Tab back  ·  Esc cancel"
+    } else {
+        "Enter open  ·  Esc cancel"
+    };
+    let max_footer_chars = ((footer.w - 4.0) / theme.char_width(theme.font.small))
+        .floor()
+        .max(16.0) as usize;
     dl.text(
         Rect::new(footer.x, footer.bottom() - 20.0, footer.w, 20.0),
-        "Enter accept  ·  Shift+Tab back  ·  Esc cancel",
+        trim_label(footer_legend, max_footer_chars),
         theme.font.small,
         true,
         theme.accent.warning_key,
@@ -428,4 +438,100 @@ pub(super) fn draw_confirm(
         TextAlign::Left,
     );
     dl.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::authoring::{DraftCandidate, DraftFieldView};
+
+    fn sample_draft(with_fields: bool) -> DraftView {
+        DraftView {
+            title: if with_fields {
+                "NEW PLACED PART".into()
+            } else {
+                "NEW · choose an object".into()
+            },
+            fields: if with_fields {
+                vec![DraftFieldView {
+                    label: "Name".into(),
+                    value: "Lead".into(),
+                    active: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            field: DraftField::Name,
+            field_label: if with_fields {
+                "Name".into()
+            } else {
+                "Create".into()
+            },
+            input: if with_fields {
+                DraftInput::Text
+            } else {
+                DraftInput::Choice
+            },
+            text: "Lead".into(),
+            replace_on_type: true,
+            query: String::new(),
+            searching: false,
+            candidates: vec![DraftCandidate {
+                id: None,
+                key: Some('p'),
+                label: "Placed part".into(),
+                detail: "Pattern + Instrument + Part + Lane".into(),
+            }],
+            selected: Some(0),
+            summary: "Summary".into(),
+            preview: Vec::new(),
+            error: None,
+            hints: if with_fields {
+                vec![
+                    ("Enter", "accept"),
+                    ("Ctrl+Enter", "commit"),
+                    ("Shift+Tab", "back"),
+                    ("Esc", "cancel"),
+                ]
+            } else {
+                vec![("Enter", "open"), ("Esc", "cancel")]
+            },
+        }
+    }
+
+    #[test]
+    fn authoring_modal_footer_includes_ctrl_enter_commit_for_forms_only() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(40.0, 40.0, 780.0, 440.0);
+
+        // Workflow / Authoring draft shows `Ctrl+Enter commit` in the yellow footer.
+        let mut form_dl = DisplayList::new(1000.0, 600.0, 1.0);
+        draw_authoring(&mut form_dl, rect, &sample_draft(true), &theme);
+        assert_eq!(form_dl.current_clip(), form_dl.viewport);
+        assert!(
+            form_dl.base.texts.iter().any(|t| {
+                t.color == theme.accent.warning_key && t.text.contains("Ctrl+Enter commit")
+            }),
+            "form footer must advertise Ctrl+Enter commit"
+        );
+
+        // Initial `NEW · choose an object` chooser omits `Ctrl+Enter commit`.
+        let mut chooser_dl = DisplayList::new(1000.0, 600.0, 1.0);
+        draw_authoring(&mut chooser_dl, rect, &sample_draft(false), &theme);
+        assert_eq!(chooser_dl.current_clip(), chooser_dl.viewport);
+        assert!(
+            !chooser_dl
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Ctrl+Enter")),
+            "initial object chooser must not advertise Ctrl+Enter commit"
+        );
+        assert!(
+            chooser_dl.base.texts.iter().any(|t| {
+                t.color == theme.accent.warning_key && t.text == "Enter open  ·  Esc cancel"
+            }),
+            "initial object chooser footer must list Enter open · Esc cancel"
+        );
+    }
 }

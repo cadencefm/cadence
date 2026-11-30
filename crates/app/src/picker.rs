@@ -11,6 +11,25 @@ use cadence_core::rack::{
 };
 use std::collections::HashSet;
 
+/// Format the active quick-digit selection range for a picker with `count` visible items:
+/// `None` when empty, `"1"` for 1 item, `"1–{n}"` for 2..=9 items, and `"1–9, 0"` for 10+ items.
+pub(crate) fn quick_digit_range(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1".into()),
+        2..=9 => Some(format!("1–{count}")),
+        _ => Some("1–9, 0".into()),
+    }
+}
+
+/// Format the bottom hint-bar choose shortcut (`"1/Enter"`, `"1–5/Enter"`, `"1–9, 0/Enter"`, or `"Enter"`).
+pub(crate) fn quick_digit_choose_hint(count: usize) -> String {
+    match quick_digit_range(count) {
+        Some(range) => format!("{range}/Enter"),
+        None => "Enter".into(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Purpose {
     Replace {
@@ -581,6 +600,7 @@ impl App {
                 (i as Id, tag.label().to_string(), desc.to_string())
             })
             .collect();
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::RackAddModule {
                 instrument,
@@ -594,7 +614,12 @@ impl App {
             searching: false,
             cursor: 0,
         });
-        self.status = "Add module · j/k select · 1–9, 0 or Enter add · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => {
+                format!("Add module · j/k select · {digits} or Enter add · Esc cancel")
+            }
+            None => "Add module · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -644,6 +669,7 @@ impl App {
                 "Scan a folder of audio files into key-mapped kit zones".into(),
             ),
         ];
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::RackAddZone { instrument },
             title: format!("ADD ZONE · {inst_name}"),
@@ -653,7 +679,10 @@ impl App {
             searching: false,
             cursor: 0,
         });
-        self.status = "Add zone · 1–7 or Enter choose · / filter · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => format!("Add zone · {digits} or Enter choose · / filter · Esc cancel"),
+            None => "Add zone · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1020,6 +1049,7 @@ impl App {
             actions.push(action);
             items.push((idx as Id, name, detail));
         }
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::LinkMenu { actions },
             title,
@@ -1029,38 +1059,42 @@ impl App {
             searching: false,
             cursor: 0,
         });
-        self.status = "Links · 1–9 / Enter choose · / filter · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => format!("Links · {digits} / Enter choose · / filter · Esc cancel"),
+            None => "Links · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
     pub(crate) fn open_graph_add_picker(&mut self) -> Result<Outcome> {
+        let items = vec![
+            (
+                0,
+                "Add Channel Send…".into(),
+                "Route an Audio or Group channel to a Return bus (s)".into(),
+            ),
+            (
+                1,
+                "Add Modulation…".into(),
+                "Connect a Values pattern to any Rack, Effect, Channel, or Macro target (m)".into(),
+            ),
+            (
+                2,
+                "Add Sidechain Duck…".into(),
+                "Trigger gain ducking on a channel from a Part (d)".into(),
+            ),
+        ];
+        let choose = quick_digit_choose_hint(items.len());
         self.open_picker(Picker {
             purpose: Purpose::GraphAdd,
             title: "ADD GRAPH CONNECTION".into(),
-            items: vec![
-                (
-                    0,
-                    "Add Channel Send…".into(),
-                    "Route an Audio or Group channel to a Return bus (s)".into(),
-                ),
-                (
-                    1,
-                    "Add Modulation…".into(),
-                    "Connect a Values pattern to any Rack, Effect, Channel, or Macro target (m)"
-                        .into(),
-                ),
-                (
-                    2,
-                    "Add Sidechain Duck…".into(),
-                    "Trigger gain ducking on a channel from a Part (d)".into(),
-                ),
-            ],
+            items,
             query: String::new(),
             searching: false,
             cursor: 0,
             current: None,
         });
-        self.status = "Add Graph connection · j/k select · 1–3/Enter choose · Esc cancel".into();
+        self.status = format!("Add Graph connection · j/k select · {choose} choose · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1096,6 +1130,7 @@ impl App {
             "Add Mixer Channel…".into(),
             "Create a new Audio, Group, or Return channel".into(),
         ));
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MixerAdd { channel },
             title: format!("ADD TO MIXER · {ch_name}"),
@@ -1105,7 +1140,12 @@ impl App {
             searching: false,
             cursor: 0,
         });
-        self.status = "Add to mixer · 1–4 / Enter choose · / filter · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => {
+                format!("Add to mixer · {digits} / Enter choose · / filter · Esc cancel")
+            }
+            None => "Add to mixer · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1198,6 +1238,7 @@ impl App {
                 .map(|i| i as Id)
         };
         let cursor = current.unwrap_or(0) as usize;
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MidiProfile,
             title: "MIDI CONTROLLER PROFILE".into(),
@@ -1207,7 +1248,12 @@ impl App {
             searching: false,
             cursor,
         });
-        self.status = "MIDI Profile · 1–5 / Enter choose · / filter · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => {
+                format!("MIDI Profile · {digits} / Enter choose · / filter · Esc cancel")
+            }
+            None => "MIDI Profile · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1249,6 +1295,7 @@ impl App {
                 "Replaces this instrument's Rack zones with the sliced kit (single undoable step)".into(),
             ),
         ];
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::SliceToKit {
                 instrument,
@@ -1262,7 +1309,10 @@ impl App {
             searching: false,
             cursor: 0,
         });
-        self.status = "Slice to Rack Kit · 1–3 / Enter choose · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => format!("Slice to Rack Kit · {digits} / Enter choose · Esc cancel"),
+            None => "Slice to Rack Kit · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1332,6 +1382,7 @@ impl App {
                 "Hann fade-out (cursor or default)".into(),
             ),
         ];
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::SampleEdit {
                 instrument,
@@ -1345,7 +1396,10 @@ impl App {
             searching: false,
             cursor: if has_crop { 0 } else { 1 },
         });
-        self.status = "Offline Sample Edit · 1–5 / Enter apply · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => format!("Offline Sample Edit · {digits} / Enter apply · Esc cancel"),
+            None => "Offline Sample Edit · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1367,6 +1421,7 @@ impl App {
             .iter()
             .position(|&m| m == self.config.midi_pad_mode)
             .unwrap_or(0);
+        let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::MidiPadMode,
             title: "PERFORMANCE PAD MODE".into(),
@@ -1376,7 +1431,10 @@ impl App {
             searching: false,
             cursor: current,
         });
-        self.status = "Pad Mode · 1–3 / Enter choose · Esc cancel".into();
+        self.status = match quick_digit_range(count) {
+            Some(digits) => format!("Pad Mode · {digits} / Enter choose · Esc cancel"),
+            None => "Pad Mode · Esc cancel".into(),
+        };
         Ok(Outcome::default())
     }
 
@@ -1729,6 +1787,10 @@ impl App {
 
     pub fn picker_query(&self) -> &str {
         self.modal.picker().map_or("", |p| p.query.as_str())
+    }
+
+    pub(crate) fn picker_visible_count(&self) -> usize {
+        self.modal.picker().map_or(0, |p| p.visible().len())
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
@@ -2281,5 +2343,26 @@ impl App {
         };
         out.merge(edit);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_digit_range_and_choose_hint_track_visible_count() {
+        assert_eq!(quick_digit_range(0), None);
+        assert_eq!(quick_digit_range(1).as_deref(), Some("1"));
+        assert_eq!(quick_digit_range(5).as_deref(), Some("1–5"));
+        assert_eq!(quick_digit_range(9).as_deref(), Some("1–9"));
+        assert_eq!(quick_digit_range(10).as_deref(), Some("1–9, 0"));
+        assert_eq!(quick_digit_range(14).as_deref(), Some("1–9, 0"));
+
+        assert_eq!(quick_digit_choose_hint(0), "Enter");
+        assert_eq!(quick_digit_choose_hint(1), "1/Enter");
+        assert_eq!(quick_digit_choose_hint(5), "1–5/Enter");
+        assert_eq!(quick_digit_choose_hint(9), "1–9/Enter");
+        assert_eq!(quick_digit_choose_hint(10), "1–9, 0/Enter");
     }
 }

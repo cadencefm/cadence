@@ -13,6 +13,17 @@ pub const LANE_KEYS: [char; 10] = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 
 /// Keys that move the song to a section in Jam and on Alt, in section order.
 pub const SECTION_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 
+/// Keep landed/cancelled status lines readable when many changes fire on the same boundary:
+/// up to 3 labels render verbatim; 4+ collapse to the first 2 plus `+{remaining} more`.
+fn summarize_change_labels(labels: &[String]) -> String {
+    if labels.len() <= 3 {
+        labels.join(" · ")
+    } else {
+        let remaining = labels.len() - 2;
+        format!("{} · {} · +{remaining} more", labels[0], labels[1])
+    }
+}
+
 impl App {
     /// Lanes strictly in the active bank (`10` per bank).
     pub fn bank_lanes(&self) -> Vec<Id> {
@@ -146,6 +157,19 @@ impl App {
         Ok(())
     }
 
+    /// Format a transport step as its musical `bar.beat.step` song position,
+    /// matching the transport header (raw step during solo audition, timeline-mapped
+    /// song position otherwise).
+    pub(crate) fn transport_step_position_label(&self, transport_step: u64) -> String {
+        let step = if self.is_solo_auditioning() {
+            transport_step
+        } else {
+            let clamped = transport_step.max(self.live.heard_segment().from);
+            self.song_position(clamped)
+        };
+        position_label(step)
+    }
+
     pub(super) fn record_landed(&mut self, landed: Vec<Landed>) {
         if landed.is_empty() {
             return;
@@ -155,10 +179,11 @@ impl App {
             take.record(&landed);
             self.takes.saved = false;
         }
+        let landed_at = landed.last().map_or(0, |l| l.at);
         self.status = format!(
             "Landed at {} · {}",
-            position_label(landed.last().map_or(0, |l| l.at)),
-            labels.join(" · ")
+            self.transport_step_position_label(landed_at),
+            summarize_change_labels(&labels)
         );
     }
 
@@ -208,22 +233,26 @@ impl App {
     }
 
     /// Propagate a live-flag change. Lane mutes/solos land on the boundary when
-    /// playing; channel mutes/solos affect the static mixer and take effect now.
+    /// playing; channel mutes/solos affect the static mixer and take effect now
+    /// without landing pending launches, lane flags, or timeline remaps.
+    /// Returns `true` when a lane-flag change remains queued for a future boundary.
     fn live_flags_changed(
         &mut self,
         previous: &LiveFlags,
         boundary: Boundary,
         label: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut enqueued = false;
         if !previous.mixer_compatible(self.doc.flags()) {
-            let landed = self.live.land_all();
-            self.record_landed(landed);
-            self.live.reset_heard(self.doc.project(), self.doc.flags());
+            self.live.apply_channel_flags(self.doc.flags());
             if let Some(take) = self.takes.active.as_mut() {
-                take.record_flags(self.live.next_step, self.doc.flags().clone(), label);
+                take.record_flags(self.live.next_step, self.live.heard_flags().clone(), label);
                 self.takes.saved = false;
             }
-        } else {
+        }
+        let lane_changed = previous.muted_lanes != self.doc.flags().muted_lanes
+            || previous.solo_lanes != self.doc.flags().solo_lanes;
+        if lane_changed {
             let at = self.live.boundary(self.doc.project(), boundary)?;
             self.live.enqueue(
                 at,
@@ -233,9 +262,11 @@ impl App {
                 label.to_string(),
             );
             let landed = self.live.land_due();
+            enqueued = landed.is_empty();
             self.record_landed(landed);
         }
-        self.refresh_audio()
+        self.refresh_audio()?;
+        Ok(enqueued)
     }
 
     /// Lane and channel mute/solo are live state: saved as how you left them,
@@ -248,8 +279,12 @@ impl App {
         }
         self.live.sequence += 1;
         let boundary = self.doc.project().timing.launch;
-        self.live_flags_changed(&previous, boundary, &label)?;
-        self.status = self.describe_landing(&label);
+        let enqueued = self.live_flags_changed(&previous, boundary, &label)?;
+        self.status = if enqueued {
+            self.describe_landing(&label)
+        } else {
+            label
+        };
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -517,7 +552,7 @@ impl App {
         }
         format!(
             "{label} · lands at {} (in {} beats)",
-            position_label(pending.at),
+            self.transport_step_position_label(pending.at),
             beats_until(self.live.next_step, pending.at)
         )
     }
@@ -726,7 +761,7 @@ impl App {
             self.sync_flags_from_live()?;
         }
         self.refresh_audio()?;
-        self.status = format!("Cancelled {}", labels.join(" · "));
+        self.status = format!("Cancelled {}", summarize_change_labels(&labels));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -740,10 +775,12 @@ impl App {
         let has_section_jump = changes
             .iter()
             .any(|c| matches!(c, StagedChange::JumpSection { .. }));
+        let mut exited_solo_audition = false;
         if has_section_jump && self.is_solo_auditioning() {
             let stopped = self.stop_audition()?;
             out.live_notes_off.extend(stopped.live_notes_off);
             out.changed |= stopped.changed;
+            exited_solo_audition = true;
         }
 
         let at = self.live.boundary(self.doc.project(), boundary)?;
@@ -819,6 +856,10 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         if !self.transport.playing {
+            if exited_solo_audition {
+                out.transport
+                    .push(cadence_core::runtime::TransportIntent::Play { playing: false });
+            }
             if let Some(start_step) = landed_section_start {
                 self.arrange_ui.step = start_step;
                 self.select_at_cursor();
@@ -833,7 +874,7 @@ impl App {
         self.status = if self.transport.playing {
             format!(
                 "The staged change lands at {} (in {} beats)",
-                position_label(at),
+                self.transport_step_position_label(at),
                 beats_until(self.live.next_step, at)
             )
         } else {
@@ -1704,5 +1745,114 @@ mod tests {
         assert_eq!(ridden[0].1, Some(0.25));
         assert_eq!(ridden[1].1, None);
         assert!(ridden[1].0 > ridden[0].0);
+    }
+
+    #[test]
+    fn record_landed_and_describe_landing_report_song_position_after_cue_and_loop() {
+        let mut project = Project::demo();
+        project.bars = 164;
+        project.timing.launch = Boundary::Bar;
+        project.timing.late_tolerance_steps = 0;
+        let lane_id = project.lanes[0].id;
+        let part_id = project.parts[0].id;
+        let mut app = App::new_in_memory(project, "landed-song-bar.json".into()).unwrap();
+
+        // Advance 34 bars of transport from bar 1, then schedule a loop over bars 137-144.
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(34 * 16 - 4);
+        app.apply(Action::SetLoopRegion {
+            start_step: 136 * 16,
+            length_steps: 8 * 16,
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("lands at 137.1.1"),
+            "pending loop should report song position 137.1.1, got: {}",
+            app.status
+        );
+        app.advance(5);
+        assert!(
+            app.status.contains("Landed at 137.1.1 · Looping bars 137–144"),
+            "landed loop must report song bar 137.1.1 (not raw elapsed transport bar 035.1.1), got: {}",
+            app.status
+        );
+        assert_eq!(app.song_step_heard() / 16 + 1, 137);
+
+        // Launching a lane part while playing inside bars 137-144 also reports song position (138.1.1).
+        app.apply(Action::Launch {
+            lane: lane_id,
+            part: LanePart::new(part_id),
+            at: Some(Boundary::Bar),
+        })
+        .unwrap();
+        assert!(
+            app.status.contains("lands at 138.1.1"),
+            "pending launch inside loop should report 138.1.1, got: {}",
+            app.status
+        );
+        app.advance(16);
+        assert!(
+            app.status.contains("Landed at 138.1.1"),
+            "landed launch inside loop must report song position 138.1.1, got: {}",
+            app.status
+        );
+
+        // Late-tolerance snap right after cueing mid-bar to bar 137 clamps to segment start
+        // rather than falling back to the end of the song.
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(1);
+        app.apply(Action::CueSong {
+            step: 136 * 16,
+            play: true,
+        })
+        .unwrap();
+        assert_eq!(app.live.heard_segment().from, 1);
+        assert_eq!(app.transport_step_position_label(0), "137.1.1");
+        app.record_landed(vec![Landed {
+            at: 0,
+            change: Change::ReleaseAll,
+            label: "release all".into(),
+        }]);
+        assert_eq!(app.status, "Landed at 137.1.1 · release all");
+    }
+
+    #[test]
+    fn record_landed_keeps_up_to_three_labels_verbatim_and_summarizes_larger_batches() {
+        let mut app = App::new_in_memory(Project::demo(), "landed-summary.json".into()).unwrap();
+        let make_batch = |count: usize| -> Vec<Landed> {
+            (1..=count)
+                .map(|i| Landed {
+                    at: 16,
+                    change: Change::ReleaseAll,
+                    label: format!("Edit step {i}"),
+                })
+                .collect()
+        };
+
+        app.record_landed(make_batch(3));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · Edit step 3"
+        );
+
+        app.record_landed(make_batch(4));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +2 more"
+        );
+
+        app.record_landed(make_batch(16));
+        assert_eq!(
+            app.status,
+            "Landed at 002.1.1 · Edit step 1 · Edit step 2 · +14 more"
+        );
+        assert!(
+            app.status.len() < 80,
+            "summarized landed status must stay compact, got {} chars: {}",
+            app.status.len(),
+            app.status
+        );
     }
 }

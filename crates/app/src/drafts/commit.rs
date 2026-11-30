@@ -10,6 +10,7 @@ use super::workflow::WorkflowDraft;
 use crate::*;
 
 const CREATE_CHOICES: &[(char, &str, &str)] = &[
+    ('p', "Placed part", "Material + sound + lane + placement"),
     ('n', "Notes", "Literal note/chord source"),
     ('r', "Rhythm", "Trigger source"),
     ('d', "Degrees", "Held harmonic offsets"),
@@ -23,8 +24,7 @@ const CREATE_CHOICES: &[(char, &str, &str)] = &[
     ('b', "Part", "Material → instrument"),
     ('l', "Lane", "Arrangement lane"),
     ('o', "Placement", "Schedule a part"),
-    ('p', "Placed part", "Material + sound + lane + placement"),
-    ('t', "Section", "Named timeline section (1–0 jump)"),
+    ('t', "Section", "Named timeline section (Alt+1–0 jump)"),
     ('c', "Channel", "Audio, Group, or Return mixer bus"),
     ('f', "Effect", "Insert any of the 8 studio FX devices"),
     ('w', "Send", "Route channel send to a Return bus"),
@@ -150,7 +150,7 @@ impl PlanBuilder {
             placement: Placement {
                 id,
                 part,
-                start_step: spec.start_step,
+                start_step: spec.start_step as i32,
                 length_steps: spec.length_steps,
                 phase: spec.phase,
                 offset_steps: spec.offset_steps,
@@ -485,14 +485,33 @@ impl App {
                     self.workflow_context(),
                     &self.assets.presets,
                 );
-                self.modal = ActiveModal::Workflow {
-                    draft: Box::new(draft),
-                    origin,
-                };
-                self.input.mode = Mode::Workflow;
+                self.open_workflow_draft(draft, origin);
             }
         }
         Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_workflow_draft(&mut self, draft: WorkflowDraft, origin: Option<Navigation>) {
+        let status = match draft.kind() {
+            WorkflowKind::Bounce => {
+                "Bounce · Enter bounces now · s scope · r range · t target · n name · p trigger part · Esc cancel"
+                    .into()
+            }
+            WorkflowKind::Record => {
+                "Record Audio · Enter starts now · m mode · b bars · t target · n name · p arrange · Esc cancel"
+                    .into()
+            }
+            kind => format!(
+                "{} · Enter accept · Ctrl+Enter commit · Esc cancel",
+                kind.title()
+            ),
+        };
+        self.modal = ActiveModal::Workflow {
+            draft: Box::new(draft),
+            origin,
+        };
+        self.input.mode = Mode::Workflow;
+        self.status = status;
     }
 
     pub(crate) fn begin_workflow(&mut self, kind: WorkflowKind) -> Result<Outcome> {
@@ -508,11 +527,7 @@ impl App {
         self.clear_entry_state();
         let origin = Some(self.navigation());
         let draft = WorkflowDraft::new(kind, self.doc.project(), ctx, &self.assets.presets);
-        self.modal = ActiveModal::Workflow {
-            draft: Box::new(draft),
-            origin,
-        };
-        self.input.mode = Mode::Workflow;
+        self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
 
@@ -877,9 +892,10 @@ impl App {
                 name,
                 start_step,
                 length_steps,
+                harmony,
             } => {
                 let sec_id = id.unwrap_or_else(|| builder.id());
-                // Editing a section keeps the key and harmony it carries.
+                // Editing a section keeps its key and items while updating name, length, and harmony.
                 let carried = id.and_then(|edited| {
                     self.doc
                         .project()
@@ -893,6 +909,7 @@ impl App {
                         id: sec_id,
                         name: name.clone(),
                         length_steps: *length_steps,
+                        harmony: *harmony,
                         ..carried.unwrap_or_else(|| Section::new(sec_id, "", *length_steps))
                     },
                 });
@@ -1136,6 +1153,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::CREATE_CHOICES;
+    use crate::{App, Mode, WorkflowKind};
+    use cadence_core::material::Project;
     use std::collections::HashSet;
 
     #[test]
@@ -1154,5 +1173,35 @@ mod tests {
                 "Create menu has duplicate shortcut '{key}' on '{label}'"
             );
         }
+        let section_desc = CREATE_CHOICES
+            .iter()
+            .find(|&&(k, _, _)| k == 't')
+            .map(|&(_, _, d)| d)
+            .expect("Section entry");
+        assert!(
+            section_desc.contains("Alt+1–0"),
+            "Section create-menu hint must advertise Alt+1–0, got: {section_desc}"
+        );
+    }
+
+    #[test]
+    fn bounce_and_record_dialogs_open_through_workflow_draft_spot() {
+        let mut app = App::new_in_memory(Project::demo(), "wf-spot.json".into()).unwrap();
+
+        app.open_bounce_dialog().unwrap();
+        assert_eq!(app.input.mode, Mode::Workflow);
+        assert_eq!(
+            app.modal.workflow().map(|w| w.kind()),
+            Some(WorkflowKind::Bounce)
+        );
+        assert!(app.status.contains("Bounce · Enter bounces now"));
+
+        app.open_record_dialog().unwrap();
+        assert_eq!(app.input.mode, Mode::Workflow);
+        assert_eq!(
+            app.modal.workflow().map(|w| w.kind()),
+            Some(WorkflowKind::Record)
+        );
+        assert!(app.status.contains("Record Audio · Enter starts now"));
     }
 }

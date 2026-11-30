@@ -839,3 +839,241 @@ fn composition_graph_edit_macros_digits_and_declarative_overlays_work_end_to_end
     .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 }
+
+#[test]
+fn arrange_fold_edit_section_chain_keys_and_detail_part_reorder_hints_stay_conflict_free() {
+    let (_dir, mut app) = full_scope_app();
+
+    // 1. Arrange Normal hints clarify `r sec/lane`, `d/x/X dup/del/del sec`, `y/p yank/paste`,
+    //    and `f` fold across Placements & Overview.
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.arrange_ui.view = ArrangeView::Placements;
+    let arrange_norm_hints = app.hints();
+    assert!(
+        arrange_norm_hints
+            .iter()
+            .any(|(k, d)| k == "r" && d == "sec/lane"),
+        "Arrange Placements Normal hints must clarify `r sec/lane`, got {arrange_norm_hints:?}"
+    );
+    assert!(
+        arrange_norm_hints
+            .iter()
+            .any(|(k, d)| k == "d/x/X" && d == "dup/del/del sec"),
+        "Arrange Placements Normal hints must truthfully advertise `d/x/X dup/del/del sec`, got {arrange_norm_hints:?}"
+    );
+    assert!(
+        arrange_norm_hints
+            .iter()
+            .any(|(k, d)| k == "y/p" && d == "yank/paste"),
+        "Arrange Placements Normal hints must advertise `y/p yank/paste`, got {arrange_norm_hints:?}"
+    );
+    assert!(
+        arrange_norm_hints
+            .iter()
+            .any(|(k, d)| k.contains('f') && d.contains("fold")),
+        "Arrange Placements Normal hints must advertise `f` fold, got {arrange_norm_hints:?}"
+    );
+
+    // `f` is non-repeatable in Normal mode (toggle protection).
+    send_repeat(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(app.arrange_ui.folded_instruments.is_empty());
+
+    app.press_keys(["v", "o"]).unwrap();
+    assert_eq!(app.arrange_ui.view, ArrangeView::Overview);
+    let eval_hints = app.hints();
+    assert!(
+        eval_hints.iter().any(|(k, d)| k == "r" && d == "sec/lane"),
+        "Arrange Overview Normal hints must clarify `r sec/lane`, got {eval_hints:?}"
+    );
+    assert!(
+        eval_hints.iter().any(|(k, d)| k == "f" && d == "fold"),
+        "Arrange Overview Normal hints must advertise `f fold`, got {eval_hints:?}"
+    );
+    app.press_keys(["v", "p"]).unwrap();
+
+    // Pattern Notes and Pattern Values Normal hints advertise `y/p yank/paste`.
+    for pat_name in ["Motif", "ScopeVal"] {
+        let pat_id = app
+            .project()
+            .patterns
+            .iter()
+            .find(|p| p.name == pat_name)
+            .unwrap()
+            .id;
+        app.apply(Action::SelectPattern { pattern: pat_id })
+            .unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        let pat_hints = app.hints();
+        assert!(
+            pat_hints
+                .iter()
+                .any(|(k, d)| k == "y/p" && d == "yank/paste"),
+            "Pattern {pat_name} Normal hints must advertise `y/p yank/paste`, got {pat_hints:?}"
+        );
+    }
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.arrange_ui.view = ArrangeView::Placements;
+
+    // 2. Arrange Mode::Edit advertises `s`, `o/c/D`, `w`, and preserves global `u/U` undo/redo.
+    app.press_keys(["e"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+    let arrange_edit_hints = app.hints();
+    for required in ["s", "o/c/D", "w", "u/U"] {
+        assert!(
+            arrange_edit_hints.iter().any(|(k, _)| k == required),
+            "Arrange Edit hints must include {required:?}, got {arrange_edit_hints:?}"
+        );
+    }
+    // Global `u` inside Arrange Edit remains Undo (not shadowed by Detach `D`).
+    let bpm_before = app.project().bpm;
+    app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
+    assert_eq!(app.project().bpm, 135.0);
+    app.press_keys(["u"]).unwrap();
+    assert_eq!(app.project().bpm, bpm_before);
+    app.press_keys(["Esc"]).unwrap();
+
+    // 3. Detail::Part Mode::Edit advertises `J/K` as `reorder chain`.
+    let part_id = app.project().parts[0].id;
+    app.open_part(part_id).unwrap();
+    app.press_keys(["e"]).unwrap();
+    assert_eq!(app.mode_name(), "EDIT");
+    let part_edit_hints = app.hints();
+    assert!(
+        part_edit_hints
+            .iter()
+            .any(|(k, d)| k == "J/K" && d == "reorder chain"),
+        "DetailPart Edit hints must advertise `J/K reorder chain`, got {part_edit_hints:?}"
+    );
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_accurate() {
+    let (_dir, mut app) = full_scope_app();
+
+    // 1. PatternDerived Normal hints include `("y", "yank")`.
+    let derived_id = app
+        .project()
+        .patterns
+        .iter()
+        .find(|p| !p.kind.sources().is_empty())
+        .expect("derived pattern")
+        .id;
+    app.apply(Action::SelectPattern {
+        pattern: derived_id,
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    let derived_hints = app.hints();
+    assert!(
+        derived_hints.iter().any(|(k, d)| k == "y" && d == "yank"),
+        "PatternDerived Normal hints must include `y yank`, got {derived_hints:?}"
+    );
+
+    // 2. FILES · EDIT bottom hint bar never duplicates `j/k` or `Esc`.
+    app.open_file_hub(FileHubTab::Export);
+    app.press_keys(["e"]).unwrap();
+    assert_eq!(app.mode_name(), "FILES · EDIT");
+    let export_edit_hints = app.hints();
+    let jk_count = export_edit_hints.iter().filter(|(k, _)| k == "j/k").count();
+    let esc_count = export_edit_hints.iter().filter(|(k, _)| k == "Esc").count();
+    assert_eq!(
+        jk_count, 1,
+        "FILES · EDIT hints must list `j/k` once, got {export_edit_hints:?}"
+    );
+    assert_eq!(
+        esc_count, 1,
+        "FILES · EDIT hints must list `Esc` once, got {export_edit_hints:?}"
+    );
+    assert!(
+        export_edit_hints
+            .iter()
+            .any(|(k, d)| k == "Esc" && d == "browse"),
+        "FILES · EDIT Esc hint must say `browse`, got {export_edit_hints:?}"
+    );
+    app.press_keys(["Esc", "Esc"]).unwrap();
+
+    // 3. Mode::Pick bottom hint bar reflects dynamic visible item count (`1–{n}/Enter`, `1/Enter`, `1–9, 0/Enter`).
+    app.open_deck(DeckKind::Mixer).unwrap();
+    app.selected_channel = ChannelRef::Master;
+    app.press_keys(["a"]).unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    let master_pick_hints = app.hints();
+    assert_eq!(
+        master_pick_hints[0],
+        ("1–3/Enter".to_string(), "choose".to_string()),
+        "3-item picker must advertise 1–3/Enter, got {master_pick_hints:?}"
+    );
+    // Filter down to 1 item -> dynamically switches to `1/Enter`.
+    app.press_keys([
+        KeyStep::stroke("/"),
+        KeyStep::text("Insert"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let filtered_pick_hints = app.hints();
+    assert_eq!(
+        filtered_pick_hints[0],
+        ("1/Enter".to_string(), "choose".to_string()),
+        "1-item filtered picker must advertise 1/Enter, got {filtered_pick_hints:?}"
+    );
+    app.press_keys(["Esc", "Esc"]).unwrap();
+
+    // Audio channel Add-to-mixer picker has 4 items -> `1–4/Enter`.
+    let audio_ch = app.project().mixer.channels[0].id;
+    app.selected_channel = ChannelRef::Channel(audio_ch);
+    app.press_keys(["a"]).unwrap();
+    assert_eq!(
+        app.hints()[0],
+        ("1–4/Enter".to_string(), "choose".to_string())
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // Rack Add Module picker has 10 items -> `1–9, 0/Enter`.
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.set_rack_tab(RackTab::Panel);
+    app.press_keys(["a"]).unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(
+        app.hints()[0],
+        ("1–9, 0/Enter".to_string(), "choose".to_string())
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 4. Links fallback status advertises `&` (never stale `e`).
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.press_keys(["&"]).unwrap();
+    assert!(
+        app.status.contains("press & for links") && !app.status.contains("press e for links"),
+        "Links fallback status must advertise `&`, got: {}",
+        app.status
+    );
+
+    // 5. Palette offline sample actions advertise `"Sample: E"` (never stale `"Sample: e"`).
+    for (query, label) in [
+        ("reverse sample", "Reverse Sample Audio & Slices"),
+        ("fade in sample", "Fade In Sample"),
+        ("fade out sample", "Fade Out Sample"),
+    ] {
+        send(
+            &mut app,
+            KeyCode::Char('P'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(app.mode_name(), "PALETTE");
+        app.press_keys([KeyStep::text(query)]).unwrap();
+        let palette = app.palette_view().expect("palette view");
+        let item = palette
+            .items
+            .iter()
+            .find(|e| e.label == label)
+            .unwrap_or_else(|| panic!("missing palette item '{label}' for query '{query}'"));
+        assert_eq!(
+            item.shortcut, "Sample: E",
+            "palette item '{label}' must advertise 'Sample: E', got {:?}",
+            item.shortcut
+        );
+        app.press_keys(["Esc"]).unwrap();
+    }
+}

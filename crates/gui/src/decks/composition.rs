@@ -120,3 +120,94 @@ pub fn draw_composition(
 
     dl.pop_clip();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::{CompositionColumn, CompositionEdge};
+
+    #[test]
+    fn composition_graph_draws_dashed_side_wires_and_balances_clips() {
+        let theme = Theme::cadence_dark();
+        let view = CompositionDeckView {
+            columns: vec![
+                CompositionColumn {
+                    title: "SOURCES".into(),
+                    nodes: vec![
+                        CompositionNode {
+                            target: CompositionTarget::Pattern(1),
+                            name: "Lift".into(),
+                            badge: "VALUES".into(),
+                            detail: "128 steps · Chorus harmony".into(),
+                            color_index: 1,
+                            sounding: true,
+                            unused: false,
+                            selected: true,
+                            in_path: true,
+                        },
+                        CompositionNode {
+                            target: CompositionTarget::Pattern(2),
+                            name: "Lead motif".into(),
+                            badge: "NOTES".into(),
+                            detail: "16 steps".into(),
+                            color_index: 0,
+                            sounding: true,
+                            unused: false,
+                            selected: false,
+                            in_path: false,
+                        },
+                    ],
+                },
+                CompositionColumn {
+                    title: "PARTS".into(),
+                    nodes: vec![CompositionNode {
+                        target: CompositionTarget::Part(3),
+                        name: "Lead".into(),
+                        badge: "PART".into(),
+                        detail: String::new(),
+                        color_index: 0,
+                        sounding: true,
+                        unused: false,
+                        selected: false,
+                        in_path: true,
+                    }],
+                },
+            ],
+            edges: vec![
+                CompositionEdge {
+                    from_col: 0,
+                    from_row: 0,
+                    to_col: 1,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Side,
+                    highlighted: true,
+                    color_index: 1,
+                },
+                CompositionEdge {
+                    from_col: 0,
+                    from_row: 1,
+                    to_col: 1,
+                    to_row: 0,
+                    kind: CompositionEdgeKind::Main,
+                    highlighted: false,
+                    color_index: 0,
+                },
+            ],
+            selected_col: 0,
+            selected_row: 0,
+            selected_summary: "Lift · Values · 128 steps".into(),
+        };
+        let mut dl = DisplayList::new(960.0, 480.0, 1.0);
+        draw_composition(
+            &mut dl,
+            Rect::new(0.0, 0.0, 960.0, 480.0),
+            &view,
+            true,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl.current_clip(), dl.viewport);
+        assert!(dl.base.texts.iter().any(|t| t.text.contains("Lift")));
+        assert!(dl.base.texts.iter().any(|t| t.text.contains("Lead")));
+    }
+}

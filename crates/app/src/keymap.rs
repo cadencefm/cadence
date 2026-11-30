@@ -316,6 +316,7 @@ pub(crate) enum NormalVerb {
     SetLoopEnd,
     ToggleLaneMute,
     ToggleLaneSolo,
+    ToggleFoldSharedLanes,
 
     // Mixer & Channel/Effect verbs
     ClearChannelMeters,
@@ -629,6 +630,12 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
         ScopeSet::ArrangeAll,
         ch('s'),
         NormalVerb::ToggleLaneSolo,
+        false,
+    ),
+    bind(
+        ScopeSet::ArrangeAll,
+        ch('f'),
+        NormalVerb::ToggleFoldSharedLanes,
         false,
     ),
     bind(
@@ -1446,6 +1453,10 @@ pub(crate) enum EditVerb {
     DeletePlacement,
     EditArrangeTarget,
     TogglePlacementScope,
+    SilenceLaneAtCursor,
+    CaptureIntoSection,
+    DetachSectionAtCursor,
+    WrapPlacementChain,
 
     // Pattern Notes sculpting inside Edit
     EditNotePitch { direction: i8, octave: bool },
@@ -2053,6 +2064,30 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
         ScopeSet::Exact(NormalScope::ArrangePlacements),
         ch('o'),
         EditVerb::TogglePlacementScope,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::ArrangePlacements),
+        ch('s'),
+        EditVerb::SilenceLaneAtCursor,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::ArrangePlacements),
+        ch('c'),
+        EditVerb::CaptureIntoSection,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::ArrangePlacements),
+        ch('D'),
+        EditVerb::DetachSectionAtCursor,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::ArrangePlacements),
+        ch('w'),
+        EditVerb::WrapPlacementChain,
         false,
     ),
     // --- Pattern Notes sculpting inside Edit ---
@@ -4779,6 +4814,7 @@ mod tests {
             NormalVerb::SetLoopEnd,
             NormalVerb::ToggleLaneMute,
             NormalVerb::ToggleLaneSolo,
+            NormalVerb::ToggleFoldSharedLanes,
             NormalVerb::ClearChannelMeters,
             NormalVerb::ToggleMixerInsertBypass,
             NormalVerb::ChannelBypassOrJumpPrev,
@@ -4943,6 +4979,7 @@ mod tests {
                 | NormalVerb::SetLoopEnd
                 | NormalVerb::ToggleLaneMute
                 | NormalVerb::ToggleLaneSolo
+                | NormalVerb::ToggleFoldSharedLanes
                 | NormalVerb::ClearChannelMeters
                 | NormalVerb::ToggleMixerInsertBypass
                 | NormalVerb::ChannelBypassOrJumpPrev
@@ -5113,6 +5150,10 @@ mod tests {
             EditVerb::DeletePlacement,
             EditVerb::EditArrangeTarget,
             EditVerb::TogglePlacementScope,
+            EditVerb::SilenceLaneAtCursor,
+            EditVerb::CaptureIntoSection,
+            EditVerb::DetachSectionAtCursor,
+            EditVerb::WrapPlacementChain,
             EditVerb::EditNotePitch {
                 direction: -1,
                 octave: false,
@@ -5228,6 +5269,10 @@ mod tests {
                 | EditVerb::DeletePlacement
                 | EditVerb::EditArrangeTarget
                 | EditVerb::TogglePlacementScope
+                | EditVerb::SilenceLaneAtCursor
+                | EditVerb::CaptureIntoSection
+                | EditVerb::DetachSectionAtCursor
+                | EditVerb::WrapPlacementChain
                 | EditVerb::EditNotePitch { .. }
                 | EditVerb::EditNoteGate { .. }
                 | EditVerb::EditNoteVelocity { .. }
@@ -5656,6 +5701,7 @@ mod tests {
                     | NormalVerb::DeleteArrangeTarget
                     | NormalVerb::ToggleLaneMute
                     | NormalVerb::ToggleLaneSolo
+                    | NormalVerb::ToggleFoldSharedLanes
                     | NormalVerb::DeleteChannel
                     | NormalVerb::DeleteEffect
                     | NormalVerb::ToggleChannelMute

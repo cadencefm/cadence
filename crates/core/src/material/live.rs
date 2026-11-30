@@ -78,7 +78,7 @@ impl Override {
             return None;
         }
         let base = match self.part.phase {
-            PhaseMode::Song => {
+            PhaseMode::Song | PhaseMode::Section => {
                 let song = match timeline {
                     Some(seg) => seg
                         .song_step(step, song_length)
@@ -90,6 +90,34 @@ impl Override {
             PhaseMode::Restart => i64::try_from(step.checked_sub(self.anchor)?).ok()?,
         };
         Some(base + i64::from(self.part.offset_steps))
+    }
+
+    /// Source time for a transport step resolved against `project`, honoring
+    /// `PhaseMode::Section` relative to the covering section instance's origin (or falling
+    /// back to song time outside any section).
+    pub fn pattern_time_in(
+        &self,
+        project: &Project,
+        step: u64,
+        timeline: Option<Segment>,
+    ) -> Option<i64> {
+        let song_length = project.arrangement_steps() as u64;
+        if self.part.phase != PhaseMode::Section {
+            return self.pattern_time(step, timeline, song_length);
+        }
+        if step < self.anchor {
+            return None;
+        }
+        let song = match timeline {
+            Some(seg) => seg
+                .song_step(step, song_length)
+                .or_else(|| seg.song_step_unbounded(step))?,
+            None => step,
+        };
+        let origin = project
+            .instance_at(song)
+            .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
+        Some(i64::try_from(song).ok()? - origin + i64::from(self.part.offset_steps))
     }
 }
 
@@ -180,7 +208,9 @@ impl Project {
         let Some(played) = ctx.sheets.at(lane.id, song_step) else {
             return Ok(());
         };
-        let place = played.placement.as_ref();
+        let Some(place) = played.as_play() else {
+            return Ok(());
+        };
         let Some(part) = self.part(place.part) else {
             return Ok(());
         };
@@ -189,15 +219,20 @@ impl Project {
         {
             return Ok(());
         }
-        let local = (song_step - u64::from(place.start_step)) as u32;
-        let source = |local_step: u32| super::compile::StepSource {
-            time: place.pattern_time(place.start_step + local_step),
-            song_step: Some(u64::from(place.start_step + local_step)),
-            exception: place
-                .exceptions
-                .iter()
-                .find(|o| o.step == local_step)
-                .map(|o| &o.value),
+        let local = (song_step as i64 - i64::from(place.start_step)) as u32;
+        let owner = played.instance;
+        let source = |local_step: u32| {
+            let at_step = i64::from(place.start_step) + i64::from(local_step);
+            super::compile::StepSource {
+                time: place.pattern_time(at_step),
+                song_step: u64::try_from(at_step).ok(),
+                owner,
+                exception: place
+                    .exceptions
+                    .iter()
+                    .find(|o| o.step == local_step)
+                    .map(|o| &o.value),
+            }
         };
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
@@ -357,12 +392,13 @@ impl Project {
                     // swing grid of the song step it sounds over.
                     let song_length = song.arrangement_steps() as u64;
                     let source = |at_step: u64| {
-                        let time = active.pattern_time(at_step, segment.timeline, song_length)?;
+                        let time = active.pattern_time_in(song, at_step, segment.timeline)?;
                         Some(super::compile::StepSource {
                             time,
                             song_step: segment
                                 .timeline
                                 .and_then(|tl| tl.song_step(at_step, song_length)),
+                            owner: None,
                             exception: None,
                         })
                     };

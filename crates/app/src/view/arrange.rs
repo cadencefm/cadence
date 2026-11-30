@@ -1,7 +1,7 @@
 //! Semantic Arrange deck view (Placements, Evaluated Overview, Evaluated Lane Roll).
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
-use cadence_core::material::{Id, ItemPhase, PhaseMode, Sheet};
+use cadence_core::material::{Id, PhaseMode, PlayedKind, Sheet};
 use cadence_core::mixer::ChannelRef;
 use cadence_core::music::note_name;
 use cadence_core::runtime::AudioSnapshot;
@@ -60,6 +60,8 @@ pub struct ArrangeLaneRow {
     pub shares_instrument_above: bool,
     /// True when this lane and the lane below it play an instrument in common.
     pub shares_instrument_below: bool,
+    /// When folded, the number of shared-instrument lanes collapsed into this row (`>= 2`).
+    pub folded_count: Option<usize>,
     pub selected: bool,
     pub muted: bool,
     pub solo: bool,
@@ -90,6 +92,8 @@ pub struct ArrangePlacementBlock {
     pub own: bool,
     pub phase_restart: bool,
     pub has_exceptions: bool,
+    /// True when this block represents an explicit `Item::Silence` masking lower sheets.
+    pub is_silence: bool,
     /// True for the block the cursor is on: the whole placement, or the section's block
     /// in the instance under the cursor. It is what the placement keys act on.
     pub selected: bool,
@@ -212,114 +216,201 @@ impl App {
             sheets
                 .at(lane, u64::from(self.arrange_ui.step))
                 .filter(|played| played.instance.is_some())
-                .map(|played| played.placement.id)
+                .map(cadence_core::material::Played::id)
         });
-        let lanes: Vec<ArrangeLaneRow> = project
-            .lanes
+        let groups = self.arrange_visible_groups();
+        let mut lane_to_row: std::collections::HashMap<Id, (Id, usize)> =
+            std::collections::HashMap::with_capacity(project.lanes.len());
+        for group in &groups {
+            for &lid in &group.lane_ids {
+                lane_to_row.insert(lid, (group.primary_lane_id, group.primary_lane_index));
+            }
+        }
+        let group_shares =
+            |a: &crate::arrangement::ArrangeVisibleGroup,
+             b: &crate::arrangement::ArrangeVisibleGroup| {
+                a.lane_ids.iter().any(|&la| {
+                    project.lane(la).is_some_and(|lane_a| {
+                        b.lane_ids.iter().any(|&lb| {
+                            project.lane(lb).is_some_and(|lane_b| {
+                                project.lanes_share_an_instrument(lane_a, lane_b)
+                            })
+                        })
+                    })
+                })
+            };
+
+        let lanes: Vec<ArrangeLaneRow> = groups
             .iter()
             .enumerate()
-            .map(|(index, lane)| {
+            .filter_map(|(g_idx, group)| {
+                let primary_lane = project.lane(group.primary_lane_id)?;
                 let key_char = bank_lanes
                     .iter()
-                    .position(|&id| id == lane.id)
+                    .position(|&id| id == primary_lane.id)
                     .and_then(|pos| LANE_KEYS.get(pos).copied());
-                let placements = sheets
-                    .lane(lane.id)
-                    .iter()
-                    .map(|played| {
-                        let p = played.placement.as_ref();
+                let folded_count = group.folded_instrument.map(|_| group.lane_ids.len());
+                let name = match group.folded_instrument {
+                    Some(inst_id) => project
+                        .instrument(inst_id)
+                        .map_or_else(|| primary_lane.name.clone(), |i| i.name.clone()),
+                    None => primary_lane.name.clone(),
+                };
+                let mut placements: Vec<ArrangePlacementBlock> = Vec::new();
+                let mut override_info: Option<ArrangeOverrideRow> = None;
+                let mut pending: Vec<ArrangeMark> = Vec::new();
+                let mut staged: Vec<ArrangeMark> = Vec::new();
+                let mut meter_observed = false;
+                let mut meter_peak_acc = [0.0_f32; 2];
+                let mut meter_hot = false;
+                let mut meter_clipped = false;
+
+                for &lane_id in &group.lane_ids {
+                    let Some(lane) = project.lane(lane_id) else {
+                        continue;
+                    };
+                    for played in sheets.lane(lane.id) {
                         let under_cursor = Some(lane.id) == self.selected_lane
                             && played.covers(u64::from(self.arrange_ui.step));
-                        let cursor_item = item_under_cursor == Some(p.id);
-                        ArrangePlacementBlock {
-                            id: p.id,
-                            part_id: p.part,
+                        let played_id = played.id();
+                        let cursor_item = item_under_cursor == Some(played_id);
+                        let section = played
+                            .instance
+                            .and_then(|instance| project.section(instance.section))
+                            .map(|section| section.name.clone());
+                        let block = match &played.kind {
+                            PlayedKind::Play(p) => ArrangePlacementBlock {
+                                id: p.id,
+                                part_id: p.part,
+                                part_name: self
+                                    .part(p.part)
+                                    .map_or_else(|| "?".into(), |part| part.name.clone()),
+                                start_step: played.from,
+                                length_steps: played.until - played.from,
+                                section,
+                                own: played.sheet == Sheet::Instance,
+                                // A section's item restarts only when it was written to.
+                                phase_restart: match played.item_phase {
+                                    Some(phase) => phase == PhaseMode::Restart,
+                                    None => p.phase == PhaseMode::Restart,
+                                },
+                                has_exceptions: !p.exceptions.is_empty(),
+                                is_silence: false,
+                                selected: match played.instance {
+                                    None => Some(p.id) == self.selected_placement,
+                                    Some(_) => under_cursor,
+                                },
+                                linked: played.sheet == Sheet::Section
+                                    && cursor_item
+                                    && !under_cursor,
+                            },
+                            PlayedKind::Silence { id, .. } => ArrangePlacementBlock {
+                                id: *id,
+                                part_id: 0,
+                                part_name: "Silence".into(),
+                                start_step: played.from,
+                                length_steps: played.until - played.from,
+                                section,
+                                own: played.sheet == Sheet::Instance,
+                                phase_restart: false,
+                                has_exceptions: false,
+                                is_silence: true,
+                                selected: under_cursor,
+                                linked: played.sheet == Sheet::Section
+                                    && cursor_item
+                                    && !under_cursor,
+                            },
+                        };
+                        placements.push(block);
+                    }
+                    let lane_ov = self.override_from(lane.id).and_then(|from| {
+                        let state = self.live.lane_state(lane.id)?;
+                        Some(ArrangeOverrideRow {
+                            part_id: state.part.part,
                             part_name: self
-                                .part(p.part)
+                                .part(state.part.part)
                                 .map_or_else(|| "?".into(), |part| part.name.clone()),
-                            start_step: played.from,
-                            length_steps: played.until - played.from,
-                            section: played
-                                .instance
-                                .and_then(|instance| project.section(instance.section))
-                                .map(|section| section.name.clone()),
-                            own: played.sheet == Sheet::Instance,
-                            // A section's item restarts only when it was written to.
-                            phase_restart: match played.item_phase {
-                                Some(phase) => phase == ItemPhase::Restart,
-                                None => p.phase == PhaseMode::Restart,
-                            },
-                            has_exceptions: !p.exceptions.is_empty(),
-                            selected: match played.instance {
-                                None => Some(p.id) == self.selected_placement,
-                                Some(_) => under_cursor,
-                            },
-                            linked: played.sheet == Sheet::Section && cursor_item && !under_cursor,
+                            from_step: from,
+                            end_step: override_end,
+                        })
+                    });
+                    if self.config.show_arrange_lane_meters {
+                        let (pk, hot, clipped) = self.lane_meter_state(
+                            lane,
+                            lane_ov.as_ref().map(|ov| ov.part_id),
+                            snapshot,
+                        );
+                        if let Some(p) = pk {
+                            meter_observed = true;
+                            meter_peak_acc[0] = meter_peak_acc[0].max(p[0]);
+                            meter_peak_acc[1] = meter_peak_acc[1].max(p[1]);
                         }
-                    })
-                    .collect();
-                let override_info = self.override_from(lane.id).and_then(|from| {
-                    let state = self.live.lane_state(lane.id)?;
-                    Some(ArrangeOverrideRow {
-                        part_id: state.part.part,
-                        part_name: self
-                            .part(state.part.part)
-                            .map_or_else(|| "?".into(), |part| part.name.clone()),
-                        from_step: from,
-                        end_step: override_end,
-                    })
-                });
-                let pending = self
-                    .pending_on_lane(lane.id)
-                    .into_iter()
-                    .map(|(step, part)| ArrangeMark {
-                        step,
-                        label: part.map_or_else(
-                            || "■ rel".into(),
-                            |id| format!("◆ {}", self.part(id).map_or("?", |p| p.name.as_str())),
-                        ),
-                        is_release: part.is_none(),
-                    })
-                    .collect();
-                let staged = self
-                    .staged_on_lane(lane.id)
-                    .into_iter()
-                    .map(|(step, part)| ArrangeMark {
-                        step,
-                        label: part.map_or_else(
-                            || "□ rel".into(),
-                            |id| format!("◇ {}", self.part(id).map_or("?", |p| p.name.as_str())),
-                        ),
-                        is_release: part.is_none(),
-                    })
-                    .collect();
-                let (meter_peak, meter_hot, meter_clipped) = if self.config.show_arrange_lane_meters
-                {
-                    self.lane_meter_state(
-                        lane,
-                        override_info.as_ref().map(|ov| ov.part_id),
-                        snapshot,
-                    )
-                } else {
-                    (None, false, false)
-                };
-                let shares = |neighbour: Option<&cadence_core::material::Lane>| {
-                    neighbour.is_some_and(|other| project.lanes_share_an_instrument(lane, other))
-                };
-                ArrangeLaneRow {
-                    id: lane.id,
-                    index,
-                    name: lane.name.clone(),
+                        meter_hot |= hot;
+                        meter_clipped |= clipped;
+                    }
+                    if override_info.is_none() {
+                        override_info = lane_ov;
+                    }
+                    pending.extend(self.pending_on_lane(lane.id).into_iter().map(
+                        |(step, part)| ArrangeMark {
+                            step,
+                            label: part.map_or_else(
+                                || "■ rel".into(),
+                                |id| {
+                                    format!("◆ {}", self.part(id).map_or("?", |p| p.name.as_str()))
+                                },
+                            ),
+                            is_release: part.is_none(),
+                        },
+                    ));
+                    staged.extend(
+                        self.staged_on_lane(lane.id)
+                            .into_iter()
+                            .map(|(step, part)| ArrangeMark {
+                                step,
+                                label: part.map_or_else(
+                                    || "□ rel".into(),
+                                    |id| {
+                                        format!(
+                                            "◇ {}",
+                                            self.part(id).map_or("?", |p| p.name.as_str())
+                                        )
+                                    },
+                                ),
+                                is_release: part.is_none(),
+                            }),
+                    );
+                }
+                if group.lane_ids.len() > 1 {
+                    placements.sort_by_key(|b| (b.start_step, b.length_steps, b.id));
+                }
+                let meter_peak = meter_observed.then_some(meter_peak_acc);
+                Some(ArrangeLaneRow {
+                    id: group.primary_lane_id,
+                    index: group.primary_lane_index,
+                    name,
                     key_char,
-                    shares_instrument_above: shares(
-                        index.checked_sub(1).and_then(|i| project.lanes.get(i)),
-                    ),
-                    shares_instrument_below: shares(project.lanes.get(index + 1)),
-                    selected: Some(lane.id) == self.selected_lane,
-                    muted: self.flags().lane_muted(lane.id),
-                    solo: self.flags().lane_solo(lane.id),
-                    staged_mute: self.staged_lane_mute(lane.id),
-                    staged_solo: self.staged_lane_solo(lane.id),
+                    shares_instrument_above: g_idx
+                        .checked_sub(1)
+                        .and_then(|i| groups.get(i))
+                        .is_some_and(|prev| group_shares(group, prev)),
+                    shares_instrument_below: groups
+                        .get(g_idx + 1)
+                        .is_some_and(|next| group_shares(group, next)),
+                    folded_count,
+                    selected: self
+                        .selected_lane
+                        .is_some_and(|sel| group.lane_ids.contains(&sel)),
+                    muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
+                    solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
+                    staged_mute: group
+                        .lane_ids
+                        .iter()
+                        .find_map(|&id| self.staged_lane_mute(id)),
+                    staged_solo: group
+                        .lane_ids
+                        .iter()
+                        .find_map(|&id| self.staged_lane_solo(id)),
                     meter_peak,
                     meter_hot,
                     meter_clipped,
@@ -327,7 +418,7 @@ impl App {
                     override_info,
                     pending,
                     staged,
-                }
+                })
             })
             .collect();
 
@@ -353,11 +444,23 @@ impl App {
                 self.arrangement_projection(page_start_step as u32, page_steps, lane_filter)
             {
                 for n in proj.notes {
-                    let lane_index = project
-                        .lanes
-                        .iter()
-                        .position(|l| l.id == n.lane)
-                        .unwrap_or(0);
+                    let (lane_id, lane_index) = if self.arrange_ui.view == ArrangeView::Overview {
+                        lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
+                            let idx = project
+                                .lanes
+                                .iter()
+                                .position(|l| l.id == n.lane)
+                                .unwrap_or(0);
+                            (n.lane, idx)
+                        })
+                    } else {
+                        let idx = project
+                            .lanes
+                            .iter()
+                            .position(|l| l.id == n.lane)
+                            .unwrap_or(0);
+                        (n.lane, idx)
+                    };
                     min_midi = min_midi.min(n.midi);
                     max_midi = max_midi.max(n.midi);
                     let is_selected = !marked_selected && Some(n.key) == selected_event;
@@ -371,7 +474,7 @@ impl App {
                         midi: n.midi,
                         note_name: note_name(n.midi),
                         velocity: n.velocity,
-                        lane_id: n.lane,
+                        lane_id,
                         lane_index,
                         local_exception: n.local_exception,
                         live_override: false,
@@ -384,33 +487,48 @@ impl App {
             // Lane Roll display both the underlying arrangement ghost and the live notes.
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_bars * 16) as u64;
-            for lane_row in &lanes {
-                if lane_filter.is_some_and(|id| id != lane_row.id)
-                    || !self.flags().lane_enabled(lane_row.id)
+            for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
+                if lane_filter.is_some_and(|id| id != orig_lane.id)
+                    || !self.flags().lane_enabled(orig_lane.id)
                 {
                     continue;
                 }
-                let Some(ov) = &lane_row.override_info else {
+                let Some(from_step) = self.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.live.lane_state(lane_row.id) else {
+                let Some(state) = self.live.lane_state(orig_lane.id) else {
                     continue;
                 };
-                let Some(part) = project.part(ov.part_id) else {
+                let Some(part) = project.part(state.part.part) else {
                     continue;
                 };
                 let Some(inst) = project.instrument(part.instrument) else {
                     continue;
                 };
+                let (row_lane_id, row_lane_index) = if self.arrange_ui.view == ArrangeView::Overview
+                {
+                    lane_to_row
+                        .get(&orig_lane.id)
+                        .copied()
+                        .unwrap_or((orig_lane.id, orig_idx))
+                } else {
+                    (orig_lane.id, orig_idx)
+                };
                 let ch_muted = self
                     .flags()
                     .channel_muted(ChannelRef::Channel(inst.channel));
-                let ov_start = ov.from_step.max(vis_start);
-                let ov_end = ov.end_step.min(vis_end);
+                let ov_start = from_step.max(vis_start);
+                let ov_end = override_end.min(vis_end);
                 let pattern_time = |song_step: u64| match state.part.phase {
                     PhaseMode::Song => song_step as i64 + i64::from(state.part.offset_steps),
+                    PhaseMode::Section => {
+                        let origin = project
+                            .instance_at(song_step)
+                            .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
+                        (song_step as i64 - origin) + i64::from(state.part.offset_steps)
+                    }
                     PhaseMode::Restart => {
-                        (song_step.saturating_sub(ov.from_step)) as i64
+                        (song_step.saturating_sub(from_step)) as i64
                             + i64::from(state.part.offset_steps)
                     }
                 };
@@ -421,7 +539,7 @@ impl App {
                         part,
                         song_step,
                         pattern_time(song_step),
-                        (song_step > ov.from_step).then(|| pattern_time(song_step - 1)),
+                        (song_step > from_step).then(|| pattern_time(song_step - 1)),
                     ) else {
                         continue;
                     };
@@ -438,8 +556,8 @@ impl App {
                             midi: note.midi,
                             note_name: note_name(note.midi),
                             velocity: note.velocity,
-                            lane_id: lane_row.id,
-                            lane_index: lane_row.index,
+                            lane_id: row_lane_id,
+                            lane_index: row_lane_index,
                             local_exception: false,
                             live_override: true,
                             selected: false,

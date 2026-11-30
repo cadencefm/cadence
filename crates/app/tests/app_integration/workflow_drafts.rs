@@ -392,10 +392,34 @@ fn invalid_fields_and_stale_references_remain_editable_and_do_not_guess() {
 }
 
 #[test]
-fn overlap_remains_an_error_regardless_of_live_mute_state() {
+fn same_lane_overlap_is_rejected_while_shared_instrument_across_lanes_is_allowed() {
     let p = Project::demo();
     let presets = PresetCatalog::empty();
-    let mut d = WorkflowDraft::new(
+
+    // Same-lane overlap on lane 1 (already occupied at bars 1..=4) is rejected.
+    let mut same_lane = WorkflowDraft::new(
+        WorkflowKind::Place,
+        &p,
+        WorkflowContext {
+            part: Some(1),
+            lane: Some(1),
+            ..Default::default()
+        },
+        &presets,
+    );
+    accept(&mut same_lane, &p);
+    accept(&mut same_lane, &p);
+    text(&mut same_lane, &p, "1\n1\ns");
+    assert_eq!(accept(&mut same_lane, &p), WorkflowOutcome::Continue);
+    assert!(same_lane
+        .view(&p)
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("overlaps existing material in this lane"));
+
+    // Cross-lane overlap sharing instrument 1 on lane 3 (empty at bar 1) succeeds.
+    let mut shared_inst = WorkflowDraft::new(
         WorkflowKind::Place,
         &p,
         WorkflowContext {
@@ -405,16 +429,11 @@ fn overlap_remains_an_error_regardless_of_live_mute_state() {
         },
         &presets,
     );
-    accept(&mut d, &p);
-    accept(&mut d, &p);
-    text(&mut d, &p, "1\n1\ns");
-    assert_eq!(accept(&mut d, &p), WorkflowOutcome::Continue);
-    assert!(d
-        .view(&p)
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("instrument already plays"));
+    accept(&mut shared_inst, &p);
+    accept(&mut shared_inst, &p);
+    text(&mut shared_inst, &p, "1\n1\ns");
+    let plan = submitted(accept(&mut shared_inst, &p));
+    plan.validate(&p).unwrap();
 }
 
 #[test]
@@ -518,7 +537,7 @@ fn unified_sound_choice_and_rack_template_creation() {
     };
     assert_eq!(plan.sound, SoundChoice::Template(RackTemplate::Modular));
 
-    // 3. External Preset Kit ('d' -> '/tr-808\n' selects `tr-808` ahead of `tr-808-cl`).
+    // 3. External Preset Kit ('d' lists only Kit / multi-zone presets; '/tr-808\n' selects `tr-808` ahead of `tr-808-synth`).
     let mut d = WorkflowDraft::new(
         WorkflowKind::Instrument,
         &p,
@@ -532,7 +551,6 @@ fn unified_sound_choice_and_rack_template_creation() {
         .candidates
         .iter()
         .skip(2)
-        .take(6)
         .map(|c| c.label.clone())
         .collect();
     assert!(
@@ -540,7 +558,13 @@ fn unified_sound_choice_and_rack_template_creation() {
             && kit_candidates.iter().any(|l| l == "TR-808 Synth")
             && kit_candidates.iter().any(|l| l == "TR-909")
             && kit_candidates.iter().any(|l| l == "TR-909 Synth"),
-        "KitSource must list Kit presets first; top 6 were {kit_candidates:?}"
+        "KitSource must list Kit presets; got {kit_candidates:?}"
+    );
+    assert!(
+        !kit_candidates
+            .iter()
+            .any(|l| l == "Acid 303" || l == "TR-808 CL"),
+        "KitSource must exclude single-zone non-Kit presets; got {kit_candidates:?}"
     );
     text(&mut d, &p, "/tr-808\n");
     let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
@@ -548,13 +572,14 @@ fn unified_sound_choice_and_rack_template_creation() {
     };
     assert_eq!(plan.sound, SoundChoice::Preset("tr-808".into()));
 
+    // Single-zone Drum presets remain selectable via Synth -> Preset ('s').
     let mut d_cl = WorkflowDraft::new(
         WorkflowKind::Instrument,
         &p,
         WorkflowContext::default(),
         &presets,
     );
-    text(&mut d_cl, &p, "Claves\nd/tr-808-cl\n");
+    text(&mut d_cl, &p, "Claves\ns/tr-808-cl\n");
     let WorkflowPlan::Instrument(plan_cl) = finish(&mut d_cl, &p) else {
         panic!("expected instrument plan");
     };
@@ -670,4 +695,311 @@ fn unified_sound_choice_and_rack_template_creation() {
         .instruments
         .iter()
         .any(|i| i.name == "SerdeKit" && i.rack.zones.len() == 16));
+}
+
+#[test]
+fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
+    use cadence_app::{App, KeyStep};
+    use cadence_core::dsp::db_to_lin;
+    use cadence_core::mixer::ChannelRef;
+
+    let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.selected_channel = ChannelRef::Master;
+
+    let enter_fader = |app: &mut App, raw: &str| {
+        app.press_keys([
+            KeyStep::stroke("Enter"),
+            KeyStep::text(raw),
+            KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
+    };
+
+    enter_fader(&mut app, "0");
+    assert_eq!(app.project().mixer.master.strip.gain, 1.0);
+
+    enter_fader(&mut app, "-3");
+    assert!((app.project().mixer.master.strip.gain - db_to_lin(-3.0)).abs() < 1e-5);
+
+    enter_fader(&mut app, "-inf");
+    assert_eq!(app.project().mixer.master.strip.gain, 0.0);
+
+    enter_fader(&mut app, "50%");
+    assert!((app.project().mixer.master.strip.gain - 0.5).abs() < 1e-6);
+
+    enter_fader(&mut app, "0%");
+    assert_eq!(app.project().mixer.master.strip.gain, 0.0);
+}
+
+#[test]
+fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() {
+    use cadence_app::{Action, App, KeyStep};
+    use cadence_core::mixer::ChannelRef;
+
+    let mut app = App::new_in_memory(Project::demo(), "gm-channel.json".into()).unwrap();
+    // Demo lanes: lane 1 -> Lead (ch 1), lane 2 -> Bass (ch 2), lane 3 -> Kick (ch 3).
+    app.press_keys([KeyStep::text("ga")]).unwrap();
+    app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> ch 2)
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+    assert_eq!(app.selected_channel, ChannelRef::Channel(2));
+
+    // Pressing `g m` while already in Mixer preserves the current channel (including Master).
+    app.selected_channel = ChannelRef::Master;
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+    assert_eq!(app.selected_channel, ChannelRef::Master);
+
+    // Back to Arrange on Lane 3 (Kick -> ch 3): `g m` focuses channel 3.
+    app.press_keys([KeyStep::text("ga")]).unwrap();
+    app.set_arrange_cursor(Some(3), 0);
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+    assert_eq!(app.selected_channel, ChannelRef::Channel(3));
+
+    // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
+    // landing the Arrange cursor on that `§` block syncs part, pattern, and instrument.
+    app.press_keys([KeyStep::text("ga")]).unwrap();
+    app.apply(Action::CaptureSection {
+        section: 2,
+        at_step: Some(64),
+    })
+    .unwrap();
+    app.selected_part = None;
+    app.selected_pattern = None;
+    app.selected_instrument = None;
+    app.set_arrange_cursor(Some(2), 64);
+    let bass_part = app.project().part(3).unwrap();
+    assert_eq!(app.selected_part, Some(bass_part.id));
+    assert_eq!(app.selected_pattern, Some(bass_part.pattern));
+    assert_eq!(app.selected_instrument, Some(bass_part.instrument));
+    // And `g m` from a `§` section block also focuses the section block's channel.
+    app.selected_channel = ChannelRef::Master;
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+    assert_eq!(app.selected_channel, ChannelRef::Channel(2));
+}
+
+#[test]
+fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_launch() {
+    use cadence_app::{App, KeyStep};
+    use cadence_core::mixer::ChannelRef;
+
+    let mut app = App::new_in_memory(Project::demo(), "mixer-add.json".into()).unwrap();
+    app.press_keys([KeyStep::text("gm")]).unwrap();
+
+    // Audio channel (`Lead`, ch 1) has 4 choices (`1–4`).
+    app.selected_channel = ChannelRef::Channel(1);
+    app.press_keys(["a"]).unwrap();
+    assert!(
+        app.status.contains("1–4"),
+        "Audio channel Add-to-mixer picker should advertise 1–4, got: {}",
+        app.status
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // Master has no Send option -> 3 choices (`1–3`).
+    app.selected_channel = ChannelRef::Master;
+    app.press_keys(["a"]).unwrap();
+    assert!(
+        app.status.contains("1–3") && !app.status.contains("1–4"),
+        "Master Add-to-mixer picker should advertise 1–3, got: {}",
+        app.status
+    );
+
+    // Launching `ADD EFFECT` (`1`) clears the stale picker prompt from `app.status`.
+    app.press_keys(["1"]).unwrap();
+    let draft = app.authoring_view().expect("ADD EFFECT workflow active");
+    assert_eq!(draft.title, "ADD EFFECT");
+    assert!(
+        !app.status.contains("Add to mixer"),
+        "stale picker status leaked into workflow draft: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("ADD EFFECT"),
+        "expected workflow title in status, got: {}",
+        app.status
+    );
+}
+
+#[test]
+fn new_duck_avoids_self_ducking_and_placed_part_defaults_to_new_audio_channel() {
+    use cadence_core::mixer::ChannelRef;
+
+    let p = Project::demo();
+    let presets = PresetCatalog::empty();
+
+    // 1. Opening `New Duck` targeting Lead (ch 1) while focused on Intro (routes to Lead)
+    //    must pick a non-Lead sidechain part instead of self-ducking Lead -> Lead.
+    let duck_lead = WorkflowDraft::new(
+        WorkflowKind::Duck,
+        &p,
+        WorkflowContext {
+            part: Some(1), // Intro -> Saw -> ch 1 (Lead)
+            mixer_channel: Some(ChannelRef::Channel(1)),
+            ..Default::default()
+        },
+        &presets,
+    );
+    let source_val = duck_lead
+        .view(&p)
+        .fields
+        .iter()
+        .find(|f| f.label == "Sidechain part")
+        .unwrap()
+        .value
+        .clone();
+    assert_ne!(source_val, "Intro");
+    assert_ne!(source_val, "Moving");
+
+    // Targeting the Music group bus (ch 4, fed by Lead + Bass) defaults to Kick (ch 3 -> Master).
+    let duck_music = WorkflowDraft::new(
+        WorkflowKind::Duck,
+        &p,
+        WorkflowContext {
+            part: Some(1),
+            mixer_channel: Some(ChannelRef::Channel(4)),
+            ..Default::default()
+        },
+        &presets,
+    );
+    let music_source = duck_music
+        .view(&p)
+        .fields
+        .iter()
+        .find(|f| f.label == "Sidechain part")
+        .unwrap()
+        .value
+        .clone();
+    assert_eq!(music_source, "Kick");
+
+    // When only one part exists and it routes to the target channel, fall back cleanly to it.
+    let mut single = Project::demo();
+    single.parts.retain(|part| part.id == 1);
+    let duck_fallback = WorkflowDraft::new(
+        WorkflowKind::Duck,
+        &single,
+        WorkflowContext {
+            part: Some(1),
+            mixer_channel: Some(ChannelRef::Channel(1)),
+            ..Default::default()
+        },
+        &presets,
+    );
+    let fallback_source = duck_fallback
+        .view(&single)
+        .fields
+        .iter()
+        .find(|f| f.label == "Sidechain part")
+        .unwrap()
+        .value
+        .clone();
+    assert_eq!(fallback_source, "Intro");
+
+    // 2. `PlacedPart` with an active existing Audio channel in context still defaults a new
+    //    instrument's Audio destination to `+ New Audio channel`.
+    let mut placed = WorkflowDraft::new(
+        WorkflowKind::PlacedPart,
+        &p,
+        WorkflowContext {
+            channel: Some(1),
+            mixer_channel: Some(ChannelRef::Channel(1)),
+            ..Default::default()
+        },
+        &presets,
+    );
+    text(&mut placed, &p, "SynthPad\n");
+    let WorkflowPlan::PlacedPart(spec) = finish(&mut placed, &p) else {
+        panic!("expected PlacedPart plan");
+    };
+    let PartChoice::New(part_spec) = spec.part else {
+        panic!("expected new PartSpec");
+    };
+    let InstrumentChoice::New(inst_spec) = part_spec.instrument else {
+        panic!("expected new InstrumentSpec");
+    };
+    assert_eq!(
+        inst_spec.channel,
+        ChannelChoice::New {
+            name: "SynthPad".into()
+        }
+    );
+}
+
+#[test]
+fn non_material_workflows_omit_material_footer_while_material_workflows_keep_it() {
+    let p = Project::demo();
+    let presets = PresetCatalog::empty();
+    let ctx = WorkflowContext {
+        pattern: Some(1), // Motif (Notes)
+        part: Some(1),
+        instrument: Some(1),
+        channel: Some(1),
+        ..Default::default()
+    };
+
+    for kind in [
+        WorkflowKind::Effect,
+        WorkflowKind::Duck,
+        WorkflowKind::Section,
+        WorkflowKind::Channel,
+        WorkflowKind::Send,
+        WorkflowKind::Instrument,
+        WorkflowKind::Lane,
+    ] {
+        let draft = WorkflowDraft::new(kind, &p, ctx, &presets);
+        let view = draft.view(&p);
+        assert!(
+            !view
+                .preview
+                .iter()
+                .any(|line| line.starts_with("Material:")),
+            "{kind:?} must omit unrelated Material footer, got: {:?}",
+            view.preview
+        );
+    }
+
+    // Material-consuming workflows (`Part` reusing an existing pattern, `FreezePattern`,
+    // and `Modulation` reusing a Values pattern) keep their `Material:` footer.
+    let part_view = WorkflowDraft::new(WorkflowKind::Part, &p, ctx, &presets).view(&p);
+    assert!(
+        part_view
+            .preview
+            .iter()
+            .any(|line| line.contains("Material: Motif")),
+        "Part workflow should display selected pattern material, got: {:?}",
+        part_view.preview
+    );
+    let freeze_view =
+        WorkflowDraft::new(WorkflowKind::FreezePattern(4), &p, ctx, &presets).view(&p);
+    assert!(
+        freeze_view
+            .preview
+            .iter()
+            .any(|line| line.contains("Material: Moving lead")),
+        "FreezePattern workflow should display target pattern material, got: {:?}",
+        freeze_view.preview
+    );
+}
+
+#[test]
+fn place_form_permits_overlapping_shared_instrument_parts_across_different_lanes() {
+    let p = Project::demo();
+    let presets = PresetCatalog::empty();
+
+    // Part 2 (`Moving`, instrument 1) placed on Lane 3 at bar 1 overlaps Part 1 (`Intro`,
+    // also instrument 1) on Lane 1 across bars 1..5 — cross-lane shared instrument is valid.
+    let mut draft = WorkflowDraft::new(
+        WorkflowKind::Place,
+        &p,
+        WorkflowContext {
+            part: Some(2),
+            lane: Some(3),
+            ..Default::default()
+        },
+        &presets,
+    );
+    accept(&mut draft, &p); // Part 2
+    accept(&mut draft, &p); // Lane 3
+    text(&mut draft, &p, "1\n2\ns");
+    let plan = submitted(accept(&mut draft, &p));
+    plan.validate(&p).unwrap();
 }

@@ -1,6 +1,7 @@
 //! Unified parameter addressing (`InstrumentParam`, `ParamAddress`), normalization (`0.0..=1.0`),
 //! Rack path resolution (`parse_for_rack`), and value interpolation modes.
 
+use crate::dsp::gain::MAX_CHANNEL_GAIN_CEILING_DB;
 use crate::dsp::MAX_CHANNEL_GAIN;
 use crate::mixer::{ChannelParam, ChannelRef, EffectParam};
 use crate::rack::{compile_zone_graph, ModuleKindTag};
@@ -637,29 +638,12 @@ pub fn parse_pan(raw: &str) -> Result<f32> {
     Ok(if v == 0.0 { 0.0 } else { v })
 }
 
-/// Parse a native channel strip gain (`0.0..=MAX_CHANNEL_GAIN`) from decibels, percentage, or scalar text.
+/// Parse a native channel strip gain (`0.0..=MAX_CHANNEL_GAIN`) from decibels (bare or `dB`)
+/// or linear percentage (`0%..200%`).
 pub fn parse_channel_gain(raw: &str) -> Result<f32> {
-    const ERR: &str = "Channel gain must be within -inf..+6.0 dB (0..2.0 or 0%..200%)";
+    const ERR: &str = "Channel gain must be within -inf..+6.0 dB (or 0%..200%)";
     let trimmed = raw.trim();
     ensure!(!trimmed.is_empty(), "{ERR}");
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "-inf" {
-        return Ok(0.0);
-    }
-    if let Some(rest) = lower.strip_suffix("db") {
-        let num = rest.trim();
-        if num == "-inf" {
-            return Ok(0.0);
-        }
-        let db: f32 = num.parse().map_err(|_| anyhow!("{ERR}"))?;
-        ensure!(db.is_finite() && db <= 6.021, "{ERR}");
-        let lin = if db == 0.0 { 1.0 } else { db_to_lin(db) };
-        ensure!(
-            lin.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&lin),
-            "{ERR}"
-        );
-        return Ok(if lin == 0.0 { 0.0 } else { lin });
-    }
     if let Some(pct) = trimmed.strip_suffix('%') {
         let n: f32 = pct.trim().parse().map_err(|_| anyhow!("{ERR}"))?;
         let lin = n / 100.0;
@@ -669,7 +653,14 @@ pub fn parse_channel_gain(raw: &str) -> Result<f32> {
         );
         return Ok(if lin == 0.0 { 0.0 } else { lin });
     }
-    let lin: f32 = trimmed.parse().map_err(|_| anyhow!("{ERR}"))?;
+    let lower = trimmed.to_ascii_lowercase();
+    let num = lower.strip_suffix("db").unwrap_or(&lower).trim();
+    if num == "-inf" {
+        return Ok(0.0);
+    }
+    let db: f32 = num.parse().map_err(|_| anyhow!("{ERR}"))?;
+    ensure!(db.is_finite() && db <= MAX_CHANNEL_GAIN_CEILING_DB, "{ERR}");
+    let lin = if db == 0.0 { 1.0 } else { db_to_lin(db) };
     ensure!(
         lin.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&lin),
         "{ERR}"
@@ -909,30 +900,38 @@ mod tests {
     }
 
     #[test]
-    fn parse_channel_gain_accepts_db_percent_scalar_and_rejects_out_of_range() {
+    fn parse_channel_gain_accepts_db_percent_and_rejects_out_of_range() {
         assert_eq!(parse_channel_gain("-inf").unwrap(), 0.0);
         assert_eq!(parse_channel_gain("-infdb").unwrap(), 0.0);
         assert_eq!(parse_channel_gain("-INF dB").unwrap(), 0.0);
+        assert_eq!(parse_channel_gain("0").unwrap(), 1.0);
+        assert_eq!(parse_channel_gain("0.0").unwrap(), 1.0);
+        assert_eq!(parse_channel_gain("+0").unwrap(), 1.0);
+        assert_eq!(parse_channel_gain("-0.0").unwrap(), 1.0);
         assert_eq!(parse_channel_gain("0dB").unwrap(), 1.0);
         assert_eq!(parse_channel_gain("+0.0 dB").unwrap(), 1.0);
         assert_eq!(parse_channel_gain("-0.0 dB").unwrap(), 1.0);
+        assert!((parse_channel_gain("-3").unwrap() - db_to_lin(-3.0)).abs() < 1e-6);
+        assert!((parse_channel_gain("-6").unwrap() - db_to_lin(-6.0)).abs() < 1e-6);
+        assert!((parse_channel_gain("-60").unwrap() - 0.001).abs() < 1e-6);
+        assert!((parse_channel_gain("+3.5").unwrap() - db_to_lin(3.5)).abs() < 1e-6);
+        assert!((parse_channel_gain("+6").unwrap() - db_to_lin(6.0)).abs() < 1e-6);
+        assert!((parse_channel_gain("6.0").unwrap() - db_to_lin(6.0)).abs() < 1e-6);
         assert!((parse_channel_gain("+6dB").unwrap() - db_to_lin(6.0)).abs() < 1e-6);
+        assert!((parse_channel_gain("+6.02 dB").unwrap() - db_to_lin(6.02)).abs() < 1e-6);
+        assert!((parse_channel_gain("+6.0206 dB").unwrap() - MAX_CHANNEL_GAIN).abs() < 1e-6);
         assert!((parse_channel_gain("+3.5 dB").unwrap() - db_to_lin(3.5)).abs() < 1e-6);
         assert!((parse_channel_gain("-6dB").unwrap() - db_to_lin(-6.0)).abs() < 1e-6);
         assert!((parse_channel_gain("-60 dB").unwrap() - 0.001).abs() < 1e-6);
-        assert_eq!(parse_channel_gain("0").unwrap(), 0.0);
-        assert!((parse_channel_gain("0.5").unwrap() - 0.5).abs() < 1e-6);
-        assert_eq!(parse_channel_gain("1.0").unwrap(), 1.0);
-        assert!((parse_channel_gain("1.5").unwrap() - 1.5).abs() < 1e-6);
-        assert_eq!(parse_channel_gain("2.0").unwrap(), 2.0);
         assert_eq!(parse_channel_gain("0%").unwrap(), 0.0);
+        assert!((parse_channel_gain("50%").unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(parse_channel_gain("100%").unwrap(), 1.0);
         assert!((parse_channel_gain("150%").unwrap() - 1.5).abs() < 1e-6);
         assert_eq!(parse_channel_gain("200%").unwrap(), 2.0);
 
         for bad in [
-            "", "abc", "-0.1", "2.01", "-5%", "201%", "+6.1dB", "+6.5 dB", "+7dB", "NaN", "inf",
-            "+inf", "inf dB", "NaN dB", "NaN%",
+            "", "abc", "db", "6.021", "+6.1", "+6.1dB", "+6.5 dB", "+7", "+7dB", "-5%", "201%",
+            "NaN", "inf", "+inf", "inf dB", "NaN dB", "NaN%", "-inf%",
         ] {
             let err = parse_channel_gain(bad).unwrap_err().to_string();
             assert!(

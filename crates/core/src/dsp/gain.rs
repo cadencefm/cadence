@@ -31,9 +31,14 @@ use std::f64::consts::FRAC_PI_4;
 /// Upper fader stepping headroom in decibels (`+6.0 dB` studio console boost).
 pub const MAX_CHANNEL_GAIN_DB: f32 = 6.0;
 
-/// Maximum linear channel strip gain (`2.0` = `+6.02 dB`), cleanly covering
+/// Maximum linear channel strip gain (`2.0` = `+6.0206 dB`), cleanly covering
 /// `db_to_lin(6.0)` (`1.99526`) as well as exact `2.0` / `200%` / `+6 dB`.
 pub const MAX_CHANNEL_GAIN: f32 = 2.0;
+
+/// Exact decibel equivalent of [`MAX_CHANNEL_GAIN`] (`20 * log10(2.0) ≈ 6.0206 dB` in `f32`).
+/// Used by channel-gain parsers so `+6 dB`, `+6.02 dB`, and `+6.0206 dB` round-trip cleanly
+/// within `0.0..=MAX_CHANNEL_GAIN` while rejecting values above `2.0x`.
+pub const MAX_CHANNEL_GAIN_CEILING_DB: f32 = 6.020_6;
 
 /// Normalized `0.0..=1.0` fader position corresponding to exact unity (`1.0` / `0.0 dB`),
 /// matching a studio console 3/4-throw unity detent.
@@ -421,6 +426,11 @@ mod tests {
         let clamped = nudge_channel_gain_db(plus_6, 3.0);
         assert!((lin_to_db(clamped) - MAX_CHANNEL_GAIN_DB).abs() < 1e-4);
         assert!(clamped <= MAX_CHANNEL_GAIN);
+
+        // Exact dB ceiling matches `lin_to_db(MAX_CHANNEL_GAIN)` and round-trips within MAX_CHANNEL_GAIN.
+        assert!((MAX_CHANNEL_GAIN_CEILING_DB - lin_to_db(MAX_CHANNEL_GAIN)).abs() < 1e-5);
+        assert!(db_to_lin(MAX_CHANNEL_GAIN_CEILING_DB) <= MAX_CHANNEL_GAIN);
+        assert!((db_to_lin(MAX_CHANNEL_GAIN_CEILING_DB) - MAX_CHANNEL_GAIN).abs() < 1e-6);
 
         // Zero / non-finite deltas and NaN gain are safe.
         assert_eq!(nudge_channel_gain_db(1.25, 0.0), 1.25);

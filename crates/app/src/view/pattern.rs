@@ -4,7 +4,7 @@ use cadence_core::material::{
     Boundary, Id, ModulationTarget, PatternKind, PatternType, PatternValue, Project, ValueUnit,
 };
 use cadence_core::mixer::EffectKind;
-use cadence_core::music::{note_name, scale_name};
+use cadence_core::music::{note_name, scale_label};
 use cadence_core::params::ValueMode;
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
@@ -97,6 +97,8 @@ pub enum PatternContentView {
         /// Sub-step resolved events across the visible page (for Mini, Arp, Ratchet, Swing, TimeScale, Stack).
         sub_notes: Vec<SubStepNoteView>,
         pitch_range: (u8, u8),
+        /// Compact `(midi, zone_name)` labels for multi-zone Kit instruments, sorted ascending by MIDI.
+        zone_labels: Vec<(u8, String)>,
     },
     Rhythm {
         steps: Vec<PatternRhythmStep>,
@@ -112,6 +114,16 @@ pub enum PatternContentView {
         cursor_value: f32,
         cursor_authored: bool,
     },
+}
+
+impl PatternContentView {
+    /// Look up the zone label for `midi` inside a sorted `(midi, label)` slice.
+    pub fn zone_label_for(zone_labels: &[(u8, String)], midi: u8) -> Option<&str> {
+        zone_labels
+            .binary_search_by_key(&midi, |(m, _)| *m)
+            .ok()
+            .map(|idx| zone_labels[idx].1.as_str())
+    }
 }
 
 /// One resolved note event with fractional sub-step timing `offset ∈ [0.0, 1.0)`.
@@ -213,7 +225,7 @@ impl App {
                 voice_readout: None,
                 focused,
                 root_note: note_name(project.root_midi),
-                scale_name: scale_name(&project.scale),
+                scale_name: scale_label(&project.scale),
                 root_pc,
                 scale_pcs,
                 playback_status: String::new(),
@@ -452,7 +464,7 @@ impl App {
                             let eval_time = match scope {
                                 EditScope::Definition => Some(step_index as i64),
                                 EditScope::Placement(pid) => self.placement(pid).map(|(_, pl)| {
-                                    pl.pattern_time(pl.start_step + step_index as u32)
+                                    pl.pattern_time(i64::from(pl.start_step) + step_index as i64)
                                 }),
                             };
                             if let Some(t) = eval_time {
@@ -522,11 +534,29 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
+                    let pattern_inst = self.pattern_instrument_id(pattern.id, scope);
+                    let kit_layout =
+                        pattern_inst.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+                    let zone_labels = pattern_inst
+                        .map(|id| crate::navigation::kit_zone_labels(project, id))
+                        .unwrap_or_default();
                     let pitch_range = if min_midi <= max_midi {
-                        (
-                            min_midi.saturating_sub(3),
-                            max_midi.saturating_add(3).min(127),
-                        )
+                        if let Some(kit) = kit_layout.filter(|k| {
+                            k.is_compact() && min_midi <= k.max_midi && max_midi >= k.min_midi
+                        }) {
+                            let (kit_lo, kit_hi) = kit.empty_pitch_range();
+                            (
+                                min_midi.saturating_sub(1).min(kit_lo),
+                                max_midi.saturating_add(1).max(kit_hi).min(127),
+                            )
+                        } else {
+                            (
+                                min_midi.saturating_sub(3),
+                                max_midi.saturating_add(3).min(127),
+                            )
+                        }
+                    } else if let Some(kit) = kit_layout {
+                        kit.empty_pitch_range()
                     } else {
                         (
                             project.root_midi.saturating_sub(5),
@@ -537,13 +567,20 @@ impl App {
                         steps,
                         sub_notes,
                         pitch_range,
+                        zone_labels,
                     }
                 }
             },
         };
 
         let scope_label = match scope {
-            EditScope::Definition => "SHARED DEFINITION".into(),
+            EditScope::Definition => {
+                if project.consumers(pattern.id).len() >= 2 {
+                    "SHARED DEFINITION".into()
+                } else {
+                    "DEFINITION".into()
+                }
+            }
             EditScope::Placement(id) => format!("PLACEMENT {id} · local steps"),
         };
 
@@ -669,7 +706,7 @@ impl App {
             voice_readout,
             focused,
             root_note: note_name(project.root_midi),
-            scale_name: scale_name(&project.scale),
+            scale_name: scale_label(&project.scale),
             root_pc,
             scale_pcs,
             playback_status,
@@ -732,7 +769,7 @@ impl App {
                         return "Placed · idle here".into();
                     }
                 }
-                format_placed_bars(&[(place.start_step, end)])
+                format_placed_bars(&[(place.start_step.max(0) as u32, end.max(0) as u32)])
             }
             EditScope::Definition => {
                 if project.consumers(pattern_id).is_empty() {
@@ -762,7 +799,10 @@ impl App {
                         in_lane_bank = true;
                     }
                     for played in sheets.lane(lane.id) {
-                        if using_parts.contains(&played.placement.part) {
+                        if played
+                            .as_play()
+                            .is_some_and(|p| using_parts.contains(&p.part))
+                        {
                             placements.push((lane.id, played.from, played.until));
                         }
                     }
@@ -1074,6 +1114,230 @@ mod tests {
         assert!(
             (rv - expected).abs() < 1e-6,
             "derived ramp sample at rel={rx}: got {rv}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn empty_kit_pattern_centers_on_kit_zone_range_and_exposes_zone_labels() {
+        use cadence_core::material::{InstrumentInstance, Part, Pattern};
+        use cadence_core::music::Step;
+        use cadence_core::rack::{RackPatch, RackZone};
+
+        let mut project = Project::empty();
+        project.root_midi = 62; // D4
+        let ch_id = 1;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        let kit_id = 10;
+        let synth_id = 11;
+        let zones = [
+            (36u8, "Kick"),
+            (38, "Snare"),
+            (39, "Clap"),
+            (42, "CH"),
+            (46, "OH"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (midi, name))| {
+            let mut z = RackZone::blank_sample((i + 1) as u16, name);
+            z.low_midi = midi;
+            z.high_midi = midi;
+            z.root_midi = midi;
+            z
+        })
+        .collect();
+        project.instruments.push(InstrumentInstance {
+            id: kit_id,
+            name: "TR-909 Synth".into(),
+            channel: ch_id,
+            rack: RackPatch {
+                kit_name: "TR-909 Synth".into(),
+                zones,
+                panel_pins: Vec::new(),
+                ..RackPatch::default_synth()
+            },
+        });
+        project.instruments.push(InstrumentInstance {
+            id: synth_id,
+            name: "Lead Synth".into(),
+            channel: ch_id,
+            rack: RackPatch::default_synth(),
+        });
+        project.patterns.push(Pattern {
+            id: 20,
+            name: "Kit Roll".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        project.patterns.push(Pattern {
+            id: 21,
+            name: "Synth Roll".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        project.parts.push(Part {
+            id: 30,
+            name: "Kit Part".into(),
+            pattern: 20,
+            instrument: kit_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.parts.push(Part {
+            id: 31,
+            name: "Synth Part".into(),
+            pattern: 21,
+            instrument: synth_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+
+        let mut app = App::new_in_memory(project, "kit-roll-view.json".into()).unwrap();
+        let kit_pv = open_pattern_view(&mut app, "Kit Roll");
+        assert_eq!(app.note_octave(), 2);
+        let PatternContentView::Notes {
+            pitch_range: (lo, hi),
+            zone_labels,
+            ..
+        } = kit_pv.content
+        else {
+            panic!("expected Notes content for Kit Roll");
+        };
+        assert!(
+            lo <= 36 && (46..=52).contains(&hi),
+            "Kit Roll must center on C2..C3 drum range (not D4 57..=76), got ({lo}..={hi})"
+        );
+        assert_eq!(
+            PatternContentView::zone_label_for(&zone_labels, 36),
+            Some("Kick")
+        );
+        assert_eq!(
+            PatternContentView::zone_label_for(&zone_labels, 38),
+            Some("Snare")
+        );
+        assert_eq!(
+            PatternContentView::zone_label_for(&zone_labels, 39),
+            Some("Clap")
+        );
+        assert_eq!(
+            PatternContentView::zone_label_for(&zone_labels, 42),
+            Some("CH")
+        );
+        assert_eq!(
+            PatternContentView::zone_label_for(&zone_labels, 46),
+            Some("OH")
+        );
+        assert_eq!(PatternContentView::zone_label_for(&zone_labels, 40), None);
+
+        // Single-zone Synth pattern stays centered on D4 (57..=76) with empty zone_labels.
+        let synth_pv = open_pattern_view(&mut app, "Synth Roll");
+        let PatternContentView::Notes {
+            pitch_range: synth_range,
+            zone_labels: synth_labels,
+            ..
+        } = synth_pv.content
+        else {
+            panic!("expected Notes content for Synth Roll");
+        };
+        assert_eq!(synth_range, (57, 76));
+        assert!(synth_labels.is_empty());
+    }
+
+    #[test]
+    fn definition_scope_badge_distinguishes_single_vs_shared_consumers() {
+        use cadence_core::material::{InstrumentInstance, Part, Pattern};
+        use cadence_core::music::Step;
+        use cadence_core::rack::RackPatch;
+
+        let mut project = Project::empty();
+        let ch_id = 1;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        let inst_id = 10;
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: "Lead".into(),
+            channel: ch_id,
+            rack: RackPatch::default_synth(),
+        });
+        project.patterns.push(Pattern {
+            id: 20,
+            name: "Unused Pat".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        project.patterns.push(Pattern {
+            id: 21,
+            name: "Solo Pat".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        project.patterns.push(Pattern {
+            id: 22,
+            name: "Shared Pat".into(),
+            kind: PatternKind::Notes {
+                steps: vec![Step::default(); 16],
+            },
+        });
+        project.parts.push(Part {
+            id: 30,
+            name: "Solo Consumer".into(),
+            pattern: 21,
+            instrument: inst_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.parts.push(Part {
+            id: 31,
+            name: "Shared Consumer A".into(),
+            pattern: 22,
+            instrument: inst_id,
+            transpose: 0,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+        project.parts.push(Part {
+            id: 32,
+            name: "Shared Consumer B".into(),
+            pattern: 22,
+            instrument: inst_id,
+            transpose: 12,
+            velocity_scale: 1.0,
+            parameter_links: Vec::new(),
+        });
+
+        let mut app = App::new_in_memory(project, "scope-badge.json".into()).unwrap();
+        assert_eq!(
+            open_pattern_view(&mut app, "Unused Pat").scope_label,
+            "DEFINITION"
+        );
+        assert_eq!(
+            open_pattern_view(&mut app, "Solo Pat").scope_label,
+            "DEFINITION"
+        );
+        assert_eq!(
+            open_pattern_view(&mut app, "Shared Pat").scope_label,
+            "SHARED DEFINITION"
         );
     }
 }

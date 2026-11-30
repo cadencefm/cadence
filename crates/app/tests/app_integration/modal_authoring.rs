@@ -462,7 +462,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     a.press_keys(["H", "Esc"]).unwrap(); // exact 0.0 dB unity snap
     assert_eq!(gain(&a), 1.0);
 
-    // 3. ValueInput on Trim accepts dB, %, scalar, and `-inf`, and rejects out-of-range values cleanly.
+    // 3. ValueInput on Trim accepts bare dB, explicit dB, %, and `-inf`, and rejects out-of-range values cleanly.
     let enter_trim = |a: &mut App, text: &str| {
         a.press_keys([
             cadence_app::KeyStep::stroke("Enter"),
@@ -479,9 +479,13 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
             < 1e-5
     );
 
+    enter_trim(&mut a, "-3").unwrap();
+    assert!((gain(&a) - db_to_lin(-3.0)).abs() < 1e-5);
+    enter_trim(&mut a, "0").unwrap();
+    assert_eq!(gain(&a), 1.0);
     enter_trim(&mut a, "150%").unwrap();
     assert!((gain(&a) - 1.5).abs() < 1e-5);
-    enter_trim(&mut a, "2.0").unwrap();
+    enter_trim(&mut a, "200%").unwrap();
     assert_eq!(gain(&a), MAX_CHANNEL_GAIN);
     assert_eq!(a.control_descriptors()[0].normalized, Some(1.0));
     enter_trim(&mut a, "-inf").unwrap();
@@ -496,7 +500,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     assert_eq!(gain(&a), 0.0);
 
     // Out-of-range inputs are rejected without mutating state.
-    for bad in ["+7dB", "2.1", "205%"] {
+    for bad in ["+7dB", "6.1", "+7", "205%"] {
         enter_trim(&mut a, bad).unwrap();
         assert!(
             a.value_input_view().and_then(|v| v.error).is_some(),

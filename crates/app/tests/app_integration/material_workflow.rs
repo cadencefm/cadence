@@ -967,7 +967,10 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     assert_eq!(placements.len(), 2);
     let copy = placements.iter().find(|p| p.id != original.id).unwrap();
     assert_eq!(copy.part, original.part);
-    assert_eq!(copy.start_step, original.start_step + original.length_steps);
+    assert_eq!(
+        copy.start_step,
+        original.start_step + original.length_steps as i32
+    );
     assert_eq!(
         app.selected_placement,
         Some(copy.id),

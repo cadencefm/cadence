@@ -17,7 +17,7 @@ fn parse_midi_token(raw: &str) -> Result<u8> {
 }
 
 fn parse_velocity_token(raw: &str) -> Result<f32> {
-    param_ops::parse_normalized(raw)
+    param_ops::parse_percent(raw)
 }
 
 fn parse_choke_token(raw: &str) -> Result<Option<u8>> {

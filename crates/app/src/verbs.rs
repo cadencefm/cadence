@@ -165,7 +165,9 @@ impl App {
         self.apply(Action::ReorderLane { lane, target_index })
     }
 
-    /// Move a placement or change its length, in steps (coalesced on repeat).
+    /// Move a placement (or explicit silence block) or change its length, in steps
+    /// (coalesced on repeat). Section and instance blocks may slide or resize into pickup
+    /// or tail territory across `(0, song_steps)` (lifted from section-boundary clamping).
     pub(super) fn reshape_placement(
         &mut self,
         id: Id,
@@ -173,55 +175,49 @@ impl App {
         resize: i64,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let Block {
-            lane,
-            mut placement,
-            home,
-            ..
-        } = self.block(id).context("Placement missing")?;
-        let start = placement.start_step as i64 + shift;
-        let length = placement.length_steps as i64 + resize;
+        let block = self.block(id).context("Placement missing")?;
+        let lane = block.lane;
+        let home = block.home;
+        let start = i64::from(block.start_step()) + shift;
+        let length = i64::from(block.length_steps()) + resize;
         ensure!(
             length >= 4,
             "A placement is at least one beat (4 steps) long"
         );
-        ensure!(
-            placement.exceptions.iter().all(|e| e.step < length as u32),
-            "Local exception lies past the shortened end"
-        );
-        let within = self.placed_section_of(home);
-        match &within {
-            None => ensure!(start >= 0, "The placement already starts at bar 1"),
-            Some(placed) => {
-                ensure!(
-                    start >= i64::from(placed.start_step),
-                    "The block is at the first step of {}",
-                    placed.name
-                );
-                ensure!(
-                    start + length <= i64::from(placed.end_step()),
-                    "{} ends there · edit the section length in Arrange to make it longer",
-                    placed.name
-                );
-            }
+        if let Some(placement) = block.as_play() {
+            ensure!(
+                placement.exceptions.iter().all(|e| e.step < length as u32),
+                "Local exception lies past the shortened end"
+            );
         }
-        placement.start_step = start as u32;
-        placement.length_steps = length as u32;
-        let end_step = placement
-            .start_step
-            .checked_add(placement.length_steps)
+        let end_step = start
+            .checked_add(length)
             .context("Placement extends past arrangement bounds")?;
+        if home == Home::Song || shift < 0 {
+            ensure!(start >= 0, "The placement already starts at bar 1");
+        }
+        ensure!(end_step > 0, "Placement must end after bar 1");
+        let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
+        let length_u32 = u32::try_from(length).context("Placement length exceeds step bounds")?;
         let end_bar = (end_step as usize).div_ceil(16).max(1);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Placement cannot extend past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
+        let within = self.placed_section_of(home);
+        if let Some(placed) = &within {
+            let local = start - i64::from(placed.start_step);
+            ensure!(
+                local.unsigned_abs() <= (cadence_core::material::MAX_BARS * 16) as u64,
+                "Placement start exceeds arrangement bounds"
+            );
+        }
         let mut edits = Vec::new();
-        if end_bar > self.doc.project().bars {
+        if home == Home::Song && end_bar > self.doc.project().bars {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let what = self.block_name(home, placement.part);
+        let what = self.block_label(&block);
         let label = match (&within, shift != 0) {
             (None, true) => format!(
                 "Moved {what} → bar {} · step {}",
@@ -230,25 +226,43 @@ impl App {
             ),
             (Some(placed), true) => {
                 let local = start - i64::from(placed.start_step);
-                format!(
-                    "Moved {what} → its bar {} · step {}",
-                    local / 16 + 1,
-                    local % 16 + 1
-                )
+                if local < 0 {
+                    format!("Moved {what} → pickup {local} steps before {}", placed.name)
+                } else {
+                    format!(
+                        "Moved {what} → its bar {} · step {}",
+                        local / 16 + 1,
+                        local % 16 + 1
+                    )
+                }
             }
             (_, false) => format!("Resized {what} → {length} steps"),
         };
-        edits.push(self.put_placement_in(home, lane, placement)?);
+        let edit = match block.kind {
+            BlockKind::Play { mut placement, .. } => {
+                placement.start_step = start_i32;
+                placement.length_steps = length_u32;
+                self.put_placement_in(home, lane, placement)?
+            }
+            BlockKind::Silence { id, .. } => self
+                .doc
+                .project()
+                .put_silence(home, id, lane, start_i32, length_u32)
+                .context("The section this silence block belongs to is gone")?,
+        };
+        edits.push(edit);
         let out = self.commit_coalesced(
             edits,
             label,
             document::CoalesceKey::PlacementShape(id),
             coalesce,
         )?;
+        let audible_start = start.max(0) as u32;
+        let audible_last = (end_step - 1).max(0) as u32;
         if shift != 0 {
-            self.arrange_ui.step = start as u32;
+            self.arrange_ui.step = audible_start;
         } else {
-            self.arrange_ui.step = (start as u32).min(self.arrange_ui.step.max(start as u32));
+            self.arrange_ui.step = self.arrange_ui.step.clamp(audible_start, audible_last);
         }
         self.selected_placement = Some(id);
         Ok(out)
@@ -261,9 +275,8 @@ impl App {
         delta: isize,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let (cur_lane, placement) = self.placement(id).context("Placement missing")?;
-        let cur_lane_id = cur_lane.id;
-        let placement = placement.clone();
+        let block = self.block(id).context("Placement missing")?;
+        let cur_lane_id = block.lane;
         let lanes = &self.doc.project().lanes;
         let Some(cur_idx) = lanes.iter().position(|l| l.id == cur_lane_id) else {
             return Ok(Outcome::default());
@@ -275,12 +288,21 @@ impl App {
         }
         let target_lane_id = lanes[next_idx].id;
         let target_lane_name = lanes[next_idx].name.clone();
-        let what = self.block(id).map_or_else(
-            || "placement".to_string(),
-            |block| self.block_name(block.home, block.placement.part),
-        );
+        let what = self.block_label(&block);
+        let edit = match block.kind {
+            BlockKind::Play { placement, .. } => self.put_placement(target_lane_id, placement)?,
+            BlockKind::Silence {
+                id,
+                start_step,
+                length_steps,
+            } => self
+                .doc
+                .project()
+                .put_silence(block.home, id, target_lane_id, start_step, length_steps)
+                .context("The section this silence block belongs to is gone")?,
+        };
         let out = self.commit_coalesced(
-            vec![self.put_placement(target_lane_id, placement)?],
+            vec![edit],
             format!("Moved {what} → {target_lane_name}"),
             document::CoalesceKey::PlacementShape(id),
             coalesce,
@@ -292,15 +314,17 @@ impl App {
 
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
+        let subject = match &block.kind {
+            BlockKind::Play { placement, .. } => self.part_name(placement.part),
+            BlockKind::Silence { .. } => "Silence".to_string(),
+        };
         let status = match (block.home, self.placed_section_of(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
-                "Removed this {}'s own {} · the section's plays here again · u restores it",
-                placed.name,
-                self.part_name(block.placement.part)
+                "Removed this {}'s own {subject} · the section's plays here again · u restores it",
+                placed.name
             ),
             (_, Some(placed)) => format!(
-                "Removed {} from every {} · u restores it",
-                self.part_name(block.placement.part),
+                "Removed {subject} from every {} · u restores it",
                 placed.name
             ),
             (_, None) => "Deleted the placement · u restores it".into(),
@@ -319,23 +343,20 @@ impl App {
             self.status = "No placement under cursor · Enter places a part".into();
             return Ok(Outcome::default());
         };
-        let Block {
-            lane: lane_id,
-            placement: mut duplicated,
-            home,
-            ..
-        } = self.block(id).context("Placement missing")?;
-        let start_step = duplicated
-            .start_step
-            .saturating_add(duplicated.length_steps);
-        let end_step = start_step.saturating_add(duplicated.length_steps);
-        if let Some(placed) = self.placed_section_of(home) {
-            ensure!(
-                end_step <= placed.end_step(),
-                "No room after it inside {} · resize the section to make room",
-                placed.name,
-            );
-        }
+        let block = self.block(id).context("Placement missing")?;
+        let lane_id = block.lane;
+        let home = block.home;
+        let mut duplicated = block
+            .as_play()
+            .context("Cannot duplicate a silence block")?
+            .clone();
+        let start_step_i64 = i64::from(duplicated.start_step) + i64::from(duplicated.length_steps);
+        let start_step = u32::try_from(start_step_i64)
+            .ok()
+            .context("Duplicated placement start is outside song bounds")?;
+        let end_step = start_step
+            .checked_add(duplicated.length_steps)
+            .context("Duplicated placement extends past arrangement bounds")?;
         let end_bar = (end_step as usize).div_ceil(16).max(1);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
@@ -343,7 +364,7 @@ impl App {
             cadence_core::material::MAX_BARS
         );
         duplicated.id = self.doc.fresh_ids(1)?[0];
-        duplicated.start_step = start_step;
+        duplicated.start_step = start_step as i32;
         let part_name = self
             .part(duplicated.part)
             .map_or("part", |p| p.name.as_str())

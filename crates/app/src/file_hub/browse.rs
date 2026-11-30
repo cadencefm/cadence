@@ -364,6 +364,24 @@ fn discover_bundled_examples(io: &dyn HostIo, roots: &[PathBuf]) -> Vec<FileHubE
     found
 }
 
+fn recent_project_label(path: &Path) -> String {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project");
+    if file_name.eq_ignore_ascii_case("project.json") {
+        if let Some(parent_name) = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            return format!("{parent_name}/{file_name}");
+        }
+    }
+    file_name.to_string()
+}
+
 impl App {
     pub(super) fn refresh_file_hub_entries(&self, hub: &mut FileHubState) {
         let io = self.io.as_ref();
@@ -404,11 +422,7 @@ impl App {
                 } else {
                     FileEntryKind::Project
                 };
-                let label = recent
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("project")
-                    .to_string();
+                let label = recent_project_label(recent);
                 let detail = recent
                     .parent()
                     .map(|p| p.display().to_string())
@@ -774,5 +788,64 @@ impl App {
             _ => {}
         }
         Ok(Outcome::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_io::MemoryHostIo;
+    use cadence_core::material::Project;
+    use std::sync::Arc;
+
+    #[test]
+    fn recent_project_json_labels_include_parent_directory() {
+        assert_eq!(
+            recent_project_label(Path::new("/project.json")),
+            "project.json"
+        );
+        assert_eq!(
+            recent_project_label(Path::new("project.json")),
+            "project.json"
+        );
+        assert_eq!(
+            recent_project_label(Path::new("/songs/midnight-pulse/project.json")),
+            "midnight-pulse/project.json"
+        );
+
+        let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+        let pulse_path = PathBuf::from("/virtual/songs/midnight-pulse/project.json");
+        let cathedral_path = PathBuf::from("/virtual/songs/glass-cathedral/project.json");
+        let standalone_path = PathBuf::from("/virtual/songs/acid-jam.json");
+        io.insert_file(&pulse_path, b"{}");
+        io.insert_file(&cathedral_path, b"{}");
+        io.insert_file(&standalone_path, b"{}");
+
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            PathBuf::from("/virtual/studio/active.json"),
+            Arc::clone(&io) as Arc<dyn HostIo>,
+        )
+        .unwrap();
+        app.config.recent_projects = vec![pulse_path, cathedral_path, standalone_path];
+        app.open_file_hub(FileHubTab::Quick);
+
+        let recent_labels: Vec<String> = app
+            .modal
+            .file_hub()
+            .expect("file hub")
+            .entries
+            .iter()
+            .filter(|e| e.section == "RECENT")
+            .map(|e| e.label.clone())
+            .collect();
+        assert_eq!(
+            recent_labels,
+            vec![
+                "midnight-pulse/project.json",
+                "glass-cathedral/project.json",
+                "acid-jam.json",
+            ]
+        );
     }
 }

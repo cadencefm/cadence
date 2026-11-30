@@ -161,6 +161,26 @@ pub enum Action {
     Unwrap {
         site: ChainSite,
     },
+    /// Swap two adjacent compatible transforms in the chain read by `site` (`delta` `-1` moves
+    /// earlier toward the source, `+1` moves later toward `site`). Refuses when either transform
+    /// is shared by more than one reader or when the swapped order is type-incompatible.
+    ReorderChain {
+        site: ChainSite,
+        index: usize,
+        delta: i8,
+    },
+    /// Extract a literal `Rhythm` pattern from a `Notes` pattern into a new pattern.
+    ExtractRhythm {
+        pattern: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Extract a literal `Values(Degrees)` contour from a `Notes` pattern into a new pattern.
+    ExtractContour {
+        pattern: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
     SelectPattern {
         pattern: Id,
     },
@@ -431,17 +451,29 @@ pub enum Action {
         #[serde(default)]
         placement: Option<Id>,
     },
+    /// Silence `lane` over `[start_step, start_step + length_steps)` on an explicit or
+    /// covering section/instance sheet (toggling off an exact matching `Item::Silence`), or
+    /// clear the span on the Song sheet when outside every section.
+    SilenceLane {
+        lane: Id,
+        start_step: u32,
+        length_steps: u32,
+        #[serde(default)]
+        section: Option<Id>,
+        #[serde(default)]
+        instance: Option<Id>,
+    },
     /// Update one or more properties of an existing placement or section block.
     UpdatePlacement {
         placement: Id,
         #[serde(default)]
-        start_step: Option<u32>,
+        start_step: Option<i32>,
         #[serde(default)]
         length_steps: Option<u32>,
         #[serde(default)]
         part: Option<Id>,
         #[serde(default)]
-        phase: Option<cadence_core::material::ItemPhase>,
+        phase: Option<PhaseMode>,
         #[serde(default)]
         offset_steps: Option<i32>,
     },

@@ -538,12 +538,11 @@ impl App {
             if matches!(taken.state.target, BrowserTarget::Workflow) {
                 if let Some(wf) = taken.return_workflow {
                     let SuspendedWorkflow { draft, origin } = *wf;
-                    self.modal = ActiveModal::Workflow {
-                        draft: Box::new(draft),
-                        origin,
-                    };
+                    self.open_workflow_draft(draft, origin);
+                } else {
+                    self.input.mode = Mode::Normal;
+                    self.restore_navigation(taken.state.origin);
                 }
-                self.input.mode = Mode::Workflow;
             } else {
                 self.input.mode = Mode::Normal;
                 self.restore_navigation(taken.state.origin);
@@ -733,15 +732,11 @@ impl App {
         if let Some(loader) = &self.assets.browser_loader {
             loader.active.store(0, Ordering::Release);
         }
-        self.input.mode = Mode::Workflow;
         let mut out = if matches!(target, BrowserTarget::Workflow) {
             let SuspendedWorkflow { mut draft, origin } =
                 *taken.return_workflow.context("Instrument draft missing")?;
             let next = draft.set_sample(self.doc.project(), path, entry.name);
-            self.modal = ActiveModal::Workflow {
-                draft: Box::new(draft),
-                origin,
-            };
+            self.open_workflow_draft(draft, origin);
             self.apply_workflow_outcome(next)?
         } else {
             let draft = WorkflowDraft::instrument_with_sample(
@@ -751,10 +746,7 @@ impl App {
                 entry.name,
                 &self.assets.presets,
             );
-            self.modal = ActiveModal::Workflow {
-                draft: Box::new(draft),
-                origin: Some(taken.state.origin),
-            };
+            self.open_workflow_draft(draft, Some(taken.state.origin));
             Outcome::default()
         };
         out.stop_audition = true;

@@ -137,7 +137,8 @@ pub fn pattern_playback_live(
     let period = match request.scope {
         PlaybackScope::Definition => project.editor_period(request.pattern)?,
         PlaybackScope::Placement(id) => {
-            let (_, placement) = project.placement(id).context("Placement missing")?;
+            let block = project.block(id, None).context("Placement missing")?;
+            let placement = block.as_play().context("Placement missing")?;
             let part = project.part(placement.part).context("Part missing")?;
             ensure!(
                 part.pattern == request.pattern,
@@ -208,7 +209,6 @@ pub fn pattern_playback_live(
                 PlaybackClock::PastEnd => (None, 0.0),
                 PlaybackClock::Audition { .. } => unreachable!(),
             };
-            let song_len = project.arrangement_steps() as u64;
             let sheets = project.sheets();
             for lane in &project.lanes {
                 if !flags.lane_enabled(lane.id) {
@@ -218,7 +218,7 @@ pub fn pattern_playback_live(
                     if request.scope == PlaybackScope::Definition {
                         if let Some(part) = project.part(ov.part.part) {
                             if let Some(pattern_time) =
-                                ov.pattern_time(live.transport_step, live.segment, song_len)
+                                ov.pattern_time_in(project, live.transport_step, live.segment)
                             {
                                 let pt = pattern_time as f64 + sub_frac;
                                 if roots.contains(&part.pattern) {
@@ -270,7 +270,9 @@ pub fn pattern_playback_live(
                     continue;
                 };
                 for played in sheets.lane(lane.id) {
-                    let place = played.placement.as_ref();
+                    let Some(place) = played.as_play() else {
+                        continue;
+                    };
                     if time < f64::from(played.from) || time >= f64::from(played.until) {
                         continue;
                     }
@@ -284,7 +286,7 @@ pub fn pattern_playback_live(
                     );
                     let local_time = time - f64::from(place.start_step);
                     let pattern_time = match place.phase {
-                        PhaseMode::Song => time,
+                        PhaseMode::Song | PhaseMode::Section => time,
                         PhaseMode::Restart => local_time,
                     } + f64::from(place.offset_steps);
                     let local_exception = place

@@ -3347,7 +3347,7 @@ fn build_afterglow() -> Result<Project> {
     let place_steps = |part: Id, start_step: u32, length_steps: u32, phase: PhaseMode| Placement {
         id: ids.next(),
         part,
-        start_step,
+        start_step: start_step as i32,
         length_steps,
         phase,
         offset_steps: 0,

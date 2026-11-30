@@ -107,6 +107,7 @@ pub(super) enum Choice {
     ChannelRef(ChannelRef),
     EffectKind(&'static str),
     ExistingId(Id),
+    OptionalId(Option<Id>),
     ModTargetNode(ModTargetNode),
     ModTarget(ModulationTarget),
     PresetCategory(&'static str),
@@ -148,6 +149,7 @@ pub struct WorkflowDraft {
     pub(super) part_velocity: String,
     pub(super) start: String,
     pub(super) duration: String,
+    pub(super) section_harmony: Option<Id>,
     pub(super) offset: String,
     pub(super) pattern: Option<RefChoice>,
     pub(super) instrument: Option<RefChoice>,
@@ -198,6 +200,30 @@ pub struct WorkflowDraft {
     pub(super) duration_edited: bool,
     pub(super) slot_edited: bool,
     pub(super) error: Option<String>,
+}
+
+/// True when `part_id`'s instrument routes into `target` directly or through a Group bus chain.
+fn part_routes_to_channel(project: &Project, part_id: Id, target: ChannelRef) -> bool {
+    let ChannelRef::Channel(target_id) = target else {
+        return false;
+    };
+    let Some(mut ch_id) = project
+        .part(part_id)
+        .and_then(|p| project.instrument(p.instrument))
+        .map(|i| i.channel)
+    else {
+        return false;
+    };
+    for _ in 0..=project.mixer.channels.len() {
+        if ch_id == target_id {
+            return true;
+        }
+        match project.channel(ch_id).map(|c| c.output) {
+            Some(ChannelRef::Channel(next)) => ch_id = next,
+            _ => break,
+        }
+    }
+    false
 }
 
 impl WorkflowDraft {
@@ -304,6 +330,8 @@ impl WorkflowDraft {
                 .map_or_else(|| "Preset".into(), |i| i.name.clone()),
         };
 
+        let bar_steps = cadence_core::material::STEPS_PER_BAR as u32;
+        let snap_bar = |step: u32| ((step / bar_steps) * bar_steps).min(horizon - 1);
         let (init_start, init_duration) = match kind {
             WorkflowKind::EditSection(id) => {
                 project
@@ -317,11 +345,20 @@ impl WorkflowDraft {
                     })
             }
             WorkflowKind::Section => {
-                let remaining = horizon - start;
-                (start, 64.min(remaining).max(16.min(remaining)).max(1))
+                let bar_start = snap_bar(start);
+                let remaining = horizon - bar_start;
+                (bar_start, 64.min(remaining).max(16.min(remaining)).max(1))
             }
-            WorkflowKind::PlacedPart => (start, horizon - start),
+            WorkflowKind::PlacedPart => {
+                let bar_start = snap_bar(start);
+                (bar_start, horizon - bar_start)
+            }
             _ => (start, 16.min(horizon - start)),
+        };
+
+        let init_section_harmony = match kind {
+            WorkflowKind::EditSection(id) => project.section(id).and_then(|s| s.harmony),
+            _ => None,
         };
 
         let (init_fx_ch, init_fx_slot) = match kind {
@@ -482,15 +519,24 @@ impl WorkflowDraft {
                     )
                 },
             ),
-            _ => (
-                context
+            _ => {
+                let target = default_mixer_ch;
+                let source = context
                     .part
-                    .filter(|&id| project.part(id).is_some())
-                    .or_else(|| project.parts.first().map(|p| p.id)),
-                default_mixer_ch,
-                "50%".into(),
-                "160ms".into(),
-            ),
+                    .filter(|&id| {
+                        project.part(id).is_some() && !part_routes_to_channel(project, id, target)
+                    })
+                    .or_else(|| {
+                        project
+                            .parts
+                            .iter()
+                            .find(|p| !part_routes_to_channel(project, p.id, target))
+                            .map(|p| p.id)
+                    })
+                    .or_else(|| context.part.filter(|&id| project.part(id).is_some()))
+                    .or_else(|| project.parts.first().map(|p| p.id));
+                (source, target, "50%".into(), "160ms".into())
+            }
         };
 
         let initial_field = match kind {
@@ -571,11 +617,16 @@ impl WorkflowDraft {
             part_velocity: "100%".into(),
             start: init_start_str,
             duration: format_duration(init_duration),
+            section_harmony: init_section_harmony,
             offset: init_offset,
-            pattern: context
-                .pattern
-                .filter(|&id| project.pattern_type(id).ok() == Some(PatternType::Notes))
-                .map(RefChoice::Existing),
+            pattern: if kind == WorkflowKind::PlacedPart {
+                Some(RefChoice::New)
+            } else {
+                context
+                    .pattern
+                    .filter(|&id| project.pattern_type(id).ok() == Some(PatternType::Notes))
+                    .map(RefChoice::Existing)
+            },
             instrument: if kind == WorkflowKind::PlacedPart {
                 Some(RefChoice::New)
             } else {
@@ -584,15 +635,19 @@ impl WorkflowDraft {
                     .filter(|&id| project.instrument(id).is_some())
                     .map(RefChoice::Existing)
             },
-            channel: context
-                .channel
-                .filter(|&id| {
-                    project
-                        .channel(id)
-                        .is_some_and(|c| c.kind == ChannelKind::Audio)
-                })
-                .map(RefChoice::Existing)
-                .or(Some(RefChoice::New)),
+            channel: if kind == WorkflowKind::PlacedPart {
+                Some(RefChoice::New)
+            } else {
+                context
+                    .channel
+                    .filter(|&id| {
+                        project
+                            .channel(id)
+                            .is_some_and(|c| c.kind == ChannelKind::Audio)
+                    })
+                    .map(RefChoice::Existing)
+                    .or(Some(RefChoice::New))
+            },
             part: context
                 .part
                 .filter(|&id| project.part(id).is_some())
@@ -691,6 +746,7 @@ impl WorkflowDraft {
         draft.ensure_reference(project, DraftField::ModPattern);
         draft.ensure_reference(project, DraftField::ModTarget);
         draft.ensure_reference(project, DraftField::ModParam);
+        draft.ensure_reference(project, DraftField::SectionHarmony);
         if kind == WorkflowKind::Modulation && !draft.name_edited {
             draft.name = draft.default_modulation_name(project);
         }
@@ -894,6 +950,7 @@ impl WorkflowDraft {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('c') => return WorkflowOutcome::Cancel,
+                KeyCode::Enter => return self.commit_defaults(project),
                 KeyCode::Char('f') if self.field == DraftField::SampleFolder => {
                     return WorkflowOutcome::BrowseFolder;
                 }
@@ -1063,7 +1120,7 @@ impl WorkflowDraft {
                 self.placement_fields(&mut fields);
             }
             WorkflowKind::Section | WorkflowKind::EditSection(_) => {
-                fields.extend([Name, Start, Duration]);
+                fields.extend([Name, Start, Duration, SectionHarmony]);
             }
             WorkflowKind::Channel => {
                 fields.extend([ChannelKind, Name]);
@@ -1223,6 +1280,23 @@ impl WorkflowDraft {
         {
             self.enter(project, fields[index - 1]);
         }
+    }
+
+    fn commit_defaults(&mut self, project: &Project) -> WorkflowOutcome {
+        if is_picker(self.field) && self.searching {
+            self.searching = false;
+        }
+        for _ in 0..64 {
+            let prev_field = self.field;
+            let outcome = self.advance(project);
+            if !matches!(outcome, WorkflowOutcome::Continue) {
+                return outcome;
+            }
+            if self.error.is_some() || self.field == prev_field {
+                return WorkflowOutcome::Continue;
+            }
+        }
+        WorkflowOutcome::Continue
     }
 
     fn advance(&mut self, project: &Project) -> WorkflowOutcome {
@@ -1442,6 +1516,7 @@ impl WorkflowDraft {
             DraftField::Preset => Some(Choice::Preset(self.preset.clone())),
             DraftField::Sample => Some(Choice::SamplerSource(self.sampler_source.clone())),
             DraftField::KitSource => Some(Choice::KitSource(self.kit_source.clone())),
+            DraftField::SectionHarmony => Some(Choice::OptionalId(self.section_harmony)),
             DraftField::Phase => Some(Choice::Phase(self.phase)),
             DraftField::ChannelKind => Some(Choice::ChannelKind(self.channel_kind)),
             DraftField::ChannelOutput => Some(Choice::ChannelRef(self.channel_output)),
@@ -1501,6 +1576,7 @@ impl WorkflowDraft {
                 self.sampler_source = value;
             }
             (DraftField::KitSource, Choice::KitSource(value)) => self.kit_source = value,
+            (DraftField::SectionHarmony, Choice::OptionalId(value)) => self.section_harmony = value,
             (DraftField::Phase, Choice::Phase(value)) => self.phase = value,
             (DraftField::ChannelKind, Choice::ChannelKind(value)) => {
                 self.channel_kind = value;
@@ -1593,5 +1669,323 @@ impl WorkflowDraft {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::STEPS_PER_BAR;
+
+    fn send_keys(draft: &mut WorkflowDraft, project: &Project, keys: &str) -> WorkflowOutcome {
+        let mut out = WorkflowOutcome::Continue;
+        for ch in keys.chars() {
+            let code = if ch == '\n' {
+                KeyCode::Enter
+            } else {
+                KeyCode::Char(ch)
+            };
+            out = draft.handle_key(project, KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        out
+    }
+
+    fn ctrl_enter(draft: &mut WorkflowDraft, project: &Project) -> WorkflowOutcome {
+        draft.handle_key(
+            project,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        )
+    }
+
+    #[test]
+    fn percent_workflow_fields_accept_bare_percent_explicit_percent_and_unit_decimals() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+        let cases = [
+            ("40", 0.40_f32),
+            ("0", 0.0),
+            ("100", 1.0),
+            ("40%", 0.40),
+            ("0.4", 0.40),
+            ("1.0", 1.0),
+            ("12.5", 0.125),
+        ];
+
+        for (raw, expected) in cases {
+            let mut send = WorkflowDraft::new(
+                WorkflowKind::Send,
+                &project,
+                WorkflowContext::default(),
+                &presets,
+            );
+            send_keys(&mut send, &project, "\n\n");
+            assert_eq!(send.active_field(), DraftField::SendAmount);
+            let WorkflowOutcome::Submit(plan) = send_keys(&mut send, &project, &format!("{raw}\n"))
+            else {
+                panic!("SendAmount '{raw}' did not submit: {:?}", send.error);
+            };
+            let WorkflowPlan::Send { amount, .. } = *plan else {
+                panic!("expected Send plan");
+            };
+            assert!(
+                (amount - expected).abs() < 1e-6,
+                "SendAmount({raw:?}) = {amount}, expected {expected}"
+            );
+
+            let mut duck = WorkflowDraft::new(
+                WorkflowKind::Duck,
+                &project,
+                WorkflowContext::default(),
+                &presets,
+            );
+            send_keys(&mut duck, &project, "\n\n\n");
+            assert_eq!(duck.active_field(), DraftField::DuckDepth);
+            send_keys(&mut duck, &project, &format!("{raw}\n"));
+            assert_eq!(
+                duck.active_field(),
+                DraftField::DuckRecovery,
+                "DuckDepth '{raw}' failed: {:?}",
+                duck.error
+            );
+            let WorkflowOutcome::Submit(plan) = ctrl_enter(&mut duck, &project) else {
+                panic!("Duck did not submit for '{raw}': {:?}", duck.error);
+            };
+            let WorkflowPlan::Duck { depth, .. } = *plan else {
+                panic!("expected Duck plan");
+            };
+            assert!(
+                (depth - expected).abs() < 1e-6,
+                "DuckDepth({raw:?}) = {depth}, expected {expected}"
+            );
+
+            let mut part = WorkflowDraft::new(
+                WorkflowKind::Part,
+                &project,
+                WorkflowContext {
+                    pattern: Some(1),
+                    instrument: Some(1),
+                    ..Default::default()
+                },
+                &presets,
+            );
+            send_keys(&mut part, &project, "VelPart\n\n\n\n");
+            assert_eq!(part.active_field(), DraftField::PartVelocity);
+            let WorkflowOutcome::Submit(plan) = send_keys(&mut part, &project, &format!("{raw}\n"))
+            else {
+                panic!("PartVelocity '{raw}' did not submit: {:?}", part.error);
+            };
+            let WorkflowPlan::Part(spec) = *plan else {
+                panic!("expected Part plan");
+            };
+            assert!(
+                (spec.velocity_scale - expected).abs() < 1e-6,
+                "PartVelocity({raw:?}) = {}, expected {expected}",
+                spec.velocity_scale
+            );
+        }
+
+        // SendAmount preserves `"off"` as 0.0 and rejects out-of-range inputs cleanly.
+        let mut send_off = WorkflowDraft::new(
+            WorkflowKind::Send,
+            &project,
+            WorkflowContext::default(),
+            &presets,
+        );
+        send_keys(&mut send_off, &project, "\n\n");
+        let WorkflowOutcome::Submit(plan) = send_keys(&mut send_off, &project, "off\n") else {
+            panic!("SendAmount 'off' must submit");
+        };
+        assert!(matches!(*plan, WorkflowPlan::Send { amount, .. } if amount == 0.0));
+
+        for invalid in ["-5", "101", "150%"] {
+            let mut send = WorkflowDraft::new(
+                WorkflowKind::Send,
+                &project,
+                WorkflowContext::default(),
+                &presets,
+            );
+            send_keys(&mut send, &project, "\n\n");
+            assert_eq!(
+                send_keys(&mut send, &project, &format!("{invalid}\n")),
+                WorkflowOutcome::Continue
+            );
+            assert_eq!(send.active_field(), DraftField::SendAmount);
+            assert!(
+                send.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("0%..100%")),
+                "expected range error for SendAmount '{invalid}', got {:?}",
+                send.error
+            );
+
+            let mut duck = WorkflowDraft::new(
+                WorkflowKind::Duck,
+                &project,
+                WorkflowContext::default(),
+                &presets,
+            );
+            send_keys(&mut duck, &project, "\n\n\n");
+            assert_eq!(
+                send_keys(&mut duck, &project, &format!("{invalid}\n")),
+                WorkflowOutcome::Continue
+            );
+            assert_eq!(duck.active_field(), DraftField::DuckDepth);
+            assert!(
+                duck.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("0%..100%")),
+                "expected range error for DuckDepth '{invalid}', got {:?}",
+                duck.error
+            );
+        }
+    }
+
+    #[test]
+    fn placed_part_snaps_sub_bar_cursor_to_bar_downbeat_with_whole_bar_duration() {
+        let project = Project::demo();
+        let horizon = project.arrangement_steps() as u32;
+        let presets = PresetCatalog::empty();
+
+        for (cursor_step, expected_start_str, expected_dur_str, expected_start_step) in [
+            (124, "8", "9", 112),
+            (128, "9", "8", 128),
+            (255, "16", "1", 240),
+            (0, "1", "16", 0),
+        ] {
+            let mut draft = WorkflowDraft::new(
+                WorkflowKind::PlacedPart,
+                &project,
+                WorkflowContext {
+                    arrange_step: cursor_step,
+                    ..Default::default()
+                },
+                &presets,
+            );
+            assert_eq!(draft.start, expected_start_str);
+            assert_eq!(draft.duration, expected_dur_str);
+
+            // Stepping through every field with Enter preserves the snapped whole-bar bounds.
+            let plan = loop {
+                match send_keys(&mut draft, &project, "\n") {
+                    WorkflowOutcome::Submit(plan) => break *plan,
+                    WorkflowOutcome::Continue => {
+                        assert!(draft.error.is_none(), "unexpected error: {:?}", draft.error);
+                    }
+                    other => panic!("unexpected outcome: {other:?}"),
+                }
+            };
+            let WorkflowPlan::PlacedPart(spec) = plan else {
+                panic!("expected PlacedPart plan");
+            };
+            assert_eq!(spec.start_step, expected_start_step);
+            assert_eq!(spec.length_steps, horizon - expected_start_step);
+            assert_eq!(spec.start_step % STEPS_PER_BAR as u32, 0);
+            assert_eq!(spec.length_steps % STEPS_PER_BAR as u32, 0);
+        }
+    }
+
+    #[test]
+    fn section_workflow_summary_advertises_alt_number_jump() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+        for kind in [WorkflowKind::Section, WorkflowKind::EditSection(1)] {
+            let draft = WorkflowDraft::new(kind, &project, WorkflowContext::default(), &presets);
+            let summary = draft.view(&project).summary;
+            assert!(
+                summary.contains("jump with Alt+1–0") && !summary.contains("1–0 /"),
+                "expected Alt+1–0 jump hint in {kind:?} summary, got: {summary}"
+            );
+        }
+    }
+
+    #[test]
+    fn section_workflow_snaps_sub_bar_cursor_to_bar_downbeat() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+
+        for (
+            cursor_step,
+            expected_start_str,
+            expected_dur_str,
+            expected_start_step,
+            expected_len,
+        ) in [
+            (124, "8", "4", 112, 64),
+            (248, "16", "1", 240, 16),
+            (0, "1", "4", 0, 64),
+        ] {
+            let mut draft = WorkflowDraft::new(
+                WorkflowKind::Section,
+                &project,
+                WorkflowContext {
+                    arrange_step: cursor_step,
+                    ..Default::default()
+                },
+                &presets,
+            );
+            assert_eq!(draft.start, expected_start_str);
+            assert_eq!(draft.duration, expected_dur_str);
+
+            let WorkflowOutcome::Submit(plan) = ctrl_enter(&mut draft, &project) else {
+                panic!("Section draft did not submit: {:?}", draft.error);
+            };
+            let WorkflowPlan::Section {
+                start_step,
+                length_steps,
+                ..
+            } = *plan
+            else {
+                panic!("expected Section plan");
+            };
+            assert_eq!(start_step, expected_start_step);
+            assert_eq!(length_steps, expected_len);
+            assert_eq!(start_step % STEPS_PER_BAR as u32, 0);
+        }
+    }
+
+    #[test]
+    fn bounce_workflow_labels_and_choices_omit_cli_flags() {
+        let project = Project::demo();
+        let presets = PresetCatalog::empty();
+        assert_eq!(DraftField::BounceCreatePart.label(), "Trigger part");
+
+        let mut draft = WorkflowDraft::new(
+            WorkflowKind::Bounce,
+            &project,
+            WorkflowContext::default(),
+            &presets,
+        );
+        let root_view = draft.view(&project);
+        assert!(
+            root_view
+                .candidates
+                .iter()
+                .all(|c| !c.label.contains("--part") && !c.detail.contains("--part")),
+            "BounceAction candidates must not leak --part: {:?}",
+            root_view.candidates
+        );
+
+        // Enter BounceCreatePart (`p`) and verify choices & value omit `--part`.
+        send_keys(&mut draft, &project, "p");
+        assert_eq!(draft.active_field(), DraftField::BounceCreatePart);
+        let create_view = draft.view(&project);
+        assert!(
+            create_view
+                .candidates
+                .iter()
+                .any(|c| c.label == "Yes" && !c.label.contains("--part")),
+            "BounceCreatePart choices must use clean 'Yes', got: {:?}",
+            create_view.candidates
+        );
+        send_keys(&mut draft, &project, "y");
+        let after_view = draft.view(&project);
+        assert!(
+            after_view
+                .fields
+                .iter()
+                .all(|f| !f.label.contains("--part") && !f.value.contains("--part")),
+            "Bounce fields must not leak --part: {:?}",
+            after_view.fields
+        );
     }
 }

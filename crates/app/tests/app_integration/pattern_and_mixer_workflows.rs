@@ -857,16 +857,35 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     } else {
         panic!("expected literal Rhythm");
     }
-    // Single step y/p
+    // Single step y/p: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
     app.cursor = 2;
     app.press_keys(["y"]).unwrap();
+    assert!(
+        app.status
+            .contains("p pastes here/after, P overwrites here"),
+        "expected updated yank hint, got: {}",
+        app.status
+    );
     app.cursor = 0;
-    app.press_keys(["p"]).unwrap(); // pastes at step 1
+    app.press_keys(["p"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
+    assert_eq!(app.cursor, 0);
+    assert!(
+        app.status.contains("Pasted rhythm hit at step 1"),
+        "expected informative rhythm paste status, got: {}",
+        app.status
+    );
+    if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
+        assert_eq!(steps[0], expected_first4[0]);
+        assert!(!steps[1]);
+    }
+    // Step 0 is now occupied (hit), so pressing `p` again pastes after at step 1.
+    app.press_keys(["p"]).unwrap();
+    assert_eq!(app.cursor, 1);
     if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
         assert_eq!(steps[1], expected_first4[0]);
     }
-    // Undo twice returns LitRhy to all false.
-    app.press_keys(["u", "u"]).unwrap();
+    // Undo three times returns LitRhy to all false.
+    app.press_keys(["u", "u", "u"]).unwrap();
     if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
         assert!(steps.iter().all(|&b| !b));
     }
@@ -910,6 +929,11 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.cursor = 8;
     app.press_keys(["P"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.revision(), rev_before_val_paste + 1);
+    assert!(
+        app.status.contains("Pasted 2 value points at step 9"),
+        "expected informative value paste status, got: {}",
+        app.status
+    );
     if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
         assert!(points
             .iter()
@@ -930,6 +954,27 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             step: 9,
             value: 0.7
         }));
+    }
+
+    // Values `p` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
+    // pressing `p` again while step 4 now has an explicit point advances to step 5.
+    app.cursor = 0;
+    app.press_keys(["y"]).unwrap();
+    app.cursor = 4;
+    app.press_keys(["p"]).unwrap();
+    assert_eq!(app.cursor, 4);
+    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+        assert!(points
+            .iter()
+            .any(|p| p.step == 4 && (p.value - 0.2).abs() < 1e-4));
+        assert!(!points.iter().any(|p| p.step == 5));
+    }
+    app.press_keys(["p"]).unwrap();
+    assert_eq!(app.cursor, 5);
+    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+        assert!(points
+            .iter()
+            .any(|p| p.step == 5 && (p.value - 0.2).abs() < 1e-4));
     }
 
     // Unit mismatch guard: pasting Normalized clipboard into Degrees pattern fails cleanly.
@@ -1451,6 +1496,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("4"),
         cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert_eq!(app.project().sections.len(), sec_count_before + 1);
@@ -1480,6 +1526,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("0"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("2"),
+        cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -2777,4 +2824,166 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
         .unwrap();
     assert_ne!(part.pattern, pad_motif);
     assert!(app.project().consumers(part.pattern).len() == 1);
+}
+
+#[test]
+fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jump_pickup_and_links()
+{
+    use cadence_core::material::{Item, Placement, Section, SectionInstance};
+
+    let mut app = empty_app();
+
+    // 1. Notes clipboard empty-cell vs occupied-cell `p` + `P` and Arrange paste status.
+    let mut bar1_notes = vec![None; 32];
+    bar1_notes[0] = Some(1);
+    bar1_notes[2] = Some(3);
+    bar1_notes[4] = Some(5);
+    app.apply(Action::PlacedPart {
+        name: "Pad".into(),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
+        notes: note_steps(&bar1_notes),
+        start_step: 0,
+        length_steps: Some(32),
+        transpose: None,
+        velocity_scale: None,
+    })
+    .unwrap();
+    let pat_id = app.project().parts[0].pattern;
+    app.apply(Action::SelectPattern { pattern: pat_id })
+        .unwrap();
+    app.cursor = 0;
+    app.press_keys(["4", "y"]).unwrap();
+    // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `p` lands at step 17!
+    app.cursor = 16;
+    app.press_keys(["p"]).unwrap();
+    assert_eq!(app.cursor, 16);
+    assert_eq!(app.status, "Pasted 4 note steps at step 17");
+    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
+        assert!(steps[16].active && steps[16].pitch == Pitch::degree(1));
+        assert!(steps[18].active && steps[18].pitch == Pitch::degree(3));
+        assert!(!steps[17].active);
+    } else {
+        panic!("expected Notes pattern");
+    }
+    // Pressing `p` while on occupied step 16 advances to step 17 and pastes after.
+    app.cursor = 0;
+    app.press_keys(["y"]).unwrap();
+    app.cursor = 16;
+    app.press_keys(["p"]).unwrap();
+    assert_eq!(app.cursor, 17);
+    assert_eq!(app.status, "Pasted note step at step 18");
+    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
+        assert!(steps[17].active && steps[17].pitch == Pitch::degree(1));
+    }
+    // `P` always overwrites at the cursor even when occupied.
+    app.cursor = 2;
+    app.press_keys(["y"]).unwrap();
+    app.cursor = 16;
+    app.press_keys(["P"]).unwrap();
+    assert_eq!(app.cursor, 16);
+    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
+        assert!(steps[16].active && steps[16].pitch == Pitch::degree(3));
+    }
+
+    // 2. `w`/`b` point jump omits "navigation only" in Mode::Edit and includes it in Mode::Normal.
+    app.cursor = 0;
+    app.press_keys(["w"]).unwrap();
+    assert!(
+        app.status.contains("navigation only"),
+        "Normal mode point jump must note navigation-only, got: {}",
+        app.status
+    );
+    app.press_keys(["e", "w"]).unwrap();
+    assert!(
+        !app.status.contains("navigation only") && app.status.contains("Step "),
+        "Edit mode point jump must omit navigation-only, got: {}",
+        app.status
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 3. Arrange placement paste sets an informative label rather than "Committed musical transaction".
+    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys(["y", "p"]).unwrap();
+    assert_eq!(app.status, "Pasted 'Pad' at bar 3");
+
+    // 4. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
+    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["j", "k"]).unwrap(); // Pan -> Fader
+    assert!(
+        app.status.contains("Fader") && app.status.contains("dB") && !app.status.contains("dB dB"),
+        "Mixer Fader status must not duplicate dB unit: {}",
+        app.status
+    );
+
+    // 5. Dynamic Link Menu picker count (`1–{count}`, never hardcoded `1–9` when fewer items exist).
+    app.press_keys(["&"]).unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    let link_items = app.picker_view().expect("link menu picker").items.len();
+    assert!(
+        (2..9).contains(&link_items),
+        "expected 2..9 link menu items on Fader to exercise dynamic count, got {link_items}"
+    );
+    let expected_token = format!("1–{link_items} / Enter");
+    assert!(
+        app.status.contains(&expected_token),
+        "Link menu status must report dynamic count '{expected_token}' for {link_items} items, got: {}",
+        app.status
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 6. `Esc` out of `Mode::Confirm` clears stale confirmation prompt to `"Cancelled"`.
+    app.press_keys(["g", "a", "X"]).unwrap();
+    assert_eq!(app.mode_name(), "CONFIRM");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.status, "Cancelled");
+
+    // 7. `PlacementStart` ValueInput preserves bar-1 negative pickup and shows section/pickup preview.
+    let mut project = Project::demo();
+    project.sections.clear();
+    project.instances.clear();
+    let lane_id = project.lanes[0].id;
+    let part_id = project.parts[0].id;
+    let base_id = project.max_id() + 1;
+    let section_id = base_id;
+    let instance_id = base_id + 1;
+    let pickup_id = base_id + 2;
+    let mut section = Section::new(section_id, "Chorus", 32);
+    section.items.push(Item::Play {
+        lane: lane_id,
+        placement: Placement::new(pickup_id, part_id, -4, 24),
+    });
+    project.sections.push(section);
+    project
+        .instances
+        .push(SectionInstance::new(instance_id, section_id, 0));
+    let mut pickup_app =
+        App::new_in_memory(project, "/tmp/pickup-value-input.json".into()).expect("init app");
+    pickup_app
+        .apply(Action::SelectPlacement {
+            placement: pickup_id,
+        })
+        .unwrap();
+    let start_idx = pickup_app
+        .control_descriptors()
+        .iter()
+        .position(|c| matches!(c.target, ControlTarget::PlacementStart(_)))
+        .expect("Starts control");
+    pickup_app.control_cursor = start_idx;
+    pickup_app.press_keys(["Enter"]).unwrap();
+    let view = pickup_app.value_input_view().expect("PlacementStart modal");
+    assert_eq!(
+        view.current_display, "4 steps before bar 1 (-4 steps before Chorus)",
+        "bar-1 negative pickup must not clamp to Bar 1"
+    );
+    // Typing bar 1 previews section-relative context `(Chorus bar 1)`.
+    pickup_app.press_keys(["1"]).unwrap();
+    let preview_view = pickup_app
+        .value_input_view()
+        .expect("PlacementStart preview");
+    assert_eq!(
+        preview_view.live_preview.as_deref(),
+        Some("bar 1 · step 1 (Chorus bar 1)")
+    );
+    pickup_app.press_keys(["Esc"]).unwrap();
 }

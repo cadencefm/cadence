@@ -48,7 +48,346 @@ pub struct EventInspectionView {
     pub error: Option<String>,
 }
 
+/// A visible row in Arrange after collapsing any folded shared-instrument lane groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArrangeVisibleGroup {
+    pub primary_lane_id: Id,
+    pub primary_lane_index: usize,
+    pub lane_ids: Vec<Id>,
+    pub folded_instrument: Option<Id>,
+}
+
 impl App {
+    /// Distinct instrument IDs played by `lane` (across Song, Section, Instance, and Bank parts)
+    /// in encounter order.
+    pub(crate) fn lane_instruments(&self, lane: &Lane) -> Vec<Id> {
+        let project = self.doc.project();
+        let mut out = Vec::new();
+        for part_id in project.lane_parts(lane) {
+            if let Some(inst_id) = project.part(part_id).map(|p| p.instrument) {
+                if !out.contains(&inst_id) {
+                    out.push(inst_id);
+                }
+            }
+        }
+        out
+    }
+
+    /// All lane IDs in `project.lanes` that play `instrument`.
+    pub(crate) fn shared_instrument_lanes(&self, instrument: Id) -> Vec<Id> {
+        let project = self.doc.project();
+        project
+            .lanes
+            .iter()
+            .filter(|lane| project.lane_plays(lane, instrument))
+            .map(|lane| lane.id)
+            .collect()
+    }
+
+    /// Visible Arrange lane rows after collapsing any folded shared-instrument groups.
+    pub(crate) fn arrange_visible_groups(&self) -> Vec<ArrangeVisibleGroup> {
+        let project = self.doc.project();
+        let mut groups: Vec<ArrangeVisibleGroup> = Vec::with_capacity(project.lanes.len());
+        for (index, lane) in project.lanes.iter().enumerate() {
+            let folded_inst = self.lane_instruments(lane).into_iter().find(|&inst_id| {
+                self.arrange_ui.folded_instruments.contains(&inst_id)
+                    && self.shared_instrument_lanes(inst_id).len() >= 2
+            });
+            if let Some(inst_id) = folded_inst {
+                if let Some(existing) = groups
+                    .iter_mut()
+                    .find(|g| g.folded_instrument == Some(inst_id))
+                {
+                    existing.lane_ids.push(lane.id);
+                    continue;
+                }
+                groups.push(ArrangeVisibleGroup {
+                    primary_lane_id: lane.id,
+                    primary_lane_index: index,
+                    lane_ids: vec![lane.id],
+                    folded_instrument: Some(inst_id),
+                });
+            } else {
+                groups.push(ArrangeVisibleGroup {
+                    primary_lane_id: lane.id,
+                    primary_lane_index: index,
+                    lane_ids: vec![lane.id],
+                    folded_instrument: None,
+                });
+            }
+        }
+        for group in &mut groups {
+            if group.lane_ids.len() < 2 {
+                group.folded_instrument = None;
+            }
+        }
+        groups
+    }
+
+    /// Toggle folding for the cursor lane's shared instrument when `>= 2` lanes share it.
+    pub fn toggle_fold_shared_lanes(&mut self) -> Result<Outcome> {
+        let Some(lane_id) = self.selected_lane else {
+            self.status = "Create a lane first".into();
+            return Ok(Outcome::default());
+        };
+        let Some(lane) = self.lane(lane_id).cloned() else {
+            self.status = "Selected lane missing".into();
+            return Ok(Outcome::default());
+        };
+        let instruments = self.lane_instruments(&lane);
+        if let Some(inst_id) = instruments
+            .iter()
+            .copied()
+            .find(|id| self.arrange_ui.folded_instruments.contains(id))
+        {
+            self.arrange_ui.folded_instruments.remove(&inst_id);
+            let inst_name = self
+                .instrument(inst_id)
+                .map_or("Instrument", |i| i.name.as_str())
+                .to_string();
+            let count = self.shared_instrument_lanes(inst_id).len();
+            self.status = format!("Unfolded {inst_name} ({count} lanes)");
+            return Ok(Outcome::default());
+        }
+        if let Some((inst_id, shared)) = instruments.iter().copied().find_map(|id| {
+            let lanes = self.shared_instrument_lanes(id);
+            (lanes.len() >= 2).then_some((id, lanes))
+        }) {
+            self.arrange_ui.folded_instruments.insert(inst_id);
+            if let Some(&first_lane) = shared.first() {
+                self.selected_lane = Some(first_lane);
+                self.select_at_cursor();
+            }
+            let inst_name = self
+                .instrument(inst_id)
+                .map_or("Instrument", |i| i.name.as_str())
+                .to_string();
+            self.status = format!(
+                "Folded {} lanes sharing {inst_name} · f unfolds",
+                shared.len()
+            );
+            return Ok(Outcome::default());
+        }
+        self.status = if let Some(inst_id) = instruments.first().copied() {
+            let inst_name = self
+                .instrument(inst_id)
+                .map_or("Its instrument", |i| i.name.as_str());
+            format!(
+                "'{inst_name}' is only played by '{}' · fold requires 2+ lanes sharing an instrument",
+                lane.name
+            )
+        } else {
+            format!(
+                "Lane '{}' does not share an instrument with another lane",
+                lane.name
+            )
+        };
+        Ok(Outcome::default())
+    }
+
+    /// Silence (or toggle off silence on) the selected Arrange lane over the highlighted block,
+    /// covering section, or current bar.
+    pub(crate) fn silence_lane_at_cursor(&mut self) -> Result<Outcome> {
+        let Some(lane) = self.selected_lane else {
+            self.status = "Create a lane first".into();
+            return Ok(Outcome::default());
+        };
+        let step = self.arrange_ui.step;
+        let project = self.doc.project();
+        let sheets = project.sheets();
+        let (start_step, length_steps) = if let Some(played) = sheets.at(lane, u64::from(step)) {
+            match &played.kind {
+                cadence_core::material::PlayedKind::Silence {
+                    id,
+                    start_step,
+                    length_steps,
+                } => {
+                    if *start_step < 0 {
+                        return self.delete_placement(*id);
+                    }
+                    (*start_step as u32, *length_steps)
+                }
+                cadence_core::material::PlayedKind::Play(_) => {
+                    if played.instance.is_some() {
+                        (played.from, (played.until - played.from).max(1))
+                    } else if let Some(sec) = self.section_at_cursor() {
+                        let from = played.from.max(sec.start_step);
+                        let until = played.until.min(sec.end_step());
+                        if until > from {
+                            (from, until - from)
+                        } else {
+                            (sec.start_step, sec.length_steps)
+                        }
+                    } else {
+                        (played.from, (played.until - played.from).max(1))
+                    }
+                }
+            }
+        } else if let Some(sec) = self.section_at_cursor() {
+            (sec.start_step, sec.length_steps)
+        } else {
+            ((step / 16) * 16, 16)
+        };
+        self.apply(Action::SilenceLane {
+            lane,
+            start_step,
+            length_steps,
+            section: None,
+            instance: None,
+        })
+    }
+
+    /// Capture what the song plays under the covering section at the Arrange cursor.
+    pub(crate) fn capture_section_at_cursor(&mut self) -> Result<Outcome> {
+        let Some(sec) = self.section_at_cursor() else {
+            self.status =
+                "No section covers the cursor · press nt to define a section first".into();
+            return Ok(Outcome::default());
+        };
+        self.apply(Action::CaptureSection {
+            section: sec.section,
+            at_step: None,
+        })
+    }
+
+    /// Detach the section instance at the Arrange cursor (or owning the highlighted block)
+    /// back into ordinary Song placements.
+    pub(crate) fn detach_section_at_cursor(&mut self) -> Result<Outcome> {
+        let target = self
+            .section_at_cursor()
+            .map(|sec| (sec.section, Some(self.arrange_ui.step)))
+            .or_else(|| {
+                self.selected_placement
+                    .and_then(|id| self.block(id))
+                    .and_then(|block| self.placed_section_of(block.home))
+                    .map(|sec| (sec.section, Some(sec.start_step)))
+            });
+        let Some((section, at_step)) = target else {
+            self.status = "No section covers the cursor to detach".into();
+            return Ok(Outcome::default());
+        };
+        self.apply(Action::DetachSection { section, at_step })
+    }
+
+    /// Open the transform wrap form for the highlighted Arrange placement's part chain directly.
+    pub(crate) fn wrap_focused_placement(&mut self) -> Result<Outcome> {
+        let Some(id) = self.selected_placement else {
+            self.status = "No placement under cursor to wrap".into();
+            return Ok(Outcome::default());
+        };
+        let Some(block) = self.block(id) else {
+            self.status = "No placement under cursor to wrap".into();
+            return Ok(Outcome::default());
+        };
+        let Some(pl) = block.as_play() else {
+            self.status = "Cannot wrap a silence block with a transform".into();
+            return Ok(Outcome::default());
+        };
+        self.begin_wrap(ChainSite::Part(pl.part))
+    }
+
+    /// Open the transform wrap/derive form for the active context across Arrange, Bank,
+    /// Pattern, Part detail, or Placement detail.
+    pub(crate) fn wrap_active_target(&mut self) -> Result<Outcome> {
+        if self.deck_focused() {
+            match self.detail {
+                Detail::Part(part_id) => return self.part_add_transform(part_id),
+                Detail::Placement(id) => {
+                    let (_, pl) = self
+                        .placement(id)
+                        .context("Cannot wrap a silence block with a transform")?;
+                    return self.begin_wrap(ChainSite::Part(pl.part));
+                }
+                _ => {}
+            }
+        }
+        if self.arrange_canvas_focused() {
+            if let Some(id) = self.selected_placement {
+                if let Some((_, pl)) = self.placement(id) {
+                    return self.begin_wrap(ChainSite::Part(pl.part));
+                }
+                bail!("Cannot wrap a silence block with a transform");
+            }
+            if let Some(part_id) = self.selected_part {
+                return self.begin_wrap(ChainSite::Part(part_id));
+            }
+            bail!("Select a placement or part to wrap");
+        }
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+            let bank_part = self
+                .doc
+                .project()
+                .lanes
+                .get(self.view_state.bank_lane_idx)
+                .and_then(|l| l.parts.get(self.view_state.bank_part_idx))
+                .map(|lp| lp.part)
+                .or(self.selected_part);
+            let part_id = bank_part.context("Select a bank part to wrap")?;
+            return self.begin_wrap(ChainSite::Part(part_id));
+        }
+        if self.pattern_canvas_focused()
+            || (self.bank_focused() && self.view_state.bank_mode == BankMode::Material)
+        {
+            if let Some(pat_id) = self.selected_pattern {
+                if let Some(part_id) = self
+                    .selected_part
+                    .filter(|&pid| self.part(pid).is_some_and(|p| p.pattern == pat_id))
+                {
+                    return self.begin_wrap(ChainSite::Part(part_id));
+                }
+                let reading_parts: Vec<Id> = self
+                    .doc
+                    .project()
+                    .parts
+                    .iter()
+                    .filter(|p| p.pattern == pat_id)
+                    .map(|p| p.id)
+                    .collect();
+                if reading_parts.len() == 1 {
+                    return self.begin_wrap(ChainSite::Part(reading_parts[0]));
+                }
+                return self.begin_authoring(Draft::derive(Some(pat_id)));
+            }
+        }
+        if let Some(part_id) = self.selected_part {
+            return self.begin_wrap(ChainSite::Part(part_id));
+        }
+        if let Some(pat_id) = self.selected_pattern {
+            return self.begin_authoring(Draft::derive(Some(pat_id)));
+        }
+        bail!("Select a placement, part, or pattern to wrap")
+    }
+
+    /// Resolve the active pattern targeted by Rhythm/Contour extraction from the current deck.
+    pub(crate) fn active_pattern_for_extract(&self) -> Option<Id> {
+        if self.deck_focused() {
+            match self.detail {
+                Detail::Part(id) => return self.part(id).map(|p| p.pattern),
+                Detail::Placement(id) => {
+                    return self
+                        .placement(id)
+                        .and_then(|(_, pl)| self.part(pl.part))
+                        .map(|p| p.pattern);
+                }
+                _ => {}
+            }
+        }
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+            if let Some(pat_id) = self
+                .doc
+                .project()
+                .lanes
+                .get(self.view_state.bank_lane_idx)
+                .and_then(|l| l.parts.get(self.view_state.bank_part_idx))
+                .and_then(|lp| self.part(lp.part))
+                .map(|p| p.pattern)
+            {
+                return Some(pat_id);
+            }
+        }
+        self.selected_pattern
+    }
+
     pub fn evaluated_arrange_canvas(&self) -> bool {
         self.arrange_canvas_focused() && self.arrange_ui.view != ArrangeView::Placements
     }
@@ -318,9 +657,8 @@ impl App {
         let sheets = self.doc.project().sheets();
         let placement = sheets
             .at(note.lane, u64::from(note.key.song_step))
-            .filter(|played| played.placement.id == note.key.placement)?
-            .placement
-            .as_ref();
+            .and_then(|played| played.as_play())
+            .filter(|p| p.id == note.key.placement)?;
         let sources: Vec<_> = inspection
             .sources
             .into_iter()
@@ -396,8 +734,13 @@ impl App {
             {
                 // The clock as written: a section's block names the section's clock.
                 let (phase, offset_steps) = self.block(placement.id).map_or(
-                    (format!("{:?}", placement.phase), placement.offset_steps),
-                    |block| (block.phase.label().to_string(), block.offset_steps),
+                    (placement.phase.label().to_string(), placement.offset_steps),
+                    |block| {
+                        (
+                            block.phase().unwrap_or(placement.phase).label().to_string(),
+                            block.offset_steps().unwrap_or(placement.offset_steps),
+                        )
+                    },
                 );
                 format!(
                     "Placement #{} · local offset {} · {phase} phase {offset_steps:+} steps",

@@ -19,7 +19,9 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             ("h/l H/L", "move"),
             ("j/k", "lane"),
             (",/. </>", "resize"),
-            ("o", "scope §/‡"),
+            ("s", "silence"),
+            ("o/c/D", "own/cap/detach"),
+            ("w", "wrap"),
             ("d/x", "dup/del"),
             ("Enter", "open"),
             ("u/U", "undo/redo"),
@@ -105,6 +107,16 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             ("v", "invert"),
             ("Enter", "exact"),
             ("Bksp", "reset"),
+            ("Esc", "normal"),
+        ],
+        NormalScope::DetailPart => vec![
+            ("h/l H/L", "adjust"),
+            ("j/k", "row"),
+            ("J/K", "reorder chain"),
+            ("w/b", "group"),
+            ("Enter", "open/exact"),
+            ("Bksp", "reset"),
+            ("u/U", "undo/redo"),
             ("Esc", "normal"),
         ],
         _ => vec![
@@ -257,6 +269,7 @@ pub(crate) fn normal_hints_for_scope(
             ("Enter", "exact"),
             ("&", "consumers"),
             ("x", "del point"),
+            ("y/p", "yank/paste"),
         ],
         NormalScope::PatternRhythm => vec![
             ("h/l", "step"),
@@ -283,6 +296,7 @@ pub(crate) fn normal_hints_for_scope(
                 ("r/d", "edit/derive"),
                 ("F/f/I/X", "frz/fork/insp/del"),
                 ("=/-", "zoom"),
+                ("y", "yank"),
                 ("A", "audition"),
             ]);
             hints
@@ -320,6 +334,7 @@ pub(crate) fn normal_hints_for_scope(
             ("e/i", "edit/insert"),
             ("x/X", "del"),
             ("r/f/F/I", "edit/fork/frz/insp"),
+            ("y/p", "yank/paste"),
             ("A", "audition"),
         ],
         NormalScope::Take if flags.visual_take => vec![
@@ -395,6 +410,8 @@ pub(crate) fn normal_hints_for_scope(
             ("H/L", "section"),
             ("=/-", "zoom"),
             ("Enter", "provenance"),
+            ("r", "sec/lane"),
+            ("f", "fold"),
             ("v", "view"),
         ],
         NormalScope::ArrangePlacements => vec![
@@ -403,9 +420,10 @@ pub(crate) fn normal_hints_for_scope(
             ("e", "edit"),
             ("=/-", "zoom"),
             ("Enter", "open/place"),
-            ("d/r/X", "dup/edit/del"),
-            ("x", "del/release"),
-            ("m/s", "mute/solo"),
+            ("r", "sec/lane"),
+            ("d/x/X", "dup/del/del sec"),
+            ("y/p", "yank/paste"),
+            ("m/s/f", "mute/solo/fold"),
             ("v", "view"),
         ],
         NormalScope::BankParts => vec![
@@ -655,6 +673,21 @@ impl App {
     }
 
     pub fn hints(&self) -> Vec<(String, String)> {
+        if self.input.mode == Mode::Pick && !self.picker_searching() {
+            let choose = crate::picker::quick_digit_choose_hint(self.picker_visible_count());
+            let esc = if !self.picker_query().is_empty() {
+                "clear filter"
+            } else {
+                "back"
+            };
+            return vec![
+                (choose, "choose".into()),
+                ("j/k".into(), "move".into()),
+                ("/".into(), "filter".into()),
+                ("A".into(), "audition".into()),
+                ("Esc".into(), esc.into()),
+            ];
+        }
         let pairs = match &self.input.mode {
             Mode::Stage => vec![
                 ("Enter/f", "fire on boundary"),
@@ -696,8 +729,9 @@ impl App {
                 hints
             }
             Mode::Create => vec![
+                ("p", "placed part"),
                 ("n/r/d/v/s/g/m/e/a", "pattern/derive"),
-                ("i/b/l/o/p/t", "song objects"),
+                ("i/b/l/o/t", "song objects"),
                 ("c/f/w/u/y", "ch/fx/send/duck/mod"),
                 ("j/k", "select"),
                 ("Esc", "cancel"),
@@ -731,6 +765,7 @@ impl App {
             }
             Mode::Workflow | Mode::Authoring => vec![
                 ("Enter", "accept field"),
+                ("Ctrl+Enter", "commit"),
                 ("j/k", "choose"),
                 ("/", "filter"),
                 ("Shift+Tab", "back"),
@@ -934,6 +969,9 @@ impl App {
                     ("Esc", "cancel"),
                 ]
             }
+            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
+                file_hub_export_hints(true)
+            }
             Mode::FileHub => {
                 use crate::file_hub::FileHubTab;
                 let (tab, has_query) = self
@@ -964,11 +1002,6 @@ impl App {
                     }
                     FileHubTab::Save => {
                         items.extend(file_hub_save_hints());
-                    }
-                    FileHubTab::Export
-                        if self.modal.file_hub().is_some_and(|h| h.editing_export) =>
-                    {
-                        items.extend(file_hub_export_hints(true));
                     }
                     FileHubTab::Export => {
                         items.extend(file_hub_export_hints(false));
@@ -1003,20 +1036,7 @@ impl App {
                 ("Ctrl+u", "clear"),
                 ("Esc", "clear search"),
             ],
-            Mode::Pick => vec![
-                ("1–9/Enter", "choose"),
-                ("j/k", "move"),
-                ("/", "filter"),
-                ("A", "audition"),
-                (
-                    "Esc",
-                    if !self.picker_query().is_empty() {
-                        "clear filter"
-                    } else {
-                        "back"
-                    },
-                ),
-            ],
+            Mode::Pick => unreachable!("non-searching Mode::Pick handled above"),
             Mode::Edit => edit_hints_for_scope(self.normal_scope()),
             Mode::Normal if self.staging.is_some() => vec![
                 ("S/Alt+Enter", "fire"),

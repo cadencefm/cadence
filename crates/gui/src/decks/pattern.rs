@@ -329,6 +329,7 @@ pub fn draw_pattern(
             steps,
             sub_notes,
             pitch_range,
+            zone_labels,
         } => {
             draw_notes_roll(
                 dl,
@@ -338,6 +339,7 @@ pub fn draw_pattern(
                     steps,
                     sub_notes,
                     pitch_range: *pitch_range,
+                    zone_labels,
                 },
                 accent,
                 theme,
@@ -407,6 +409,7 @@ struct NotesRollData<'a> {
     steps: &'a [cadence_app::view::PatternNoteStep],
     sub_notes: &'a [cadence_app::view::SubStepNoteView],
     pitch_range: (u8, u8),
+    zone_labels: &'a [(u8, String)],
 }
 
 struct PatternSubHeader<'a> {
@@ -469,6 +472,34 @@ fn draw_pattern_sub_header(
     );
 }
 
+fn compact_scale_header(root_note: &str, scale_name: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let full = format!("{root_note} {scale_name}");
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let short = match scale_name {
+        "Major" => "Maj",
+        "Minor" => "Min",
+        "Dorian" => "Dor",
+        "Phrygian" => "Phr",
+        "Lydian" => "Lyd",
+        "Mixolydian" => "Mix",
+        "Harmonic Minor" => "HMn",
+        "Melodic Minor" => "MMn",
+        "Pentatonic Major" => "PMj",
+        "Pentatonic Minor" => "PMn",
+        "Blues" => "Blu",
+        "Whole Tone" => "WT",
+        "Chromatic" => "Chr",
+        "Custom" => "Cst",
+        other => other,
+    };
+    trim_label(&format!("{root_note} {short}"), max_chars)
+}
+
 fn draw_notes_roll(
     dl: &mut DisplayList,
     area: Rect,
@@ -481,8 +512,14 @@ fn draw_notes_roll(
         steps,
         sub_notes,
         pitch_range,
+        zone_labels,
     } = *data;
-    let gutter_w = 48.0;
+    let has_zones = !zone_labels.is_empty();
+    let gutter_w = if has_zones {
+        82.0_f32.min((area.w * 0.28).max(48.0))
+    } else {
+        48.0
+    };
     let voice_bar_h = if area.h >= 120.0 { 22.0 } else { 0.0 };
     let (voice_bar, rest_area) = area.split_top(voice_bar_h);
     let vel_h = if rest_area.h >= 145.0 { 42.0 } else { 0.0 };
@@ -559,14 +596,49 @@ fn draw_notes_roll(
 
     // Step numbers header.
     dl.fill(step_hdr, theme.surface.recessed);
-    dl.text(
-        Rect::new(step_hdr.x + 4.0, step_hdr.y, gutter_w - 8.0, step_hdr.h),
-        format!("{} {}", view.root_note, view.scale_name),
-        theme.font.small - 1.0,
-        true,
-        theme.text.muted,
-        TextAlign::Left,
+    let hdr_clip = Rect::new(
+        step_hdr.x,
+        step_hdr.y,
+        (gutter_w - 2.0).max(1.0),
+        step_hdr.h,
     );
+    dl.push_clip(hdr_clip);
+    if has_zones {
+        let hdr_font = theme.font.small - 1.0;
+        let hdr_rect = Rect::new(
+            step_hdr.x + 4.0,
+            step_hdr.y,
+            (gutter_w - 8.0).max(8.0),
+            step_hdr.h,
+        );
+        let max_c = (hdr_rect.w / theme.char_width(hdr_font)).floor().max(3.0) as usize;
+        dl.text(
+            hdr_rect,
+            trim_label("KIT PADS", max_c),
+            hdr_font,
+            true,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+    } else {
+        let hdr_font = theme.font.small - 1.5;
+        let hdr_rect = Rect::new(
+            step_hdr.x + 2.0,
+            step_hdr.y,
+            (gutter_w - 4.0).max(8.0),
+            step_hdr.h,
+        );
+        let max_c = (hdr_rect.w / theme.char_width(hdr_font)).floor().max(2.0) as usize;
+        dl.text(
+            hdr_rect,
+            compact_scale_header(&view.root_note, view.scale_name, max_c),
+            hdr_font,
+            true,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    }
+    dl.pop_clip();
     let active_cur_col = if view.insert_mode {
         theme.accent.playhead
     } else if view.edit_mode {
@@ -600,10 +672,22 @@ fn draw_notes_roll(
         }
     }
 
-    // Pitch rows with scale-degree highlighting.
+    // Pitch rows with scale-degree highlighting (or Kit pad-zone highlighting).
     let (lo, hi) = pitch_range;
     let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
     let row_h = (grid.h / rows as f32).max(5.0);
+    let active_zone_midi = if has_zones {
+        steps.iter().find(|s| s.selected && s.active).map(|s| {
+            s.voices
+                .iter()
+                .find(|v| v.selected)
+                .map_or(s.midi, |v| v.midi)
+        })
+    } else {
+        None
+    };
+    let root_zone_midi = zone_labels.first().map(|(m, _)| *m);
+
     for r_idx in 0..rows {
         let midi = hi.saturating_sub(r_idx as u8);
         let y = grid.y + r_idx as f32 * row_h;
@@ -611,7 +695,20 @@ fn draw_notes_roll(
             break;
         }
         let pc = midi % 12;
-        let bg = if pc == view.root_pc {
+        let bg = if has_zones {
+            let has_zone = PatternContentView::zone_label_for(zone_labels, midi).is_some();
+            if active_zone_midi == Some(midi) {
+                theme.surface.key_root
+            } else if has_zone {
+                if r_idx.is_multiple_of(2) {
+                    theme.surface.key_scale
+                } else {
+                    theme.surface.key_white
+                }
+            } else {
+                theme.surface.key_black
+            }
+        } else if pc == view.root_pc {
             theme.surface.key_root
         } else if view.scale_pcs[pc as usize] {
             theme.surface.key_scale
@@ -625,7 +722,68 @@ fn draw_notes_roll(
             Rect::new(grid.x, y + row_h - 1.0, grid.w, 1.0),
             theme.border.grid_step.with_alpha(0.6),
         );
-        if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
+    }
+
+    // Y-axis gutter labels, clipped strictly to the left of step 01.
+    let gutter_clip = Rect::new(
+        roll_body.x,
+        roll_body.y,
+        (gutter_w - 2.0).max(1.0),
+        roll_body.h,
+    );
+    dl.push_clip(gutter_clip);
+    for r_idx in 0..rows {
+        let midi = hi.saturating_sub(r_idx as u8);
+        let y = grid.y + r_idx as f32 * row_h;
+        if y >= grid.bottom() {
+            break;
+        }
+        let pc = midi % 12;
+        if has_zones {
+            if let Some(zone_name) = PatternContentView::zone_label_for(zone_labels, midi) {
+                if row_h >= 8.0 {
+                    let font_sz = (theme.font.small - 1.0).min(row_h * 0.85).max(8.5);
+                    let lbl_rect = Rect::new(
+                        roll_body.x + 2.0,
+                        y,
+                        (gutter_w - 6.0).max(8.0),
+                        row_h.max(12.0),
+                    );
+                    let max_c = ((lbl_rect.w - 4.0) / theme.char_width(font_sz))
+                        .floor()
+                        .max(3.0) as usize;
+                    let raw = format!("{} {zone_name}", note_name(midi));
+                    let highlighted =
+                        active_zone_midi == Some(midi) || root_zone_midi == Some(midi);
+                    dl.text(
+                        lbl_rect,
+                        trim_label(&raw, max_c),
+                        font_sz,
+                        highlighted,
+                        if highlighted {
+                            theme.accent.focus
+                        } else {
+                            theme.text.secondary
+                        },
+                        TextAlign::Right,
+                    );
+                }
+            } else if row_h >= 12.0 || pc == 0 {
+                dl.text(
+                    Rect::new(
+                        roll_body.x + 2.0,
+                        y,
+                        (gutter_w - 6.0).max(8.0),
+                        row_h.max(13.0),
+                    ),
+                    note_name(midi),
+                    (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
+                    false,
+                    theme.text.muted,
+                    TextAlign::Right,
+                );
+            }
+        } else if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
             dl.text(
                 Rect::new(roll_body.x + 2.0, y, gutter_w - 6.0, row_h.max(13.0)),
                 note_name(midi),
@@ -640,6 +798,7 @@ fn draw_notes_roll(
             );
         }
     }
+    dl.pop_clip();
 
     // Vertical step/beat grid lines + active cursor column.
     for (i, st) in steps.iter().enumerate() {
@@ -1238,6 +1397,7 @@ mod tests {
             steps,
             sub_notes: Vec::new(),
             pitch_range: (55, 74),
+            zone_labels: Vec::new(),
         }
     }
 
@@ -1474,5 +1634,158 @@ mod tests {
             .iter()
             .any(|t| t.text.contains("r edit · F freeze")));
         assert!(dl_seed.base.texts.iter().any(|t| t.text == "SEEDED"));
+    }
+
+    #[test]
+    fn kit_notes_roll_renders_y_axis_zone_labels_without_overlapping_step_01_and_balanced_clips() {
+        let theme = Theme::cadence_dark();
+        let area = Rect::new(0.0, 0.0, 960.0, 360.0);
+
+        let steps = (0..16)
+            .map(|i| PatternNoteStep {
+                step_index: i,
+                active: i == 0,
+                midi: 36,
+                note_name: "C2".into(),
+                velocity: 0.9,
+                gate: 0.5,
+                chord: Vec::new(),
+                voices: if i == 0 {
+                    vec![cadence_app::view::PatternVoiceView {
+                        midi: 36,
+                        note_name: "C2".into(),
+                        velocity: 0.9,
+                        gate: 0.5,
+                        is_root: true,
+                        selected: true,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                overridden: false,
+                inherited: false,
+                conditional: false,
+                condition_label: String::new(),
+                selected: i == 0,
+            })
+            .collect();
+        let kit_content = PatternContentView::Notes {
+            steps,
+            sub_notes: Vec::new(),
+            pitch_range: (35, 48),
+            zone_labels: vec![
+                (36, "Kick".into()),
+                (38, "Snare".into()),
+                (39, "Clap".into()),
+                (42, "CH".into()),
+                (46, "OH".into()),
+            ],
+        };
+        let kit_view = base_pattern_view("Notes", "DEFINITION", true, false, kit_content);
+        let mut dl_kit = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_kit, area, &kit_view, UiModeKind::Normal, &theme);
+        assert_eq!(dl_kit.current_clip(), dl_kit.viewport);
+
+        let step_01 = dl_kit
+            .base
+            .texts
+            .iter()
+            .find(|t| t.text == "01")
+            .expect("step 01 header");
+        for expected in ["Kick", "Snare", "Clap", "CH", "OH"] {
+            let run = dl_kit
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text.contains(expected))
+                .unwrap_or_else(|| panic!("expected Y-axis label containing {expected}"));
+            assert!(
+                run.rect.right() <= step_01.rect.x,
+                "Y-axis label '{}' (right={}) must stay strictly left of step 01 (x={})",
+                run.text,
+                run.rect.right(),
+                step_01.rect.x
+            );
+        }
+
+        // Standard chromatic synth piano roll keeps its narrower gutter (step 01 starts further left).
+        let synth_view =
+            base_pattern_view("Notes", "DEFINITION", true, false, empty_notes_content());
+        let mut dl_synth = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_synth, area, &synth_view, UiModeKind::Normal, &theme);
+        assert_eq!(dl_synth.current_clip(), dl_synth.viewport);
+        let synth_step_01 = dl_synth
+            .base
+            .texts
+            .iter()
+            .find(|t| t.text == "01")
+            .expect("synth step 01 header");
+        assert!(
+            step_01.rect.x > synth_step_01.rect.x + 20.0,
+            "Kit gutter must widen relative to chromatic synth gutter (kit x={}, synth x={})",
+            step_01.rect.x,
+            synth_step_01.rect.x
+        );
+    }
+
+    #[test]
+    fn synth_notes_step_header_gutter_stays_single_line_and_clipped_for_long_scales() {
+        let theme = Theme::cadence_dark();
+        let area = Rect::new(0.0, 0.0, 960.0, 360.0);
+
+        for (root, scale, expected) in [
+            ("D4", "Harmonic Minor", "D4 HMn"),
+            ("F♯4", "Harmonic Minor", "F♯4 HMn"),
+            ("C4", "Minor", "C4 Min"),
+        ] {
+            let mut view =
+                base_pattern_view("Notes", "DEFINITION", true, false, empty_notes_content());
+            view.root_note = root.into();
+            view.scale_name = scale;
+            let mut dl = DisplayList::new(960.0, 360.0, 1.0);
+            draw_pattern(&mut dl, area, &view, UiModeKind::Normal, &theme);
+            assert_eq!(dl.current_clip(), dl.viewport);
+
+            let step_01 = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == "01")
+                .expect("step 01 header");
+            let hdr = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == expected)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected compact single-line scale header {expected:?}, got {:?}",
+                        dl.base
+                            .texts
+                            .iter()
+                            .map(|t| t.text.as_str())
+                            .collect::<Vec<_>>()
+                    )
+                });
+            let rendered_w = hdr.text.chars().count() as f32 * theme.char_width(hdr.size);
+            assert!(
+                rendered_w <= hdr.rect.w,
+                "header {expected:?} ({rendered_w:.1}px) must fit on one line inside {:.1}px",
+                hdr.rect.w
+            );
+            assert!(
+                hdr.clip.right() <= step_01.rect.x,
+                "header clip right ({}) must remain strictly left of step 01 ({})",
+                hdr.clip.right(),
+                step_01.rect.x
+            );
+            assert!(
+                !dl.base
+                    .texts
+                    .iter()
+                    .any(|t| t.text == format!("{root} {scale}")),
+                "unwrapped full scale label must not be emitted into narrow 48px gutter"
+            );
+        }
     }
 }

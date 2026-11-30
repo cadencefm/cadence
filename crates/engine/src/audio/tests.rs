@@ -4560,3 +4560,202 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
         "offline capture must report live module peaks, got {offline_max}"
     );
 }
+
+#[test]
+fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
+    let mut bass_rack = RackPatch::acid_303();
+    bass_rack.zones[0].voice.voice_mode = VoiceMode::Mono;
+    bass_rack.zones[0].voice.legato = true;
+    for m in &mut bass_rack.zones[0].modules {
+        if let ModuleKind::Env(e) = &mut m.kind {
+            e.attack_ms = 1.0;
+            e.sustain = 0.85;
+            e.release_ms = 10.0;
+        }
+    }
+
+    // Step 0 plays a short staccato note (0.4 steps = 50 ms at 120 BPM + 10 ms release),
+    // followed by 7.6 steps (~950 ms) of silence.
+    let mut steps = vec![Step::default(); 8];
+    steps[0] = Step {
+        active: true,
+        pitch: cadence_core::music::Pitch::degree(-7),
+        velocity: 1.0,
+        gate: 0.4,
+        ..Step::default()
+    };
+    let mut proj = rack_project(steps, bass_rack);
+    proj.mixer
+        .channels
+        .push(Channel::new(2, ChannelKind::Audio, "Idle"));
+    proj.instruments.push(InstrumentInstance {
+        id: 2,
+        name: "Idle Rack".into(),
+        rack: RackPatch::default_synth(),
+        channel: 2,
+    });
+    let bass_id = proj.instruments[0].id;
+    let idle_id = proj.instruments[1].id;
+    let bass_ch = ChannelRef::Channel(proj.instruments[0].channel);
+    let score = proj.compile().expect("compile dry scope project");
+
+    // 1. Deterministic RT-safe engine check: peak-preserving ~170 ms ring captures active
+    //    audio with zero heap allocations, preserves peaks across a ~40 ms staccato gap,
+    //    maintains zero crosstalk onto the idle track, and settles to exact 0.0 during a
+    //    prolonged gated rest (>200 ms) while the channel meter hold stays active.
+    let sr = 48_000u32;
+    let shared = Shared::new_arc();
+    shared.playing.store(true, Ordering::Release);
+    let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
+
+    let read_chronological_track = |track_idx: usize| -> Vec<f32> {
+        let end =
+            shared.track_wave_write.load(Ordering::Acquire) % crate::audio::shared::WAVE_SAMPLES;
+        (0..crate::audio::shared::WAVE_SAMPLES)
+            .map(|i| {
+                f32::from_bits(
+                    shared.track_waveform[track_idx]
+                        [(end + i) % crate::audio::shared::WAVE_SAMPLES]
+                        .load(Ordering::Relaxed),
+                )
+            })
+            .collect()
+    };
+
+    // (a1) Active audio: render 24 * 64 = 1536 frames (~32 ms into active step 0).
+    let mut buf = [[0.0_f32; 2]; 64];
+    for _ in 0..24 {
+        crate::mix_engine::tests::assert_no_heap_operations(|| {
+            engine.render_block(&mut buf);
+        });
+    }
+    assert_eq!(shared.track_count.load(Ordering::Acquire), 2);
+    assert_eq!(shared.track_ids[0].load(Ordering::Relaxed), bass_id);
+    assert_eq!(shared.track_ids[1].load(Ordering::Relaxed), idle_id);
+    let active_bass = read_chronological_track(0);
+    let active_idle = read_chronological_track(1);
+    let bass_peak = active_bass.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+    let idle_peak = active_idle.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+    assert!(
+        bass_peak > 0.05,
+        "active Rack instrument must populate dry track_waveform, got peak={bass_peak}"
+    );
+    assert_eq!(
+        idle_peak, 0.0,
+        "silent sibling instrument must remain zero without crosstalk"
+    );
+    // Chronological order: at ~32 ms (~48 ring samples written), oldest slots are 0.0 and newest hold audio.
+    assert!(
+        active_bass[..128].iter().all(|&s| s == 0.0),
+        "oldest ring half must still be 0.0 after ~32 ms of playback"
+    );
+    assert!(
+        active_bass[224..]
+            .iter()
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()))
+            > 0.05,
+        "newest ring tail must hold active dry audio"
+    );
+
+    // (a2) Staccato gap (~44 ms after the 50 ms gate + 10 ms Amp Env release):
+    // Render 54 * 64 = 3456 more frames (total 4992 frames = 104 ms).
+    for _ in 0..54 {
+        crate::mix_engine::tests::assert_no_heap_operations(|| {
+            engine.render_block(&mut buf);
+        });
+    }
+    let live_block_peak = buf
+        .iter()
+        .fold(0.0_f32, |acc, &[l, r]| acc.max(l.abs()).max(r.abs()));
+    assert!(
+        live_block_peak < 1e-3,
+        "staccato note must be silent ~44 ms past release, got live block peak={live_block_peak}"
+    );
+    let gap_bass = read_chronological_track(0);
+    let earlier_peak = gap_bass[..196]
+        .iter()
+        .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+    let newest_gap_peak = gap_bass[208..]
+        .iter()
+        .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+    assert!(
+        earlier_peak > 0.05,
+        "peak-preserving ~170 ms dry scope must retain peak across a ~44 ms staccato gap, got {earlier_peak}"
+    );
+    assert!(
+        newest_gap_peak < 1e-3,
+        "newest ~32 ms of the staccato gap must have decayed into silence, got {newest_gap_peak}"
+    );
+
+    // (b) Prolonged gated rest (>200 ms after voice retirement):
+    // Wait for the Out DC-blocker tail to retire the voice, then render 200 ms (> 170.7 ms window)
+    // of inactive frames so every ring slot shifts cleanly to exact 0.0 while the channel's
+    // ballistic meter peak hold remains active.
+    let mut retire_blocks = 0usize;
+    while engine.voices().iter().any(|v| v.active) && retire_blocks < 250 {
+        engine.render_block(&mut buf);
+        retire_blocks += 1;
+    }
+    assert!(
+        engine.voices().iter().all(|v| !v.active),
+        "voice must retire during rest before next bar"
+    );
+    // Render 150 * 64 = 9600 frames (200.0 ms > 170.67 ms ring window) with active_mask == 0.
+    for _ in 0..150 {
+        crate::mix_engine::tests::assert_no_heap_operations(|| {
+            engine.render_block(&mut buf);
+        });
+    }
+    let rest_bass = read_chronological_track(0);
+    assert!(
+        rest_bass.iter().all(|&s| s == 0.0),
+        "dry track_waveform must settle to exact 0.0 after >200 ms rest, got peak={}",
+        rest_bass.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()))
+    );
+    let ch_meter = shared
+        .mixer_meters
+        .iter()
+        .filter_map(crate::audio::shared::SharedChannelMeter::read)
+        .find(|m| m.channel == bass_ch)
+        .expect("bass channel meter");
+    assert!(
+        ch_meter.output_peak_hold[0].max(ch_meter.output_peak_hold[1]) > 0.05,
+        "channel meter peak hold remains active during rest while dry scope is flat: {ch_meter:?}"
+    );
+
+    // (c) End-to-end lock-free AudioRuntime::snapshot() seqlock & chronological order verification.
+    let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
+    assert!(rt.transport(TransportIntent::Play { playing: true }));
+    let mut observed_non_zero = false;
+    let mut observed_chronological_decay = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let snap = rt.snapshot();
+        let wave = snap.track_waveform(bass_id);
+        if wave.len() == crate::audio::shared::WAVE_SAMPLES {
+            let peak = wave.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+            if peak > 0.05 {
+                observed_non_zero = true;
+                let earlier = wave[..crate::audio::shared::WAVE_SAMPLES - 32]
+                    .iter()
+                    .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+                let newest_tail_peak = wave[crate::audio::shared::WAVE_SAMPLES - 16..]
+                    .iter()
+                    .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+                if earlier > 0.05 && newest_tail_peak < 1e-3 {
+                    observed_chronological_decay = true;
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        observed_non_zero,
+        "AudioRuntime::snapshot().track_waveform(bass_id) must deliver non-zero dry samples"
+    );
+    assert!(
+        observed_chronological_decay,
+        "AudioRuntime::snapshot().track_waveform(bass_id) must order samples chronologically (older peak before newer silence)"
+    );
+}

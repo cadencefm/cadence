@@ -55,6 +55,7 @@ pub enum DraftField {
     Lane,
     Start,
     Duration,
+    SectionHarmony,
     Phase,
     Offset,
     PatternName,
@@ -94,7 +95,7 @@ pub enum DraftField {
 }
 
 impl DraftField {
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 87] = [
         Self::Kind,
         Self::Name,
         Self::Period,
@@ -145,6 +146,7 @@ impl DraftField {
         Self::Lane,
         Self::Start,
         Self::Duration,
+        Self::SectionHarmony,
         Self::Phase,
         Self::Offset,
         Self::PatternName,
@@ -235,6 +237,7 @@ impl DraftField {
             Self::Lane => "Lane",
             Self::Start => "Start / bar or step",
             Self::Duration => "Duration / bars or steps",
+            Self::SectionHarmony => "Harmony",
             Self::Phase => "Clock phase",
             Self::Offset => "Offset / steps",
             Self::PatternName => "New pattern name",
@@ -267,7 +270,7 @@ impl DraftField {
             Self::BounceZoneInstrument => "Target Rack",
             Self::BounceZone => "Target zone",
             Self::BounceZoneMidi => "Zone MIDI note",
-            Self::BounceCreatePart => "Trigger part (--part)",
+            Self::BounceCreatePart => "Trigger part",
             Self::RecordAction => "Action",
             Self::RecordMode => "Timing mode",
             Self::RecordBars => "Length (bars, blank=open)",
@@ -367,6 +370,7 @@ pub(super) fn is_picker(field: DraftField) -> bool {
             | DraftField::Preset
             | DraftField::Sample
             | DraftField::KitSource
+            | DraftField::SectionHarmony
             | DraftField::Phase
             | DraftField::ChannelKind
             | DraftField::ChannelOutput
@@ -473,10 +477,6 @@ pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> R
     Ok(value)
 }
 
-pub(super) fn parse_normalized(text: &str) -> Result<f32> {
-    crate::param_ops::parse_normalized(text)
-}
-
 pub(super) fn parse_midi_note(text: &str) -> Result<u8> {
     let trimmed = text.trim();
     if let Ok(n) = trimmed.parse::<u8>() {
@@ -513,6 +513,49 @@ pub fn parse_position(text: &str) -> Result<u32> {
             .checked_mul(STEPS_PER_BAR as u32)
             .context("Start position overflow")
     }
+}
+
+/// Parsed placement start: either a 1-based song bar/step (`"2"`, `"2b"`, `"17s"`) or a
+/// signed negative pickup offset before the owning section's start (`"-4s"`, `"-2"`, `"-1b"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacementPosition {
+    Absolute(u32),
+    Pickup(i32),
+}
+
+/// Parse a placement start position, allowing signed negative pickup offsets (`-4s`, `-2`, `-1b`)
+/// alongside standard 1-based song bars/steps (`2`, `2b`, `17s`).
+pub(crate) fn parse_placement_position(text: &str) -> Result<PlacementPosition> {
+    const FMT_ERR: &str =
+        "Use whole bars (4 or 4b), sixteenth steps (5s), or a negative pickup (-4s, -2, -1b)";
+    let trimmed = text.trim();
+    if let Some(neg) = trimmed.strip_prefix('-') {
+        let neg = neg.trim();
+        let (digits, bars) = if let Some(t) = neg.strip_suffix(['b', 'B']) {
+            (t.trim(), true)
+        } else if let Some(t) = neg.strip_suffix(['s', 'S']) {
+            (t.trim(), false)
+        } else {
+            (neg, false)
+        };
+        ensure!(!digits.starts_with('+'), "{FMT_ERR}");
+        let count_u32: u32 = digits.parse().context(FMT_ERR)?;
+        ensure!(
+            count_u32 > 0,
+            "Pickup offset must be at least 1 step before start (e.g. -4s or -1b)"
+        );
+        let count = i32::try_from(count_u32).context("Pickup offset overflow")?;
+        let steps = if bars {
+            count
+                .checked_mul(STEPS_PER_BAR as i32)
+                .context("Pickup offset overflow")?
+        } else {
+            count
+        };
+        let signed = steps.checked_neg().context("Pickup offset overflow")?;
+        return Ok(PlacementPosition::Pickup(signed));
+    }
+    Ok(PlacementPosition::Absolute(parse_position(trimmed)?))
 }
 
 pub fn parse_duration(text: &str) -> Result<u32> {

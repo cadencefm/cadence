@@ -1693,7 +1693,7 @@ impl App {
                     placements: vec![Placement {
                         id: placement_id,
                         part: part_id,
-                        start_step,
+                        start_step: start_step as i32,
                         length_steps,
                         phase: PhaseMode::Restart,
                         offset_steps: 0,

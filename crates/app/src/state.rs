@@ -12,7 +12,7 @@ use cadence_core::mixer::ChannelRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -675,6 +675,8 @@ pub struct ArrangeUiState {
     pub pitch_anchor: Option<u8>,
     pub(crate) pitch_lane: Option<Id>,
     pub(crate) source_cursor: usize,
+    /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
+    pub folded_instruments: BTreeSet<Id>,
     pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
 }
 
@@ -690,6 +692,7 @@ impl ArrangeUiState {
             pitch_anchor: None,
             pitch_lane: selected_lane,
             source_cursor: 0,
+            folded_instruments: BTreeSet::new(),
             inspection_cache: RefCell::new(None),
         }
     }
