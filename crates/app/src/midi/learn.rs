@@ -95,14 +95,14 @@ impl App {
                 format!("{} Gain", self.channel_name(ch)),
             ));
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             let lane_index = self
                 .view_state
                 .bank_lane_idx
                 .min(self.doc.project().lanes.len().saturating_sub(1));
             if let Some(lane) = self.doc.project().lanes.get(lane_index) {
                 if !lane.launch.is_empty() {
-                    let slot_index = self.view_state.bank_part_idx.min(lane.launch.len() - 1);
+                    let slot_index = self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
                     let node_name = self
                         .node(lane.launch[slot_index].node)
                         .map_or_else(|| "Node".to_string(), |n| n.display_name());

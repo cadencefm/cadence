@@ -1,4 +1,4 @@
-//! Top transport chrome bar, deck frames, breadcrumb trail, and bottom command/hints/status strip.
+//! Top transport chrome bar, deck frames, breadcrumb trail, and bottom mode/hints/status strip.
 use crate::decks::output::{
     db_norm, dsp_cpu_color, fmt_db_fixed, METER_ZERO_DB_NORM, UNOBSERVED_DB_FIXED,
 };
@@ -393,6 +393,7 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
     let mut meta = vec![
         chrome.source_label.to_string(),
         format!("{:.1} BPM", chrome.bpm),
+        chrome.time_signature.clone(),
         format!("{:03}.{}.{}", chrome.bar, chrome.beat, chrome.substep),
         format!("{} {}", chrome.root_note, chrome.scale_name),
     ];
@@ -1349,6 +1350,7 @@ mod tests {
             source_label: "SONG",
             playing: true,
             bpm: 128.0,
+            time_signature: "4/4".into(),
             song_step: 64,
             song_step_smooth: Some(64.25),
             bar: 5,

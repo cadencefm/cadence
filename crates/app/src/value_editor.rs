@@ -7,7 +7,7 @@
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
-use cadence_core::music::{note_name, parse_root_midi};
+use cadence_core::music::{note_name, parse_root_midi, TimeSignature, MAX_STEPS_PER_BAR};
 
 const MAX_COUNT: usize = 1_000_000;
 
@@ -96,6 +96,10 @@ pub(super) enum ValueInputTarget {
         unit: ValueUnit,
         current_value: f32,
     },
+    NoteOffset {
+        step: usize,
+        current_offset: f32,
+    },
     Param {
         address: ParamAddress,
         title: String,
@@ -174,6 +178,14 @@ pub(super) enum ValueInputTarget {
     },
     SongBpm {
         current_bpm: f64,
+    },
+    SongTimeSignature {
+        current: TimeSignature,
+    },
+    SectionTimeSignature {
+        section: Id,
+        section_name: String,
+        current: Option<TimeSignature>,
     },
     SongKeyRoot {
         current_root: u8,
@@ -316,6 +328,15 @@ impl App {
                     format!("{current_value:.3}"),
                 )
             }
+            ValueInputTarget::NoteOffset {
+                step,
+                current_offset,
+            } => (
+                "Sub-Step Offset".into(),
+                format!("PATTERN STEP {}", step + 1),
+                "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
+                crate::editing::format_sub_step_offset(*current_offset),
+            ),
             ValueInputTarget::Param {
                 title,
                 subtitle,
@@ -462,6 +483,29 @@ impl App {
                 "SONG PROPERTIES".into(),
                 "20..300 BPM (e.g. 128, 136.5)".into(),
                 format!("{current_bpm:.1} BPM"),
+            ),
+            ValueInputTarget::SongTimeSignature { current } => (
+                "Time Signature".into(),
+                "SONG PROPERTIES".into(),
+                "N/D meter (e.g. 4/4, 3/4, 6/8, 7/8, 5/4)".into(),
+                format!(
+                    "{} ({} steps/bar)",
+                    current.label(),
+                    current.steps_per_bar()
+                ),
+            ),
+            ValueInputTarget::SectionTimeSignature {
+                section_name,
+                current,
+                ..
+            } => (
+                format!("{section_name} · Meter"),
+                "SECTION TIME SIGNATURE".into(),
+                "N/D meter (e.g. 7/8, 6/8, 3/4) · or 'clear' to inherit song meter".into(),
+                match current {
+                    Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
+                    None => format!("Inherit ({})", self.doc.project().time_signature.label()),
+                },
             ),
             ValueInputTarget::SongKeyRoot { current_root } => (
                 "Key Root".into(),
@@ -971,7 +1015,11 @@ impl App {
             .section(inst.section)
             .map_or("Section", |s| s.name.as_str())
             .to_string();
-        let bar = inst.start_step / 16 + 1;
+        let bar = project
+            .bar_map()
+            .bar_at_step(u64::from(inst.start_step))
+            .bar
+            + 1;
         let inst_label = format!("{sec_name} @ bar {bar}");
         let pinned = inst
             .values
@@ -1007,8 +1055,10 @@ impl App {
     }
 
     pub(crate) fn begin_cue_bar_value_input(&mut self) -> Result<Outcome> {
-        let max_bars = self.doc.project().bars.max(1);
-        let current_bar = (self.song_step_heard() as usize / 16 + 1).min(max_bars);
+        let project = self.doc.project();
+        let max_bars = project.bars.max(1);
+        let current_bar =
+            (project.bar_map().bar_at_step(self.song_step_heard()).bar + 1).min(max_bars);
         self.open_value_input_state(
             ValueInputTarget::CueBar {
                 current_bar,
@@ -1030,6 +1080,31 @@ impl App {
         )
     }
 
+    pub(crate) fn begin_note_offset_value_input(&mut self) -> Result<Outcome> {
+        ensure!(
+            self.can_edit_current_node_notes(),
+            "Open a literal Notes node, Variation, or Placement scope first"
+        );
+        let events = self.current_notes()?;
+        ensure!(
+            !events.is_empty(),
+            "Empty step · press o or i to add a note first"
+        );
+        let voices = self.current_step_voices();
+        let current_offset = voices
+            .get(self.note_voice.min(voices.len().saturating_sub(1)))
+            .map_or(events[0].offset, |v| v.offset);
+        self.open_value_input_state(
+            ValueInputTarget::NoteOffset {
+                step: self.cursor,
+                current_offset,
+            },
+            String::new(),
+            Mode::Normal,
+            "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4) · Enter applies · Esc cancels".into(),
+        )
+    }
+
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
         self.open_value_input_state(
@@ -1037,6 +1112,50 @@ impl App {
             initial,
             Mode::SongProperties,
             "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
+        )
+    }
+
+    pub(crate) fn begin_song_time_signature_value_input(
+        &mut self,
+        initial: String,
+    ) -> Result<Outcome> {
+        let current = self.doc.project().time_signature;
+        let return_mode = if self.input.mode == Mode::SongProperties {
+            Mode::SongProperties
+        } else {
+            Mode::Normal
+        };
+        self.open_value_input_state(
+            ValueInputTarget::SongTimeSignature { current },
+            initial,
+            return_mode,
+            "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4) · Enter applies · Esc cancels".into(),
+        )
+    }
+
+    pub(crate) fn begin_section_time_signature_value_input(
+        &mut self,
+        section: Id,
+        initial: String,
+    ) -> Result<Outcome> {
+        let sec = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?;
+        let section_name = sec.name.clone();
+        let current = sec.conductor.time_signature;
+        self.open_value_input_state(
+            ValueInputTarget::SectionTimeSignature {
+                section,
+                section_name: section_name.clone(),
+                current,
+            },
+            initial,
+            Mode::Normal,
+            format!(
+                "{section_name} time signature (e.g. 7/8, 6/8, 3/4, or 'clear' to inherit) · Enter applies · Esc cancels"
+            ),
         )
     }
 
@@ -1236,10 +1355,26 @@ impl App {
         )
     }
 
+    fn block_time_signature(&self, block: &Block) -> TimeSignature {
+        let project = self.doc.project();
+        if let Some(at) = block.home.instance() {
+            if let Some(ts) = project
+                .section(at.section)
+                .and_then(|s| s.conductor.time_signature)
+            {
+                return ts;
+            }
+        }
+        project.time_signature_at(block.start_step().max(0) as u64)
+    }
+
     fn resolve_placement_start_input(&self, placement: Id, trimmed: &str) -> Result<i32> {
         let block = self.block(placement).context("Placement missing")?;
         let placed = self.placed_section_of(block.home);
-        let start = match drafts::form::parse_placement_position(trimmed)? {
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
+        let meter = self.block_time_signature(&block);
+        let start = match drafts::form::parse_placement_position_in(trimmed, &bar_map, meter)? {
             drafts::form::PlacementPosition::Absolute(step) => i64::from(step),
             drafts::form::PlacementPosition::Pickup(offset) => {
                 let Some(placed) = &placed else {
@@ -1253,7 +1388,7 @@ impl App {
             .checked_add(i64::from(block.length_steps()))
             .context("Placement extends past arrangement bounds")?;
         ensure!(end_step > 0, "Placement must end after bar 1");
-        let end_bar = (end_step as usize).div_ceil(16).max(1);
+        let end_bar = bar_map.bars_covering(end_step as u64);
         ensure!(
             end_bar <= MAX_BARS,
             "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
@@ -1261,7 +1396,7 @@ impl App {
         if let Some(placed) = &placed {
             let local = start - i64::from(placed.start_step);
             ensure!(
-                local.unsigned_abs() <= (MAX_BARS * 16) as u64,
+                local.unsigned_abs() <= (MAX_BARS * MAX_STEPS_PER_BAR) as u64,
                 "Placement start exceeds arrangement bounds"
             );
         }
@@ -1281,6 +1416,10 @@ impl App {
                 } else {
                     Ok(Some(format!("{:+.0} deg", v)))
                 }
+            }
+            ValueInputTarget::NoteOffset { .. } => {
+                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
+                Ok(Some(crate::editing::format_sub_step_offset(offset)))
             }
             ValueInputTarget::Param { address, .. } => {
                 let native = self.parse_param_native(*address, trimmed)?;
@@ -1314,12 +1453,10 @@ impl App {
                 Ok(Some(self.format_placement_starts(start_i32, block.home)))
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
-                let length = drafts::form::parse_duration(trimmed)?;
-                ensure!(
-                    length >= 4,
-                    "A placement is at least one beat (4 steps) long"
-                );
                 let block = self.block(*placement).context("Placement missing")?;
+                let meter = self.block_time_signature(&block);
+                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                ensure!(length >= 4, "A placement is at least 4 steps long");
                 if let Some(pl) = block.as_play() {
                     ensure!(
                         pl.exceptions.iter().all(|e| e.step < length),
@@ -1328,13 +1465,15 @@ impl App {
                 }
                 let end_step = i64::from(block.start_step()) + i64::from(length);
                 ensure!(end_step > 0, "Placement must end after bar 1");
-                let end_bar = (end_step as usize).div_ceil(16).max(1);
+                let bar_map = self.doc.project().bar_map();
+                let end_bar = bar_map.bars_covering(end_step as u64);
                 ensure!(
                     end_bar <= MAX_BARS,
                     "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
                 );
-                let label = if length.is_multiple_of(16) {
-                    let bars = length / 16;
+                let spb = meter.steps_per_bar() as u32;
+                let label = if length.is_multiple_of(spb) {
+                    let bars = length / spb;
                     format!(
                         "{bars} bar{} ({length} steps)",
                         if bars == 1 { "" } else { "s" }
@@ -1401,6 +1540,26 @@ impl App {
                 );
                 Ok(Some(format!("{bpm:.1} BPM")))
             }
+            ValueInputTarget::SongTimeSignature { .. } => {
+                let ts = TimeSignature::parse(trimmed)?;
+                Ok(Some(format!(
+                    "{} ({} steps/bar)",
+                    ts.label(),
+                    ts.steps_per_bar()
+                )))
+            }
+            ValueInputTarget::SectionTimeSignature { .. } => {
+                if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
+                    let song = self.doc.project().time_signature;
+                    return Ok(Some(format!("Inherit ({})", song.label())));
+                }
+                let ts = TimeSignature::parse(trimmed)?;
+                Ok(Some(format!(
+                    "{} ({} steps/bar)",
+                    ts.label(),
+                    ts.steps_per_bar()
+                )))
+            }
             ValueInputTarget::SongKeyRoot { .. } => {
                 let midi = if let Ok(n) = trimmed.parse::<u8>() {
                     ensure!(n <= 127, "MIDI note must be 0..127");
@@ -1422,7 +1581,8 @@ impl App {
                     (1..=MAX_BARS).contains(&bars),
                     "Song length must be 1..{MAX_BARS} bars"
                 );
-                Ok(Some(format!("{bars} bars ({} steps)", bars * 16)))
+                let steps = self.doc.project().bar_map().bar_start(bars);
+                Ok(Some(format!("{bars} bars ({steps} steps)")))
             }
             ValueInputTarget::SettingsDefaultBpm { .. } => {
                 use cadence_core::config::{MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
@@ -1638,6 +1798,14 @@ impl App {
                 self.status = format!("Value committed at step {} / offset {step}", step + 1);
                 Ok(outcome)
             }
+            ValueInputTarget::NoteOffset { .. } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current sub-step offset".into();
+                    return Ok(Outcome::default());
+                }
+                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
+                self.set_selected_voice_offset(offset)
+            }
             ValueInputTarget::Param { address, .. } => {
                 if trimmed.is_empty() {
                     self.status = "Kept current value".into();
@@ -1740,11 +1908,10 @@ impl App {
                     self.status = "Kept current placement length".into();
                     return Ok(Outcome::default());
                 }
-                let length = drafts::form::parse_duration(trimmed)?;
-                let current_length = self
-                    .block(*placement)
-                    .context("Placement missing")?
-                    .length_steps();
+                let block = self.block(*placement).context("Placement missing")?;
+                let meter = self.block_time_signature(&block);
+                let length = drafts::form::parse_duration_in(trimmed, meter)?;
+                let current_length = block.length_steps();
                 let resize = i64::from(length) - i64::from(current_length);
                 if resize == 0 {
                     self.status = "Kept current placement length".into();
@@ -1875,6 +2042,29 @@ impl App {
                     vec![Edit::SetTempo { bpm }],
                     format!("Tempo → {bpm:.1} BPM"),
                 )
+            }
+            ValueInputTarget::SongTimeSignature { .. } => {
+                if trimmed.is_empty() {
+                    return Ok(Outcome::default());
+                }
+                let time_signature = TimeSignature::parse(trimmed)?;
+                self.apply(Action::SetTimeSignature { time_signature })
+            }
+            ValueInputTarget::SectionTimeSignature { section, .. } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current section meter".into();
+                    return Ok(Outcome::default());
+                }
+                let time_signature =
+                    if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
+                        None
+                    } else {
+                        Some(TimeSignature::parse(trimmed)?)
+                    };
+                self.apply(Action::SetSectionTimeSignature {
+                    section: *section,
+                    time_signature,
+                })
             }
             ValueInputTarget::SongKeyRoot { .. } => {
                 if trimmed.is_empty() {
@@ -2565,37 +2755,22 @@ mod tests {
 
     #[test]
     fn placement_start_value_input_accepts_signed_pickups_in_sections_and_rejects_on_song() {
-        use drafts::form::{parse_placement_position, PlacementPosition};
+        use cadence_core::material::BarMap;
+        use cadence_core::music::TimeSignature;
+        use drafts::form::{parse_placement_position_in, PlacementPosition};
 
-        assert_eq!(
-            parse_placement_position("1").unwrap(),
-            PlacementPosition::Absolute(0)
-        );
-        assert_eq!(
-            parse_placement_position("2b").unwrap(),
-            PlacementPosition::Absolute(16)
-        );
-        assert_eq!(
-            parse_placement_position("17s").unwrap(),
-            PlacementPosition::Absolute(16)
-        );
-        assert_eq!(
-            parse_placement_position("-4s").unwrap(),
-            PlacementPosition::Pickup(-4)
-        );
-        assert_eq!(
-            parse_placement_position("-2").unwrap(),
-            PlacementPosition::Pickup(-2)
-        );
-        assert_eq!(
-            parse_placement_position("-1b").unwrap(),
-            PlacementPosition::Pickup(-16)
-        );
+        let bar_map = BarMap::uniform(TimeSignature::COMMON);
+        let parse_pos =
+            |text: &str| parse_placement_position_in(text, &bar_map, TimeSignature::COMMON);
+
+        assert_eq!(parse_pos("1").unwrap(), PlacementPosition::Absolute(0));
+        assert_eq!(parse_pos("2b").unwrap(), PlacementPosition::Absolute(16));
+        assert_eq!(parse_pos("17s").unwrap(), PlacementPosition::Absolute(16));
+        assert_eq!(parse_pos("-4s").unwrap(), PlacementPosition::Pickup(-4));
+        assert_eq!(parse_pos("-2").unwrap(), PlacementPosition::Pickup(-2));
+        assert_eq!(parse_pos("-1b").unwrap(), PlacementPosition::Pickup(-16));
         for bad in ["0", "-0", "-0s", "-0b", "-+4s", "--4s", "-"] {
-            assert!(
-                parse_placement_position(bad).is_err(),
-                "expected '{bad}' to be rejected"
-            );
+            assert!(parse_pos(bad).is_err(), "expected '{bad}' to be rejected");
         }
 
         // 1. Song placement (`Home::Song`) rejects negative pickup entry and stays >= 0.

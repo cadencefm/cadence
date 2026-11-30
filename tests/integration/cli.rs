@@ -419,8 +419,8 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         &[
             json!({
                 "label": "Configure song properties via modal overlay",
-                "keys": ["g", "P", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "j", "Enter", {"text": "136"}, "Enter", {"text": "jjjjj"}, "Enter", "4", "Enter", "Esc"],
-                "expect": {"nodes": 0, "/title": "Modal Workshop", "/bpm": 136.0, "active_bpm": 136.0, "/bars": 4}
+                "keys": ["g", "P", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "j", "Enter", {"text": "136"}, "Enter", {"text": "jjjjjj"}, "Enter", "4", "Enter", "Esc"],
+                "expect": {"nodes": 0, "/title": "Modal Workshop", "/bpm": 136.0, "active_bpm": 136.0, "active_time_signature": "4/4", "/bars": 4}
             }),
             json!({
                 "label": "Create a 5-step Notes node and enter scale degrees",
@@ -1553,31 +1553,43 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
     let summary: Value = serde_json::from_slice(&warned_out.stdout).unwrap();
     assert_eq!(summary["valid"], true);
     assert_eq!(summary["ready"], true);
-    let warnings: Vec<&str> = summary["control_warnings"]
+    let warning_objs = summary["control_warnings"]
         .as_array()
-        .expect("control_warnings array")
-        .iter()
-        .map(|v| v.as_str().expect("warning string"))
-        .collect();
-    assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {warnings:?}");
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("nonexistent_param") && w.contains("does not match")),
-        "expected unresolved control warning, got: {warnings:?}"
+        .expect("control_warnings array");
+    assert_eq!(
+        warning_objs.len(),
+        2,
+        "expected 2 warnings, got: {warning_objs:?}"
     );
     assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("'drive'") && w.contains("ambiguous")),
-        "expected ambiguous control warning, got: {warnings:?}"
+        warning_objs.iter().any(|w| {
+            w["kind"] == "unresolved"
+                && w["target"] == "nonexistent_param"
+                && w["lane_id"] == 1
+                && w["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("does not match"))
+        }),
+        "expected structured unresolved control warning, got: {warning_objs:?}"
+    );
+    assert!(
+        warning_objs.iter().any(|w| {
+            w["kind"] == "ambiguous"
+                && w["target"] == "drive"
+                && w["matches"].as_array().is_some_and(|m| m.len() >= 2)
+                && w["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("ambiguous"))
+        }),
+        "expected structured ambiguous control warning, got: {warning_objs:?}"
     );
 
     let stderr = String::from_utf8_lossy(&warned_out.stderr);
-    for w in &warnings {
+    for w in warning_objs {
+        let msg = w["message"].as_str().expect("warning message string");
         assert!(
-            stderr.contains(w),
-            "expected stderr to include warning `{w}`, got: {stderr}"
+            stderr.contains(msg),
+            "expected stderr to include warning `{msg}`, got: {stderr}"
         );
     }
 }

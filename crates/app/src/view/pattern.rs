@@ -28,6 +28,8 @@ pub struct PatternDeckView {
     pub is_placement_scope: bool,
     pub zoom: f32,
     pub period: usize,
+    pub steps_per_bar: usize,
+    pub steps_per_beat: usize,
     pub page_start: usize,
     pub page_steps: usize,
     pub cursor: usize,
@@ -139,7 +141,10 @@ pub struct SubStepNoteView {
     pub velocity: f32,
     pub gate: f32,
     pub primary: bool,
+    /// True for any sub-step pill on the current cursor step.
     pub selected: bool,
+    /// True strictly for the single focused voice/sub-step pill on the cursor step.
+    pub focused_voice: bool,
 }
 
 /// One voice in a step's polyphonic note stack, ordered visually lowest-to-highest pitch.
@@ -226,14 +231,17 @@ struct SubNoteCollector<'a> {
 }
 
 impl SubNoteCollector<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn push_event(
         &mut self,
         project: &Project,
         rel: usize,
         step_index: usize,
+        ev_idx: usize,
         offset: f32,
         ev: &NoteEvent,
         selected: bool,
+        focused_slot: Option<crate::editing::StepVoiceSlot>,
     ) {
         let emidi = project.midi_of(ev.pitch);
         *self.min_midi = (*self.min_midi).min(emidi);
@@ -248,8 +256,9 @@ impl SubNoteCollector<'_> {
             gate: ev.gate,
             primary: true,
             selected,
+            focused_voice: focused_slot == Some(crate::editing::StepVoiceSlot::Event(ev_idx)),
         });
-        for tone in &ev.chord {
+        for (tone_idx, tone) in ev.chord.iter().enumerate() {
             let cmidi = project.midi_of(tone.pitch);
             *self.min_midi = (*self.min_midi).min(cmidi);
             *self.max_midi = (*self.max_midi).max(cmidi);
@@ -263,6 +272,11 @@ impl SubNoteCollector<'_> {
                 gate: tone.gate,
                 primary: false,
                 selected,
+                focused_voice: focused_slot
+                    == Some(crate::editing::StepVoiceSlot::Chord {
+                        event: ev_idx,
+                        tone: tone_idx,
+                    }),
             });
         }
     }
@@ -288,6 +302,9 @@ impl App {
             let pc = (i16::from(project.root_midi) + i16::from(interval)).rem_euclid(12) as usize;
             scale_pcs[pc] = true;
         }
+        let meter = self.editing_time_signature();
+        let steps_per_bar = meter.steps_per_bar();
+        let steps_per_beat = meter.steps_per_beat();
         let Some(node) = node_id.and_then(|id| self.node(id)) else {
             return PatternDeckView {
                 empty: true,
@@ -301,9 +318,11 @@ impl App {
                 pointer_count: 0,
                 is_placement_scope: false,
                 zoom: self.view_state.pattern_zoom,
-                period: 16,
+                period: steps_per_bar,
+                steps_per_bar,
+                steps_per_beat,
                 page_start: 0,
-                page_steps: 16,
+                page_steps: steps_per_bar,
                 cursor: 0,
                 insert_mode: false,
                 edit_mode: false,
@@ -617,13 +636,16 @@ impl App {
                             max_midi: &mut max_midi,
                             sub_notes: &mut sub_notes,
                         };
+                        let focused_slot = (step_index == cursor)
+                            .then(|| sorted_voices.get(clamped_voice).map(|v| v.slot))
+                            .flatten();
                         if (is_placement_scope && overridden) || authored_definition {
                             if events.len() > 1
                                 || events.iter().any(|e| e.offset > 0.001 || e.retrigger > 1)
                             {
                                 has_substep_detail = true;
                             }
-                            for ev in &events {
+                            for (ev_idx, ev) in events.iter().enumerate() {
                                 let repeats = ev.retrigger.max(1);
                                 let span = (1.0 - ev.offset.clamp(0.0, 0.9999)).max(0.05);
                                 for r in 0..repeats {
@@ -633,9 +655,11 @@ impl App {
                                         project,
                                         rel,
                                         step_index,
+                                        ev_idx,
                                         off,
                                         ev,
                                         step_index == cursor,
+                                        if r == 0 { focused_slot } else { None },
                                     );
                                 }
                             }
@@ -659,14 +683,16 @@ impl App {
                                     if ev_buf.len() > 1 || ev_buf.iter().any(|e| e.offset > 0.001) {
                                         has_substep_detail = true;
                                     }
-                                    for ev in &ev_buf {
+                                    for (ev_idx, ev) in ev_buf.iter().enumerate() {
                                         collector.push_event(
                                             project,
                                             rel,
                                             step_index,
+                                            ev_idx,
                                             ev.offset,
                                             &ev.event,
                                             step_index == cursor,
+                                            None,
                                         );
                                     }
                                 }
@@ -860,6 +886,8 @@ impl App {
             is_placement_scope,
             zoom: self.pattern_effective_zoom(length),
             period: length,
+            steps_per_bar,
+            steps_per_beat,
             page_start,
             page_steps,
             cursor,
@@ -931,7 +959,10 @@ impl App {
                         return "Placed · idle here".into();
                     }
                 }
-                format_placed_bars(&[(place.start_step.max(0) as u32, end.max(0) as u32)])
+                format_placed_bars(
+                    &[(place.start_step.max(0) as u32, end.max(0) as u32)],
+                    &project.bar_map(),
+                )
             }
             EditScope::Definition => {
                 if project.consumers(node_id).is_empty() {
@@ -964,7 +995,7 @@ impl App {
                     matches!(
                         dev.kind,
                         EffectKind::Filter(patch)
-                            if patch.env_pattern_id.is_some_and(|id| roots.contains(&id))
+                            if patch.env_node_id.is_some_and(|id| roots.contains(&id))
                     )
                 });
                 let drives_launch_cycle = matches!(
@@ -1041,7 +1072,7 @@ impl App {
                 if !placements.is_empty() {
                     let spans: Vec<(u32, u32)> =
                         placements.iter().map(|&(_, s, e)| (s, e)).collect();
-                    return format_placed_bars(&spans);
+                    return format_placed_bars(&spans, &project.bar_map());
                 }
                 if let Some(idx) = macro_index {
                     return format!("Drives M{} · idle here", usize::from(idx) + 1);
@@ -1088,11 +1119,15 @@ fn sample_value_curve(
     curve
 }
 
-fn format_placed_bars(spans: &[(u32, u32)]) -> String {
+fn format_placed_bars(spans: &[(u32, u32)], bar_map: &cadence_core::material::BarMap) -> String {
     let mut bars: Vec<(u32, u32)> = spans
         .iter()
         .filter(|&&(s, e)| e > s)
-        .map(|&(s, e)| (s / 16 + 1, e.saturating_sub(1) / 16 + 1))
+        .map(|&(s, e)| {
+            let b0 = (bar_map.bar_at_step(u64::from(s)).bar + 1) as u32;
+            let b1 = (bar_map.bars_covering(u64::from(e)) as u32).max(b0);
+            (b0, b1)
+        })
         .collect();
     if bars.is_empty() {
         return "Placed · idle here".into();

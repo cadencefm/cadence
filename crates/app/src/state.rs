@@ -644,7 +644,7 @@ pub struct RackUiState {
 /// Arrange deck mode, paging/zoom, playhead/event selection, pitch-bank anchor, and inspection cache.
 pub struct ArrangeUiState {
     pub view: ArrangeView,
-    /// Optional explicit page stride override; when `None`, paging uses `arrange_visible_bars() * 16`.
+    /// Optional explicit page stride override; when `None`, paging uses `arrange_page_steps()`.
     pub page_steps: Option<usize>,
     /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
     pub zoom: f32,
@@ -698,7 +698,7 @@ pub struct ViewState {
     pub mixer_detail_channel: Cell<Option<ChannelRef>>,
     pub bank_mode: BankMode,
     pub bank_lane_idx: usize,
-    pub bank_part_idx: usize,
+    pub bank_launch_idx: usize,
     /// Which graph the Graph deck (`gG`) shows; `v` switches.
     pub graph_mode: crate::GraphMode,
     /// Selected column (`0..5`) and row in the Signal Graph.
@@ -731,7 +731,7 @@ impl Default for ViewState {
             mixer_detail_channel: Cell::new(None),
             bank_mode: BankMode::Material,
             bank_lane_idx: 0,
-            bank_part_idx: 0,
+            bank_launch_idx: 0,
             graph_mode: crate::GraphMode::Signal,
             graph_col: 0,
             graph_row: 0,

@@ -71,7 +71,7 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             if let Some(lane) = self
                 .doc
                 .project()

@@ -802,7 +802,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         app.project()
             .check_control_warnings()
             .iter()
-            .any(|w| w.contains("SMP.Sampler.sample_start")),
+            .any(|w| w.target.as_deref() == Some("SMP.Sampler.sample_start")),
         "Deleting SMP zone must surface a control warning for unresolved SMP.Sampler.sample_start"
     );
 
@@ -839,7 +839,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         app.project()
             .check_control_warnings()
             .iter()
-            .any(|w| w.contains("BD.Filter.cutoff")),
+            .any(|w| w.target.as_deref() == Some("BD.Filter.cutoff")),
         "Deleting BD Filter module must surface a control warning for unresolved BD.Filter.cutoff"
     );
 
@@ -871,7 +871,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         app.project()
             .check_control_warnings()
             .iter()
-            .any(|w| w.contains("BD.VCO.tune")),
+            .any(|w| w.target.as_deref() == Some("BD.VCO.tune")),
         "Swapping BD from VCO synth to Sampler must surface a control warning for unresolved BD.VCO.tune"
     );
 }

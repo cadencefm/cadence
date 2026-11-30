@@ -164,12 +164,10 @@ impl App {
         out.changed = true;
         out.transport.push(TransportIntent::Seek { step: now });
         out.transport.push(TransportIntent::Play { playing });
+        let pos = self.doc.project().bar_map().format_pos(step as u64);
         self.status = format!(
-            "{} song at {:03}.{}.{} · Arrange cursor unchanged",
+            "{} song at {pos} · Arrange cursor unchanged",
             if playing { "Playing" } else { "Cued" },
-            step / 16 + 1,
-            step % 16 / 4 + 1,
-            step % 4 + 1
         );
         Ok(out)
     }

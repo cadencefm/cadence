@@ -3,7 +3,7 @@
 
 use super::{
     ContextMode, Edit, Id, LiveFlags, MacroControl, Node, NodeBody, NodeType, Project, ValuePoint,
-    MAX_BARS, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_TRANSACTION_EDITS, STEPS_PER_BAR,
+    MAX_BARS, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_STEPS_PER_BAR, MAX_TRANSACTION_EDITS,
 };
 use crate::mixer::{Channel, ChannelParam, ChannelRef, EffectDevice};
 use crate::music::{StepChange, StepCondition};
@@ -325,7 +325,7 @@ impl Project {
             Edit::ResizeNode { node, length } => {
                 let target = self.node_mut(*node).context("Node is missing")?;
                 let max_len = match target.body {
-                    NodeBody::Values { .. } => MAX_BARS * STEPS_PER_BAR,
+                    NodeBody::Values { .. } => MAX_BARS * MAX_STEPS_PER_BAR,
                     _ => MAX_LITERAL_STEPS,
                 };
                 ensure!(
@@ -1080,6 +1080,7 @@ impl Project {
             Edit::PutDuck { duck } => upsert(&mut self.ducks, duck.clone(), |p| p.id),
             Edit::RemoveDuck { id } => remove(&mut self.ducks, *id, |p| p.id, "Duck")?,
             Edit::SetTempo { bpm } => self.bpm = *bpm,
+            Edit::SetTimeSignature { time_signature } => self.time_signature = *time_signature,
             Edit::SetKey { root_midi, scale } => {
                 self.root_midi = *root_midi;
                 self.scale = scale.clone();

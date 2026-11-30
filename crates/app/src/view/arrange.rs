@@ -11,6 +11,20 @@ use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrangeBarView {
+    /// 1-based bar number.
+    pub bar_number: usize,
+    /// Absolute song step where this bar starts.
+    pub start_step: u32,
+    /// Duration of this bar in 16th-note steps (e.g. `16` for 4/4, `14` for 7/8, `12` for 6/8).
+    pub length_steps: u32,
+    /// Steps per beat subdivision for gridlines (`4` for /4, `6` for compound 6/8–12/8, `2` for 5/8 & 7/8).
+    pub steps_per_beat: u8,
+    /// Non-`None` when this bar introduces a new meter (or bar 1 in non-4/4 or mixed-meter songs).
+    pub meter_change: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ArrangeDeckView {
     pub mode: ArrangeView,
@@ -18,6 +32,7 @@ pub struct ArrangeDeckView {
     pub song_bars: usize,
     pub page_start_step: usize,
     pub page_steps: usize,
+    pub bars: Vec<ArrangeBarView>,
     pub cursor_step: u32,
     pub selected_lane: Option<Id>,
     pub playhead_step: Option<f64>,
@@ -161,17 +176,44 @@ impl App {
     ) -> ArrangeDeckView {
         let project = self.project();
         let song_bars = project.bars.max(1);
+        let bar_map = project.bar_map();
+        let song_steps = project.arrangement_steps().max(1);
         let playhead_step = self.song_position_smooth(snapshot);
         // Base viewport is `song_bars.min(16)` bars at zoom=1.0, scaled cleanly via
         // `arrange_visible_bars()` (1 bar ..= song horizon / MAX_VISIBLE_STEPS).
         let visible_bars = self.arrange_visible_bars();
         let observed_step = self.observed_transport_step(snapshot);
         let page = self.arrange_view_page(observed_step, visible_bars);
-        let page_steps = (visible_bars * 16)
-            .min(song_bars * 16)
-            .clamp(16, MAX_VISIBLE_STEPS);
-        let max_start = (song_bars * 16).saturating_sub(page_steps);
+        let page_steps = page.count.min(song_steps).clamp(1, MAX_VISIBLE_STEPS);
+        let max_start = song_steps.saturating_sub(page_steps);
         let page_start_step = page.start.min(max_start);
+
+        let spans = bar_map.spans_in_step_range(
+            page_start_step as u64,
+            (page_start_step + page_steps) as u64,
+        );
+        let mut bars = Vec::with_capacity(spans.len());
+        for span in spans {
+            let prev_meter = if span.bar == 0 {
+                None
+            } else {
+                Some(bar_map.bar_span(span.bar - 1).meter)
+            };
+            let meter_change = match prev_meter {
+                None => (!bar_map.is_uniform()
+                    || span.meter != cadence_core::music::TimeSignature::COMMON)
+                    .then(|| span.meter.label()),
+                Some(prev) if prev != span.meter => Some(span.meter.label()),
+                Some(_) => None,
+            };
+            bars.push(ArrangeBarView {
+                bar_number: span.bar + 1,
+                start_step: span.start_step as u32,
+                length_steps: span.length_steps,
+                steps_per_beat: span.meter.steps_per_beat() as u8,
+                meter_change,
+            });
+        }
 
         let heard_step = self.song_step_heard() as u32;
         let queued_section_start: Option<u64> =
@@ -191,7 +233,7 @@ impl App {
             .into_iter()
             .map(|(instance, s)| {
                 let start = instance.start_step;
-                let len = s.length_steps.max(16);
+                let len = s.length_steps.max(1);
                 let key_char = bank_sections
                     .iter()
                     .position(|&id| id == s.id)
@@ -216,7 +258,7 @@ impl App {
             .live
             .heard_segment()
             .region
-            .map_or((song_bars * 16) as u64, |(start, len)| start + len);
+            .map_or(song_steps as u64, |(start, len)| start + len);
 
         let sheets = project.sheets();
         // The section block under the cursor: its other instances are drawn as linked.
@@ -500,7 +542,7 @@ impl App {
             // Project active live lane overrides into the visible window so Overview and
             // Lane Roll display both the underlying arrangement ghost and the live notes.
             let vis_start = page_start_step as u64;
-            let vis_end = (page_start_step + page_steps).min(song_bars * 16) as u64;
+            let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
             let live_values = self.live.live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
@@ -616,6 +658,7 @@ impl App {
             song_bars,
             page_start_step,
             page_steps,
+            bars,
             cursor_step: self.arrange_ui.step,
             selected_lane: self.selected_lane,
             playhead_step,
@@ -700,6 +743,9 @@ fn format_conductor_context(
             parts.push(format!("swing {:.0}%", feel * 100.0));
         }
     }
+    if let Some(ts) = conductor.time_signature {
+        parts.push(ts.label());
+    }
     if pinned_values > 0 {
         parts.push(if pinned_values == 1 {
             "1 value".into()
@@ -726,6 +772,10 @@ pub(crate) fn instance_context_label(
         harmony: instance.conductor.harmony.or(section.conductor.harmony),
         tempo: instance.conductor.tempo.or(section.conductor.tempo),
         feel: instance.conductor.feel.or(section.conductor.feel),
+        time_signature: instance
+            .conductor
+            .time_signature
+            .or(section.conductor.time_signature),
     };
     let unique: HashSet<ParamAddress> = section
         .values

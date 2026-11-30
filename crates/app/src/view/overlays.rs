@@ -209,8 +209,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Compose,
         category: "NOTES",
-        keys: "h/l step · {/} bar · j/k voice · w/b note · e EDIT (j/k pitch · J/K oct · h/l gate · ,/. vel · [/] accid · c/C cond · o/m/x) · i insert · A audition",
-        summary: "2D polyphonic chord sculpting inside EDIT (e) · piano/degree step entry in INSERT (i) · x/X del · A audition",
+        keys: "h/l step · {/} bar · j/k voice · w/b note · e EDIT (j/k pitch · J/K oct · h/l gate · ,/. vel · (/)/n offset · o/O/s chord/sub/div · v/V voice · c/p/t cond/prob/ret · x/X del) · i insert · A audition",
+        summary: "2D polyphonic & sub-step sculpting inside EDIT (e) · exact offset via : Palette · piano/degree step entry in INSERT (i) · A audition",
     },
     HelpEntry {
         tab: HelpTab::Compose,
@@ -418,7 +418,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::FilesCli,
         category: "SONG PROPS",
         keys: "gP/Ctrl+Shift+i · j/k · w/b · e EDIT (h/l adjust · Bksp reset) · Enter exact/rename · u/U undo",
-        summary: "Edit song Title, Tempo (BPM), Key Root, Scale (13 scales), Length (Bars), End Rule & Live Timing cleanly on the undo stack",
+        summary: "Edit song Title, Tempo, Time Signature, Key Root, Scale (13 scales), Harmony, Feel, Length (Bars), End Rule & Live Timing cleanly on the undo stack",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
@@ -609,7 +609,7 @@ impl App {
                     crate::SettingsCoreRow::LaunchQuantize => (
                         "Launch Quantize",
                         self.project().timing.launch.label(self.project()),
-                        "now/beat/bar/bars/cycle · c picks Cycle pattern · tq/tQ",
+                        "now/beat/bar/bars/cycle · c picks Cycle node · tq/tQ",
                     ),
                     crate::SettingsCoreRow::EditTiming => (
                         "Live Edit Timing",
@@ -848,7 +848,7 @@ impl App {
                     3 => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
                     4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
                     5 => match self.current_take() {
-                        Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.steps().div_ceil(16).max(1), t.events.len()),
+                        Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
                         None => "No live take recorded yet · press tr to arm take recording, or load a .take.jsonl in Open/Import.".into(),
                     },
                     _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} instruments", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().instruments.len()),
@@ -856,12 +856,17 @@ impl App {
                 (rows, preview)
             }
             crate::FileHubTab::Export => {
+                let bar_map = self.doc.project().bar_map();
                 let scope_text = match hub.export_scope {
                     crate::ExportScopeKind::FullSong => {
                         format!("Full Song ({} bars)", self.doc.project().bars)
                     }
                     crate::ExportScopeKind::LoopRegion => match self.playing_loop() {
-                        Some((s, e)) => format!("Loop Region (B{:02}–{:02})", s / 16 + 1, e / 16),
+                        Some((s, e)) => {
+                            let b0 = bar_map.bar_at_step(u64::from(s)).bar + 1;
+                            let b1 = bar_map.bars_covering(u64::from(e)).max(b0);
+                            format!("Loop Region (B{b0:02}–{b1:02})")
+                        }
                         None => {
                             format!("Loop Region (none → full {} bars)", self.doc.project().bars)
                         }
@@ -870,7 +875,7 @@ impl App {
                         format!("Custom ({} bars · +/- adjusts)", hub.export_custom_bars)
                     }
                     crate::ExportScopeKind::ActiveTake => match self.current_take() {
-                        Some(t) => format!("Active Take ({} bars)", t.steps().div_ceil(16).max(1)),
+                        Some(t) => format!("Active Take ({} bars)", t.bars()),
                         None => "Active Take (no take recorded yet)".into(),
                     },
                 };

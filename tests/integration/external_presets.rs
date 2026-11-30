@@ -1,5 +1,5 @@
 //! Integration tests for external `InstrumentPreset` & `PresetCatalog` discovery,
-//! unified Rack preset loading, `:zone preset`, Filter Groove bank browsing/forking/saving,
+//! unified Rack preset loading, zone presets, Filter Groove bank browsing/forking/saving,
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
 
@@ -820,7 +820,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         bypassed: false,
         kind: EffectKind::Filter(FilterPatch {
             env_pattern: 8,
-            env_pattern_id: None,
+            env_node_id: None,
             env_amount: 2.5,
             env_decay_ms: 200.0,
             ..FilterPatch::default()
@@ -936,7 +936,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         _ => unreachable!(),
     };
     assert_eq!(committed_fp.env_pattern, 16);
-    assert!(committed_fp.env_pattern_id.is_none());
+    assert!(committed_fp.env_node_id.is_none());
 
     // Single Undo restores slot 23; Redo returns to slot 16!
     app.apply(Action::Undo).unwrap();
@@ -958,7 +958,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     let _ = rev_before_browser;
 
     // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Node!
-    //    Verify single atomic undo step AND bit-identical compile_filter_pattern round-trip!
+    //    Verify single atomic undo step AND bit-identical compile_filter_node round-trip!
     let rev_before_fork = app.revision();
     app.press_keys(["f"]).unwrap();
     assert_eq!(app.revision(), rev_before_fork + 1);
@@ -967,22 +967,22 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         _ => unreachable!(),
     };
     let bound_pat_id = forked_fp
-        .env_pattern_id
-        .expect("Fork must bind Filter.env_pattern_id");
+        .env_node_id
+        .expect("Fork must bind Filter.env_node_id");
     let round_tripped = app
         .project()
-        .compile_filter_pattern(bound_pat_id)
+        .compile_filter_node(bound_pat_id)
         .expect("Forked pattern must compile cleanly");
     assert_eq!(
         round_tripped,
         factory_cat.compiled(16),
-        "Fork -> compile_filter_pattern must preserve exact 32nd-note timing & steps"
+        "Fork -> compile_filter_node must preserve exact 32nd-note timing & steps"
     );
-    // Single Undo cleanly removes forked node(s) and unbinds env_pattern_id!
+    // Single Undo cleanly removes forked node(s) and unbinds env_node_id!
     app.apply(Action::Undo).unwrap();
     assert!(app.project().nodes.is_empty());
     assert!(match app.effect(filter_id).unwrap().1.kind {
-        EffectKind::Filter(fp) => fp.env_pattern_id.is_none(),
+        EffectKind::Filter(fp) => fp.env_node_id.is_none(),
         _ => unreachable!(),
     });
     app.apply(Action::Redo).unwrap();
@@ -1016,7 +1016,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         _ => unreachable!(),
     };
     assert_eq!(selected_fp.env_pattern, 24);
-    assert!(selected_fp.env_pattern_id.is_none());
+    assert!(selected_fp.env_node_id.is_none());
 
     // Undo after Save restores the bound custom pattern cleanly while keeping bank file intact!
     app.apply(Action::Undo).unwrap();
@@ -1024,7 +1024,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
     };
-    assert_eq!(undone_fp.env_pattern_id, Some(bound_pat_id));
+    assert_eq!(undone_fp.env_node_id, Some(bound_pat_id));
     assert!(mem_io
         .read_file("/virtual/presets/filter_grooves.json")
         .is_some());
@@ -1054,7 +1054,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         bypassed: false,
         kind: EffectKind::Filter(FilterPatch {
             env_pattern: 53,
-            env_pattern_id: None,
+            env_node_id: None,
             env_amount: 2.0,
             ..FilterPatch::default()
         }),
@@ -1157,7 +1157,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
         bypassed: false,
         kind: EffectKind::Filter(FilterPatch {
             env_pattern: 8,
-            env_pattern_id: None,
+            env_node_id: None,
             env_amount: 2.0,
             ..FilterPatch::default()
         }),

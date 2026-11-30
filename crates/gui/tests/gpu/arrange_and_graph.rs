@@ -1283,6 +1283,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
             harmony: Some(lift_harm),
             tempo: Some(128.0),
             feel: Some(0.0),
+            time_signature: None,
         };
         chorus.items.push(Item::Play {
             lane: kick_lane,
@@ -1303,7 +1304,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
             .validate()
             .expect("synthetic Shared Ground validates");
 
-        let mut app = App::new_in_memory(project.clone(), "shared_ground_v2.json".into()).unwrap();
+        let mut app = App::new_in_memory(project.clone(), "shared_ground.json".into()).unwrap();
         let snap = build_snapshot(&project, 8 * 16 + 4);
         app.observe_transport(8 * 16 + 4, 8 * 16 + 5, true, false);
 
@@ -1457,5 +1458,256 @@ fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
         let px_dark = render_checked(gpu, "arrange-scroll-trail-dark.png", &frame, &dark, 0.15);
         let px_light = render_checked(gpu, "arrange-scroll-trail-light.png", &frame, &light, 0.15);
         assert_ne!(px_dark, px_light);
+    });
+}
+
+#[test]
+fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
+    use cadence_app::view::{OverlayView, PatternContentView, UiModeKind};
+    use cadence_app::SongPropRow;
+    use cadence_core::music::TimeSignature;
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let neon = Theme::midnight_neon();
+        let light = Theme::studio_light();
+        let meter_4_4 = TimeSignature::new(4, 4).unwrap();
+        let meter_7_8 = TimeSignature::new(7, 8).unwrap();
+        let meter_6_8 = TimeSignature::new(6, 8).unwrap();
+
+        let mut project = Project::empty();
+        project.title = "Mixed Meter Showcase".into();
+        project.bpm = 124.0;
+        project.time_signature = meter_4_4;
+        project.bars = 6;
+        project.root_midi = 60;
+        project
+            .mixer
+            .channels
+            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+        project
+            .mixer
+            .channels
+            .push(Channel::new(2, ChannelKind::Audio, "Bass"));
+        project.instruments.push(InstrumentInstance {
+            id: 1,
+            name: "Lead".into(),
+            rack: RackPatch::from_template(RackTemplate::Synth),
+            channel: 1,
+        });
+        project.instruments.push(InstrumentInstance {
+            id: 2,
+            name: "Bass".into(),
+            rack: RackPatch::from_template(RackTemplate::Synth),
+            channel: 2,
+        });
+        project.nodes.push(Node::named(
+            1,
+            "IntroLead",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.9).with_gate(0.75),
+                    NoteEvent::midi(4, 64).with_velocity(0.84).with_gate(0.75),
+                    NoteEvent::midi(8, 67).with_velocity(0.88).with_gate(0.75),
+                    NoteEvent::midi(12, 72).with_velocity(0.86).with_gate(0.75),
+                ],
+            },
+        ));
+        // 7/8 pattern (14 steps/bar, 2-step beats) with fractional triplet & half-step sub-steps.
+        project.nodes.push(Node::named(
+            2,
+            "Bridge7",
+            NodeBody::Notes {
+                length_steps: 14,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.32),
+                    NoteEvent::midi(0, 64)
+                        .with_offset(1.0 / 3.0)
+                        .with_velocity(0.74)
+                        .with_gate(0.32),
+                    NoteEvent::midi(0, 67)
+                        .with_offset(2.0 / 3.0)
+                        .with_velocity(0.84)
+                        .with_gate(0.32),
+                    NoteEvent::midi(2, 65).with_velocity(0.80).with_gate(0.75),
+                    NoteEvent::midi(4, 69).with_velocity(0.88).with_gate(0.45),
+                    NoteEvent::midi(4, 72)
+                        .with_offset(0.5)
+                        .with_velocity(0.76)
+                        .with_gate(0.45),
+                    NoteEvent::midi(6, 71).with_velocity(0.82).with_gate(0.75),
+                    NoteEvent::midi(8, 67).with_velocity(0.86).with_gate(0.75),
+                    NoteEvent::midi(10, 64).with_velocity(0.78).with_gate(0.75),
+                    NoteEvent::midi(12, 74).with_velocity(0.90).with_gate(0.75),
+                ],
+            },
+        ));
+        // 6/8 compound pattern (12 steps/bar, 6-step dotted-quarter beats).
+        project.nodes.push(Node::named(
+            3,
+            "Waltz6",
+            NodeBody::Notes {
+                length_steps: 12,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.85),
+                    NoteEvent::midi(2, 64).with_velocity(0.74).with_gate(0.60),
+                    NoteEvent::midi(4, 67).with_velocity(0.78).with_gate(0.60),
+                    NoteEvent::midi(6, 72).with_velocity(0.90).with_gate(0.85),
+                    NoteEvent::midi(8, 67).with_velocity(0.76).with_gate(0.60),
+                    NoteEvent::midi(10, 64).with_velocity(0.74).with_gate(0.60),
+                ],
+            },
+        ));
+        project.nodes.push(Node::named(
+            4,
+            "RootBass",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![
+                    NoteEvent::midi(0, 48).with_velocity(0.9).with_gate(1.5),
+                    NoteEvent::midi(4, 53).with_velocity(0.85).with_gate(1.5),
+                ],
+            },
+        ));
+        project.lanes = vec![Lane::new(1, "Lead", 1), Lane::new(2, "Bass", 2)];
+        let mut sec_intro = Section::new(100, "Intro", 32);
+        sec_intro.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(101, 1, 0, 32),
+        });
+        sec_intro.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(102, 4, 0, 32),
+        });
+        let mut sec_bridge = Section::new(200, "Bridge", 28);
+        sec_bridge.conductor = ConductorSlots {
+            time_signature: Some(meter_7_8),
+            ..ConductorSlots::default()
+        };
+        sec_bridge.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(201, 2, 0, 28),
+        });
+        sec_bridge.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(202, 4, 0, 28),
+        });
+        let mut sec_waltz = Section::new(300, "Waltz", 24);
+        sec_waltz.conductor = ConductorSlots {
+            time_signature: Some(meter_6_8),
+            ..ConductorSlots::default()
+        };
+        sec_waltz.items.push(Item::Play {
+            lane: 1,
+            placement: Placement::new(301, 3, 0, 24),
+        });
+        sec_waltz.items.push(Item::Play {
+            lane: 2,
+            placement: Placement::new(302, 4, 0, 24),
+        });
+        project.sections = vec![sec_intro, sec_bridge, sec_waltz];
+        project.instances = vec![
+            SectionInstance::new(1000, 100, 0),
+            SectionInstance::new(2000, 200, 32),
+            SectionInstance::new(3000, 300, 60),
+        ];
+
+        let mut app = App::new_in_memory(
+            project.clone(),
+            std::path::PathBuf::from("mixed_meter.json"),
+        )
+        .expect("mixed meter app");
+        app.set_zoomed(true);
+
+        // Playhead inside 7/8 Bridge section (step 34 -> bar 3, beat 2, step 1 -> "7/8").
+        let snap_bridge = build_snapshot(app.project(), 34);
+        let fv_arr = app.frame_view(&snap_bridge, STATUS);
+        assert_eq!(fv_arr.chrome.time_signature, "7/8");
+        let arrange = fv_arr
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Arrange(v) => Some(v),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(
+            arrange
+                .bars
+                .iter()
+                .map(|b| b.length_steps)
+                .collect::<Vec<_>>(),
+            vec![16, 16, 14, 14, 12, 12]
+        );
+        assert_eq!(
+            arrange
+                .bars
+                .iter()
+                .map(|b| b.meter_change.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("4/4"), None, Some("7/8"), None, Some("6/8"), None]
+        );
+        let px_arr_neon =
+            render_checked(gpu, "mixed-meter-01-arrange-neon.png", &fv_arr, &neon, 0.15);
+        let px_arr_light = render_checked(
+            gpu,
+            "mixed-meter-02-arrange-light.png",
+            &fv_arr,
+            &light,
+            0.15,
+        );
+        assert_ne!(px_arr_neon, px_arr_light);
+
+        // Open Bridge7 pattern in Mode::Edit focused on the 2nd sub-step triplet pill (offset 1/3).
+        app.apply(Action::SelectNode { node: 2 }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.note_voice = 1;
+        app.set_edit_mode(true).unwrap();
+        let fv_pat = app.frame_view(&snap_bridge, STATUS);
+        assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Edit);
+        let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
+            DeckView::Pattern(pv) => {
+                pv.steps_per_bar == 14
+                    && pv.steps_per_beat == 2
+                    && matches!(
+                        &pv.content,
+                        PatternContentView::Notes { sub_notes, .. }
+                            if sub_notes.iter().filter(|n| n.focused_voice).count() == 1
+                    )
+            }
+            _ => false,
+        });
+        assert!(pat_ok, "7/8 Pattern deck must project 14-step bar, 2-step beats, and one focused sub-step pill");
+        let px_pat_neon = render_checked(
+            gpu,
+            "mixed-meter-03-pattern-substep-7-8-neon.png",
+            &fv_pat,
+            &neon,
+            0.15,
+        );
+        let px_pat_light = render_checked(
+            gpu,
+            "mixed-meter-04-pattern-substep-7-8-light.png",
+            &fv_pat,
+            &light,
+            0.15,
+        );
+        assert_ne!(px_pat_neon, px_pat_light);
+
+        // Also render Song Properties overlay highlighting the Time Signature row.
+        app.set_edit_mode(false).unwrap();
+        app.open_song_properties_view(SongPropRow::TimeSignature, false);
+        let fv_props = app.frame_view(&snap_bridge, STATUS);
+        assert!(matches!(
+            fv_props.overlay,
+            Some(OverlayView::SongProperties(_))
+        ));
+        render_checked(
+            gpu,
+            "mixed-meter-05-song-props-meter-neon.png",
+            &fv_props,
+            &neon,
+            0.15,
+        );
     });
 }

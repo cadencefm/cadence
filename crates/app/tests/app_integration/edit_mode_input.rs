@@ -13,14 +13,14 @@
 //!    `Backspace` resets focused scalars to default, `Enter` opens exact `ValueInput` returning
 //!    to `Mode::Edit`, and key repeats coalesce into a single undo entry respecting `'` From-Here.
 //! 4. `&` and `gl` open the Macro & Modulation Links menu across Instrument, Channel, Effect,
-//!    Part, Macros, and Pattern Values without mutating state on cancel.
+//!    Lane/Placement, Macros, and Pattern Values without mutating state on cancel.
 //! 5. Global `Ctrl+<key>` docked decks, `Ctrl+Shift+<key>` modals/overlays, `gj`/`Ctrl+Shift+j`
 //!    Jam, and the universal `Alt` live-performance layer (`Alt+1..0`, `Alt+m/s/x/c`, `Alt+Enter`)
 //!    operate cleanly in both `Mode::Normal` and `Mode::Edit` without collision.
 //! 6. Canonical verbs & zero shadowing: `A` universal audition, `x` remove child without `d`
 //!    delete on Rack (`d` duplicates Zone), `S` Stage never shadowed on Rack, `R` MIDI Rec never
 //!    shadowed on `Detail::Placement`, Patchbay `p` pinning without paste leak, Rack Zones `h/l`
-//!    zone navigation, `0`/`$`/`G` isolation on Patchbay & Bank Parts, and zero `:cmd` hint leaks.
+//!    zone navigation, `0`/`$`/`G` isolation on Patchbay & Bank Launch, and clean hint text.
 
 use super::common::{demo_app, hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, UiModeKind};
@@ -1452,7 +1452,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
 
-    // Bank Parts: `0`/`G` navigate lanes without mutating Material cursor, and `Shift+Enter` launches immediately!
+    // Bank Launch: `0`/`G` navigate lanes without mutating Material cursor, and `Shift+Enter` launches immediately!
     send_mod(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
     assert!(app.bank_focused());
     let node_before = app.selected_node;
@@ -1462,7 +1462,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     let lane0 = app.project().lanes[0].id;
     assert!(
         app.live.lane_state(lane0).is_some() || app.live.pending_for_lane(lane0).next().is_some(),
-        "Bank Parts Shift+Enter must launch part immediately"
+        "Bank Launch Shift+Enter must launch slot immediately"
     );
 
     // `Alt+c` keeps live override cleanly.
@@ -1508,8 +1508,8 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. Zero `:cmd` leaks across hints() on every deck/mode (including Mode::Edit) and `inspect_assets()`.
-    let has_colon_cmd = |s: &str| {
+    // 3. Hints on every deck/mode (including Mode::Edit) and `inspect_assets()` use clean keyboard syntax.
+    let has_colon_token = |s: &str| {
         s.split_whitespace().any(|tok| {
             tok.starts_with(':') && tok.len() > 1 && tok.as_bytes()[1].is_ascii_alphabetic()
         })
@@ -1519,8 +1519,8 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
         .unwrap_or("")
         .to_string();
     assert!(
-        !has_colon_cmd(&repair),
-        "inspect_assets repair must not leak raw Ex commands: {repair:?}"
+        !has_colon_token(&repair),
+        "inspect_assets repair must not advertise colon-prefixed commands: {repair:?}"
     );
     for seq in [
         vec!["g", "a"],
@@ -1549,8 +1549,8 @@ fn open_instrument_resets_rack_cursors_graph_add_picker_and_zero_colon_leaks() {
         app.press_keys(seq.clone()).unwrap();
         for (k, d) in app.hints() {
             assert!(
-                !has_colon_cmd(&k) && !has_colon_cmd(&d),
-                "Hints for `{seq:?}` leaked raw Ex command: ({k:?}, {d:?})"
+                !has_colon_token(&k) && !has_colon_token(&d),
+                "Hints for `{seq:?}` must not advertise colon-prefixed commands: ({k:?}, {d:?})"
             );
         }
     }

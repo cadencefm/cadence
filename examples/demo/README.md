@@ -25,7 +25,7 @@ cargo run --release --example build-demo -- --analyze
 Once open:
 - Press **`Space`** to play from Bar 1, or press **`⌥4`** (`Drop`) / **`⌥7`** (`Drop` / Climax) to jump straight into the drops on the next bar boundary!
 - Press **`gk`** to open the **Macros Deck** and ride **`M3 Kit Crisp`**, **`M4 Bass Grit`**, **`M5 Space Air`**, or crank **`M6 Gate Pump`** in real time while `M1 Filter Lift` and `M2 Drop Wash` sweep the arrangement!
-- Press **`gm`** to inspect the 32-bit float **Mixer Console** (`0 dB` hairline, `+6 dB` headroom, sidechain ducks, and GR meters), or **`gG`** then **`zz`** for the entire 5-column **Signal Graph**!
+- Press **`gm`** to inspect the 32-bit float **Mixer Console** (`0 dB` hairline, `+6 dB` headroom, sidechain ducks, and GR meters), or **`gG`** then **`zz`** for the entire 6-column **Signal Graph**!
 - Press **`gb`** then **`zz`** for the full-screen **Launchpad Matrix** — launch `Drop Stabs`, `Arp 32nd Lift`, `EDM Snare Build`, `Drop Kit Backbeat`, `Hook Climax`, `Build Riser`, or `Drop Impact` over the song!
 - Press **`gj`** (or **`Ctrl+Shift+j`**) to enter **Jam Mode**, press **`q`** to pop open the Lead lane layer, or play melodies on `z–,`!
 - Press **`:`** (Fuzzy Action Palette), type **`Bell Shimmer`**, and press **`Enter`** to inspect the sub-step and retrigger bell counter-melody!

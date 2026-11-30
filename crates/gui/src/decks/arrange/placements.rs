@@ -33,10 +33,18 @@ pub(super) fn draw_placements(
     let visible = scroll.visible_rows;
     let first = scroll.first_row;
 
-    // Edit cursor column highlight.
-    let cur_bar_start = (view.cursor_step / 16) * 16;
+    // Edit cursor column highlight (honors variable per-bar step lengths).
+    let (cur_bar_start, cur_bar_len) = view
+        .bars
+        .iter()
+        .find(|b| {
+            view.cursor_step >= b.start_step && view.cursor_step < b.start_step + b.length_steps
+        })
+        .map_or(((view.cursor_step / 16) * 16, 16), |b| {
+            (b.start_step, b.length_steps)
+        });
     let cx0 = geom.step_to_x(f64::from(cur_bar_start));
-    let cx1 = geom.step_to_x(f64::from(cur_bar_start + 16));
+    let cx1 = geom.step_to_x(f64::from(cur_bar_start + cur_bar_len));
 
     for (vis_idx, &(lane_idx, is_arr)) in rows.iter().skip(first).take(visible).enumerate() {
         let lane = &view.lanes[lane_idx];
@@ -594,6 +602,15 @@ mod tests {
             song_bars: 8,
             page_start_step: 0,
             page_steps: 128,
+            bars: (0..8)
+                .map(|i| cadence_app::view::ArrangeBarView {
+                    bar_number: i + 1,
+                    start_step: (i * 16) as u32,
+                    length_steps: 16,
+                    steps_per_beat: 4,
+                    meter_change: None,
+                })
+                .collect(),
             cursor_step: 0,
             selected_lane: Some(1),
             playhead_step: Some(32.0),

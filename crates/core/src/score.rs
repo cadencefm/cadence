@@ -3,7 +3,7 @@
 
 use crate::material::{EventOrigin, Id};
 use crate::mixer::{Channel, ChannelParam, ChannelRef, EffectDevice, Mixer, MixerParamTarget};
-use crate::music::{EndRule, MAX_CHORD_TONES, STEPS_PER_BAR};
+use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 use anyhow::{ensure, Result};
@@ -151,6 +151,7 @@ impl ModLane {
 pub struct ScoreWindow {
     pub title: String,
     pub bpm: f64,
+    pub time_signature: TimeSignature,
     pub root_midi: u8,
     pub scale: Vec<i8>,
     pub bars: usize,
@@ -180,7 +181,11 @@ impl ScoreWindow {
     }
 
     pub fn arrangement_steps(&self) -> usize {
-        self.bars() * STEPS_PER_BAR
+        if self.step_ranges.is_empty() {
+            self.bars() * self.time_signature.steps_per_bar()
+        } else {
+            self.step_ranges.len()
+        }
     }
 
     pub fn step_seconds(&self) -> f64 {
@@ -344,9 +349,11 @@ impl ScoreWindow {
                 inst.name
             );
         }
+        self.time_signature.validate()?;
         ensure!(
-            self.step_ranges.len() == self.arrangement_steps(),
-            "Score step_ranges length mismatch"
+            !self.step_ranges.is_empty() && self.step_ranges.len() <= MAX_BARS * MAX_STEPS_PER_BAR,
+            "Score step_ranges length {} out of bounds",
+            self.step_ranges.len()
         );
         ensure!(
             self.step_bpm.is_empty() || self.step_bpm.len() == self.step_ranges.len(),
@@ -387,6 +394,7 @@ mod tests {
         let mut score = ScoreWindow {
             title: "Test".into(),
             bpm: 120.0,
+            time_signature: TimeSignature::COMMON,
             root_midi: 60,
             scale: vec![0, 2, 4, 5, 7, 9, 11],
             bars: 1,
@@ -395,7 +403,7 @@ mod tests {
             instruments: Vec::new(),
             mixer: Mixer::default(),
             events: Vec::new(),
-            step_ranges: vec![(0, 0); STEPS_PER_BAR],
+            step_ranges: vec![(0, 0); 16],
             step_bpm: Vec::new(),
             locks: Vec::new(),
             mod_lanes: Vec::new(),
@@ -405,7 +413,7 @@ mod tests {
         score.validate().unwrap();
         assert_eq!(score.bpm_at(0), 120.0);
 
-        score.step_bpm = vec![124.0; STEPS_PER_BAR];
+        score.step_bpm = vec![124.0; 16];
         score.step_bpm[8] = 128.0;
         score.validate().unwrap();
         assert_eq!(score.bpm_at(0), 124.0);

@@ -209,10 +209,12 @@ impl App {
         let project = self.doc.project();
         // Always honor an active Arrange loop range before focused deck/lane context so
         // bouncing from `gi → Zones` (or any other deck) respects the user's loop selection.
+        let bar_map = project.bar_map();
         if let Some((start_step, end_step)) = self.playing_loop() {
             if end_step > start_step {
-                let start_bar = (start_step / 16) as usize + 1;
-                let end_bar = (end_step.div_ceil(16) as usize)
+                let start_bar = bar_map.bar_at_step(u64::from(start_step)).bar + 1;
+                let end_bar = bar_map
+                    .bars_covering(u64::from(end_step))
                     .max(start_bar)
                     .min(project.bars.max(1));
                 return Ok(BounceScope::Range { start_bar, end_bar });
@@ -238,7 +240,8 @@ impl App {
                 if let Some(lane_id) = self.focused_lane_id() {
                     return Ok(BounceScope::Lane(lane_id));
                 }
-                let bar = ((self.arrange_ui.step / 16) as usize + 1).clamp(1, project.bars.max(1));
+                let bar = (bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1)
+                    .clamp(1, project.bars.max(1));
                 return Ok(BounceScope::Range {
                     start_bar: bar,
                     end_bar: bar,
@@ -423,7 +426,8 @@ impl App {
                         .clamp(1, material::MAX_LITERAL_STEPS as u64)
                         as u32;
                     let next_id = isolated.max_id() + 1;
-                    isolated.bars = (period as usize).div_ceil(16).max(1);
+                    let spb = isolated.time_signature.steps_per_bar();
+                    isolated.bars = (period as usize).div_ceil(spb).max(1);
                     isolated.end = EndRule::Stop;
                     isolated.sections.clear();
                     isolated.instances.clear();
@@ -510,7 +514,8 @@ impl App {
                 };
                 let lane_id = next_id;
                 let placement_id = next_id + 1;
-                isolated.bars = (period as usize).div_ceil(16).max(1);
+                let spb = isolated.time_signature.steps_per_bar();
+                isolated.bars = (period as usize).div_ceil(spb).max(1);
                 isolated.end = EndRule::Stop;
                 isolated.sections.clear();
                 isolated.instances.clear();
@@ -557,8 +562,9 @@ impl App {
                     "Bounce bar range {start_bar}..{end_bar} exceeds project length ({} bars)",
                     project.bars
                 );
-                let start_step = (start_bar as u64 - 1) * 16;
-                let steps = (end_bar as u64 - start_bar as u64 + 1) * 16;
+                let bar_map = project.bar_map();
+                let start_step = bar_map.bar_start(start_bar - 1);
+                let steps = bar_map.bar_start(end_bar).saturating_sub(start_step).max(1);
                 let default_name = if start_bar == end_bar {
                     format!("Bar {start_bar} Bounce")
                 } else {
@@ -818,8 +824,11 @@ impl App {
         let mut edits = Vec::new();
         let length_steps = (spec.steps.max(1)).min(material::MAX_LITERAL_STEPS as u64) as u32;
         if let Some(start_step) = spec.place_in_arrange_at.filter(|_| want_placement) {
-            let needed_bars = ((u64::from(start_step) + u64::from(length_steps)).div_ceil(16)
-                as usize)
+            let needed_bars = self
+                .doc
+                .project()
+                .bar_map()
+                .bars_covering(u64::from(start_step) + u64::from(length_steps))
                 .min(material::MAX_BARS);
             if needed_bars > self.doc.project().bars {
                 edits.push(Edit::SetBars { bars: needed_bars });

@@ -5,7 +5,7 @@
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
 use crate::material::{
     Audition, Id, NodeBody, Override, PhaseMode, Project, TransformOp, MAX_BARS, MAX_DEPTH,
-    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS, STEPS_PER_BAR,
+    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
 };
 use crate::mixer::{EffectKind, LiveFlags};
 use crate::timeline::Segment;
@@ -157,7 +157,7 @@ pub fn pattern_playback_live(
                 "Invalid observed audition position"
             );
             ensure!(
-                length > 0 && length <= MAX_BARS * STEPS_PER_BAR,
+                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
                 "Invalid audition length"
             );
             project.node(node).context("Audition node missing")?;
@@ -349,7 +349,7 @@ pub fn pattern_playback_live(
                     }
                     for dev in project.all_inserts() {
                         if let EffectKind::Filter(patch) = dev.kind {
-                            if let Some(env_pat) = patch.env_pattern_id {
+                            if let Some(env_pat) = patch.env_node_id {
                                 if roots.contains(&env_pat) {
                                     projected.clear();
                                     project_clock_to_target(
@@ -808,14 +808,14 @@ mod tests {
         next_id += 1;
         let mut ch_filter = EffectDevice::filter(ch_filter_id);
         if let EffectKind::Filter(ref mut fp) = ch_filter.kind {
-            fp.env_pattern_id = Some(base_rhythm_id);
+            fp.env_node_id = Some(base_rhythm_id);
         }
         project.mixer.channels[0].inserts.push(ch_filter);
 
         let master_filter_id = next_id;
         let mut master_filter = EffectDevice::filter(master_filter_id);
         if let EffectKind::Filter(ref mut fp) = master_filter.kind {
-            fp.env_pattern_id = Some(fast_rhythm_id);
+            fp.env_node_id = Some(fast_rhythm_id);
         }
         project.mixer.master.inserts.push(master_filter);
         project.validate().unwrap();

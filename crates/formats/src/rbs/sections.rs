@@ -2,9 +2,10 @@
 //! `SectionInstance` deduplication for imported `.rbs` songs.
 
 use super::model::RbsSong;
+use super::RBS_STEPS_PER_BAR as STEPS_PER_BAR;
 use cadence_core::material::{
     eval_value_points, Id, Item, Lane, Modulation, Node, NodeBody, PhaseMode, Placement, Section,
-    SectionInstance, TransformOp, VoiceSlots, MAX_PLACEMENTS, STEPS_PER_BAR,
+    SectionInstance, TransformOp, VoiceSlots, MAX_PLACEMENTS,
 };
 use cadence_core::mixer::{Channel, ChannelParam, ChannelRef};
 use cadence_core::music::StepChange;

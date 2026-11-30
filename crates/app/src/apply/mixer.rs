@@ -392,7 +392,7 @@ impl App {
     ) -> Result<Outcome> {
         let edit = self.effect_edit(device, |d| match &mut d.kind {
             cadence_core::mixer::EffectKind::Filter(fp) => {
-                fp.env_pattern_id = next;
+                fp.env_node_id = next;
                 Ok(())
             }
             _ => bail!("Only Filter effects support a rhythmic envelope source"),

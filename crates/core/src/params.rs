@@ -524,6 +524,35 @@ pub fn resolve_control_for_rack(
             return Ok(InstrumentParam::Rack { param });
         }
 
+        // 2b. Explicit non-pinned cable ID (`"cN"` / `"cableN"`).
+        {
+            let mut cable_matches: Vec<(InstrumentParam, String)> = Vec::new();
+            for zone in &rack.zones {
+                if let Some(cable_id) = parse_prefixed_cable_token(trimmed, zone) {
+                    let label = if rack.zones.len() == 1 {
+                        format!("c{cable_id}")
+                    } else {
+                        format!("z{}.c{cable_id}", zone.id)
+                    };
+                    cable_matches.push((
+                        InstrumentParam::Cable {
+                            zone: zone.id,
+                            cable: cable_id,
+                        },
+                        label,
+                    ));
+                }
+            }
+            if !cable_matches.is_empty() {
+                return match cable_matches.len() {
+                    1 => Ok(cable_matches[0].0),
+                    _ => Err(ControlResolveError::Ambiguous(
+                        cable_matches.into_iter().map(|(_, label)| label).collect(),
+                    )),
+                };
+            }
+        }
+
         // 3. Unique matching automatable `ModuleParam` across all zones/modules.
         let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
         for zone in &rack.zones {
@@ -591,6 +620,32 @@ pub fn resolve_control_for_rack(
                                 ));
                             }
                         }
+                    }
+                }
+            }
+            {
+                let exact_zones: Vec<&crate::rack::RackZone> =
+                    if let Some(explicit_id) = parse_explicit_zone_id(owner_tok, rack) {
+                        rack.zone(explicit_id).into_iter().collect()
+                    } else {
+                        let norm_owner = normalize_choice_token(owner_tok);
+                        rack.zones
+                            .iter()
+                            .filter(|z| {
+                                z.name.eq_ignore_ascii_case(owner_tok)
+                                    || normalize_choice_token(&z.name) == norm_owner
+                            })
+                            .collect()
+                    };
+                for zone in exact_zones {
+                    if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
+                        matches.push((
+                            InstrumentParam::Cable {
+                                zone: zone.id,
+                                cable: cable_id,
+                            },
+                            format!("z{}.c{cable_id}", zone.id),
+                        ));
                     }
                 }
             }
@@ -1474,13 +1529,53 @@ pub fn parse_ms(raw: &str) -> Result<f32> {
     }
 }
 
-pub fn parse_percent_or_unit(raw: &str) -> Result<f32> {
-    let lower = raw.trim().to_ascii_lowercase();
-    if let Some(v) = lower.strip_suffix('%') {
-        Ok(v.trim().parse::<f32>()? / 100.0)
+/// Parse a percentage or unit-decimal scalar for `0%..100%` fields (`40`, `40%`, or `0.4` → `0.40`).
+///
+/// - Explicit `%` suffix: `0%..=100%` scaled to `0.0..=1.0` (e.g. `40%` → `0.40`, `12.5%` → `0.125`).
+/// - Unit decimals containing a decimal point in `0.0..=1.0`: kept as-is (e.g. `0.4` → `0.40`, `1.0` → `1.0`).
+/// - Bare percentages `0..=100`: scaled to `0.0..=1.0` (e.g. `0` → `0.0`, `1` → `0.01`, `40` → `0.40`, `100` → `1.0`, `12.5` → `0.125`).
+pub fn parse_percent(raw: &str) -> Result<f32> {
+    const MSG: &str = "Value must be 0%..100% (e.g. 40, 40%, or 0.4)";
+    let trimmed = raw.trim();
+    let normalized = if let Some(percent) = trimmed.strip_suffix('%') {
+        let value = percent.trim().parse::<f32>().context(MSG)?;
+        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
+        value / 100.0
     } else {
-        Ok(lower.parse::<f32>()?)
-    }
+        let value = trimmed.parse::<f32>().context(MSG)?;
+        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
+        if trimmed.contains('.') && value <= 1.0 {
+            value
+        } else {
+            value / 100.0
+        }
+    };
+    Ok(if normalized == 0.0 { 0.0 } else { normalized })
+}
+
+/// Parse a signed or extended-range percentage / unit-decimal ratio (`40`, `40%`, `0.4`, `150%`,
+/// `150`, `1.5`, `-50`, `-50%`, `-0.5`).
+///
+/// - Explicit `%` suffix: always divides by `100.0`.
+/// - Decimals with `.` and `|v| <= 2.0`: kept in unit space (`0.4` → `0.4`, `1.5` → `1.5`, `-0.5` → `-0.5`).
+/// - Bare percentages (integers or `|v| > 2.0`, e.g. `40`, `100`, `12.5`, `-50`, `150`): divides by `100.0`.
+pub fn parse_percent_or_unit(raw: &str) -> Result<f32> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let v = if let Some(pct) = lower.strip_suffix('%') {
+        pct.trim().parse::<f32>()? / 100.0
+    } else {
+        let parsed = lower.parse::<f32>()?;
+        if trimmed.contains('.') && parsed.abs() <= 2.0 {
+            parsed
+        } else if !trimmed.contains('.') && parsed == 0.0 {
+            0.0
+        } else {
+            parsed / 100.0
+        }
+    };
+    ensure!(v.is_finite(), "Value must be finite");
+    Ok(if v == 0.0 { 0.0 } else { v })
 }
 
 /// Format a numeric choice index as the matching [`ChoiceEnum`] variant label.

@@ -120,10 +120,12 @@ impl App {
     /// arms/starts with smart defaults (`t A → Enter`).
     pub(crate) fn open_record_dialog(&mut self) -> Result<Outcome> {
         let target = self.default_record_target();
-        let default_bars = self
-            .playing_loop()
-            .filter(|(s, e)| e > s)
-            .map(|(s, e)| (e - s).div_ceil(16) as usize);
+        let bar_map = self.doc.project().bar_map();
+        let default_bars = self.playing_loop().filter(|(s, e)| e > s).map(|(s, e)| {
+            let b0 = bar_map.bar_at_step(u64::from(s)).bar;
+            let b1 = bar_map.bars_covering(u64::from(e)).max(b0 + 1);
+            b1 - b0
+        });
         self.clear_entry_state();
         let origin = Some(self.navigation());
         let ctx = self.workflow_context();
@@ -196,8 +198,10 @@ impl App {
                 (self.transport.next_step, song_step, None, false)
             }
             RecordingMode::Quantized | RecordingMode::CountIn => {
+                let bar_map = self.doc.project().bar_map();
+                let song_bar_steps = self.doc.project().time_signature.steps_per_bar() as u64;
                 let count_in_steps: u64 = if mode == RecordingMode::CountIn {
-                    16
+                    song_bar_steps
                 } else {
                     0
                 };
@@ -216,7 +220,11 @@ impl App {
                         .unwrap_or(u64::from(self.arrange_ui.step))
                         as u32;
                     let punch_out = if let Some(bars) = opts.bars {
-                        Some(punch_in + bars as u64 * 16)
+                        let start_bar = bar_map.bar_at_step(u64::from(punch_in_song)).bar;
+                        let span_steps = bar_map
+                            .bar_start(start_bar + bars)
+                            .saturating_sub(bar_map.bar_start(start_bar));
+                        Some(punch_in + span_steps.max(1))
                     } else {
                         loop_region.map(|(ls, le)| punch_in + u64::from(le - ls))
                     };
@@ -229,18 +237,26 @@ impl App {
                     let target_song_step = if let Some((ls, _)) = loop_region {
                         ls
                     } else {
-                        (self.arrange_ui.step / 16) * 16
+                        bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
                     };
-                    let cue_step = if count_in_steps > 0 {
-                        if target_song_step >= 16 {
-                            // Lead in from the bar preceding loop start / cursor bar; `Segment`
-                            // plays linearly until `ls` and then enters the preserved loop cleanly.
-                            target_song_step - 16
+                    let target_bar = bar_map.bar_at_step(u64::from(target_song_step)).bar;
+                    let lead_in_steps = if mode == RecordingMode::CountIn {
+                        if target_bar > 0 {
+                            let prev_span = bar_map.bar_span(target_bar - 1);
+                            u64::from(prev_span.length_steps)
+                        } else {
+                            u64::from(bar_map.bar_span(0).length_steps)
+                        }
+                    } else {
+                        0
+                    };
+                    let cue_step = if lead_in_steps > 0 {
+                        if target_bar > 0 {
+                            bar_map.bar_start(target_bar - 1) as u32
                         } else if let Some((ls, le)) = loop_region {
-                            // Loop starts on bar 1: cue 1 bar before loop end so the count-in wraps
-                            // right onto `ls` at `start_abs + 16`.
-                            if le - ls >= 16 {
-                                le - 16
+                            let lead = lead_in_steps as u32;
+                            if le - ls >= lead {
+                                le - lead
                             } else {
                                 ls
                             }
@@ -254,12 +270,16 @@ impl App {
                         self.cue_song_with_region(cue_step as usize, true, preserve_region)?;
                     out.merge(cue_out);
                     let start_abs = self.transport.next_step;
-                    let punch_in = start_abs + count_in_steps;
+                    let punch_in = start_abs + lead_in_steps;
                     let punch_in_song =
                         self.song_position_opt(punch_in)
                             .unwrap_or(u64::from(target_song_step)) as u32;
                     let punch_out = if let Some(bars) = opts.bars {
-                        Some(punch_in + bars as u64 * 16)
+                        let start_bar = bar_map.bar_at_step(u64::from(punch_in_song)).bar;
+                        let span_steps = bar_map
+                            .bar_start(start_bar + bars)
+                            .saturating_sub(bar_map.bar_start(start_bar));
+                        Some(punch_in + span_steps.max(1))
                     } else {
                         loop_region.map(|(ls, le)| punch_in + u64::from(le - ls))
                     };
@@ -370,7 +390,8 @@ impl App {
             ),
             RecordingMode::Quantized => {
                 if let Some(end) = punch_out_abs_step {
-                    let bars = (end - punch_in_abs_step).div_ceil(16).max(1);
+                    let spb = self.doc.project().time_signature.steps_per_bar() as u64;
+                    let bars = (end - punch_in_abs_step).div_ceil(spb).max(1);
                     format!(
                         "○ Armed {instrument_name} ({bars} bar{}) · punches in at {} · t a cancels",
                         if bars == 1 { "" } else { "s" },

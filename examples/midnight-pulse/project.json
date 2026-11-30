@@ -2,6 +2,10 @@
   "version": 2,
   "title": "Midnight Pulse",
   "bpm": 124.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 62,
   "scale": [
     0,

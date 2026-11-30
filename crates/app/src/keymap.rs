@@ -21,7 +21,7 @@ pub(crate) enum NormalScope {
     PatternDerived,
     PatternGenerator,
     Mixer,
-    BankParts,
+    BankLaunch,
     BankMaterial,
     Take,
     GraphSignal,
@@ -52,7 +52,7 @@ impl NormalScope {
         Self::PatternDerived,
         Self::PatternGenerator,
         Self::Mixer,
-        Self::BankParts,
+        Self::BankLaunch,
         Self::BankMaterial,
         Self::Take,
         Self::GraphSignal,
@@ -83,7 +83,7 @@ impl NormalScope {
                 | Self::PatternDerived
                 | Self::PatternGenerator
                 | Self::Mixer
-                | Self::BankParts
+                | Self::BankLaunch
                 | Self::GraphComposition
                 | Self::Sample
                 | Self::Macros
@@ -177,7 +177,7 @@ impl ScopeSet {
             Self::DevicesAll => {
                 matches!(scope, NormalScope::DevicesAudio | NormalScope::DevicesMidi)
             }
-            Self::BankAll => matches!(scope, NormalScope::BankParts | NormalScope::BankMaterial),
+            Self::BankAll => matches!(scope, NormalScope::BankLaunch | NormalScope::BankMaterial),
             Self::InstrumentAll => matches!(
                 scope,
                 NormalScope::DetailInstrumentPanel
@@ -384,10 +384,10 @@ pub(crate) enum NormalVerb {
 
     // Bank deck verbs
     BankToggleMode,
-    BankAddPartOrLane,
+    BankAddLaunchOrLane,
     BankEditLaunchable,
     BankDropLaunchable,
-    BankAuditionPart,
+    BankAuditionLaunch,
 
     // Sample deck verbs
     SampleScrubCoarsePrev,
@@ -1197,7 +1197,7 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
         NormalVerb::MacroClear,
         false,
     ),
-    // --- Bank deck verbs (Parts launchpad & Material library) ---
+    // --- Bank deck verbs (Launchpad & Material library) ---
     bind(
         ScopeSet::BankAll,
         ch('v'),
@@ -1205,37 +1205,37 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('a'),
-        NormalVerb::BankAddPartOrLane,
+        NormalVerb::BankAddLaunchOrLane,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('r'),
         NormalVerb::BankEditLaunchable,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('X'),
         NormalVerb::BankDropLaunchable,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('A'),
-        NormalVerb::BankAuditionPart,
+        NormalVerb::BankAuditionLaunch,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('m'),
         NormalVerb::ToggleLaneMute,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('s'),
         NormalVerb::ToggleLaneSolo,
         false,
@@ -1479,9 +1479,13 @@ pub(crate) enum EditVerb {
     EditNoteVelocity { direction: i8, coarse: bool },
     EditNoteProbability(i8),
     EditNoteRetrigger(i8),
+    EditNoteOffset { direction: i8, grid: bool },
     EditAccidental(i8),
     CycleStepCondition(i8),
     StackChordVoice,
+    AddSubStepEvent,
+    SubdivideStep,
+    StepNoteVoice(isize),
     ToggleNoteMute,
     DeleteSelectedVoice,
     ClearCurrentStep,
@@ -2326,6 +2330,66 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
     ),
     ebind(
         ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('O'),
+        EditVerb::AddSubStepEvent,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('s'),
+        EditVerb::SubdivideStep,
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('('),
+        EditVerb::EditNoteOffset {
+            direction: -1,
+            grid: true,
+        },
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch(')'),
+        EditVerb::EditNoteOffset {
+            direction: 1,
+            grid: true,
+        },
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('n'),
+        EditVerb::EditNoteOffset {
+            direction: 1,
+            grid: false,
+        },
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('N'),
+        EditVerb::EditNoteOffset {
+            direction: -1,
+            grid: false,
+        },
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('v'),
+        EditVerb::StepNoteVoice(1),
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('V'),
+        EditVerb::StepNoteVoice(-1),
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
         ch('m'),
         EditVerb::ToggleNoteMute,
         false,
@@ -2729,39 +2793,39 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
         EditVerb::CompEditNode,
         false,
     ),
-    // --- Bank Parts lane reordering inside Edit ---
+    // --- Bank Launch lane reordering inside Edit ---
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('j'),
         EditVerb::ReorderDown,
         false,
     ),
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         KeyCode::Down,
         EditVerb::ReorderDown,
         false,
     ),
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('J'),
         EditVerb::ReorderDown,
         false,
     ),
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('k'),
         EditVerb::ReorderUp,
         false,
     ),
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         KeyCode::Up,
         EditVerb::ReorderUp,
         false,
     ),
     ebind(
-        ScopeSet::Exact(NormalScope::BankParts),
+        ScopeSet::Exact(NormalScope::BankLaunch),
         ch('K'),
         EditVerb::ReorderUp,
         false,
@@ -4599,7 +4663,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_mode_binds_e_to_edit_and_ampersand_to_links_without_comma_sculpting() {
+    fn normal_mode_binds_e_to_edit_and_ampersand_to_links_leaving_punctuation_unbound() {
         for &scope in NormalScope::ALL {
             let e = resolve_normal_binding(scope, KeyCode::Char('e')).expect("e bound");
             assert_eq!(e.verb, NormalVerb::EnterEdit);
@@ -4933,10 +4997,10 @@ mod tests {
             NormalVerb::MacroInvertBinding,
             NormalVerb::MacroClear,
             NormalVerb::BankToggleMode,
-            NormalVerb::BankAddPartOrLane,
+            NormalVerb::BankAddLaunchOrLane,
             NormalVerb::BankEditLaunchable,
             NormalVerb::BankDropLaunchable,
-            NormalVerb::BankAuditionPart,
+            NormalVerb::BankAuditionLaunch,
             NormalVerb::SampleScrubCoarsePrev,
             NormalVerb::SampleScrubCoarseNext,
             NormalVerb::SampleToggleZeroSnap,
@@ -5093,10 +5157,10 @@ mod tests {
                 | NormalVerb::MacroInvertBinding
                 | NormalVerb::MacroClear
                 | NormalVerb::BankToggleMode
-                | NormalVerb::BankAddPartOrLane
+                | NormalVerb::BankAddLaunchOrLane
                 | NormalVerb::BankEditLaunchable
                 | NormalVerb::BankDropLaunchable
-                | NormalVerb::BankAuditionPart
+                | NormalVerb::BankAuditionLaunch
                 | NormalVerb::SampleScrubCoarsePrev
                 | NormalVerb::SampleScrubCoarseNext
                 | NormalVerb::SampleToggleZeroSnap
@@ -5239,11 +5303,23 @@ mod tests {
             EditVerb::EditNoteProbability(-1),
             EditVerb::EditNoteRetrigger(1),
             EditVerb::EditNoteRetrigger(-1),
+            EditVerb::EditNoteOffset {
+                direction: -1,
+                grid: true,
+            },
+            EditVerb::EditNoteOffset {
+                direction: 1,
+                grid: false,
+            },
             EditVerb::EditAccidental(-1),
             EditVerb::EditAccidental(1),
             EditVerb::CycleStepCondition(1),
             EditVerb::CycleStepCondition(-1),
             EditVerb::StackChordVoice,
+            EditVerb::AddSubStepEvent,
+            EditVerb::SubdivideStep,
+            EditVerb::StepNoteVoice(1),
+            EditVerb::StepNoteVoice(-1),
             EditVerb::ToggleNoteMute,
             EditVerb::DeleteSelectedVoice,
             EditVerb::ClearCurrentStep,
@@ -5340,9 +5416,13 @@ mod tests {
                 | EditVerb::EditNoteVelocity { .. }
                 | EditVerb::EditNoteProbability(_)
                 | EditVerb::EditNoteRetrigger(_)
+                | EditVerb::EditNoteOffset { .. }
                 | EditVerb::EditAccidental(_)
                 | EditVerb::CycleStepCondition(_)
                 | EditVerb::StackChordVoice
+                | EditVerb::AddSubStepEvent
+                | EditVerb::SubdivideStep
+                | EditVerb::StepNoteVoice(_)
                 | EditVerb::ToggleNoteMute
                 | EditVerb::DeleteSelectedVoice
                 | EditVerb::ClearCurrentStep

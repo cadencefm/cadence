@@ -1164,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn composition_graph_omits_parts_column_folds_inline_nodes_and_marks_bypassed() {
+    fn composition_graph_folds_inline_nodes_and_marks_bypassed_stages() {
         let mut project = Project::empty();
         project.bars = 8;
         let mut next_id = 1u64;
@@ -1268,7 +1268,6 @@ mod tests {
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "INSTRUMENTS"]);
-        assert!(!titles.contains(&"PARTS"));
 
         // Unnamed 1-pointer transforms must NOT appear as top-level graph cards.
         let all_targets: Vec<CompositionTarget> = view

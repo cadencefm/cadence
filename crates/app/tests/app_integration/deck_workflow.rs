@@ -877,7 +877,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     })
     .unwrap();
     a.press_keys(["g", "b"]).unwrap();
-    assert_eq!(a.view_state.bank_mode, BankMode::Parts);
+    assert_eq!(a.view_state.bank_mode, BankMode::Launch);
     a.press_keys(["Enter"]).unwrap();
     assert!(
         a.overriding(),
@@ -891,7 +891,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     a.press_keys(["v"]).unwrap();
     assert_eq!(a.view_state.bank_mode, BankMode::Material);
     a.press_keys(["v"]).unwrap();
-    assert_eq!(a.view_state.bank_mode, BankMode::Parts);
+    assert_eq!(a.view_state.bank_mode, BankMode::Launch);
 
     // 2. Layout presets z1..z4 switch deck layouts cleanly.
     a.press_keys(["z", "1"]).unwrap();
@@ -1083,31 +1083,31 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
 
     // Selected lane cursor tracking across 22 slots (9 visible rows).
     let lg0 = bank_lane0(&app);
-    assert_eq!(lg0.total_parts, 22);
-    assert_eq!(lg0.part_window_start, 0);
-    assert_eq!(lg0.parts.len(), 9);
-    assert_eq!(lg0.parts[0].slot_num, 1);
+    assert_eq!(lg0.total_launches, 22);
+    assert_eq!(lg0.launch_window_start, 0);
+    assert_eq!(lg0.launches.len(), 9);
+    assert_eq!(lg0.launches[0].slot_num, 1);
 
     for _ in 0..14 {
         app.press_keys(["l"]).unwrap();
     }
     let lg14 = bank_lane0(&app);
-    assert_eq!(lg14.total_parts, 22);
-    assert_eq!(lg14.parts.len(), 9);
-    assert!(lg14.part_window_start > 0);
+    assert_eq!(lg14.total_launches, 22);
+    assert_eq!(lg14.launches.len(), 9);
+    assert!(lg14.launch_window_start > 0);
     assert!(
-        lg14.parts.iter().any(|p| p.slot_num == 15),
+        lg14.launches.iter().any(|p| p.slot_num == 15),
         "slot 15 must be visible in centered window (start={})",
-        lg14.part_window_start
+        lg14.launch_window_start
     );
 
     for _ in 0..7 {
         app.press_keys(["l"]).unwrap();
     }
     let lg21 = bank_lane0(&app);
-    assert_eq!(lg21.part_window_start, 13);
-    assert_eq!(lg21.parts.len(), 9);
-    assert_eq!(lg21.parts.last().unwrap().slot_num, 22);
+    assert_eq!(lg21.launch_window_start, 13);
+    assert_eq!(lg21.launches.len(), 9);
+    assert_eq!(lg21.launches.last().unwrap().slot_num, 22);
 
     // Unselected lane with >9 launch slots centers its window on the active override slot.
     let lane1_id = app.project().lanes[1].id;
@@ -1164,11 +1164,11 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
         .expect("BankDeckView");
     let lane1_view = &bank.lanes[1];
     assert!(
-        lane1_view.part_window_start > 0,
+        lane1_view.launch_window_start > 0,
         "Unselected lane >9 slots window must scroll to center active override, got start=0"
     );
     assert!(
-        lane1_view.parts.iter().any(|p| p.node_id == target_node),
+        lane1_view.launches.iter().any(|p| p.node_id == target_node),
         "Active override slot {target_slot_idx} must be visible in unselected lane's window"
     );
 }

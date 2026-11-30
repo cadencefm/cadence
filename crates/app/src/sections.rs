@@ -32,9 +32,11 @@ impl PlacedSection {
     }
 
     /// The instance's span in bars, as `bar 3` or `bars 3–6`.
-    pub fn bars_label(&self) -> String {
-        let start_bar = self.start_step / 16 + 1;
-        let end_bar = self.end_step().div_ceil(16).max(start_bar);
+    pub fn bars_label(&self, bar_map: &cadence_core::material::BarMap) -> String {
+        let start_bar = bar_map.bar_at_step(u64::from(self.start_step)).bar + 1;
+        let end_bar = bar_map
+            .bars_covering(u64::from(self.end_step()))
+            .max(start_bar);
         if start_bar == end_bar {
             format!("bar {start_bar}")
         } else {
@@ -514,8 +516,9 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        let bar = self.song_position(at) / 16 + 1;
-        let next_bar = self.song_position(launch_at) / 16 + 1;
+        let bar_map = self.doc.project().bar_map();
+        let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
+        let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
         self.status = if again {
             format!("{} at bar {bar}", target.name)
         } else {
@@ -542,17 +545,19 @@ impl App {
             .collect();
 
         if starts.is_empty() {
-            let max_step = (self.doc.project().bars as u32)
-                .saturating_mul(16)
-                .saturating_sub(1);
-            let stride = (count.max(1).min(u32::MAX as usize / 16) as u32) * 16;
-            self.arrange_ui.step = if forward {
-                self.arrange_ui.step.saturating_add(stride).min(max_step)
+            let project = self.doc.project();
+            let bar_map = project.bar_map();
+            let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+            let last_bar = project.bars.saturating_sub(1);
+            let target_bar = if forward {
+                cur_bar.saturating_add(count.max(1)).min(last_bar)
             } else {
-                self.arrange_ui.step.saturating_sub(stride)
+                cur_bar.saturating_sub(count.max(1))
             };
+            let max_step = project.arrangement_steps().saturating_sub(1) as u32;
+            self.arrange_ui.step = (bar_map.bar_start(target_bar) as u32).min(max_step);
             self.select_at_cursor();
-            self.status = format!("Bar {}", self.arrange_ui.step / 16 + 1);
+            self.status = format!("Bar {}", target_bar + 1);
             return;
         }
 
@@ -577,12 +582,20 @@ impl App {
         if let Some((step, name)) = target {
             self.arrange_ui.step = *step;
             self.select_at_cursor();
-            self.status = format!("Section '{name}' · bar {}", step / 16 + 1);
+            let bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(*step))
+                .bar
+                + 1;
+            self.status = format!("Section '{name}' · bar {bar}");
         }
     }
 
     pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
         let sec = self.section(id).context("Section missing")?;
+        let bar_map = self.doc.project().bar_map();
         let placed: Vec<PlacedSection> = self
             .form()
             .into_iter()
@@ -590,7 +603,7 @@ impl App {
             .collect();
         let range = match placed.as_slice() {
             [] => "not placed".to_string(),
-            [only] => only.bars_label(),
+            [only] => only.bars_label(&bar_map),
             several => format!("placed {} times", several.len()),
         };
         Ok(format!("Delete section '{}' ({range})?", sec.name))
@@ -895,16 +908,18 @@ impl App {
             }
         }
         if taken == 0 && existing.is_some() {
+            let bar_map = project.bar_map();
             self.select_at_cursor();
             self.status = format!(
                 "{} already owns everything heard in {}",
                 definition.name,
-                existing.map_or_else(String::new, |placed| placed.bars_label())
+                existing.map_or_else(String::new, |placed| placed.bars_label(&bar_map))
             );
             return Ok(Outcome::default());
         }
         let name = definition.name.clone();
         let instances = project.instances_of(section).len() + usize::from(existing.is_none());
+        let captured_bar = project.bar_map().bar_at_step(u64::from(start)).bar + 1;
         edits.push(Edit::PutSection {
             section: Section {
                 items,
@@ -919,8 +934,7 @@ impl App {
         let out = self.apply(Action::Transaction { edits })?;
         self.select_at_cursor();
         self.status = format!(
-            "{name} now plays what was at bar {} on {lanes_taken} lane{} · placed {instances} time{}",
-            start / 16 + 1,
+            "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
             if lanes_taken == 1 { "" } else { "s" },
             if instances == 1 { "" } else { "s" },
         );
@@ -988,13 +1002,14 @@ impl App {
         edits.push(Edit::RemoveInstance {
             id: placed.instance,
         });
+        let bar_map = project.bar_map();
         let left = project.instances_of(section).len() - 1;
         let out = self.apply(Action::Transaction { edits })?;
         self.select_at_cursor();
         self.status = format!(
             "{} are the song's own again · {} is placed {left} time{}",
             {
-                let mut bars = placed.bars_label();
+                let mut bars = placed.bars_label(&bar_map);
                 if let Some(first) = bars.get_mut(0..1) {
                     first.make_ascii_uppercase();
                 }

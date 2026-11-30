@@ -1,10 +1,10 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
-use super::{LiveTiming, MacroControl, STEPS_PER_BAR};
+use super::{BarMap, LiveTiming, MacroControl};
 use crate::mixer::{
     Channel, ChannelRef, ChannelSend, Duck, EffectDevice, EffectKind, MasterChannel,
 };
-use crate::music::{EndRule, NoteEvent, StepChange};
+use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use crate::params::{
     AddressClass, ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
 };
@@ -54,6 +54,7 @@ pub struct Project {
     pub version: u32,
     pub title: String,
     pub bpm: f64,
+    pub time_signature: TimeSignature,
     pub root_midi: u8,
     pub scale: Vec<i8>,
     pub bars: usize,
@@ -409,11 +410,17 @@ pub struct ConductorSlots {
     pub tempo: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_signature: Option<TimeSignature>,
 }
 
 impl ConductorSlots {
     pub fn is_empty(&self) -> bool {
-        self.key.is_none() && self.harmony.is_none() && self.tempo.is_none() && self.feel.is_none()
+        self.key.is_none()
+            && self.harmony.is_none()
+            && self.tempo.is_none()
+            && self.feel.is_none()
+            && self.time_signature.is_none()
     }
 
     pub fn get_slot(&self, slot: ConductorSlotParam) -> Option<f32> {
@@ -1071,6 +1078,9 @@ pub enum Edit {
     SetTempo {
         bpm: f64,
     },
+    SetTimeSignature {
+        time_signature: TimeSignature,
+    },
     SetKey {
         root_midi: u8,
         scale: Vec<i8>,
@@ -1719,8 +1729,35 @@ impl Default for Project {
 }
 
 impl Project {
+    /// Authoritative bar-boundary map honoring song and per-section time signatures.
+    pub fn bar_map(&self) -> BarMap {
+        BarMap::for_project(self)
+    }
+
+    /// Smallest arrangement step horizon required to keep all existing placements, sections,
+    /// and placed section instances in bounds.
+    pub fn minimum_occupied_steps(&self) -> u64 {
+        let mut max_end = 0u64;
+        for lane in &self.lanes {
+            for place in &lane.placements {
+                let end =
+                    (i64::from(place.start_step) + i64::from(place.length_steps)).max(0) as u64;
+                max_end = max_end.max(end);
+            }
+        }
+        for section in &self.sections {
+            max_end = max_end.max(u64::from(section.length_steps));
+        }
+        for inst in &self.instances {
+            if let Some(sec) = self.section(inst.section) {
+                max_end = max_end.max(u64::from(inst.start_step) + u64::from(sec.length_steps));
+            }
+        }
+        max_end
+    }
+
     pub fn arrangement_steps(&self) -> usize {
-        self.bars * STEPS_PER_BAR
+        self.bar_map().bar_start(self.bars) as usize
     }
 
     pub fn step_seconds(&self) -> f64 {

@@ -85,6 +85,7 @@ impl App {
 
     pub fn arrange_view_page(&self, observed_step: u64, visible_bars: usize) -> FollowPage {
         let prev = self.arrange_ui.viewport_start_step.get();
+        let bar_map = self.doc.project().bar_map();
         let page = arrange_page(
             self.follow.mode(),
             self.playback_clock(observed_step),
@@ -92,6 +93,7 @@ impl App {
             Some(prev),
             visible_bars.clamp(1, MAX_BARS),
             self.doc.project().bars,
+            &bar_map,
         )
         .expect("validated project and observed integer transport");
         self.arrange_ui.viewport_start_step.set(page.start);
@@ -122,7 +124,7 @@ impl App {
                     let horizon = self.doc.project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
                     let snapped = if self.arrange_ui.view == crate::ArrangeView::Placements {
-                        (heard / 16) * 16
+                        self.doc.project().bar_map().snap_bar_down(u64::from(heard)) as u32
                     } else {
                         heard
                     };

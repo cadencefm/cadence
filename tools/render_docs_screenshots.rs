@@ -395,7 +395,7 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         app.arrange_ui.zoom = 1.0;
         let step = 404; // Bar 26.2.1 — heart of Drop 1
         app.arrange_ui.step = step as u32;
@@ -815,11 +815,11 @@ fn main() {
     }
 
     // -------------------------------------------------------------------------
-    // 8. 08-pattern-mini.png — Afterglow (Dark): Pattern Deck Bell Mini (gp, zz)
+    // 8. 08-pattern-substeps.png — Afterglow (Dark): Pattern Deck Sub-Step Edit (`Bell Shimmer`)
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        let step = 518; // Breakdown Bar 33 where Bell Mini plays
+        let step = 518; // Breakdown Bar 33 where Bell Shimmer plays
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -828,9 +828,11 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        open_node_by_name(&mut app, "Bell Mini");
+        open_node_by_name(&mut app, "Bell Shimmer");
         app.press_keys([cadence_app::KeyStep::text("gpzz")])
             .unwrap();
+        // Focus the fractional `+0.50s` sub-step hit on step 4 (0-based step 3) in Mode::Edit.
+        app.press_keys(["l", "l", "l", "e", "v"]).unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let pv = fv
@@ -840,14 +842,14 @@ fn main() {
                 DeckView::Pattern(p) => Some(p),
                 _ => None,
             })
-            .expect("PatternDeckView for Bell Mini");
-        assert_eq!(pv.name, "Bell Mini");
+            .expect("PatternDeckView for Bell Shimmer");
+        assert_eq!(pv.name, "Bell Shimmer");
         assert!(
             matches!(pv.content, PatternContentView::Notes { .. }),
-            "Bell Mini must project evaluated fractional sub-step notes"
+            "Bell Shimmer must project evaluated fractional sub-step notes"
         );
-        let px = render_and_verify(&mut gpu, "08-pattern-mini.png", &fv, &dark, write_pngs);
-        rendered.push(("08-pattern-mini.png", px));
+        let px = render_and_verify(&mut gpu, "08-pattern-substeps.png", &fv, &dark, write_pngs);
+        rendered.push(("08-pattern-substeps.png", px));
     }
 
     // -------------------------------------------------------------------------
@@ -855,13 +857,13 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap(); // Follow on so Drop 1 + playhead frame the live Jam surface
 
-        // Launch a live override on Bell (`Mini Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
+        // Launch a live override on Bell (`Bell Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
         // where Bell has open arrangement space so the hatched LIVE override bar reads crisply!
         app.observe_transport(384, 385, true, false);
         if let Some(bell_lane) = app
@@ -917,7 +919,7 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.config.theme = ThemeId::StudioLight;
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
@@ -1403,7 +1405,7 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();
@@ -1433,7 +1435,7 @@ fn main() {
         app.config.theme = ThemeId::MidnightNeon;
         app.config.sample_dirs = vec!["~/Music/Studio Samples".into()];
         app.config.preset_dirs = vec!["~/.config/cadence/presets".into()];
-        app.view_state.bank_mode = BankMode::Parts;
+        app.view_state.bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui.step = step as u32;
         app.select_at_cursor();

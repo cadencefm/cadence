@@ -623,6 +623,8 @@ fn draw_notes_roll(
     } else {
         theme.accent.focus
     };
+    let bar_steps = view.steps_per_bar.max(1);
+    let beat_steps = view.steps_per_beat.max(1);
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
         if st.selected {
@@ -631,17 +633,21 @@ fn draw_notes_roll(
                 active_cur_col.with_alpha(0.22),
             );
         }
-        if i % 4 == 0 || step_w >= 26.0 || st.selected {
+        let is_bar = st.step_index % bar_steps == 0;
+        let is_beat = st.step_index % beat_steps == 0;
+        if is_beat || step_w >= 26.0 || st.selected {
             dl.text(
                 Rect::new(sx, step_hdr.y, step_w.max(22.0), step_hdr.h),
                 format!("{:02}", st.step_index + 1),
                 theme.font.small - 1.0,
-                st.selected || i % 4 == 0,
+                st.selected || is_bar || is_beat,
                 if st.selected {
                     active_cur_col
                 } else if st.overridden {
                     override_accent(view, theme)
-                } else if i % 4 == 0 {
+                } else if is_bar {
+                    theme.text.primary
+                } else if is_beat {
                     theme.text.secondary
                 } else {
                     theme.text.muted
@@ -885,9 +891,9 @@ fn draw_notes_roll(
                 active_cur_col.with_alpha(if view.insert_mode { 0.12 } else { 0.07 }),
             );
         }
-        let line_col = if i % 16 == 0 {
+        let line_col = if st.step_index % bar_steps == 0 {
             theme.border.grid_bar
-        } else if i % 4 == 0 {
+        } else if st.step_index % beat_steps == 0 {
             theme.border.grid_beat
         } else {
             theme.border.grid_step
@@ -898,63 +904,101 @@ fn draw_notes_roll(
     // Note pills: use fractional sub-step bars when sparse sub-step offsets/retriggers or algebra produce sub-step timing.
     dl.push_clip(grid);
     if !sub_notes.is_empty() {
-        for ev in sub_notes {
-            if ev.midi < lo || ev.midi > hi {
-                continue;
-            }
-            let step_meta = steps.get(ev.step_rel);
-            let is_overridden = step_meta.is_some_and(|s| s.overridden);
-            let is_inherited = step_meta.is_some_and(|s| s.inherited);
-            let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-            let r_idx = hi.saturating_sub(ev.midi) as f32;
-            let ny = grid.y + r_idx * row_h + 1.0;
-            let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
-            let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
-            let base_col = if is_overridden {
-                override_accent(view, theme)
-            } else if is_inherited {
-                theme.accent.routing
-            } else if ev.offset > 0.001 {
-                theme.accent.modulation.mix(accent, 0.55)
-            } else {
-                accent
-            };
-            let mut fill = base_col.scale_rgb(0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0));
-            if is_inherited {
-                fill = fill.with_alpha(0.78);
-            }
-            let hit = view.playheads.iter().any(|ph| {
-                let start = ev.step_index as f64 + f64::from(ev.offset);
-                let end = start + f64::from(ev.gate.max(0.12));
-                ph.position >= start && ph.position < end
-            });
-            dl.panel(
-                nr,
-                if hit { base_col.scale_rgb(1.25) } else { fill },
-                if ev.selected {
-                    theme.accent.warning_key
+        // Draw non-focused pills first, then the single focused sub-step pill last so its border/halo sits cleanly on top.
+        for pass_focused in [false, true] {
+            for ev in sub_notes {
+                if ev.focused_voice != pass_focused {
+                    continue;
+                }
+                if ev.midi < lo || ev.midi > hi {
+                    continue;
+                }
+                let step_meta = steps.get(ev.step_rel);
+                let is_overridden = step_meta.is_some_and(|s| s.overridden);
+                let is_inherited = step_meta.is_some_and(|s| s.inherited);
+                let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
+                let r_idx = hi.saturating_sub(ev.midi) as f32;
+                let ny = grid.y + r_idx * row_h + 1.0;
+                let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
+                let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
+                let base_col = if is_overridden {
+                    override_accent(view, theme)
+                } else if is_inherited {
+                    theme.accent.routing
+                } else if ev.offset > 0.001 {
+                    theme.accent.modulation.mix(accent, 0.55)
                 } else {
-                    base_col
-                },
-                theme.radii.note,
-                if ev.selected { 1.4 } else { 0.8 },
-                if hit {
-                    theme.glow.active_note
-                } else if ev.selected {
-                    0.22
+                    accent
+                };
+                let sibling_on_cursor = ev.selected && !ev.focused_voice;
+                let vel_scale = if sibling_on_cursor {
+                    0.36 + 0.34 * ev.velocity.clamp(0.0, 1.0)
                 } else {
-                    0.0
-                },
-            );
-            if ev.primary && nr.w >= 24.0 && nr.h >= 12.0 {
-                dl.text(
-                    nr.inset(3.0, 0.0),
-                    &ev.note_name,
-                    theme.font.small - 1.5,
-                    true,
-                    theme.text.inverted,
-                    TextAlign::Left,
+                    0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0)
+                };
+                let mut fill = base_col.scale_rgb(vel_scale);
+                if is_inherited {
+                    fill = fill.with_alpha(0.78);
+                }
+                let hit = view.playheads.iter().any(|ph| {
+                    let start = ev.step_index as f64 + f64::from(ev.offset);
+                    let end = start + f64::from(ev.gate.max(0.12));
+                    ph.position >= start && ph.position < end
+                });
+                let (border_col, border_w, glow) = if ev.focused_voice && view.insert_mode {
+                    (theme.accent.playhead, 2.0, 0.34)
+                } else if ev.focused_voice && view.edit_mode {
+                    (theme.accent.edit, 2.0, theme.glow.edit_border.max(0.32))
+                } else if ev.focused_voice {
+                    (theme.accent.focus, 2.0, theme.glow.focus_border.max(0.30))
+                } else if sibling_on_cursor {
+                    (theme.accent.warning_key.with_alpha(0.55), 1.0, 0.0)
+                } else if hit {
+                    (base_col, 1.0, theme.glow.active_note)
+                } else {
+                    (base_col, 0.8, 0.0)
+                };
+                dl.panel(
+                    nr,
+                    if hit { base_col.scale_rgb(1.25) } else { fill },
+                    border_col,
+                    theme.radii.note,
+                    border_w,
+                    if hit {
+                        theme.glow.active_note.max(glow)
+                    } else {
+                        glow
+                    },
                 );
+                let label_occluded = !ev.focused_voice
+                    && sub_notes.iter().any(|other| {
+                        if other.midi != ev.midi {
+                            return false;
+                        }
+                        let other_sx = grid.x + (other.step_rel as f32 + other.offset) * step_w;
+                        let other_w = (step_w * other.gate.max(0.18) - 1.5).max(4.0);
+                        let covers_label = other_sx < sx + 22.0 && other_sx + other_w > sx;
+                        if !covers_label {
+                            return false;
+                        }
+                        other.focused_voice
+                            || (other.step_rel, other.offset.to_bits())
+                                > (ev.step_rel, ev.offset.to_bits())
+                    });
+                if ev.primary && !label_occluded && nr.w >= 24.0 && nr.h >= 12.0 {
+                    dl.text(
+                        nr.inset(3.0, 0.0),
+                        &ev.note_name,
+                        theme.font.small - 1.5,
+                        true,
+                        if sibling_on_cursor {
+                            theme.text.inverted.with_alpha(0.90)
+                        } else {
+                            theme.text.inverted
+                        },
+                        TextAlign::Left,
+                    );
+                }
             }
         }
     } else {
@@ -1060,18 +1104,20 @@ fn draw_notes_roll(
                 let sx = vgrid.x + (ev.step_rel as f32 + ev.offset) * step_w;
                 let bar_h = (vgrid.h - 4.0) * ev.velocity.clamp(0.05, 1.0);
                 let bar_w = (step_w * 0.28).clamp(2.5, 8.0);
-                let col = if ev.selected {
-                    theme.accent.warning_key
+                let (col, glow) = if ev.focused_voice {
+                    (active_cur_col, 0.36)
+                } else if ev.selected {
+                    (theme.accent.warning_key.with_alpha(0.65), 0.14)
                 } else if ev.offset > 0.001 {
-                    theme.accent.modulation.mix(accent, 0.55)
+                    (theme.accent.modulation.mix(accent, 0.55), 0.10)
                 } else {
-                    accent
+                    (accent, 0.10)
                 };
                 dl.rounded_glow(
                     Rect::new(sx + 1.0, vgrid.bottom() - bar_h - 2.0, bar_w, bar_h),
                     col,
                     1.5,
-                    if ev.selected { 0.30 } else { 0.10 },
+                    glow,
                 );
             }
         } else {
@@ -1191,9 +1237,11 @@ fn draw_rhythm_pads(
     let pad_h = (grid.h * 0.52).clamp(28.0, 72.0);
     let pad_y = grid.y + (grid.h - pad_h) * 0.45;
 
+    let beat_steps = view.steps_per_beat.max(1);
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
-        let pad_gap = if i % 4 == 0 && i > 0 { 4.0 } else { 2.0 };
+        let is_beat = st.step_index % beat_steps == 0;
+        let pad_gap = if is_beat && i > 0 { 4.0 } else { 2.0 };
         let r = Rect::new(
             sx + pad_gap,
             pad_y,
@@ -1217,7 +1265,7 @@ fn draw_rhythm_pads(
                 theme.surface.recessed,
                 if st.selected {
                     sel_col
-                } else if i % 4 == 0 {
+                } else if is_beat {
                     theme.border.grid_bar
                 } else {
                     theme.border.subtle
@@ -1237,7 +1285,7 @@ fn draw_rhythm_pads(
             Rect::new(r.x, r.bottom() + 4.0, r.w, 16.0),
             format!("{:02}", st.step_index + 1),
             theme.font.small - 1.0,
-            st.selected || i % 4 == 0,
+            st.selected || is_beat,
             if st.selected {
                 sel_col
             } else {
@@ -1368,12 +1416,15 @@ fn draw_value_curve(
         plot.bottom() - 8.0 - norm * (plot.h - 16.0)
     };
 
-    // Beat vertical lines & zero line.
-    for step in (0..=view.page_steps).step_by(4) {
+    // Beat & bar vertical lines & zero line.
+    let bar_steps = view.steps_per_bar.max(1);
+    let beat_steps = view.steps_per_beat.max(1);
+    for step in (0..=view.page_steps).step_by(beat_steps) {
+        let abs_step = view.page_start + step;
         let x = map_x(step as f64);
         dl.fill(
             Rect::new(x, plot.y, 1.0, plot.h),
-            if step % 16 == 0 {
+            if abs_step.is_multiple_of(bar_steps) {
                 theme.border.grid_bar
             } else {
                 theme.border.grid_beat
@@ -1463,6 +1514,8 @@ mod tests {
             is_placement_scope,
             zoom: 1.0,
             period: 16,
+            steps_per_bar: 16,
+            steps_per_beat: 4,
             page_start: 0,
             page_steps: 16,
             cursor: 0,

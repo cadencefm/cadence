@@ -36,7 +36,24 @@ cargo run --release -- --write-demo my-demo.json
 cargo run --release -- --project my-song.json --recover
 ```
 
-**`--check` JSON summary & control diagnostics:** `--check` validates the project structure, DAG acyclicity, types/periods, and sample readiness, printing a JSON summary (`valid`, `ready`, `sample_issues`, `control_warnings`, `title`, `bpm`, `nodes`, `instruments`, `lanes`, `sections`, `instances`, `bars`, `arrangement_steps`, `revision`). Any unresolved, ambiguous, duplicate-target, or over-limit `TransformOp::Control` transform is reported in `"control_warnings"` and printed as readable `cadence: warning:` lines on stderr without failing `valid: true`.
+**`--check` JSON summary & structured `control_warnings`:** `--check` validates the project structure, DAG acyclicity, types/periods, and sample readiness, printing a JSON summary (`valid`, `ready`, `sample_issues`, `control_warnings`, `title`, `bpm`, `time_signature`, `nodes`, `instruments`, `lanes`, `sections`, `instances`, `bars`, `arrangement_steps`, `revision`). Any unresolved, ambiguous, duplicate-target, or over-limit `TransformOp::Control` transform is emitted as a structured object in `"control_warnings"` (and printed as a readable `cadence: warning:` line on stderr) without failing `valid: true`:
+
+```json
+{
+  "lane_id": 10,
+  "lane_name": "Lead",
+  "node_id": 14,
+  "node_name": "LeadControl",
+  "instrument_id": 2,
+  "instrument_name": "Pulse Lead",
+  "target": "drive",
+  "kind": "ambiguous",
+  "matches": ["Filter.drive", "Drive.drive"],
+  "message": "Lane 'Lead' control 'drive' on instrument 'Pulse Lead' is ambiguous (matches: Filter.drive, Drive.drive)"
+}
+```
+
+Each `control_warnings` record carries `lane_id`, `lane_name`, optional `node_id` / `node_name`, `instrument_id`, `instrument_name`, optional `target`, `message`, and a tagged `kind` (`"unresolved"`, `"ambiguous"` with `"matches"`, `"duplicate_target"` with `"resolved"`, or `"exceeds_max_links"` with `"limit"`).
 
 ### Useful Session, Audio & Discovery Flags
 - `--silent`: run interactively without opening an OS audio output device.
@@ -112,7 +129,7 @@ cargo run --release -- --empty --sample-roots-only \
 Both batch `--script` and interactive headless `--stdio` speak Cadence's unified newline-delimited **`HostRequest`** JSON protocol (`id`, `expected_revision`, `compact`, `action`, `keys`, `meters`, `listen`, `screenshot`):
 
 ```sh
-# Rebuild Shared Ground (94 typed actions) from --empty
+# Rebuild Shared Ground (108 typed actions) from --empty
 cargo run --release -- --empty --preset-dir presets \
   --script examples/shared-ground/build.jsonl \
   --check --output built-shared-ground.json
@@ -155,12 +172,12 @@ The control socket is created with strict **`0o600`** (owner-only) permissions, 
 
 | Subcommand | Description |
 |---|---|
-| `cadence ctl state [--compact]` | Fetch current session state, transport position, `active_bpm`, revision, and (without `--compact`) full project JSON. |
-| `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, audio health/input telemetry, and Compressor/Limiter gain-reduction meters. |
-| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+1`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`). |
+| `cadence ctl state [--compact]` | Fetch current session state, revision, `bpm` / `active_bpm`, `time_signature` (song default) & `active_time_signature` (playhead meter honoring section/instance overrides), nested `transport` (`playing`, `absolute_step`, `active_bpm`, `active_time_signature`, meters, audio health), and (without `--compact`) full project JSON. |
+| `cadence ctl meters` | Fetch 32-bit float channel input/output peaks, peak holds, `hot`/`clipped` flags, `bpm` / `active_bpm`, `time_signature` / `active_time_signature`, audio health/input telemetry, and Compressor/Limiter gain-reduction meters. |
+| `cadence ctl keys [--text STR] [STROKES...] [--expected-revision N] [--full]` | Send zero-delimiter key strokes, chords (`Alt+1`, `Ctrl+Shift+p`), or literal text to the live GUI and return compact UI state (`mode`, `workspace`, `focused_deck`, `time_signature`, `active_time_signature`, and live `transport`). |
 | `cadence ctl screenshot [--out PNG] [--width W] [--height H]` | Render the live GPU frame offscreen to PNG (defaults to `<session_dir>/eye.png`); works even when the window is unfocused or occluded. |
-| `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object (pushed onto the `u` undo stack) with optional optimistic-concurrency revision checking. |
-| `cadence ctl listen --bars A..B [--solo CH,...] [--sr 24000] [--out WAV]` | Render an exact 1-based half-open `A..B` (or inclusive `A..=B`) bar window from current in-memory state (temporary `--solo` never alters GUI flags) with peak/RMS/clip telemetry. |
+| `cadence ctl action '<JSON>' [--expected-revision N] [--compact]` | Execute any typed `cadence_app::Action` JSON object (e.g., `set_tempo`, `set_time_signature`, `set_section_time_signature`, `set_filter_env_source` updating `FilterPatch.env_node_id`, pushed onto the `u` undo stack) with optional optimistic-concurrency revision checking. |
+| `cadence ctl listen --bars A..B [--solo CH,...] [--sr 24000] [--out WAV]` | Render an exact 1-based half-open `A..B` (or inclusive `A..=B`) bar window resolved through `BarMap` from current in-memory state (temporary `--solo` never alters GUI flags) with peak/RMS/clip telemetry. |
 | `cadence ctl listen --live SECS [--sr 24000] [--out WAV]` | Capture `0.25..=30.0` seconds of real-time speaker output from the lock-free audio tap ring on a background thread so Jam/MIDI/GPU rendering never stalls. |
 
 ### 3. Direct Agent Integration with `cadence mcp`
@@ -171,15 +188,17 @@ cadence mcp                 # auto-discovers active --ctl socket per tool call
 cadence mcp --sock /tmp/cadence.sock
 ```
 
-Exposes `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returning metadata plus an inline `image/png` content block), `cadence_action`, and `cadence_listen` (returning telemetry plus an inline `audio/wav` content block).
+Exposes six typed MCP tools: `cadence_state`, `cadence_meters`, `cadence_keys`, `cadence_screenshot` (returning metadata plus an inline `image/png` content block), `cadence_action`, and `cadence_listen` (returning telemetry plus an inline `audio/wav` content block).
 
 ### Example Remote Co-Production Loop
 ```sh
-# 1. Inspect current revision & compact telemetry
+# 1. Inspect current revision & compact telemetry (incl. time_signature & active_time_signature)
 cadence ctl state --compact
 
 # 2. Mutate the running project cleanly (guarded by expected revision)
 cadence ctl action '{"op":"set_tempo","bpm":132.0}' --expected-revision 4 --compact
+cadence ctl action '{"op":"set_time_signature","time_signature":{"numerator":7,"denominator":8}}' --compact
+cadence ctl action '{"op":"set_filter_env_source","device":12,"node":8}' --compact
 cadence ctl action '{"op":"set_macro","index":0,"value":0.75}' --compact
 cadence ctl action '{"op":"play","playing":true}' --compact
 

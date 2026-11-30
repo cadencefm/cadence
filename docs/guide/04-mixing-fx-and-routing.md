@@ -76,7 +76,7 @@ When `env_amount` is `0`, `Filter` acts as a clean static/modulated studio filte
 - **Extensible Groove Bank (`00..=127`, 24 Clean-Room Factory Grooves):** Ships with 24 original MIT grooves (`00..=23`) in `presets/filter_grooves.json` spanning `Pulses`, `Grooves`, `Syncopation`, `Swells`, `32nd Gates`, and `Polyrhythms` (8th, 16th, and 32nd-note resolutions, odd lengths, per-step velocity accents, and snappy vs. smooth wah contours). Drop a custom bank (up to 128 grooves, `00..=127`) into `<project_dir>/presets/filter_grooves.json` or `~/.config/cadence/presets/filter_grooves.json`, or load any arbitrary `filter_grooves.json` / `*.grooves.json` file at runtime via File Hub (`gf` → **Import** / **Browse** / `F` Finder), **`o`** inside the Filter Groove Browser, Action Palette (**`Load Filter Groove Bank`**), or `Action::LoadGrooveBank` / `ReloadGrooveBank`.
 - **Filter Groove Browser (`P` or `Enter` on `Pattern`):** Open the Groove Picker from any Filter deck (or Action Palette: **`Browse Filter Grooves`**) with **`/`** instant search, step-bar + coupled-ODE envelope contour preview, non-destructive audio audition while scrolling, single-undo commit on **`Enter`**, zero-trace restore on **`Esc`**, **`o`** to pick another groove bank file, and **`s`** Save-to-Bank (`presets/filter_grooves.json`) with instant audio-engine reload.
 - **Fork to Node (`f`):** Press **`f`** (or Action Palette: **`Fork Filter Groove to Node`**) to extract any bank groove into an editable project `Node` (preserving exact step velocities, 8th/16th/32nd resolution, and `Hold`/`Ramp` attack contour) and bind it in one undoable step.
-- **Bind Any Project Node:** Inside the Filter deck, select the `Source` row (or send `{"op": "set_filter_env_source", "device": ID, "node": NODE_ID}`) to drive the filter envelope directly from any `Notes`, `Rhythm`, `Euclidean`, or normalized `Values` node in your project (or `"node": null` to return to the loaded groove bank). Press **`gs`** from a Filter deck to jump straight to its bound envelope node.
+- **Bind Any Project Node (`FilterPatch.env_node_id`):** Inside the Filter deck, select the `Source` row (or send `{"op": "set_filter_env_source", "device": ID, "node": NODE_ID}`) to drive the filter envelope directly from any `Notes`, `Rhythm`, `Euclidean`, or normalized `Values` node in your project—persisted as `FilterPatch.env_node_id` (set `"node": null` to return to the loaded groove bank). Press **`gs`** from a Filter deck to jump straight to its bound envelope node.
 
 ![Iron Circuit rhythmic Filter PCF effect deck showing frequency response curve and groove envelope](../screenshots/06-fx-filter-pcf.png)
 
@@ -130,7 +130,7 @@ Rows follow lane order, and a card takes its lane's color so each lane's chain r
 | `h`/`j`/`k`/`l` | Move across columns and cards; the selected card's full upstream and downstream path lights up |
 | `Enter` | Open the Node, Lane, or Instrument |
 | **`e`** … **`Esc`** (`EDIT` mode) | **`h`/`l`** fine (**`H`/`L`** coarse) nudges the selected transform's parameter in place · **`j`/`k`** steps cards · **`d`** wrap · **`x`** unwrap · **`r`** edit |
-| `d` / `b` / `x` / `r` | Wrap a transform (`d`) · bypass/unbypass a transform (`b`) · unwrap a transform (`x`) · edit node or rename lane (`r`) |
+| `d` / `x` / `r` | Wrap a transform (`d`) · unwrap a transform (`x`) · edit node or rename lane (`r`) |
 | `v` | Switch back to the Signal Graph |
 
 ---

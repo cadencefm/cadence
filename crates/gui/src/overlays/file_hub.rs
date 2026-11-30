@@ -669,7 +669,7 @@ mod tests {
         );
         assert_eq!(
             trim_path_or_label(
-                "Quick Save (/Users/eve/Workspace/cadence/examples/midnight-pulse/project.json · clean)",
+                "Quick Save (/Users/studio/projects/cadence/examples/midnight-pulse/project.json · clean)",
                 52,
             ),
             "Quick Save (…/midnight-pulse/project.json · clean)"
@@ -684,7 +684,7 @@ mod tests {
         let quick = FileHubView {
             tabs: vec![("Quick Open", true), ("Browse", false)],
             active_tab: FileHubTab::Quick,
-            current_dir: "/Users/eve/Workspace/cadence/tmp/arrangement-space".into(),
+            current_dir: "/Users/studio/projects/cadence/workspace".into(),
             query: String::new(),
             searching: false,
             editing_field: None,
@@ -704,9 +704,8 @@ mod tests {
                     badge: "PROJ",
                     label: "project.json".into(),
                     value: String::new(),
-                    detail:
-                        "/Users/eve/Workspace/cadence/tmp/arrangement-space/examples/midnight-pulse"
-                            .into(),
+                    detail: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse"
+                        .into(),
                     selected: true,
                     is_action: false,
                     is_dir: false,
@@ -736,14 +735,14 @@ mod tests {
                 .overlay
                 .texts
                 .iter()
-                .any(|t| t.text.starts_with("/Users/eve/Workspace") && t.text.ends_with('…')),
+                .any(|t| t.text.starts_with("/Users/studio/projects") && t.text.ends_with('…')),
             "must not right-truncate RECENT path"
         );
 
         let export = FileHubView {
             tabs: vec![("Export Audio", true)],
             active_tab: FileHubTab::Export,
-            current_dir: "/Users/eve/Workspace/cadence/tmp/arrangement-space".into(),
+            current_dir: "/Users/studio/projects/cadence/workspace".into(),
             query: String::new(),
             searching: false,
             editing_field: None,
@@ -751,7 +750,7 @@ mod tests {
                 section: "DESTINATION",
                 badge: "WAV",
                 label: "Output Path".into(),
-                value: "/Users/eve/Workspace/cadence/tmp/arrangement-space/examples/midnight-pulse/midnight-pulse.wav".into(),
+                value: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse/midnight-pulse.wav".into(),
                 detail: "16-bit PCM stereo WAV · e edit path · F Finder Save".into(),
                 selected: true,
                 is_action: false,

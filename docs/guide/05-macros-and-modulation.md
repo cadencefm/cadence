@@ -16,7 +16,7 @@ Every continuous or automatable parameter in Cadence has one canonical `ParamAdd
 | `channel`, `send`, `effect` | **Sound** | Any Mixer channel `gain`/`pan`, post-fader `Send` amount, or studio `Effect` parameter. |
 | `node` (`node`, `param`) | **Score** | Transform parameters: `transpose`, `velocity`, `swing_amount`, `ratchet_count`, `shift_steps`, `chance_prob`, `arp_rate`, `range_low`, `range_high`, `degree_offset`, `notes_vel`, `notes_gate`. |
 | `lane` (`lane`, `slot`) | **Score** | A lane's `VoiceSlots` (`transpose`, `dynamics`, `feel`). |
-| `song` (`slot`) · `section` (`section`, `slot`) | **Score** | Conductor `tempo` and `feel` on the Song or a Section. *(Key and harmony are set by edits, not driven.)* |
+| `song` (`slot`) · `section` (`section`, `slot`) | **Score** | Conductor `tempo` and `feel` on the Song or a Section. *(Key, harmony, and time signature are set by edits, not driven.)* |
 | `macro` (`index`) | **Macro** | Project Macro `M1–M8` (`index`: `0..=7`). A macro bound to Sound targets is heard at once; a macro bound to Score targets lands on the edit boundary. |
 
 *Structural* node properties (`TimeScale` ratio, `Every` interval, `Euclidean` steps, `Concat`/`Stack` inputs) are edit-only so every node's static period and type remain invariant.
@@ -118,9 +118,9 @@ At compile time, Cadence resolves the control name deterministically against the
 1. Matching **`panel_pins`** label on the Rack (e.g., `"SD Pitch"`, `"OH Pan"`, `"Cutoff"`).
 2. Rack-level bus parameter name (`cutoff`, `resonance`, `tune`, `gain`, `pan`).
 3. Unique matching module parameter name across the Rack's modules.
-4. Explicit qualified form (`"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` / `"bus.param"`, or `"Zone.ModuleName.param"`).
+4. Explicit qualified form (`"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` / `"bus.param"`, `"Zone.ModuleName.param"`, or explicit non-pinned cables `"cN"`, `"cableN"`, `"zN.cN"`).
 
-A chain holds up to **16** distinct per-note controls. Any control name that matches nothing, matches multiple module parameters ambiguously, duplicates a resolved target in the same chain, or exceeds the 16-control limit raises a clear `⚠ CTRL` diagnostic badge on the Placement/Lane deck and appears in `cadence --check` (`"control_warnings"`), while keeping the project valid and audio resilient.
+A chain holds up to **16** distinct per-note controls. Any control name that matches nothing, matches multiple module parameters or cables ambiguously, duplicates a resolved target in the same chain, or exceeds the 16-control limit raises a clear `⚠ CTRL` diagnostic badge on the Placement/Lane deck and emits a structured object in `cadence --check`'s `"control_warnings"` array (`kind`, `lane_id`, `lane_name`, optional `node_id`/`node_name`, `instrument_id`/`instrument_name`, optional `target`, and `message`), while keeping the project valid and audio resilient.
 
 Switch any modulation or `Control` curve between stepped **`Hold`** and smooth linear **`Ramp`** in the Pattern deck with **`e`** then **`m`** (or `Action::SetValueMode`), or bind any Macro or continuous parameter straight to hardware knobs via 1-key MIDI Learn (`M`) in [Chapter 6](06-devices-audio-and-midi.md).
 

@@ -953,6 +953,12 @@ impl ModuleParam {
                 self.validate_native(v)?;
                 return Ok(v);
             }
+            Unit::Percent => {
+                let v = parse_percent_or_unit(raw)
+                    .with_context(|| format!("Invalid value for {}", self.label()))?;
+                self.validate_native(v)?;
+                return Ok(v);
+            }
             Unit::Bits => {
                 let compact = raw.to_ascii_lowercase().replace(' ', "");
                 let stripped = compact

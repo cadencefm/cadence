@@ -7,7 +7,7 @@
 //! take replays exactly and renders offline deterministically.
 use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
-    Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS, STEPS_PER_BAR,
+    Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
 use crate::mixer::{ChannelParam, ChannelRef};
 use crate::params::ParamAddress;
@@ -464,7 +464,7 @@ impl TakeJournal {
             header,
             events: Vec::new(),
             end_step: start_step,
-            last_mark_bar: start_step / STEPS_PER_BAR as u64,
+            last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
             capped,
             sink,
         })
@@ -524,7 +524,7 @@ impl TakeJournal {
             self.capped = true;
             return;
         }
-        let bar = self.end_step / STEPS_PER_BAR as u64;
+        let bar = self.header.project.bar_map().bar_at_step(self.end_step).bar as u64;
         if bar > self.last_mark_bar {
             self.last_mark_bar = bar;
             if let Some(sink) = self.sink.as_mut() {
@@ -663,6 +663,11 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     }
     if (before.bpm - after.bpm).abs() > f64::EPSILON {
         edits.push(Edit::SetTempo { bpm: after.bpm });
+    }
+    if before.time_signature != after.time_signature {
+        edits.push(Edit::SetTimeSignature {
+            time_signature: after.time_signature,
+        });
     }
     if before.root_midi != after.root_midi || before.scale != after.scale {
         edits.push(Edit::SetKey {
@@ -1093,6 +1098,16 @@ impl Take {
         self.end_step.saturating_sub(self.header.start_step)
     }
 
+    /// Steps per bar in this take's header song meter.
+    pub fn steps_per_bar(&self) -> u64 {
+        self.header.project.time_signature.steps_per_bar() as u64
+    }
+
+    /// Whole bars spanned by this take (at least 1) in its header song meter.
+    pub fn bars(&self) -> u64 {
+        self.steps().div_ceil(self.steps_per_bar()).max(1)
+    }
+
     /// Replay the take through the same [`PerformanceState`] fold used live.
     pub fn states(&self) -> Result<Vec<(u64, PerformanceState)>> {
         let mut state = PerformanceState {
@@ -1161,7 +1176,14 @@ impl Take {
     /// instruments, the mixer, channel flags, tempo, key, or the ring window
     /// roll forward. Supports takes of arbitrary length.
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
-        let tail_steps = u64::from(tail_bars).saturating_mul(STEPS_PER_BAR as u64);
+        let states = self.states()?;
+        let final_spb = states
+            .last()
+            .map_or(self.header.project.time_signature, |(_, s)| {
+                s.project.time_signature
+            })
+            .steps_per_bar() as u64;
+        let tail_steps = u64::from(tail_bars).saturating_mul(final_spb);
         let total = self
             .steps()
             .checked_add(tail_steps)
@@ -1171,7 +1193,6 @@ impl Take {
         let end = start
             .checked_add(total)
             .context("Take end step overflowed")?;
-        let states = self.states()?;
         let segments: Vec<LiveSegment<'_>> = states
             .iter()
             .map(|(from, state)| LiveSegment {
@@ -1189,8 +1210,7 @@ impl Take {
         while win_start < end {
             let remaining = end - win_start;
             let win_steps = remaining.min(LIVE_RING_STEPS);
-            let win_bars = win_steps.div_ceil(STEPS_PER_BAR as u64) as usize;
-            let win_end = win_start + (win_bars * STEPS_PER_BAR) as u64;
+            let win_end = win_start + win_steps;
 
             let start_idx = states
                 .partition_point(|(from, _)| *from <= win_start)
@@ -1198,9 +1218,9 @@ impl Take {
             let mut statics = (&states[start_idx].1.project, &states[start_idx].1.flags);
             scores.push((
                 win_start,
-                statics
-                    .0
-                    .compile_live_window(statics.1, win_start, win_bars, &segments)?,
+                statics.0.compile_live_steps_with_audition(
+                    statics.1, win_start, win_steps, &segments, None,
+                )?,
             ));
 
             for (from, state) in &states[start_idx + 1..] {
@@ -1215,11 +1235,12 @@ impl Take {
                 statics = (&state.project, &state.flags);
                 scores.push((
                     *from,
-                    state.project.compile_live_window(
+                    state.project.compile_live_steps_with_audition(
                         &state.flags,
                         win_start,
-                        win_bars,
+                        win_steps,
                         &segments,
+                        None,
                     )?,
                 ));
             }

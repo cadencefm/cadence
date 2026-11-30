@@ -51,12 +51,12 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     // Toggle Phase from Song -> Restart (`j<Enter>`), then enter offset `4<Enter>`.
     app.press_keys(["j", "Enter", "4", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    let edited_slot = app.view_state.bank_part_idx;
+    let edited_slot = app.view_state.bank_launch_idx;
     let entry = app.project().lanes[0].launch[edited_slot];
     assert_eq!(entry.phase, PhaseMode::Restart);
     assert_eq!(entry.offset_steps, 4);
 
-    // BankDeckView exposes `phase` & `offset_steps` on `BankPartEntry` for GPU card badges.
+    // BankDeckView exposes `phase` & `offset_steps` on `BankLaunchEntry` for GPU card badges.
     let fv = snap_view(&app);
     let bank_view = fv
         .decks
@@ -67,7 +67,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
         })
         .expect("Bank deck view");
     let rendered_entry = bank_view.lanes[0]
-        .parts
+        .launches
         .iter()
         .find(|p| p.node_id == entry.node)
         .expect("added launchable rendered on lane 0");

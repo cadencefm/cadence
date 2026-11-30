@@ -166,6 +166,62 @@ pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize)
     scroll.min(total.saturating_sub(visible))
 }
 
+/// Entry laid out by [`layout_grouped_rows`] for grouped vertical lists (`Settings`, `Song Properties`).
+pub(super) enum GroupedListItem<'a, T> {
+    Header(&'static str),
+    Row(&'a T),
+}
+
+/// Lay out a grouped vertical list of 42px rows (46px stride) with 18px group headers and compute
+/// a clamped scroll offset that keeps the selected row and its group header inside `viewport_h`.
+pub(super) fn layout_grouped_rows<'a, T>(
+    rows: &'a [T],
+    top_pad: f32,
+    viewport_h: f32,
+    group_of: impl Fn(&T) -> &'static str,
+    selected_of: impl Fn(&T) -> bool,
+) -> (Vec<(f32, f32, GroupedListItem<'a, T>)>, f32) {
+    let mut items = Vec::with_capacity(rows.len() + 6);
+    let mut cursor_y = top_pad;
+    let mut selected_top = 0.0_f32;
+    let mut selected_bottom = 44.0_f32;
+    let mut last_group = "";
+    for row in rows {
+        let mut group_top = cursor_y;
+        let group = group_of(row);
+        if group != last_group {
+            if !last_group.is_empty() {
+                cursor_y += 6.0;
+            }
+            group_top = cursor_y;
+            items.push((cursor_y, 18.0, GroupedListItem::Header(group)));
+            cursor_y += 18.0;
+            last_group = group;
+        }
+        if selected_of(row) {
+            selected_top = group_top;
+            selected_bottom = cursor_y + 42.0;
+        }
+        items.push((cursor_y, 42.0, GroupedListItem::Row(row)));
+        cursor_y += 46.0;
+    }
+    let max_scroll = (cursor_y - viewport_h).max(0.0);
+    let scroll_y = if max_scroll <= 0.0 {
+        0.0
+    } else {
+        let desired =
+            ((selected_top + selected_bottom) * 0.5 - viewport_h * 0.5).clamp(0.0, max_scroll);
+        if selected_bottom - desired > viewport_h {
+            (selected_bottom - viewport_h + 4.0).clamp(0.0, max_scroll)
+        } else if selected_top < desired {
+            selected_top.clamp(0.0, max_scroll)
+        } else {
+            desired
+        }
+    };
+    (items, scroll_y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

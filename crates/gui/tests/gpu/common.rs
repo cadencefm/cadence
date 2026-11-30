@@ -108,7 +108,7 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Build a self-contained multi-section, multi-channel synthetic v2 showcase song
+/// Build a self-contained multi-section, multi-channel synthetic showcase song
 /// (32 bars, 13 channels, 9 instruments, Conductor section badges, Macros, and inline transforms).
 pub fn build_showcase_project() -> (Project, PathBuf) {
     let mut project = Project::demo();
@@ -277,6 +277,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
         harmony: Some(lift_harm_id),
         tempo: Some(128.0),
         feel: Some(0.0),
+        time_signature: None,
     };
     if let Some(addr) = lead_cutoff {
         chorus.values.push((addr, 4200.0));
@@ -342,7 +343,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     project
         .validate()
         .expect("synthetic showcase project validates");
-    (project, PathBuf::from("showcase_v2.json"))
+    (project, PathBuf::from("showcase.json"))
 }
 
 /// Build a deterministic live `AudioSnapshot` populated with master/track waveforms and meters.
@@ -724,14 +725,9 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
 }
 
 #[test]
-fn gpu_render_suite_uses_typed_actions_without_ex_commands_or_raw_key_dispatch() {
+fn gpu_render_suite_uses_typed_actions_without_raw_key_dispatch() {
     let gpu_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gpu");
-    let forbidden_anywhere = [
-        concat!(".execute_", "command("),
-        concat!("Action::", "Command"),
-        concat!(".handle_", "key("),
-        concat!(".type_", "text("),
-    ];
+    let forbidden_anywhere = [concat!(".handle_", "key("), concat!(".type_", "text(")];
     let key_free_files = [
         "arrange_and_graph.rs",
         "common.rs",

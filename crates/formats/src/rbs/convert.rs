@@ -23,19 +23,18 @@ use super::patterns::{
     tb303_pattern_non_empty, tb303_pattern_to_notes, tb303_step_to_event, NodeCatalog,
     Tb303NextStep,
 };
-use super::{clamp_bpm, sanitize_title};
+use super::{clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR};
 use anyhow::{Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::material::{
     InstrumentInstance, Lane, Launchable, MixerGraph, Node, PhaseMode, Placement, Project,
-    MAX_GLOBAL_MODULATIONS, MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, STEPS_PER_BAR,
-    SWING_AMOUNT, VERSION,
+    MAX_GLOBAL_MODULATIONS, MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, ChannelSend, ChannelStrip, CompressorPatch, DelayMode,
     DelayPatch, DriveMode, DrivePatch, EffectDevice, EffectKind, FilterPatch, MasterChannel,
 };
-use cadence_core::music::{EndRule, NoteEvent, StepChange};
+use cadence_core::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::drum_midi;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -548,7 +547,7 @@ impl RbsSong {
                 flt.kind = EffectKind::Filter(FilterPatch {
                     drive: 0.12,
                     mix: if active_at_0 { 1.0 } else { 0.0 },
-                    env_pattern_id: None,
+                    env_node_id: None,
                     ..FilterPatch::default()
                 });
                 // Apply all 6 PCF knobs from the authoritative declarative control table.
@@ -1187,6 +1186,7 @@ impl RbsSong {
             version: VERSION,
             title: sanitize_title(&self.title, fallback_title),
             bpm: song_bpm,
+            time_signature: TimeSignature::COMMON,
             root_midi: drum_midi::BD, // C2 (36)
             scale: (0..12).collect(), // Chromatic scale for exact 303 notes (drums use fixed MIDI)
             bars,

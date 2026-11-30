@@ -210,8 +210,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         .position(|r| r.selected)
         .unwrap();
     assert_eq!(
-        sp_end, 10,
-        "last Song Properties row is Late Tolerance (index 10)"
+        sp_end, 11,
+        "last Song Properties row is Late Tolerance (index 11)"
     );
     // Enter on Late Tolerance opens ValueInput, commits 3, and returns cleanly to Song Properties!
     app.press_keys(["Enter", "3", "Enter"]).unwrap();
@@ -610,7 +610,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .iter()
         .any(|(k, _)| k.contains('F') && k.contains('f') && k.contains('I') && k.contains('X')));
 
-    // 5. Bank Parts uses `Enter/Shift+Enter` (not `S-Enter`).
+    // 5. Bank Launch uses `Enter/Shift+Enter` (not `S-Enter`).
     app.press_keys(["g", "b"]).unwrap();
     let bank_hints = app.hints();
     assert!(bank_hints.iter().any(|(k, _)| k == "Enter/Shift+Enter"));

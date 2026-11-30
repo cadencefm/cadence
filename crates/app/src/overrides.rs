@@ -63,15 +63,29 @@ impl App {
         Some(song_step as f64 + frac)
     }
 
+    /// Maximum number of Arrange bars that fit within `MAX_VISIBLE_STEPS` under the project's
+    /// widest active bar meter.
+    fn arrange_max_visible_bars(&self) -> usize {
+        let project = self.doc.project();
+        let song_bars = project.bars.max(1);
+        let max_bar_steps = project
+            .sections
+            .iter()
+            .filter_map(|s| s.conductor.time_signature.map(|ts| ts.steps_per_bar()))
+            .fold(project.time_signature.steps_per_bar(), usize::max)
+            .max(1);
+        (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / max_bar_steps)
+            .min(song_bars)
+            .max(1)
+    }
+
     /// Authoritative visible bar span for the Arrange deck (Placements, Overview, and Lane Roll).
     /// Base viewport (`100%`) is `song_bars.min(16)` bars at `arrange_zoom = 1.0`, scaling cleanly
-    /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS / 16`).
+    /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS`).
     pub fn arrange_visible_bars(&self) -> usize {
         let song_bars = self.doc.project().bars.max(1);
-        let max_visible_bars = (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / 16)
-            .min(song_bars)
-            .max(1);
-        let default_bars = song_bars.min(16);
+        let max_visible_bars = self.arrange_max_visible_bars();
+        let default_bars = song_bars.min(16).min(max_visible_bars);
         let zoom = if self.arrange_ui.zoom.is_finite() && self.arrange_ui.zoom > 0.0 {
             self.arrange_ui.zoom
         } else {
@@ -87,11 +101,12 @@ impl App {
     }
 
     /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
-    /// Base viewport (`100%`) is `length.clamp(1, 16)` steps at `pattern_zoom = 1.0`.
+    /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
     pub fn pattern_visible_steps(&self, length: usize) -> usize {
         let max_steps = length.clamp(1, 64);
         let min_steps = 4usize.min(max_steps);
-        let default_steps = max_steps.min(16);
+        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+        let default_steps = max_steps.min(bar_steps);
         let zoom = if self.view_state.pattern_zoom.is_finite() && self.view_state.pattern_zoom > 0.0
         {
             self.view_state.pattern_zoom
@@ -101,9 +116,10 @@ impl App {
         ((default_steps as f32 / zoom).round() as usize).clamp(min_steps, max_steps)
     }
 
-    /// Effective Pattern zoom factor relative to the default `length.clamp(1, 16)`-step viewport.
+    /// Effective Pattern zoom factor relative to the default 1-bar viewport.
     pub fn pattern_effective_zoom(&self, length: usize) -> f32 {
-        let default_steps = length.clamp(1, 16) as f32;
+        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+        let default_steps = length.clamp(1, bar_steps) as f32;
         default_steps / self.pattern_visible_steps(length).max(1) as f32
     }
 
@@ -115,7 +131,8 @@ impl App {
             let length = self.current_length().max(1);
             let max_steps = length.clamp(1, 64);
             let min_steps = 4usize.min(max_steps);
-            let default_steps = max_steps.min(16);
+            let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+            let default_steps = max_steps.min(bar_steps);
             let cur_steps = self.pattern_visible_steps(length);
             let target_steps = if direction > 0 {
                 ((cur_steps as f32 / 1.25).round() as usize)
@@ -140,10 +157,8 @@ impl App {
             }
         } else if self.arrange_canvas_focused() {
             let song_bars = self.doc.project().bars.max(1);
-            let max_visible_bars = (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / 16)
-                .min(song_bars)
-                .max(1);
-            let default_bars = song_bars.min(16);
+            let max_visible_bars = self.arrange_max_visible_bars();
+            let default_bars = song_bars.min(16).min(max_visible_bars);
             let cur_bars = self.arrange_visible_bars();
             let target_bars = if direction > 0 {
                 ((cur_bars as f32 / 1.25).round() as usize)
@@ -356,11 +371,12 @@ impl App {
 
     /// Bars where a song edit waits to be heard.
     pub fn pending_edit_bars(&self) -> Vec<u64> {
+        let bar_map = self.doc.project().bar_map();
         self.live
             .pending
             .iter()
             .filter(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
-            .map(|p| self.song_position(p.at) / 16)
+            .map(|p| bar_map.bar_at_step(self.song_position(p.at)).bar as u64)
             .collect()
     }
 
@@ -390,14 +406,14 @@ impl App {
     fn keep_override_lanes(&mut self, lanes: &[Id]) -> Result<Outcome> {
         let seg = self.live.heard_segment();
         let in_song = seg.region.is_none();
-        let current_bars = self.doc.project().bars;
+        let bar_map = self.doc.project().bar_map();
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
-        let max_steps = (MAX_BARS * 16) as u32;
+        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
 
         // Allocate an ID pool generous enough for splits + new placements.
         let mut next_id = self.doc.fresh_ids(1)?[0];
         let mut edits = Vec::new();
-        let mut max_end: u32 = (current_bars * 16) as u32;
+        let mut max_end: u32 = song_len.min(u64::from(u32::MAX)) as u32;
         let mut new_growing = Vec::new();
         let mut summary = Vec::new();
         let mut instances = self.doc.project().instances.clone();
@@ -414,17 +430,16 @@ impl App {
                 Some((start, len)) => (start as u32, (start + len) as u32),
                 None => match seg.end {
                     EndRule::Continue => {
-                        let from = (seg
-                            .song_step_unbounded(state.anchor.max(seg.from))
-                            .unwrap_or(0)
-                            / 16
-                            * 16) as u32;
-                        let now = (seg
-                            .song_step_unbounded(self.live.next_step)
-                            .unwrap_or(u64::from(from))
-                            .div_ceil(16)
-                            * 16) as u32;
-                        let end = now.max(from + 16).min(max_steps);
+                        let from = bar_map.snap_bar_down(
+                            seg.song_step_unbounded(state.anchor.max(seg.from))
+                                .unwrap_or(0),
+                        ) as u32;
+                        let now = bar_map.snap_bar_up(
+                            seg.song_step_unbounded(self.live.next_step)
+                                .unwrap_or(u64::from(from)),
+                        ) as u32;
+                        let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
+                        let end = now.max(min_end).min(max_steps);
                         ensure!(
                             from < max_steps && end > from,
                             "Override is past the {MAX_BARS}-bar arrangement limit"
@@ -437,14 +452,16 @@ impl App {
                         if let Some(song_now) = seg.song_step(self.live.next_step, song_len) {
                             let elapsed = self.live.next_step.saturating_sub(anchor_t);
                             let from_step = song_now - elapsed.min(song_now);
-                            let from = (from_step / 16 * 16) as u32;
-                            let now_end = (song_now.div_ceil(16) * 16) as u32;
-                            let end = now_end.max(from + 16).min(song_len_u32);
+                            let from = bar_map.snap_bar_down(from_step) as u32;
+                            let now_end = bar_map.snap_bar_up(song_now) as u32;
+                            let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
+                            let end = now_end.max(min_end).min(song_len_u32);
                             (from, end)
                         } else {
                             let from_step = seg.song_step(anchor_t, song_len).unwrap_or(0);
-                            let from =
-                                (from_step / 16 * 16).min(song_len.saturating_sub(16)) as u32;
+                            let last_bar_start =
+                                bar_map.bar_start(self.doc.project().bars.saturating_sub(1));
+                            let from = bar_map.snap_bar_down(from_step).min(last_bar_start) as u32;
                             (from, song_len_u32)
                         }
                     }
@@ -507,14 +524,16 @@ impl App {
             let node_name = self
                 .node(entry.node)
                 .map_or_else(|| "the node".into(), |n| n.display_name());
-            summary.push((node_name, lane_object.name, start / 16 + 1, end / 16));
+            let start_bar = (bar_map.bar_at_step(u64::from(start)).bar + 1) as u32;
+            let end_bar = bar_map.bars_covering(u64::from(end)) as u32;
+            summary.push((node_name, lane_object.name, start_bar, end_bar));
         }
 
-        if max_end > (current_bars * 16) as u32 {
+        if u64::from(max_end) > song_len {
             edits.insert(
                 0,
                 Edit::SetBars {
-                    bars: max_end.div_ceil(16) as usize,
+                    bars: bar_map.bars_covering(u64::from(max_end)),
                 },
             );
         }
@@ -570,16 +589,14 @@ impl App {
             self.takes.growing_keep_revision = None;
             return false;
         }
-        let max_steps = (MAX_BARS * 16) as u32;
+        let bar_map = self.doc.project().bar_map();
+        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
         let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
         let target_end_for = |keep: &GrowingKeep| -> u32 {
             match seg.end {
-                EndRule::Continue => (seg
-                    .song_step_unbounded(self.live.next_step)
-                    .unwrap_or(0)
-                    .div_ceil(16)
-                    * 16)
+                EndRule::Continue => bar_map
+                    .snap_bar_up(seg.song_step_unbounded(self.live.next_step).unwrap_or(0))
                     .min(u64::from(max_steps)) as u32,
                 EndRule::Loop | EndRule::Stop => {
                     if let Some(heard) = seg.song_step(self.live.next_step, song_len) {
@@ -588,7 +605,7 @@ impl App {
                             .next_step
                             .saturating_sub(keep.anchor.max(seg.from));
                         if heard >= u64::from(keep.start_step) && elapsed < song_len {
-                            (heard.div_ceil(16) * 16).min(song_len) as u32
+                            bar_map.snap_bar_up(heard).min(song_len) as u32
                         } else {
                             song_len_u32
                         }
@@ -624,7 +641,7 @@ impl App {
         };
         let mut next_id = fresh[0];
         let mut edits = Vec::new();
-        let mut max_end = (self.doc.project().bars * 16) as u32;
+        let mut max_end = song_len_u32;
         let mut updated = Vec::new();
         let mut instances = self.doc.project().instances.clone();
 
@@ -694,11 +711,11 @@ impl App {
             self.doc.project(),
             instances,
         ));
-        if max_end > (self.doc.project().bars * 16) as u32 {
+        if u64::from(max_end) > song_len {
             edits.insert(
                 0,
                 Edit::SetBars {
-                    bars: max_end.div_ceil(16) as usize,
+                    bars: bar_map.bars_covering(u64::from(max_end)),
                 },
             );
         }
@@ -735,7 +752,8 @@ impl App {
             .current_take()
             .context("No take has been recorded yet")?;
         ensure!(take.steps() > 0, "Selected take range is empty");
-        let total_bars = take.steps().div_ceil(16).max(1) as usize;
+        let take_bar_steps = take.steps_per_bar();
+        let total_bars = take.bars() as usize;
         ensure!(
             start_bar <= total_bars,
             "Take only has {total_bars} bar(s); bar {start_bar} is out of range"
@@ -747,17 +765,20 @@ impl App {
         });
         let initial_bar_offset = initial_seg
             .song_step_unbounded(take.header.start_step)
-            .map_or(take.header.start_step % 16, |s| s % 16);
+            .map_or(take.header.start_step % take_bar_steps, |s| {
+                s % take_bar_steps
+            });
         let bar_origin = take
             .header
             .start_step
             .saturating_sub(initial_bar_offset)
             .max(initial_seg.from);
-        let range_start = bar_origin + (start_bar as u64 - 1) * 16;
-        let range_end = bar_origin + clamped_end as u64 * 16;
+        let range_start = bar_origin + (start_bar as u64 - 1) * take_bar_steps;
+        let range_end = bar_origin + clamped_end as u64 * take_bar_steps;
         ensure!(range_end > range_start, "Selected take range is empty");
 
         let base_project = self.doc.project().clone();
+        let base_bar_map = base_project.bar_map();
         let mut resolver = KeepResolver::new(&base_project, self.doc.fresh_ids(1)?[0]);
         let mut lane_placements: HashMap<Id, Vec<Placement>> = base_project
             .lanes
@@ -767,10 +788,10 @@ impl App {
 
         // Collect all bar-aligned boundaries & state change points within [range_start, range_end).
         let mut cuts = vec![range_start, range_end];
-        let mut b = range_start.saturating_add(16);
+        let mut b = range_start.saturating_add(take_bar_steps);
         while b < range_end {
             cuts.push(b);
-            b = b.saturating_add(16);
+            b = b.saturating_add(take_bar_steps);
         }
         for (at, _) in &states {
             if *at > range_start && *at < range_end {
@@ -780,9 +801,11 @@ impl App {
         cuts.sort_unstable();
         cuts.dedup();
 
-        let mut loop_write_cursor = self.arrange_ui.step / 16 * 16;
-        let max_steps = (MAX_BARS * 16) as u32;
-        let mut max_end = (base_project.bars * 16) as u32;
+        let mut loop_write_cursor =
+            base_bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32;
+        let max_steps = base_bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
+        let base_song_steps = base_project.arrangement_steps().min(u32::MAX as usize) as u32;
+        let mut max_end = base_song_steps;
         let mut spans_written = 0usize;
         // What each state of the take played on each lane, sheet over sheet.
         let state_sheets: Vec<_> = states
@@ -1024,9 +1047,9 @@ impl App {
         );
 
         let mut edits = Vec::new();
-        if max_end > (base_project.bars * 16) as u32 {
+        if max_end > base_song_steps {
             edits.push(Edit::SetBars {
-                bars: max_end.div_ceil(16) as usize,
+                bars: base_bar_map.bars_covering(u64::from(max_end)),
             });
         }
         for node in created_nodes {

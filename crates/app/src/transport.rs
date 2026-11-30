@@ -54,24 +54,27 @@ impl App {
 
     /// `[` and `]`: the loop region starts at, or ends after, the cursor's bar.
     pub(super) fn set_loop_edge(&mut self, end: bool) -> Result<Outcome> {
-        let bar = self.arrange_ui.step / 16 * 16;
-        let (start, stop) = self.transport.loop_region.unwrap_or((bar, bar + 16 * 4));
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
+        let span = bar_map.bar_at_step(u64::from(self.arrange_ui.step));
+        let bar = span.start_step as u32;
+        let bar_end = span.end_step() as u32;
+        let default_end = bar_map.bar_start(span.bar + 4) as u32;
+        let (start, stop) = self.transport.loop_region.unwrap_or((bar, default_end));
         let region = if end {
-            (start.min(bar), bar + 16)
+            (start.min(bar), bar_end)
         } else {
-            (bar, stop.max(bar + 16))
+            (bar, stop.max(bar_end))
         };
-        let total = self.doc.project().arrangement_steps() as u32;
+        let total = project.arrangement_steps() as u32;
         let region = (
             region.0.min(total.saturating_sub(1)),
             region.1.min(total).max(region.0 + 1),
         );
         self.transport.loop_region = Some(region);
-        self.status = format!(
-            "Loop region bars {}–{} · \\ loops it",
-            region.0 / 16 + 1,
-            region.1.div_ceil(16)
-        );
+        let start_bar = bar_map.bar_at_step(u64::from(region.0)).bar + 1;
+        let end_bar = bar_map.bars_covering(u64::from(region.1)).max(start_bar);
+        self.status = format!("Loop region bars {start_bar}–{end_bar} · \\ loops it");
         if self.playing_loop().is_some() {
             return self.activate_loop(region);
         }
@@ -128,11 +131,10 @@ impl App {
         let len = end - start;
         let now = self.transport.next_step;
         let cur_song = self.song_position_opt(now);
-        let label = format!(
-            "Looping bars {}–{}",
-            region.0 / 16 + 1,
-            region.1.div_ceil(16)
-        );
+        let bar_map = self.doc.project().bar_map();
+        let start_bar = bar_map.bar_at_step(start).bar + 1;
+        let end_bar = bar_map.bars_covering(end).max(start_bar);
+        let label = format!("Looping bars {start_bar}–{end_bar}");
 
         if !self.transport.playing {
             self.live.cancel_pending_timeline();

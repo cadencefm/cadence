@@ -98,13 +98,16 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
         if !quit {
             if let Some(advance) = &step.advance {
-                let steps = cadence_app::parse_duration(advance)
+                let meter = app.project().time_signature;
+                let steps = cadence_app::parse_duration_in(advance, meter)
                     .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
                 app.advance(steps);
             }
         }
         let live = app.live_state_json();
-        let active_bpm = app.frame_view(&AudioSnapshot::default(), "").chrome.bpm;
+        let chrome = app.frame_view(&AudioSnapshot::default(), "").chrome;
+        let active_bpm = chrome.bpm;
+        let active_time_signature = chrome.time_signature;
         let placements = app
             .project()
             .lanes
@@ -128,6 +131,8 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "ducks": app.project().ducks.len(),
             "bpm": app.project().bpm,
             "active_bpm": active_bpm,
+            "time_signature": app.project().time_signature.label(),
+            "active_time_signature": active_time_signature,
             "revision": app.revision(),
             "dirty": app.dirty(),
             "ready": app.ready(),

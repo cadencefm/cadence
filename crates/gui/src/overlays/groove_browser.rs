@@ -54,7 +54,7 @@ pub(super) fn draw_groove_browser(
     );
     dl.panel(
         pill_rect,
-        pill_color.with_alpha(0.14),
+        theme.surface.recessed.mix(pill_color, 0.18),
         pill_color,
         theme.radii.badge,
         1.1,
@@ -196,7 +196,11 @@ pub(super) fn draw_groove_browser(
             } else {
                 theme.accent.routing
             };
-            dl.rounded(cat_rect, cat_col.with_alpha(0.16), theme.radii.badge);
+            dl.rounded(
+                cat_rect,
+                theme.surface.recessed.mix(cat_col, 0.18),
+                theme.radii.badge,
+            );
             let max_cat = ((cat_w - 6.0) / cw).max(4.0) as usize;
             dl.text(
                 cat_rect,

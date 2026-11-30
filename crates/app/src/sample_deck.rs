@@ -1585,14 +1585,16 @@ impl App {
             let step_secs = 60.0 / project.bpm.max(20.0) / 4.0;
             let crop_secs = crop_span as f64 / f64::from(sample.sample_rate.max(1));
             let raw_steps = (crop_secs / step_secs).round() as usize;
-            let musical_len = if raw_steps <= 8 {
-                8usize
-            } else if raw_steps <= 16 {
-                16
-            } else if raw_steps <= 32 {
-                32
+            let spb = project.time_signature.steps_per_bar().max(1);
+            let half_bar = (spb / 2).max(1);
+            let musical_len = if raw_steps <= half_bar {
+                half_bar
+            } else if raw_steps <= spb {
+                spb
+            } else if raw_steps <= spb * 2 {
+                spb * 2
             } else {
-                raw_steps.div_ceil(16) * 16
+                raw_steps.div_ceil(spb) * spb
             };
             let pat_len = musical_len
                 .max(pad_count)
@@ -1648,9 +1650,11 @@ impl App {
                 project.lanes.iter().map(|l| l.name.as_str()),
                 None,
             );
-            let start_step = self.arrange_ui.step / 16 * 16;
-            let length_steps = (pat_len as u32).max(16).div_ceil(16) * 16;
-            let needed_bars = ((start_step + length_steps) / 16).max(1) as usize;
+            let bar_map = project.bar_map();
+            let start_step = bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32;
+            let bar_spb = bar_map.bar_at_step(u64::from(start_step)).length_steps;
+            let length_steps = (pat_len as u32).max(bar_spb).div_ceil(bar_spb) * bar_spb;
+            let needed_bars = bar_map.bars_covering(u64::from(start_step + length_steps));
             if needed_bars > project.bars && needed_bars <= material::MAX_BARS {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }

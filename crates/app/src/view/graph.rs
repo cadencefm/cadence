@@ -362,7 +362,7 @@ impl App {
                 let dev_node = GraphTarget::Effect(dev.id);
                 push_edge(chain_tail, dev_node, GraphEdgeKind::Signal);
                 if let EffectKind::Filter(fp) = dev.kind {
-                    if let Some(node_id) = fp.env_pattern_id {
+                    if let Some(node_id) = fp.env_node_id {
                         let walk = walk_inline_input(project, &pointers, node_id);
                         if let Some(vis) = walk.main_visible {
                             push_edge(GraphTarget::Node(vis), dev_node, GraphEdgeKind::Modulation);
@@ -388,7 +388,7 @@ impl App {
             let dev_node = GraphTarget::Effect(dev.id);
             push_edge(master_tail, dev_node, GraphEdgeKind::Signal);
             if let EffectKind::Filter(fp) = dev.kind {
-                if let Some(node_id) = fp.env_pattern_id {
+                if let Some(node_id) = fp.env_node_id {
                     let walk = walk_inline_input(project, &pointers, node_id);
                     if let Some(vis) = walk.main_visible {
                         push_edge(GraphTarget::Node(vis), dev_node, GraphEdgeKind::Modulation);
@@ -903,7 +903,7 @@ impl App {
                 ));
             }
         }
-        // 4. Filter envelope trigger link (`FilterPatch.env_pattern_id`).
+        // 4. Filter envelope trigger link (`FilterPatch.env_node_id`).
         let push_filter_env = |out: &mut Vec<(GraphCable, String, String)>,
                                dev_id: Id,
                                dev_name: &str,
@@ -923,7 +923,7 @@ impl App {
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
                 if let EffectKind::Filter(fp) = dev.kind {
-                    if let Some(node_id) = fp.env_pattern_id {
+                    if let Some(node_id) = fp.env_node_id {
                         if matches!(target, GraphTarget::Effect(id) if id == dev.id)
                             || matches!(target, GraphTarget::Node(id) if id == node_id)
                         {
@@ -935,7 +935,7 @@ impl App {
         }
         for dev in &project.mixer.master.inserts {
             if let EffectKind::Filter(fp) = dev.kind {
-                if let Some(node_id) = fp.env_pattern_id {
+                if let Some(node_id) = fp.env_node_id {
                     if matches!(target, GraphTarget::Effect(id) if id == dev.id)
                         || matches!(target, GraphTarget::Node(id) if id == node_id)
                     {
@@ -1032,7 +1032,7 @@ impl App {
             GraphCable::FilterEnv { device, .. } => {
                 let edit = self.effect_edit(device, |d| {
                     if let EffectKind::Filter(fp) = &mut d.kind {
-                        fp.env_pattern_id = None;
+                        fp.env_node_id = None;
                     }
                     Ok(())
                 })?;
@@ -1134,7 +1134,7 @@ impl App {
         for dev_id in filter_env_devs {
             edits.push(self.effect_edit(dev_id, |d| {
                 if let EffectKind::Filter(fp) = &mut d.kind {
-                    fp.env_pattern_id = None;
+                    fp.env_node_id = None;
                 }
                 Ok(())
             })?);

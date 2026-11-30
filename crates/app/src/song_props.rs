@@ -10,6 +10,7 @@ use cadence_core::music::{cycle_scale, note_name, scale_label, EndRule};
 pub enum SongPropRow {
     Title,
     Tempo,
+    TimeSignature,
     KeyRoot,
     Scale,
     Harmony,
@@ -22,9 +23,10 @@ pub enum SongPropRow {
 }
 
 impl SongPropRow {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Title,
         Self::Tempo,
+        Self::TimeSignature,
         Self::KeyRoot,
         Self::Scale,
         Self::Harmony,
@@ -46,7 +48,7 @@ impl SongPropRow {
 
     pub(crate) fn group(self) -> &'static str {
         match self {
-            Self::Title | Self::Tempo => "PROJECT",
+            Self::Title | Self::Tempo | Self::TimeSignature => "PROJECT",
             Self::KeyRoot | Self::Scale => "MUSICAL KEY",
             Self::Harmony | Self::Feel => "EVERY LANE",
             Self::Bars | Self::EndRule => "ARRANGEMENT",
@@ -111,7 +113,11 @@ impl App {
         {
             parts.push(format!("follows {}", harmony.display_name()));
         }
-        let feel = project.conductor_feel_at(song_step, None, self.live.live_values());
+        let feel = project.conductor_feel_at(
+            song_step,
+            project.conductor_at(song_step),
+            self.live.live_values(),
+        );
         if feel > 0.0 {
             parts.push(format!("swing {:.0}%", feel * 100.0));
         }
@@ -179,6 +185,16 @@ impl App {
                         "Song tempo (20–300 BPM · e edit: h/l ±1 · H/L ±10 · Enter exact)",
                         true,
                     ),
+                    SongPropRow::TimeSignature => (
+                        "Time Signature",
+                        format!(
+                            "{} ({} steps/bar)",
+                            p.time_signature,
+                            p.time_signature.steps_per_bar()
+                        ),
+                        "Default song meter (e edit: h/l presets · Enter N/D · section overrides)",
+                        true,
+                    ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
                         format!("{} (MIDI {})", note_name(p.root_midi), p.root_midi),
@@ -196,7 +212,7 @@ impl App {
                         p.harmony
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
-                        "A degree curve every lane follows unless its chain follows one of its own (e edit: h/l cycle)",
+                        "Default degree curve for all lanes unless overridden (e edit: h/l cycle)",
                         true,
                     ),
                     SongPropRow::Feel => (
@@ -205,13 +221,13 @@ impl App {
                             || "straight".into(),
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
-                        "Swing on every lane unless its chain swings on its own (0–45% · e edit: h/l ±1% · H/L ±5%)",
+                        "Default swing for all lanes (0–45% · e edit: h/l ±1% · H/L ±5%)",
                         true,
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
                         format!("{} bars ({} steps)", p.bars, p.arrangement_steps()),
-                        "Total song arrangement length (e edit: h/l ±1 bar · H/L ±8 bars · Enter exact)",
+                        "Arrangement length (e edit: h/l ±1 bar · H/L ±8 bars · Enter exact)",
                         true,
                     ),
                     SongPropRow::EndRule => (
@@ -227,7 +243,7 @@ impl App {
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Musical boundary for live part launches & cues (e edit: h/l cycle · c pick Cycle)",
+                        "Boundary for live launches & cues (e edit: h/l cycle · c pick Cycle)",
                         true,
                     ),
                     SongPropRow::EditTiming => (
@@ -265,9 +281,10 @@ impl App {
             })
             .collect();
         let summary = format!(
-            "{}  ·  {:.1} BPM  ·  {} {}  ·  {} bars",
+            "{}  ·  {:.1} BPM  ·  {}  ·  {} {}  ·  {} bars",
             p.title,
             p.bpm,
+            p.time_signature,
             note_name(p.root_midi),
             scale_label(&p.scale),
             p.bars
@@ -298,6 +315,20 @@ impl App {
                     vec![Edit::SetTempo { bpm }],
                     format!("Tempo → {bpm:.1} BPM"),
                     document::CoalesceKey::SongTempo,
+                    coalesce,
+                )
+            }
+            SongPropRow::TimeSignature => {
+                let steps = if coarse { 3 } else { 1 };
+                let mut ts = p.time_signature;
+                for _ in 0..steps {
+                    ts = ts.cycle(direction);
+                }
+                let edits = self.song_time_signature_edits(ts);
+                self.commit_coalesced(
+                    edits,
+                    format!("Time signature → {ts}"),
+                    document::CoalesceKey::SongTimeSignature,
                     coalesce,
                 )
             }
@@ -420,6 +451,13 @@ impl App {
                 vec![Edit::SetTempo { bpm: defaults.bpm }],
                 format!("Reset Tempo → {:.1} BPM", defaults.bpm),
             ),
+            SongPropRow::TimeSignature => {
+                let edits = self.song_time_signature_edits(defaults.time_signature);
+                self.commit(
+                    edits,
+                    format!("Reset Time Signature → {}", defaults.time_signature),
+                )
+            }
             SongPropRow::KeyRoot => {
                 let scale = p.scale.clone();
                 let label = format!(
@@ -665,6 +703,7 @@ impl App {
                 Ok(Outcome::default())
             }
             SongPropRow::Tempo => self.begin_song_bpm_value_input(String::new()),
+            SongPropRow::TimeSignature => self.begin_song_time_signature_value_input(String::new()),
             SongPropRow::KeyRoot => self.begin_song_key_root_value_input(String::new()),
             SongPropRow::Bars => self.begin_song_bars_value_input(String::new()),
             SongPropRow::LateTolerance => {

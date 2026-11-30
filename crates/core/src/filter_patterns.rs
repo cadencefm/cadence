@@ -4,7 +4,7 @@
 //! Supports 8th-, 16th-, and 32nd-note step resolutions, variable pattern lengths
 //! (`1..=64`, including odd-meter polyrhythms), per-step velocity accents (`0..=127`),
 //! and snappy vs. smooth-attack sweep contours — usable both standalone in any Cadence
-//! track (alongside custom project `Pattern` bindings) and with user-supplied external
+//! track (alongside custom project `Node` bindings) and with user-supplied external
 //! groove banks of up to 128 slots (`0..=127`, matching 7-bit MIDI & stable modulation
 //! coordinates).
 //!
@@ -276,7 +276,7 @@ impl FilterEnvPreset {
     }
 
     /// Convert this groove into project node(s) that preserve exact timing & step values
-    /// across `compile_filter_pattern` for ALL resolutions (`8`, `16`, and `32`):
+    /// across `compile_filter_node` for ALL resolutions (`8`, `16`, and `32`):
     /// - `16th`: 1 editable literal `Values(Normalized)` node (`base_id`).
     /// - `8th` / `32nd`: editable literal `Values(Normalized)` (`base_id`) + `TimeScale` wrapper
     ///   (`1/2` for 8th, `2/1` for 32nd) at `wrapper_id`.
@@ -873,8 +873,8 @@ mod tests {
                 .validate()
                 .unwrap_or_else(|e| panic!("groove {} failed validate: {e:#}", groove.name));
             let round_tripped = project
-                .compile_filter_pattern(bound_id)
-                .unwrap_or_else(|| panic!("groove {} failed compile_filter_pattern", groove.name));
+                .compile_filter_node(bound_id)
+                .unwrap_or_else(|| panic!("groove {} failed compile_filter_node", groove.name));
             assert_eq!(
                 round_tripped,
                 groove.compile(),

@@ -1,8 +1,8 @@
 //! Semantic workflow specs, plans, and validation rules for staged object creation & editing.
 use super::form::{
-    bounded_integer, is_name, is_picker, parse_duration, parse_percent_in, parse_position,
-    parse_section_feel, parse_section_key, parse_section_tempo, validate_new_name,
-    validate_printable_name, DraftField,
+    bounded_integer, is_name, is_picker, parse_duration_in, parse_percent_in, parse_position_in,
+    parse_section_feel, parse_section_key, parse_section_tempo, parse_section_time_signature,
+    validate_new_name, validate_printable_name, DraftField,
 };
 use super::workflow::{
     BounceScopeKind, BounceTargetKind, KitSourceChoice, RefChoice, SamplerSourceChoice,
@@ -493,19 +493,23 @@ impl WorkflowDraft {
                     parse_voice_dynamics(&self.voice_dynamics)?;
                 }
                 DraftField::Start => {
+                    let bar_map = project.bar_map();
                     if matches!(self.kind, WorkflowKind::FreezeNode(_)) {
-                        let pos = parse_position(&self.start)?;
+                        let pos = parse_position_in(&self.start, &bar_map)?;
                         ensure!(pos <= 1_048_576, "Freeze start step is out of range");
                     } else {
                         ensure!(
-                            parse_position(&self.start)? < project.arrangement_steps() as u32,
+                            parse_position_in(&self.start, &bar_map)?
+                                < project.arrangement_steps() as u32,
                             "Start is outside the arrangement"
                         );
                     }
                 }
                 DraftField::Duration => {
-                    let start = parse_position(&self.start)?;
-                    let length = parse_duration(&self.duration)?;
+                    let bar_map = project.bar_map();
+                    let start = parse_position_in(&self.start, &bar_map)?;
+                    let meter = self.effective_meter(project, start);
+                    let length = parse_duration_in(&self.duration, meter)?;
                     let label = if matches!(
                         self.kind,
                         WorkflowKind::Section | WorkflowKind::EditSection(_)
@@ -533,6 +537,21 @@ impl WorkflowDraft {
                 }
                 DraftField::SectionFeel => {
                     parse_section_feel(&self.section_feel)?;
+                }
+                DraftField::SectionTimeSignature => {
+                    let ts = parse_section_time_signature(&self.section_time_signature)?;
+                    let bar_map = project.bar_map();
+                    if let Ok(start) = parse_position_in(&self.start, &bar_map) {
+                        let meter =
+                            ts.unwrap_or_else(|| project.time_signature_at(u64::from(start)));
+                        let length = parse_duration_in(&self.duration, meter)?;
+                        ensure!(
+                            start
+                                .checked_add(length)
+                                .is_some_and(|end| end <= project.arrangement_steps() as u32),
+                            "Section must fit the arrangement; shorten its duration or extend the song first"
+                        );
+                    }
                 }
                 DraftField::Offset => {
                     let offset: i32 = self
@@ -692,7 +711,7 @@ impl WorkflowDraft {
             WorkflowKind::FreezeNode(node) => WorkflowPlan::FreezeNode {
                 node,
                 name: self.name.trim().into(),
-                start: i64::from(parse_position(&self.start)?),
+                start: i64::from(parse_position_in(&self.start, &project.bar_map())?),
                 length: self
                     .node_length
                     .trim()
@@ -701,23 +720,37 @@ impl WorkflowDraft {
             },
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
             WorkflowKind::PlacedLane => WorkflowPlan::PlacedLane(self.placement_spec(project)?),
-            WorkflowKind::Section => WorkflowPlan::Section {
-                id: None,
-                instance: None,
-                name: self.name.trim().into(),
-                start_step: parse_position(&self.start)?,
-                length_steps: parse_duration(&self.duration)?,
-                conductor: self.section_conductor(project)?,
-            },
-            WorkflowKind::EditSection(id) => WorkflowPlan::Section {
-                id: Some(id),
-                instance: edited_instance(project, id, self.context.arrange_step)
-                    .map(|instance| instance.id),
-                name: self.name.trim().into(),
-                start_step: parse_position(&self.start)?,
-                length_steps: parse_duration(&self.duration)?,
-                conductor: self.section_conductor(project)?,
-            },
+            WorkflowKind::Section => {
+                let start_step = parse_position_in(&self.start, &project.bar_map())?;
+                let conductor = self.section_conductor(project)?;
+                let meter = conductor
+                    .time_signature
+                    .unwrap_or_else(|| project.time_signature_at(u64::from(start_step)));
+                WorkflowPlan::Section {
+                    id: None,
+                    instance: None,
+                    name: self.name.trim().into(),
+                    start_step,
+                    length_steps: parse_duration_in(&self.duration, meter)?,
+                    conductor,
+                }
+            }
+            WorkflowKind::EditSection(id) => {
+                let start_step = parse_position_in(&self.start, &project.bar_map())?;
+                let conductor = self.section_conductor(project)?;
+                let meter = conductor
+                    .time_signature
+                    .unwrap_or_else(|| project.time_signature_at(u64::from(start_step)));
+                WorkflowPlan::Section {
+                    id: Some(id),
+                    instance: edited_instance(project, id, self.context.arrange_step)
+                        .map(|instance| instance.id),
+                    name: self.name.trim().into(),
+                    start_step,
+                    length_steps: parse_duration_in(&self.duration, meter)?,
+                    conductor,
+                }
+            }
             WorkflowKind::Channel => WorkflowPlan::Channel {
                 name: self.name.trim().into(),
                 kind: self.channel_kind,
@@ -939,6 +972,7 @@ impl WorkflowDraft {
             harmony: self.section_harmony,
             tempo: parse_section_tempo(&self.section_tempo)?,
             feel: parse_section_feel(&self.section_feel)?,
+            time_signature: parse_section_time_signature(&self.section_time_signature)?,
         })
     }
 
@@ -1037,11 +1071,14 @@ impl WorkflowDraft {
                 RefChoice::New => LaneChoice::New(self.lane_spec(project)?),
             }
         };
+        let bar_map = project.bar_map();
+        let start_step = parse_position_in(&self.start, &bar_map)?;
+        let meter = project.time_signature_at(u64::from(start_step));
         Ok(PlacementSpec {
             node,
             lane,
-            start_step: parse_position(&self.start)?,
-            length_steps: parse_duration(&self.duration)?,
+            start_step,
+            length_steps: parse_duration_in(&self.duration, meter)?,
             phase: self.phase,
             offset_steps: self.offset.trim().parse()?,
         })

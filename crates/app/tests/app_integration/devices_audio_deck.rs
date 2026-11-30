@@ -88,7 +88,7 @@ fn devices_view(app: &App, snap: &AudioSnapshot) -> cadence_app::view::MidiDeckV
 }
 
 #[test]
-fn devices_tab_switching_gd_ctrl_d_ex_command_and_palette() {
+fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
     let (mut app, _io, _dir) = memory_app();
 
     // Default tab is MIDI on fresh launch.
@@ -655,7 +655,7 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
             .alert
     );
 
-    // 5. Typed recovery and device config actions work cleanly without Ex strings.
+    // 5. Typed recovery and device config actions apply cleanly.
     assert!(app
         .apply(Action::AudioPanic)
         .unwrap()

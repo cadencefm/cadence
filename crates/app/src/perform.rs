@@ -2,7 +2,7 @@
 //! live parameter values, staging, and live edits on the single performance clock.
 use super::{Action, App, KeyCode, KeyEvent, Mode, Outcome};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::live::{beats_until, position_label, Change, Landed, StagedChange};
+use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
     Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, Project, MAX_LITERAL_STEPS,
 };
@@ -173,7 +173,7 @@ impl App {
             let clamped = transport_step.max(self.live.heard_segment().from);
             self.song_position(clamped)
         };
-        position_label(step)
+        position_label_in(step, &self.project().bar_map())
     }
 
     pub(super) fn record_landed(&mut self, landed: Vec<Landed>) {
@@ -749,10 +749,11 @@ impl App {
         let Some(pending) = self.live.pending.iter().find(|p| p.id == pending_id) else {
             return label.to_string();
         };
+        let bar_map = self.project().bar_map();
         format!(
             "{label} · lands at {} (in {} beats)",
             self.transport_step_position_label(pending.at),
-            beats_until(self.live.next_step, pending.at)
+            beats_until_in(self.live.next_step, pending.at, &bar_map)
         )
     }
 
@@ -776,9 +777,12 @@ impl App {
             _ => (target.saturating_sub(1), target, true),
         };
         let mut out = self.observe_transport(step, next, playing, false);
-        if self.live.base != self.live.next_step.saturating_sub(1) / 16 * 16
-            && self.refresh_audio().is_ok()
-        {
+        let bar_start = self
+            .doc
+            .project()
+            .bar_map()
+            .snap_bar_down(self.live.next_step.saturating_sub(1));
+        if self.live.base != bar_start && self.refresh_audio().is_ok() {
             out.changed = true;
         }
         out
@@ -1074,10 +1078,11 @@ impl App {
         }
         self.refresh_audio()?;
         self.status = if self.transport.playing {
+            let bar_map = self.project().bar_map();
             format!(
                 "The staged change lands at {} (in {} beats)",
                 self.transport_step_position_label(at),
-                beats_until(self.live.next_step, at)
+                beats_until_in(self.live.next_step, at, &bar_map)
             )
         } else {
             "Applied the staged change".into()
@@ -1389,7 +1394,7 @@ impl App {
         self.takes.saved = true;
         self.status = format!(
             "Saved take: {} bars, {} changes → {}",
-            take.steps().div_ceil(16),
+            take.bars(),
             take.events.len(),
             target.display()
         );
@@ -1415,7 +1420,7 @@ impl App {
             .with_context(|| format!("Reading take {}", resolved.display()))?;
         let take = cadence_core::take::Take::from_jsonl_bytes(&bytes, true)
             .with_context(|| format!("Parsing take {}", resolved.display()))?;
-        let bars = take.steps().div_ceil(16).max(1);
+        let bars = take.bars();
         let events = take.events.len();
         self.takes.active = None;
         self.takes.last = Some(take);
@@ -1544,7 +1549,12 @@ impl App {
                     .project()
                     .section(instance.section)
                     .map_or("section", |section| section.name.as_str()),
-                instance.start_step / 16 + 1
+                self.doc
+                    .project()
+                    .bar_map()
+                    .bar_at_step(u64::from(instance.start_step))
+                    .bar
+                    + 1
             ),
             Edit::RemoveInstance { .. } => "Took a section off the song".into(),
             Edit::SetSectionValue {
@@ -1567,6 +1577,9 @@ impl App {
                 None => format!("Cleared {} on section instance", self.param_label(*address)),
             },
             Edit::SetTempo { bpm } => format!("Tempo {bpm:.1} BPM"),
+            Edit::SetTimeSignature { time_signature } => {
+                format!("Time signature {}", time_signature.label())
+            }
             Edit::SetKey { root_midi, scale } => format!(
                 "Key {} {}",
                 cadence_core::music::note_name(*root_midi),
@@ -1661,8 +1674,8 @@ pub enum StageChoice {
     Discard,
 }
 
-/// `16`, `16 steps`, `2 bars`, `3 beats`.
-pub fn parse_duration(text: &str) -> Result<u64> {
+/// `16`, `16 steps`, `2 bars`, `3 beats` evaluated against `meter`.
+pub fn parse_duration_in(text: &str, meter: cadence_core::music::TimeSignature) -> Result<u64> {
     let text = text.trim().to_ascii_lowercase();
     let (number, unit) = text
         .split_once(char::is_whitespace)
@@ -1676,8 +1689,8 @@ pub fn parse_duration(text: &str) -> Result<u64> {
         .with_context(|| format!("{text} is not a duration; use N steps, beats or bars"))?;
     let per = match unit {
         "" | "s" | "step" | "steps" => 1,
-        "beat" | "beats" => 4,
-        "bar" | "bars" | "b" => 16,
+        "beat" | "beats" => meter.steps_per_beat() as u64,
+        "bar" | "bars" | "b" => meter.steps_per_bar() as u64,
         other => bail!("Unknown duration unit {other}"),
     };
     Ok(count * per)

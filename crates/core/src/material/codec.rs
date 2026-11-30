@@ -56,7 +56,7 @@ mod tests {
     use crate::rack::RackPatch;
 
     #[test]
-    fn json_codec_roundtrips_arrangement_space_project_and_flags() {
+    fn json_codec_roundtrips_project_and_flags() {
         let mut p = Project::empty();
         p.version = VERSION;
         p.bars = 4;

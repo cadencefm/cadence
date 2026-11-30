@@ -92,7 +92,7 @@ impl App {
         direct_edit: impl FnOnce(bool) -> Option<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
         let max_steps =
-            (cadence_core::material::MAX_BARS * cadence_core::material::STEPS_PER_BAR) as u32;
+            (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR) as u32;
         let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
         // What is recorded has to be heard: a live value would play over it.

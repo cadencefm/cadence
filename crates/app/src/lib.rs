@@ -105,7 +105,7 @@ pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySeq
 pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteItemView, PaletteView};
-pub use perform::{parse_duration, StageChoice, LANE_KEYS, SECTION_KEYS};
+pub use perform::{parse_duration_in, StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use rack::RackTab;
@@ -134,7 +134,7 @@ use state::ActiveModal;
 #[serde(rename_all = "snake_case")]
 pub enum BankMode {
     #[default]
-    Parts,
+    Launch,
     Material,
 }
 

@@ -31,6 +31,9 @@ mod parse_smf;
 mod patterns;
 mod sections;
 
+/// ReBirth RB-338 hardware patterns are fixed at 16 sixteenth-note steps per 4/4 bar.
+pub(super) const RBS_STEPS_PER_BAR: usize = 16;
+
 #[cfg(test)]
 mod tests;
 

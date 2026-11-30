@@ -242,10 +242,10 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_sco
     app.open_deck(DeckKind::Mixer).unwrap();
     assert_editable_roundtrip(&mut app, "Mixer");
 
-    // 8. BankParts
+    // 8. BankLaunch
     app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Parts);
-    assert_editable_roundtrip(&mut app, "BankParts");
+    app.set_bank_mode(BankMode::Launch);
+    assert_editable_roundtrip(&mut app, "BankLaunch");
 
     // 9. GraphComposition
     app.open_deck(DeckKind::Graph).unwrap();
@@ -581,7 +581,7 @@ fn alt_live_layer_stays_isolated_and_active_across_modes_and_overlays() {
 fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_prefixes() {
     let (_dir, mut app) = full_scope_app();
 
-    // 1. Formerly-delegated decks: repeat allowed on navigation, blocked on toggles/modals/deletes.
+    // 1. Specialized decks: repeat allowed on navigation, blocked on toggles/modals/deletes.
     // Macros: `l` repeats across slots, `1` and `X` do NOT fire on Repeat.
     app.open_deck(DeckKind::Macros).unwrap();
     app.set_macro_slot(0);
@@ -622,9 +622,9 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
         "Devices Audio `r` rescan must NOT fire on Repeat"
     );
 
-    // BankParts: `j` repeats, `v` toggle and `m` mute do NOT repeat.
+    // BankLaunch: `j` repeats, `v` toggle and `m` mute do NOT repeat.
     app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Parts);
+    app.set_bank_mode(BankMode::Launch);
     let lane_idx_before = app.view_state.bank_lane_idx;
     send_repeat(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
     assert_eq!(
@@ -632,7 +632,7 @@ fn repeat_gating_allows_navigation_and_blocks_toggles_deletes_modals_chords_and_
         (lane_idx_before + 1).min(app.project().lanes.len() - 1)
     );
     send_repeat(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-    assert_eq!(app.view_state.bank_mode, BankMode::Parts);
+    assert_eq!(app.view_state.bank_mode, BankMode::Launch);
 
     // Rack: `H`/`L` repeats tab cycling, `a` add module picker does NOT repeat.
     let inst_id = app.project().instruments[0].id;

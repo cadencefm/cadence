@@ -1025,14 +1025,11 @@ impl App {
 
         let project = self.project();
         let lane_warnings = |lane_id: Id| -> Vec<String> {
-            let Some(lane) = project.lane(lane_id) else {
-                return Vec::new();
-            };
-            let prefix = format!("Lane '{}' ", lane.name);
             project
                 .check_control_warnings()
                 .into_iter()
-                .filter(|w| w.starts_with(&prefix))
+                .filter(|w| w.lane_id == lane_id)
+                .map(|w| w.message)
                 .collect()
         };
 
@@ -1041,8 +1038,22 @@ impl App {
                 Some(block) => {
                     let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
                     let start = block.start_step();
-                    let bar = start.div_euclid(16) + 1;
-                    let rem = start.rem_euclid(16);
+                    let bar_map = project.bar_map();
+                    let (bar, beat, sub, rem) = if start >= 0 {
+                        let span = bar_map.bar_at_step(start as u64);
+                        let (b, bt, s) = bar_map.step_to_bar_beat_step(start as u64);
+                        (
+                            b as i32,
+                            bt as i32,
+                            s as i32,
+                            (start as u64 - span.start_step) as i32,
+                        )
+                    } else {
+                        let spb = project.time_signature.steps_per_bar() as i32;
+                        let spbt = project.time_signature.steps_per_beat() as i32;
+                        let r = start.rem_euclid(spb);
+                        (start.div_euclid(spb) + 1, r / spbt + 1, r % spbt + 1, r)
+                    };
                     let location = match self.placed_section_of(block.home) {
                         Some(placed) => {
                             let scope = if matches!(block.home, Home::Instance(_)) {
@@ -1054,10 +1065,10 @@ impl App {
                             if local < 0 {
                                 let bar_pos = if rem == 0 {
                                     format!("B{bar:02}")
-                                } else if rem % 4 == 0 {
-                                    format!("B{bar:02}.{}", rem / 4 + 1)
+                                } else if sub == 1 {
+                                    format!("B{bar:02}.{beat}")
                                 } else {
-                                    format!("B{bar:02}.{}.{}", rem / 4 + 1, rem % 4 + 1)
+                                    format!("B{bar:02}.{beat}.{sub}")
                                 };
                                 format!("{bar_pos} (pickup {local}s · {scope})")
                             } else {
@@ -1190,14 +1201,16 @@ impl App {
             };
         }
 
+        let bar_map = project.bar_map();
         let audible_len = (audible_until - audible_from) as u32;
         let (window_start, window_steps) = if audible_len <= OBJECT_PREVIEW_MAX_STEPS {
             (audible_from as u32, audible_len)
         } else {
             let cursor_step = i64::from(self.arrange_ui.step);
             let rel_offset = if (audible_from..audible_until).contains(&cursor_step) {
-                let rel = (cursor_step - audible_from) as u32;
-                ((rel / 16) * 16).min(audible_len - OBJECT_PREVIEW_MAX_STEPS)
+                let snapped = bar_map.snap_bar_down(cursor_step as u64) as i64;
+                let rel = (snapped - audible_from).max(0) as u32;
+                rel.min(audible_len - OBJECT_PREVIEW_MAX_STEPS)
             } else {
                 0
             };
@@ -1292,10 +1305,8 @@ impl App {
         let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
         let note_label = format_note_count(notes.len());
         let header = if window_steps < audible_len {
-            format!(
-                "LIVE PREVIEW · B{:02} · {window_steps}/{audible_len} steps · {note_label}",
-                window_start / 16 + 1,
-            )
+            let bar = bar_map.bar_at_step(u64::from(window_start)).bar + 1;
+            format!("LIVE PREVIEW · B{bar:02} · {window_steps}/{audible_len} steps · {note_label}")
         } else {
             format!("LIVE PREVIEW · {window_steps} steps · {note_label}")
         };
@@ -1309,7 +1320,7 @@ impl App {
                 window_start,
                 window_end,
             ) {
-                let bar = outside_step / 16 + 1;
+                let bar = bar_map.bar_at_step(u64::from(outside_step)).bar + 1;
                 format!("No notes in window · notes exist outside (bar {bar})")
             } else {
                 "No notes in span".into()
@@ -1350,7 +1361,8 @@ impl App {
             u64::from(OBJECT_PREVIEW_MIN_STEPS),
             u64::from(OBJECT_PREVIEW_MAX_STEPS),
         ) as u32;
-        let song_origin = u64::from(self.arrange_ui.step / 16) * 16;
+        let bar_map = project.bar_map();
+        let song_origin = bar_map.snap_bar_down(u64::from(self.arrange_ui.step));
         let empty_voice = VoiceSlots::default();
         let live_values = self.live.live_values();
 
@@ -1424,7 +1436,8 @@ impl App {
             if let Some(outside_step) =
                 first_note_after_node_window(project, node_id, total_steps, period)
             {
-                let bar = outside_step / 16 + 1;
+                let spb = project.time_signature_at(song_origin).steps_per_bar() as u32;
+                let bar = outside_step / spb + 1;
                 format!("No notes in window · notes exist outside (bar {bar})")
             } else {
                 "No notes in span".into()

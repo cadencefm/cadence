@@ -411,7 +411,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             );
         }
 
-        let steps = (project.bars as u64) * 16;
+        let steps = project.arrangement_steps().max(1) as u64;
         let fade_frames =
             ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
 

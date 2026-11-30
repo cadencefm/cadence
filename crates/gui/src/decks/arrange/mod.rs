@@ -447,14 +447,30 @@ pub fn draw_arrange(
     let clock = if view.solo_audition {
         "solo audition".into()
     } else if let Some(pos) = view.playhead_step {
-        let s = pos.floor().max(0.0) as usize;
-        format!(
-            "{} {:03}.{}.{}",
-            if view.playing { "▶" } else { "∥" },
-            s / 16 + 1,
-            (s % 16) / 4 + 1,
-            s % 4 + 1
-        )
+        let s = pos.floor().max(0.0) as u32;
+        if let Some(b) = view
+            .bars
+            .iter()
+            .find(|b| s >= b.start_step && s < b.start_step + b.length_steps)
+        {
+            let rel = s - b.start_step;
+            let sp_beat = u32::from(b.steps_per_beat.max(1));
+            format!(
+                "{} {:03}.{}.{}",
+                if view.playing { "▶" } else { "∥" },
+                b.bar_number,
+                rel / sp_beat + 1,
+                rel % sp_beat + 1
+            )
+        } else {
+            format!(
+                "{} {:03}.{}.{}",
+                if view.playing { "▶" } else { "∥" },
+                s / 16 + 1,
+                (s % 16) / 4 + 1,
+                s % 4 + 1
+            )
+        }
     } else {
         format!("{} end", if view.playing { "▶" } else { "∥" })
     };
@@ -867,37 +883,40 @@ pub(super) fn draw_vertical_time_grid(
     geom: TimelineGeom,
     theme: &Theme,
 ) {
-    let first_bar = view.page_start_step / 16;
-    let last_bar = (view.page_start_step + view.page_steps)
-        .div_ceil(16)
-        .min(view.song_bars);
-    let px_per_bar = (geom.timeline_w / (geom.span_steps as f32 / 16.0)).max(1.0);
     let right = geom.timeline_x + geom.timeline_w;
-    for bar in first_bar..last_bar {
-        let x = geom.step_to_x((bar * 16) as f64);
+    let px_per_step = geom.timeline_w / (geom.span_steps.max(1.0) as f32);
+    for bar in &view.bars {
+        let bar_start = f64::from(bar.start_step);
+        let bar_px = bar.length_steps as f32 * px_per_step;
+        let x = geom.step_to_x(bar_start);
         if x >= geom.timeline_x - 1.0 && x <= right {
-            dl.fill(
-                Rect::new(x, area.y, 1.0, area.h),
-                theme.border.grid_bar.with_alpha(0.65),
-            );
+            let line_col = if bar.meter_change.is_some() {
+                theme.accent.routing.with_alpha(0.75)
+            } else {
+                theme.border.grid_bar.with_alpha(0.65)
+            };
+            dl.fill(Rect::new(x, area.y, 1.0, area.h), line_col);
         }
-        if px_per_bar >= 64.0 {
-            for beat in 1..4 {
-                let bx = geom.step_to_x((bar * 16 + beat * 4) as f64);
+        let sp_beat = u32::from(bar.steps_per_beat.max(1));
+        if bar_px >= 64.0 {
+            let mut beat_off = sp_beat;
+            while beat_off < bar.length_steps {
+                let bx = geom.step_to_x(f64::from(bar.start_step + beat_off));
                 if bx >= geom.timeline_x && bx < right {
                     dl.fill(
                         Rect::new(bx, area.y, 1.0, area.h),
                         theme.border.grid_beat.with_alpha(0.50),
                     );
                 }
+                beat_off += sp_beat;
             }
         }
-        if px_per_bar >= 240.0 {
-            for sub in 1..16 {
-                if sub % 4 == 0 {
+        if bar_px >= 240.0 {
+            for sub in 1..bar.length_steps {
+                if sub % sp_beat == 0 {
                     continue;
                 }
-                let sx = geom.step_to_x((bar * 16 + sub) as f64);
+                let sx = geom.step_to_x(f64::from(bar.start_step + sub));
                 if sx >= geom.timeline_x && sx < right {
                     dl.fill(
                         Rect::new(sx, area.y, 1.0, area.h),
@@ -999,42 +1018,54 @@ fn draw_bar_ruler(
         }
     }
 
-    // Bar ticks & numbers.
-    let first_bar = view.page_start_step / 16;
-    let last_bar = (view.page_start_step + view.page_steps)
-        .div_ceil(16)
-        .min(view.song_bars);
-    let px_per_bar = (geom.timeline_w / (geom.span_steps as f32 / 16.0)).max(1.0);
-    let label_stride = if px_per_bar < 26.0 {
+    // Bar ticks, numbers, and meter-change badges.
+    let px_per_step = geom.timeline_w / (geom.span_steps.max(1.0) as f32);
+    let avg_px_per_bar = if view.bars.is_empty() {
+        16.0 * px_per_step
+    } else {
+        geom.timeline_w / view.bars.len() as f32
+    };
+    let label_stride = if avg_px_per_bar < 26.0 {
         4
-    } else if px_per_bar < 44.0 {
+    } else if avg_px_per_bar < 44.0 {
         2
     } else {
         1
     };
-    for bar in first_bar..last_bar {
-        let x = geom.step_to_x((bar * 16) as f64);
+    let meter_font = (theme.font.small - 1.5).max(8.5);
+    let meter_cw = theme.char_width(meter_font);
+    for bar in &view.bars {
+        let bar_idx = bar.bar_number.saturating_sub(1);
+        let x = geom.step_to_x(f64::from(bar.start_step));
         if x < geom.timeline_x - 1.0 || x > inner.right() {
             continue;
         }
+        let bar_px = (bar.length_steps as f32 * px_per_step).max(1.0);
+        let has_meter_change = bar.meter_change.is_some();
         dl.fill(
-            Rect::new(x, ruler_row.y, 1.0, ruler_row.h),
-            theme.border.grid_bar,
-        );
-        if bar % label_stride == 0 {
-            let pending_edit = view.pending_edit_bars.contains(&(bar as u64));
-            let text = if pending_edit {
-                format!("{:02}✶", bar + 1)
+            Rect::new(
+                x,
+                ruler_row.y,
+                if has_meter_change { 1.5 } else { 1.0 },
+                ruler_row.h,
+            ),
+            if has_meter_change {
+                theme.accent.routing
             } else {
-                format!("{:02}", bar + 1)
+                theme.border.grid_bar
+            },
+        );
+        if bar_idx % label_stride == 0 || has_meter_change {
+            let pending_edit = view.pending_edit_bars.contains(&(bar_idx as u64));
+            let text = if pending_edit {
+                format!("{:02}✶", bar.bar_number)
+            } else {
+                format!("{:02}", bar.bar_number)
             };
+            let num_w = (text.chars().count() as f32 * theme.char_width(theme.font.small) + 4.0)
+                .min((bar_px - 2.0).max(16.0));
             dl.text(
-                Rect::new(
-                    x + 4.0,
-                    ruler_row.y,
-                    (px_per_bar - 4.0).max(24.0),
-                    ruler_row.h,
-                ),
+                Rect::new(x + 4.0, ruler_row.y, num_w.max(18.0), ruler_row.h),
                 text,
                 theme.font.small,
                 pending_edit,
@@ -1045,6 +1076,34 @@ fn draw_bar_ruler(
                 },
                 TextAlign::Left,
             );
+            if let Some(meter_lbl) = &bar.meter_change {
+                let pill_w = (meter_lbl.chars().count() as f32 * meter_cw + 8.0).max(24.0);
+                let pill_x = x + 4.0 + num_w + 2.0;
+                if pill_x + pill_w <= inner.right() && bar_px >= num_w + pill_w + 4.0 {
+                    let pill = Rect::new(
+                        pill_x,
+                        ruler_row.y + 3.0,
+                        pill_w,
+                        (ruler_row.h - 6.0).max(12.0),
+                    );
+                    dl.panel(
+                        pill,
+                        theme.accent.routing.with_alpha(0.18),
+                        theme.accent.routing.with_alpha(0.72),
+                        theme.radii.badge,
+                        1.0,
+                        0.0,
+                    );
+                    dl.text(
+                        pill,
+                        meter_lbl,
+                        meter_font,
+                        true,
+                        theme.accent.routing,
+                        TextAlign::Center,
+                    );
+                }
+            }
         }
     }
 }

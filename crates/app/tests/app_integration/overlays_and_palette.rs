@@ -632,7 +632,34 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     assert_eq!(app.mode_name(), "SONG PROPS · EDIT");
     assert!((app.project().bpm - 142.5).abs() < 1e-6);
 
-    // 3. Row 2: Key Root (`j` -> `l` +1 st, exact `<Enter>F#3<Enter>`).
+    // 2b. Row 2: Time Signature (`j` -> `l` cycles preset, exact `<Enter>7/8<Enter>` auto-grows bars so nothing clips, `u` restores both cleanly!).
+    app.press_keys(["j", "l"]).unwrap();
+    assert_ne!(
+        app.project().time_signature,
+        cadence_core::music::TimeSignature::COMMON
+    );
+    app.press_keys([
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("7/8"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert_eq!(
+        app.project().time_signature,
+        cadence_core::music::TimeSignature::new(7, 8).unwrap()
+    );
+    assert!(
+        app.project().bars > orig_bars,
+        "switching 4/4 -> 7/8 auto-expands bars so existing placements never clip"
+    );
+    app.press_keys(["u", "u"]).unwrap();
+    assert_eq!(
+        app.project().time_signature,
+        cadence_core::music::TimeSignature::COMMON
+    );
+    assert_eq!(app.project().bars, orig_bars);
+
+    // 3. Row 3: Key Root (`j` -> `l` +1 st, exact `<Enter>F#3<Enter>`).
     app.press_keys(["j", "l"]).unwrap();
     assert_eq!(app.project().root_midi, orig_root + 1);
     app.press_keys(["Enter", "F", "#", "3", "Enter"]).unwrap();
@@ -723,7 +750,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     app.control_cursor = cutoff_idx;
     app.press_keys(["Enter", "1"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
-    assert_eq!(app.command_line(), None, "Must NOT open Mode::Command");
+    assert_eq!(app.command_line(), None, "Must NOT open Mode::Palette");
     app.press_keys([cadence_app::KeyStep::text(".75khz")])
         .unwrap();
     let vi = app.value_input_view().unwrap();
@@ -951,7 +978,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
         "Jump Section: Bridge must move arrange cursor to bar 9"
     );
 
-    // 6. Unmatched query closes Palette cleanly with an informative status (never runs Ex text).
+    // 6. Unmatched query closes Palette cleanly with an informative status.
     let bpm_before = app.project().bpm;
     app.press_keys([cadence_app::KeyStep::text(":zzzxxyy_no_such_action")])
         .unwrap();
@@ -1032,7 +1059,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     });
     let mut app = App::new_in_memory(p, "palette_parity.json".into()).unwrap();
 
-    // Verify all required static & dynamic Palette labels exist and zero `:cmd` shortcuts leak!
+    // Verify all required static & dynamic Palette labels exist and use keyboard shortcut labels.
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     let all_items = app.palette_view().unwrap().items;
     let labels: Vec<&str> = all_items.iter().map(|i| i.label.as_str()).collect();
@@ -1072,7 +1099,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     for item in &all_items {
         assert!(
             !(item.shortcut.starts_with(':') && item.shortcut.len() > 1),
-            "Palette entry `{}` must not advertise raw `:cmd` shortcut `{}`",
+            "Palette entry `{}` must not advertise colon-prefixed shortcut `{}`",
             item.label,
             item.shortcut
         );

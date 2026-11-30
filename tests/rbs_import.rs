@@ -1198,7 +1198,7 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
 }
 
 #[test]
-fn echo_send_via_channel_sends_and_modulation_target_send_renders_wet_tail() {
+fn echo_send_via_channel_sends_and_param_address_send_renders_wet_tail() {
     let mut rbs = SyntheticRbs::new(2);
     rbs.dely = [1, 4, 1, 90, 96, 0, 0, 0]; // Delay ON, 4 steps, high feedback, panned right
     rbs.set_303_step(0, 12, 0, 0x02); // hit on step 12 of bar 0 -> first echo lands at bar 1 step 0!
@@ -1895,7 +1895,7 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
 }
 
 #[test]
-fn edit_resize_node_supports_song_length_values_up_to_max_bars_times_16() {
+fn edit_resize_node_supports_song_length_values_up_to_max_steps() {
     let mut rbs = SyntheticRbs::new(80);
     rbs.set_303_step(0, 0, 0, 0x02);
     rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 0), (0, 3, 30), (2400, 3, 110)];
@@ -1907,7 +1907,8 @@ fn edit_resize_node_supports_song_length_values_up_to_max_bars_times_16() {
         .expect("80-bar song should produce a >1024-step Values automation node")
         .id;
 
-    // Resizing a Values node to 2048 and MAX_BARS * 16 must succeed cleanly!
+    // Resizing a Values node to 2048 and MAX_BARS * MAX_STEPS_PER_BAR must succeed cleanly!
+    let max_val_steps = MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR;
     proj.apply(Edit::ResizeNode {
         node: val_node_id,
         length: 2048,
@@ -1915,7 +1916,7 @@ fn edit_resize_node_supports_song_length_values_up_to_max_bars_times_16() {
     .unwrap();
     proj.apply(Edit::ResizeNode {
         node: val_node_id,
-        length: MAX_BARS * 16,
+        length: max_val_steps,
     })
     .unwrap();
     let max_period = proj
@@ -1927,13 +1928,13 @@ fn edit_resize_node_supports_song_length_values_up_to_max_bars_times_16() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(max_period as usize, MAX_BARS * 16);
+    assert_eq!(max_period as usize, max_val_steps);
 
-    // Exceeding MAX_BARS * 16 must still be rejected!
+    // Exceeding MAX_BARS * MAX_STEPS_PER_BAR must still be rejected!
     assert!(proj
         .apply(Edit::ResizeNode {
             node: val_node_id,
-            length: MAX_BARS * 16 + 1,
+            length: max_val_steps + 1,
         })
         .is_err());
     assert!(proj.validate().is_ok());

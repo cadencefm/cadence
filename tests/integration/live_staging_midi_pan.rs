@@ -178,10 +178,10 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(bank.sections.iter().any(|s| s.name == "Motion" && s.staged));
     let b_lead = bank.lanes.iter().find(|l| l.lane_id == lead).unwrap();
     assert_eq!(b_lead.staged_solo, Some(true));
-    assert!(b_lead.parts[1].staged_launch);
+    assert!(b_lead.launches[1].staged_launch);
     let b_drums = bank.lanes.iter().find(|l| l.lane_id == drums).unwrap();
     assert!(b_drums.staged_release);
-    assert!(b_drums.parts[0].staged_release);
+    assert!(b_drums.launches[0].staged_release);
 
     // 4. Second `S` fires ALL 5 staged changes atomically on bar 2 (step 16)!
     keys(&mut app, ["S"]);

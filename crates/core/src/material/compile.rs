@@ -5,13 +5,13 @@ use super::eval::lookup_live_value;
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
     MacroControl, Modulation, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit,
-    VoiceSlots, MAX_LINKS, STEPS_PER_BAR,
+    VoiceSlots, MAX_LINKS,
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
     ChannelParam, ChannelRef, EffectKind, Mixer, MixerAutomation, MixerBreakpoint, MixerParamTarget,
 };
-use crate::music::{self, EndRule, NoteEvent, StepCondition};
+use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamAddress,
     ValueMode,
@@ -20,10 +20,45 @@ use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreInstrument, ScoreWindow}
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 
+/// Structured diagnostic category emitted by [`Project::check_control_warnings`] for non-bypassed
+/// `TransformOp::Control` stages.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlWarningKind {
+    DuplicateTarget { resolved: String },
+    ExceedsMaxLinks { limit: usize },
+    Unresolved,
+    Ambiguous { matches: Vec<String> },
+}
+
+/// One structured diagnostic record returned by [`Project::check_control_warnings`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ControlWarning {
+    pub lane_id: Id,
+    pub lane_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    pub instrument_id: Id,
+    pub instrument_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(flatten)]
+    pub kind: ControlWarningKind,
+    pub message: String,
+}
+
+impl std::fmt::Display for ControlWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl Project {
     /// Compile any authored project `Node` (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`,
     /// or transforms thereof) into a fixed-size real-time trigger grid for a `Filter` envelope.
-    pub fn compile_filter_pattern(&self, node_id: Id) -> Option<CompiledFilterPattern> {
+    pub fn compile_filter_node(&self, node_id: Id) -> Option<CompiledFilterPattern> {
         self.node(node_id)?;
         let ntype = self.node_type(node_id).ok()?;
         let period = self
@@ -162,8 +197,8 @@ impl Project {
         let mut filter_env_triggers = Vec::new();
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(node_id) = patch.env_pattern_id {
-                    if let Some(compiled) = self.compile_filter_pattern(node_id) {
+                if let Some(node_id) = patch.env_node_id {
+                    if let Some(compiled) = self.compile_filter_node(node_id) {
                         filter_env_triggers.push((dev.id, compiled));
                     }
                 }
@@ -181,8 +216,9 @@ impl Project {
     }
 
     /// Check all reachable non-bypassed `TransformOp::Control` transforms against their lane
-    /// instruments, reporting unresolved, ambiguous, duplicate-target, or over-limit controls.
-    pub fn check_control_warnings(&self) -> Vec<String> {
+    /// instruments, reporting structured unresolved, ambiguous, duplicate-target, or over-limit
+    /// diagnostics.
+    pub fn check_control_warnings(&self) -> Vec<ControlWarning> {
         let mut warnings = Vec::new();
         for lane in &self.lanes {
             let Some(instrument) = self.instrument(lane.instrument) else {
@@ -228,52 +264,100 @@ impl Project {
                                 match resolve_control_for_rack(target, &instrument.rack) {
                                     Ok(param) => {
                                         if resolved_targets.contains(&param) {
+                                            let resolved = param.short_label();
+                                            let message = format!(
+                                                "Lane '{}' node '{}' control '{}' resolves to the same target ({resolved}) as another control in the chain",
+                                                lane.name,
+                                                node.display_name(),
+                                                target,
+                                            );
                                             push_unique_warning(
                                                 &mut warnings,
-                                                format!(
-                                                    "Lane '{}' node '{}' control '{}' resolves to the same target ({}) as another control in the chain",
-                                                    lane.name,
-                                                    node.display_name(),
-                                                    target,
-                                                    param.short_label()
-                                                ),
+                                                ControlWarning {
+                                                    lane_id: lane.id,
+                                                    lane_name: lane.name.clone(),
+                                                    node_id: Some(node.id),
+                                                    node_name: Some(node.display_name()),
+                                                    instrument_id: instrument.id,
+                                                    instrument_name: instrument.name.clone(),
+                                                    target: Some(target.clone()),
+                                                    kind: ControlWarningKind::DuplicateTarget {
+                                                        resolved: resolved.to_string(),
+                                                    },
+                                                    message,
+                                                },
                                             );
                                         } else {
                                             resolved_targets.push(param);
                                             if resolved_targets.len() > MAX_LINKS {
+                                                let message = format!(
+                                                    "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
+                                                    lane.name
+                                                );
                                                 push_unique_warning(
                                                     &mut warnings,
-                                                    format!(
-                                                        "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
-                                                        lane.name
-                                                    ),
+                                                    ControlWarning {
+                                                        lane_id: lane.id,
+                                                        lane_name: lane.name.clone(),
+                                                        node_id: Some(node.id),
+                                                        node_name: Some(node.display_name()),
+                                                        instrument_id: instrument.id,
+                                                        instrument_name: instrument.name.clone(),
+                                                        target: Some(target.clone()),
+                                                        kind: ControlWarningKind::ExceedsMaxLinks {
+                                                            limit: MAX_LINKS,
+                                                        },
+                                                        message,
+                                                    },
                                                 );
                                             }
                                         }
                                     }
                                     Err(ControlResolveError::NotFound) => {
+                                        let message = format!(
+                                            "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
+                                            lane.name,
+                                            node.display_name(),
+                                            target,
+                                            instrument.name
+                                        );
                                         push_unique_warning(
                                             &mut warnings,
-                                            format!(
-                                                "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
-                                                lane.name,
-                                                node.display_name(),
-                                                target,
-                                                instrument.name
-                                            ),
+                                            ControlWarning {
+                                                lane_id: lane.id,
+                                                lane_name: lane.name.clone(),
+                                                node_id: Some(node.id),
+                                                node_name: Some(node.display_name()),
+                                                instrument_id: instrument.id,
+                                                instrument_name: instrument.name.clone(),
+                                                target: Some(target.clone()),
+                                                kind: ControlWarningKind::Unresolved,
+                                                message,
+                                            },
                                         );
                                     }
                                     Err(ControlResolveError::Ambiguous(matches)) => {
+                                        let message = format!(
+                                            "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
+                                            lane.name,
+                                            node.display_name(),
+                                            target,
+                                            instrument.name,
+                                            matches.join(", ")
+                                        );
                                         push_unique_warning(
                                             &mut warnings,
-                                            format!(
-                                                "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
-                                                lane.name,
-                                                node.display_name(),
-                                                target,
-                                                instrument.name,
-                                                matches.join(", ")
-                                            ),
+                                            ControlWarning {
+                                                lane_id: lane.id,
+                                                lane_name: lane.name.clone(),
+                                                node_id: Some(node.id),
+                                                node_name: Some(node.display_name()),
+                                                instrument_id: instrument.id,
+                                                instrument_name: instrument.name.clone(),
+                                                target: Some(target.clone()),
+                                                kind: ControlWarningKind::Ambiguous { matches },
+                                                message,
+                                            },
                                         );
                                     }
                                 }
@@ -325,7 +409,8 @@ impl Project {
         flags: &LiveFlags,
         live_values: &[(ParamAddress, f32)],
     ) -> Result<ScoreWindow> {
-        let mut out = self.score_builder_with_live(self.bars, flags, live_values)?;
+        let length = self.arrangement_steps().max(1);
+        let mut out = self.score_builder_with_live(self.bars, length, flags, live_values)?;
         for at in 0..out.length {
             out.step_bpm[at] = self.tempo_at(at as u64, live_values);
         }
@@ -400,19 +485,24 @@ impl Project {
         out.finish()
     }
 
-    /// Build a native `ScoreWindow` builder sized to `bars`.
-    pub(super) fn score_builder(&self, bars: usize, flags: &LiveFlags) -> Result<ScoreBuilder> {
-        self.score_builder_with_live(bars, flags, &[])
+    /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps.
+    pub(super) fn score_builder(
+        &self,
+        bars: usize,
+        length: usize,
+        flags: &LiveFlags,
+    ) -> Result<ScoreBuilder> {
+        self.score_builder_with_live(bars, length, flags, &[])
     }
 
-    /// Build a native `ScoreWindow` builder sized to `bars`, accounting for `live_values`.
+    /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps, accounting for `live_values`.
     pub(super) fn score_builder_with_live(
         &self,
         bars: usize,
+        length: usize,
         flags: &LiveFlags,
         live_values: &[(ParamAddress, f32)],
     ) -> Result<ScoreBuilder> {
-        let length = bars * STEPS_PER_BAR;
         let mut mixer = self.performance_mixer(flags);
         let mut mod_lanes = Vec::new();
         let instruments =
@@ -420,6 +510,7 @@ impl Project {
         Ok(ScoreBuilder {
             title: self.title.clone(),
             bpm: self.bpm,
+            time_signature: self.time_signature,
             root_midi: self.root_midi,
             scale: self.scale.clone(),
             bars,
@@ -697,9 +788,9 @@ impl Project {
     }
 }
 
-fn push_unique_warning(warnings: &mut Vec<String>, message: String) {
-    if !warnings.contains(&message) {
-        warnings.push(message);
+fn push_unique_warning(warnings: &mut Vec<ControlWarning>, warning: ControlWarning) {
+    if !warnings.iter().any(|w| w.message == warning.message) {
+        warnings.push(warning);
     }
 }
 
@@ -741,6 +832,7 @@ pub(super) struct Sounding<'a> {
 pub(super) struct ScoreBuilder {
     title: String,
     bpm: f64,
+    time_signature: TimeSignature,
     root_midi: u8,
     scale: Vec<i8>,
     bars: usize,
@@ -1157,6 +1249,7 @@ impl ScoreBuilder {
         let score = ScoreWindow {
             title: self.title,
             bpm: self.bpm,
+            time_signature: self.time_signature,
             root_midi: self.root_midi,
             scale: self.scale,
             bars: self.bars,

@@ -4,9 +4,10 @@
 //! the application accepts the whole plan as one validated transaction. This layer
 //! allocates no authored IDs and never mutates the Project.
 use super::form::{
-    format_duration, format_start, is_name, is_picker, unique_name, DraftCandidate, DraftField,
+    format_duration_in, format_start_in, is_name, is_picker, parse_section_time_signature,
+    unique_name, DraftCandidate, DraftField,
 };
-pub use super::form::{parse_duration, parse_position};
+pub use super::form::{parse_duration_in, parse_position_in};
 pub use super::plan::{
     ChannelChoice, InstrumentChoice, InstrumentSpec, LaneChoice, LaneSpec, ModNodeChoice,
     NodeChoice, PlacementSpec, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome,
@@ -165,6 +166,7 @@ pub struct WorkflowDraft {
     pub(super) section_harmony: Option<Id>,
     pub(super) section_tempo: String,
     pub(super) section_feel: String,
+    pub(super) section_time_signature: String,
     pub(super) offset: String,
     pub(super) node: Option<RefChoice>,
     pub(super) instrument: Option<RefChoice>,
@@ -345,13 +347,15 @@ impl WorkflowDraft {
                 .map_or_else(|| "Preset".into(), |i| i.name.clone()),
         };
 
-        let bar_steps = cadence_core::material::STEPS_PER_BAR as u32;
-        let snap_bar = |step: u32| ((step / bar_steps) * bar_steps).min(horizon - 1);
+        let bar_map = project.bar_map();
+        let snap_bar = |step: u32| (bar_map.snap_bar_down(u64::from(step)) as u32).min(horizon - 1);
+        let bar_len_at = |step: u32| bar_map.bar_at_step(u64::from(step)).length_steps;
         let (init_start, init_duration) = match kind {
             WorkflowKind::EditSection(id) => {
+                let fallback_bar = bar_len_at(start);
                 project
                     .section(id)
-                    .map_or((start, 16.min(horizon - start)), |section| {
+                    .map_or((start, fallback_bar.min(horizon - start)), |section| {
                         (
                             super::plan::edited_instance(project, id, start)
                                 .map_or(start, |instance| instance.start_step),
@@ -362,13 +366,21 @@ impl WorkflowDraft {
             WorkflowKind::Section => {
                 let bar_start = snap_bar(start);
                 let remaining = horizon - bar_start;
-                (bar_start, 64.min(remaining).max(16.min(remaining)).max(1))
+                let one_bar = bar_len_at(bar_start);
+                let four_bars = one_bar.saturating_mul(4);
+                (
+                    bar_start,
+                    four_bars.min(remaining).max(one_bar.min(remaining)).max(1),
+                )
             }
             WorkflowKind::PlacedLane => {
                 let bar_start = snap_bar(start);
                 (bar_start, horizon - bar_start)
             }
-            _ => (start, 16.min(horizon - start)),
+            _ => {
+                let one_bar = bar_len_at(start);
+                (start, one_bar.min(horizon - start))
+            }
         };
 
         let (
@@ -377,9 +389,19 @@ impl WorkflowDraft {
             init_section_harmony,
             init_section_tempo,
             init_section_feel,
+            init_section_time_signature,
         ) = match kind {
             WorkflowKind::EditSection(id) => project.section(id).map_or_else(
-                || (String::new(), None, None, String::new(), String::new()),
+                || {
+                    (
+                        String::new(),
+                        None,
+                        None,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    )
+                },
                 |s| {
                     let (key_str, custom) = match &s.conductor.key {
                         Some(k) => (
@@ -398,10 +420,29 @@ impl WorkflowDraft {
                         .feel
                         .map(|f| format!("{:.0}%", f * 100.0))
                         .unwrap_or_default();
-                    (key_str, custom, s.conductor.harmony, tempo_str, feel_str)
+                    let meter_str = s
+                        .conductor
+                        .time_signature
+                        .map(|ts| ts.label())
+                        .unwrap_or_default();
+                    (
+                        key_str,
+                        custom,
+                        s.conductor.harmony,
+                        tempo_str,
+                        feel_str,
+                        meter_str,
+                    )
                 },
             ),
-            _ => (String::new(), None, None, String::new(), String::new()),
+            _ => (
+                String::new(),
+                None,
+                None,
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
         };
 
         let (init_fx_ch, init_fx_slot) = match kind {
@@ -644,18 +685,25 @@ impl WorkflowDraft {
             _ => (PhaseMode::Song, "0".into()),
         };
 
+        let init_meter = match kind {
+            WorkflowKind::EditSection(id) => project
+                .section(id)
+                .and_then(|s| s.conductor.time_signature)
+                .unwrap_or_else(|| project.time_signature_at(u64::from(init_start))),
+            _ => project.time_signature_at(u64::from(init_start)),
+        };
         let init_node_length = match kind {
             WorkflowKind::FreezeNode(id) => project
                 .node_period(id)
-                .unwrap_or(16)
+                .unwrap_or_else(|_| init_meter.steps_per_bar() as u64)
                 .clamp(1, cadence_core::material::MAX_LITERAL_STEPS as u64)
                 .to_string(),
-            _ => "16".into(),
+            _ => init_meter.steps_per_bar().to_string(),
         };
 
         let init_start_str = match kind {
-            WorkflowKind::FreezeNode(_) => format_start(0),
-            _ => format_start(init_start),
+            WorkflowKind::FreezeNode(_) => format_start_in(0, &bar_map),
+            _ => format_start_in(init_start, &bar_map),
         };
 
         let mut draft = Self {
@@ -670,12 +718,13 @@ impl WorkflowDraft {
             voice_transpose: "0".into(),
             voice_dynamics: "100%".into(),
             start: init_start_str,
-            duration: format_duration(init_duration),
+            duration: format_duration_in(init_duration, init_meter),
             section_key: init_section_key,
             section_key_custom_scale: init_section_key_custom,
             section_harmony: init_section_harmony,
             section_tempo: init_section_tempo,
             section_feel: init_section_feel,
+            section_time_signature: init_section_time_signature,
             offset: init_offset,
             node: if matches!(
                 kind,
@@ -1178,6 +1227,7 @@ impl WorkflowDraft {
                     SectionHarmony,
                     SectionTempo,
                     SectionFeel,
+                    SectionTimeSignature,
                 ]);
             }
             WorkflowKind::Channel => {
@@ -1427,15 +1477,24 @@ impl WorkflowDraft {
             }
         }
         if self.field == DraftField::Start && !self.duration_edited {
-            if let Ok(start) = parse_position(&self.start) {
+            let bar_map = project.bar_map();
+            if let Ok(start) = parse_position_in(&self.start, &bar_map) {
                 let remaining = (project.arrangement_steps() as u32).saturating_sub(start);
-                self.duration = format_duration(if self.kind == WorkflowKind::PlacedLane {
-                    remaining
-                } else if self.kind == WorkflowKind::Section {
-                    64.min(remaining).max(16.min(remaining)).max(1)
-                } else {
-                    16.min(remaining)
-                });
+                let meter = self.effective_meter(project, start);
+                let one_bar = meter.steps_per_bar() as u32;
+                self.duration = format_duration_in(
+                    if self.kind == WorkflowKind::PlacedLane {
+                        remaining
+                    } else if self.kind == WorkflowKind::Section {
+                        (one_bar * 4)
+                            .min(remaining)
+                            .max(one_bar.min(remaining))
+                            .max(1)
+                    } else {
+                        one_bar.min(remaining)
+                    },
+                    meter,
+                );
             }
         }
         if self.field == DraftField::EffectChannel && !self.slot_edited {
@@ -1486,6 +1545,22 @@ impl WorkflowDraft {
         }
     }
 
+    pub(super) fn effective_meter(
+        &self,
+        project: &Project,
+        start_step: u32,
+    ) -> cadence_core::music::TimeSignature {
+        if matches!(
+            self.kind,
+            WorkflowKind::Section | WorkflowKind::EditSection(_)
+        ) {
+            if let Ok(Some(ts)) = parse_section_time_signature(&self.section_time_signature) {
+                return ts;
+            }
+        }
+        project.time_signature_at(u64::from(start_step))
+    }
+
     pub(super) fn text(&self) -> Option<&str> {
         Some(match self.field {
             DraftField::Name => &self.name,
@@ -1500,6 +1575,7 @@ impl WorkflowDraft {
             DraftField::SectionKey => &self.section_key,
             DraftField::SectionTempo => &self.section_tempo,
             DraftField::SectionFeel => &self.section_feel,
+            DraftField::SectionTimeSignature => &self.section_time_signature,
             DraftField::Offset => &self.offset,
             DraftField::SampleFolder => &self.sample_folder,
             DraftField::EffectSlot => &self.effect_slot,
@@ -1527,6 +1603,7 @@ impl WorkflowDraft {
             DraftField::SectionKey => &mut self.section_key,
             DraftField::SectionTempo => &mut self.section_tempo,
             DraftField::SectionFeel => &mut self.section_feel,
+            DraftField::SectionTimeSignature => &mut self.section_time_signature,
             DraftField::Offset => &mut self.offset,
             DraftField::SampleFolder => &mut self.sample_folder,
             DraftField::EffectSlot => &mut self.effect_slot,
@@ -1715,7 +1792,7 @@ impl WorkflowDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::STEPS_PER_BAR;
+    use cadence_core::music::TimeSignature;
     use cadence_core::params::{ConductorSlotParam, VoiceSlotParam};
 
     fn send_keys(draft: &mut WorkflowDraft, project: &Project, keys: &str) -> WorkflowOutcome {
@@ -1926,8 +2003,9 @@ mod tests {
             ));
             assert_eq!(spec.start_step, expected_start_step);
             assert_eq!(spec.length_steps, horizon - expected_start_step);
-            assert_eq!(spec.start_step % STEPS_PER_BAR as u32, 0);
-            assert_eq!(spec.length_steps % STEPS_PER_BAR as u32, 0);
+            let bar_steps = project.time_signature.steps_per_bar() as u32;
+            assert_eq!(spec.start_step % bar_steps, 0);
+            assert_eq!(spec.length_steps % bar_steps, 0);
         }
     }
 
@@ -1947,7 +2025,7 @@ mod tests {
         );
         assert_eq!(draft.start, "8");
         assert_eq!(draft.duration, "4");
-        // Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel
+        // Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel -> SectionTimeSignature
         send_keys(&mut draft, &project, "Chorus\n\n\n");
         assert_eq!(draft.active_field(), DraftField::SectionKey);
         send_keys(&mut draft, &project, "F major\n");
@@ -1956,7 +2034,9 @@ mod tests {
         assert_eq!(draft.active_field(), DraftField::SectionTempo);
         send_keys(&mut draft, &project, "128\n");
         assert_eq!(draft.active_field(), DraftField::SectionFeel);
-        let WorkflowOutcome::Submit(plan) = send_keys(&mut draft, &project, "straight\n") else {
+        send_keys(&mut draft, &project, "straight\n");
+        assert_eq!(draft.active_field(), DraftField::SectionTimeSignature);
+        let WorkflowOutcome::Submit(plan) = send_keys(&mut draft, &project, "7/8\n") else {
             panic!(
                 "Section with ConductorSlots did not submit: {:?}",
                 draft.error
@@ -1972,15 +2052,20 @@ mod tests {
             panic!("expected Section plan");
         };
         assert_eq!(start_step, 112);
-        assert_eq!(length_steps, 64);
+        assert_eq!(length_steps, 56);
         assert_eq!(conductor.key.as_ref().map(|k| k.root_midi), Some(65));
         assert_eq!(conductor.tempo, Some(128.0));
         assert_eq!(conductor.feel, Some(0.0));
+        assert_eq!(
+            conductor.time_signature,
+            Some(TimeSignature::new(7, 8).unwrap())
+        );
 
         let summary = draft.view(&project).summary;
         assert!(summary.contains("jump with Alt+1–0"));
         assert!(summary.contains("128 BPM"));
         assert!(summary.contains("straight"));
+        assert!(summary.contains("7/8"));
     }
 
     #[test]

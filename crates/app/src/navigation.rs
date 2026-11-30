@@ -179,7 +179,7 @@ impl App {
         }
         match self.focused_deck_kind() {
             Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Parts {
+                if self.view_state.bank_mode == BankMode::Launch {
                     let count = self.doc.project().lanes.len();
                     if count > 0 {
                         self.view_state.bank_lane_idx = if end { count - 1 } else { 0 };
@@ -224,10 +224,11 @@ impl App {
             }
             Some(layout::DeckKind::Arrange) => {
                 self.arrange_ui.step = if end {
+                    let project = self.doc.project();
                     if self.arrange_ui.view == ArrangeView::Placements {
-                        (self.doc.project().bars as u32 - 1) * 16
+                        project.bar_map().bar_start(project.bars.saturating_sub(1)) as u32
                     } else {
-                        self.doc.project().arrangement_steps().saturating_sub(1) as u32
+                        project.arrangement_steps().saturating_sub(1) as u32
                     }
                 } else {
                     0
@@ -262,9 +263,7 @@ impl App {
                 *row = if end { len.saturating_sub(1) } else { 0 };
             }
             Some(layout::DeckKind::Take) => {
-                let total_bars = self
-                    .current_take()
-                    .map_or(0, |t| (t.steps() as usize).div_ceil(16));
+                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
                 self.takes.cursor_bar = if end { total_bars.saturating_sub(1) } else { 0 };
                 self.sync_take_visual_marks();
             }
@@ -307,7 +306,8 @@ impl App {
                 self.move_selection(signed(6));
             }
             Some(layout::DeckKind::Pattern) => {
-                let stride = 16usize.saturating_mul(step_count);
+                let bar_steps = self.editing_time_signature().steps_per_bar();
+                let stride = bar_steps.saturating_mul(step_count);
                 self.cursor = if forward {
                     self.cursor
                         .saturating_add(stride)
@@ -322,7 +322,7 @@ impl App {
                 self.move_selection(signed(page));
             }
             Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Parts {
+                if self.view_state.bank_mode == BankMode::Launch {
                     let lane_count = self.doc.project().lanes.len();
                     let stride = 6usize.saturating_mul(step_count);
                     if lane_count > 0 {
@@ -368,9 +368,7 @@ impl App {
                 };
             }
             Some(layout::DeckKind::Take) => {
-                let total_bars = self
-                    .current_take()
-                    .map_or(0, |t| (t.steps() as usize).div_ceil(16));
+                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
                 let stride = 4usize.saturating_mul(step_count);
                 self.takes.cursor_bar = if forward {
                     self.takes
@@ -475,7 +473,7 @@ impl App {
         self.arrange_ui.step = self
             .arrange_ui
             .step
-            .min(self.doc.project().bars as u32 * 16 - 1);
+            .min(self.doc.project().arrangement_steps().saturating_sub(1) as u32);
         self.normalize_arrangement_event();
         if let Some(rack) = self
             .detail_instrument()
@@ -522,7 +520,11 @@ impl App {
         Ok(())
     }
     pub fn open_instrument(&mut self, id: Id) -> Result<()> {
-        ensure!(self.instrument(id).is_some(), "Instrument missing");
+        let name = self
+            .instrument(id)
+            .context("Instrument missing")?
+            .name
+            .clone();
         let prev = match self.detail {
             Detail::Instrument(cur) => Some(cur),
             _ => self.selected_instrument,
@@ -535,21 +537,35 @@ impl App {
             self.rack_ui.panel_slot = 0;
             self.control_cursor = 0;
         }
+        self.status = format!("Instrument '{name}' · e edit");
         Ok(())
     }
     pub fn open_channel(&mut self, channel: ChannelRef) -> Result<()> {
         ensure!(self.strip(channel).is_some(), "Channel missing");
+        let name = match channel {
+            ChannelRef::Master => "Master".to_string(),
+            ChannelRef::Channel(id) => self
+                .project()
+                .mixer
+                .channels
+                .iter()
+                .find(|c| c.id == id)
+                .map_or_else(|| format!("Channel {id}"), |c| c.name.clone()),
+        };
         self.push_back();
         self.selected_channel = channel;
         self.show_detail(Detail::Channel(channel));
+        self.status = format!("Channel '{name}' · e edit");
         Ok(())
     }
     pub fn open_effect(&mut self, device: Id) -> Result<()> {
-        let (owner, _) = self.effect(device).context("Effect missing")?;
+        let (owner, eff) = self.effect(device).context("Effect missing")?;
+        let name = eff.name.clone();
         self.push_back();
         self.selected_channel = owner;
         self.show_detail(Detail::Effect(device));
         self.control_cursor = 0;
+        self.status = format!("Effect '{name}' · e edit");
         Ok(())
     }
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
@@ -634,11 +650,11 @@ impl App {
 
     pub fn set_bank_mode(&mut self, mode: BankMode) {
         self.view_state.bank_mode = mode;
-        if mode == BankMode::Parts {
+        if mode == BankMode::Launch {
             self.sync_bank_part_selection();
         }
         self.status = match mode {
-            BankMode::Parts => "Bank · Launch".into(),
+            BankMode::Launch => "Bank · Launch".into(),
             BankMode::Material => "Bank · Material".into(),
         };
     }
@@ -953,6 +969,9 @@ impl App {
                 ControlTarget::SectionValue { section, address } => {
                     return self.begin_section_value_input(section, address, String::new());
                 }
+                ControlTarget::SectionTimeSignature(section) => {
+                    return self.begin_section_time_signature_value_input(section, String::new());
+                }
                 ControlTarget::InstanceValue { instance, address } => {
                     return self.begin_instance_value_input(instance, address, String::new());
                 }
@@ -1151,7 +1170,7 @@ impl App {
                 .map(|l| l.instrument)
                 .or_else(|| self.active_instrument()),
             Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Parts {
+                if self.view_state.bank_mode == BankMode::Launch {
                     self.doc
                         .project()
                         .lanes

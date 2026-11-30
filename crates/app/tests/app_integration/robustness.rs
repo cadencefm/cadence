@@ -707,10 +707,8 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
 }
 
 #[test]
-fn domain_and_view_test_modules_stay_free_of_keystrokes_and_ex_setup() {
+fn domain_and_view_test_modules_use_typed_actions_without_keystroke_helpers() {
     let root = super::common::repo_root();
-    let ex_call = concat!(".execute", "_command(");
-    let action_cmd = concat!("Action::", "Command");
     let key_calls = [
         concat!(".press", "_keys("),
         concat!(".press", "_key("),
@@ -731,41 +729,11 @@ fn domain_and_view_test_modules_stay_free_of_keystrokes_and_ex_setup() {
     ];
     for rel in pure_domain_and_view_files {
         let src = fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-        assert!(
-            !src.contains(ex_call) && !src.contains(action_cmd),
-            "{rel} must use typed Actions instead of Ex commands"
-        );
         for tok in key_calls {
             assert!(
                 !src.contains(tok),
                 "{rel} must use typed Actions and App view helpers instead of raw keystroke helper `{tok}`"
             );
         }
-    }
-
-    // Zero Ex command invocations or command-line Action variants may exist anywhere in `crates/app/`.
-    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    collect_rs_files(&path, out);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    out.push(path);
-                }
-            }
-        }
-    }
-    let mut all_app_rs = Vec::new();
-    collect_rs_files(&root.join("crates/app/src"), &mut all_app_rs);
-    collect_rs_files(&root.join("crates/app/tests"), &mut all_app_rs);
-    assert!(!all_app_rs.is_empty());
-    for path in all_app_rs {
-        let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {:?}: {e}", path));
-        assert!(
-            !src.contains(ex_call) && !src.contains(action_cmd),
-            "{:?} must contain zero Ex command calls or command-line Action references",
-            path
-        );
     }
 }

@@ -340,6 +340,10 @@ impl App {
                 self.apply_set_section_harmony(section, harmony)
             }
             Action::SetSectionTempo { section, bpm } => self.apply_set_section_tempo(section, bpm),
+            Action::SetSectionTimeSignature {
+                section,
+                time_signature,
+            } => self.apply_set_section_time_signature(section, time_signature),
             Action::SetSectionFeel { section, amount } => {
                 self.apply_set_section_feel(section, amount)
             }
@@ -389,6 +393,9 @@ impl App {
                 voice,
             }),
             Action::SetTempo { bpm } => self.apply_set_tempo(bpm),
+            Action::SetTimeSignature { time_signature } => {
+                self.apply_set_time_signature(time_signature)
+            }
             Action::SetBars { bars } => self.apply_set_bars(bars),
             Action::SetKey { root_midi, scale } => self.apply_set_key(root_midi, scale),
             Action::SetTitle { title } => self.apply_set_title(title),

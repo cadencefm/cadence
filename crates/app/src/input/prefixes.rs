@@ -82,7 +82,7 @@ impl App {
                 return self.open_sample_deck();
             }
             layout::DeckKind::Bank => {
-                self.view_state.bank_mode = BankMode::Parts;
+                self.view_state.bank_mode = BankMode::Launch;
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
             }
             layout::DeckKind::Mixer => {
@@ -98,7 +98,7 @@ impl App {
             layout::DeckKind::Take => {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Take));
                 if let Some(take) = self.current_take() {
-                    let bars = take.steps().div_ceil(16).max(1) as usize;
+                    let bars = take.bars() as usize;
                     self.takes.cursor_bar = self.takes.cursor_bar.min(bars - 1);
                 }
             }
@@ -168,7 +168,7 @@ impl App {
                     if let Detail::Effect(dev_id) = self.detail {
                         if let Some((_, dev)) = self.effect(dev_id) {
                             if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
-                                if let Some(nid) = fp.env_pattern_id {
+                                if let Some(nid) = fp.env_node_id {
                                     self.select_node(nid)?;
                                     self.normalize_focus();
                                     return Ok(Outcome::default());

@@ -492,6 +492,12 @@ pub enum Action {
         #[serde(default)]
         bpm: Option<f64>,
     },
+    /// Set or clear a section's time signature override (`None` inherits song time signature).
+    SetSectionTimeSignature {
+        section: Id,
+        #[serde(default)]
+        time_signature: Option<cadence_core::music::TimeSignature>,
+    },
     /// Set or clear a section's feel/swing override (`None` inherits song feel).
     SetSectionFeel {
         section: Id,
@@ -576,6 +582,10 @@ pub enum Action {
     /// Set the song tempo in BPM.
     SetTempo {
         bpm: f64,
+    },
+    /// Set the song default time signature (e.g. `4/4`, `3/4`, `6/8`, `7/8`).
+    SetTimeSignature {
+        time_signature: cadence_core::music::TimeSignature,
     },
     /// Set the song arrangement length in bars.
     SetBars {

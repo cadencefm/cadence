@@ -4,7 +4,7 @@
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
-pub const STEPS_PER_BAR: usize = 16;
+pub const MAX_STEPS_PER_BAR: usize = 64;
 pub const MAX_CHORD_TONES: usize = 5;
 pub const MIN_GATE_STEPS: f32 = 0.05;
 pub const MAX_GATE_STEPS: f32 = 64.0;
@@ -15,6 +15,212 @@ pub const DEFAULT_GATE: f32 = 0.75;
 /// across any `root_midi` and any scale including 12-tone chromatic without clamping).
 pub const MIN_DEGREE: i16 = -127;
 pub const MAX_DEGREE: i16 = 128;
+
+/// Musical meter in 16th-note step units (`denominator ∈ {2, 4, 8, 16}`,
+/// `1 <= numerator <= 32`, `steps_per_bar <= MAX_STEPS_PER_BAR`).
+///
+/// Compound `/8` meters (`6/8`, `9/8`, `12/8`, ...) group beats by dotted quarter
+/// (`6` sixteenth steps per beat); simple meters and odd `/8` meters (`3/8`, `5/8`, `7/8`)
+/// group beats by `16 / denominator` steps per beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSignature {
+    pub numerator: u8,
+    pub denominator: u8,
+}
+
+impl Default for TimeSignature {
+    fn default() -> Self {
+        Self::COMMON
+    }
+}
+
+impl TimeSignature {
+    pub const COMMON: Self = Self {
+        numerator: 4,
+        denominator: 4,
+    };
+
+    pub const PRESETS: [Self; 14] = [
+        Self {
+            numerator: 2,
+            denominator: 4,
+        },
+        Self {
+            numerator: 3,
+            denominator: 4,
+        },
+        Self {
+            numerator: 4,
+            denominator: 4,
+        },
+        Self {
+            numerator: 5,
+            denominator: 4,
+        },
+        Self {
+            numerator: 6,
+            denominator: 4,
+        },
+        Self {
+            numerator: 7,
+            denominator: 4,
+        },
+        Self {
+            numerator: 3,
+            denominator: 8,
+        },
+        Self {
+            numerator: 5,
+            denominator: 8,
+        },
+        Self {
+            numerator: 6,
+            denominator: 8,
+        },
+        Self {
+            numerator: 7,
+            denominator: 8,
+        },
+        Self {
+            numerator: 9,
+            denominator: 8,
+        },
+        Self {
+            numerator: 12,
+            denominator: 8,
+        },
+        Self {
+            numerator: 7,
+            denominator: 16,
+        },
+        Self {
+            numerator: 11,
+            denominator: 16,
+        },
+    ];
+
+    pub fn new(numerator: u8, denominator: u8) -> Result<Self> {
+        let ts = Self {
+            numerator,
+            denominator,
+        };
+        ts.validate()?;
+        Ok(ts)
+    }
+
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            matches!(self.denominator, 2 | 4 | 8 | 16),
+            "Time signature denominator must be 2, 4, 8, or 16, got {}",
+            self.denominator
+        );
+        ensure!(
+            (1..=32).contains(&self.numerator),
+            "Time signature numerator must be 1..=32, got {}",
+            self.numerator
+        );
+        let spb = self.steps_per_bar();
+        ensure!(
+            (1..=MAX_STEPS_PER_BAR).contains(&spb),
+            "Time signature {}/{} has {} steps/bar (max {})",
+            self.numerator,
+            self.denominator,
+            spb,
+            MAX_STEPS_PER_BAR
+        );
+        Ok(())
+    }
+
+    /// Number of 16th-note steps in one full bar.
+    #[inline]
+    pub const fn steps_per_bar(self) -> usize {
+        let unit = match self.denominator {
+            2 => 8,
+            4 => 4,
+            8 => 2,
+            16 => 1,
+            _ => 4,
+        };
+        let n = if self.numerator == 0 {
+            4
+        } else {
+            self.numerator as usize
+        };
+        n * unit
+    }
+
+    /// True for compound `/8` meters (`6/8`, `9/8`, `12/8`, ...).
+    #[inline]
+    pub const fn is_compound(self) -> bool {
+        self.denominator == 8 && self.numerator >= 6 && self.numerator.is_multiple_of(3)
+    }
+
+    /// Number of 16th-note steps per musical beat (`6` for compound `/8`, else `16 / denominator`).
+    #[inline]
+    pub const fn steps_per_beat(self) -> usize {
+        if self.is_compound() {
+            6
+        } else {
+            match self.denominator {
+                2 => 8,
+                4 => 4,
+                8 => 2,
+                16 => 1,
+                _ => 4,
+            }
+        }
+    }
+
+    /// Number of musical beats in one full bar (`steps_per_bar / steps_per_beat`).
+    #[inline]
+    pub const fn beats_per_bar(self) -> usize {
+        self.steps_per_bar() / self.steps_per_beat()
+    }
+
+    pub fn label(self) -> String {
+        format!("{}/{}", self.numerator, self.denominator)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let trimmed = text.trim();
+        let (num_str, den_str) = trimmed.split_once('/').ok_or_else(|| {
+            anyhow::anyhow!("Time signature must look like N/D (e.g. 4/4, 3/4, 6/8, 7/8)")
+        })?;
+        let numerator: u8 = num_str
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid time signature numerator '{num_str}'"))?;
+        let denominator: u8 = den_str
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid time signature denominator '{den_str}'"))?;
+        Self::new(numerator, denominator)
+    }
+
+    /// Step through common musical meter presets (`delta = -1` or `+1`).
+    pub fn cycle(self, delta: i8) -> Self {
+        let pos = Self::PRESETS
+            .iter()
+            .position(|&ts| ts == self)
+            .map(|i| i as isize)
+            .unwrap_or_else(|| {
+                let spb = self.steps_per_bar();
+                Self::PRESETS
+                    .iter()
+                    .position(|ts| ts.steps_per_bar() >= spb)
+                    .unwrap_or(0) as isize
+            });
+        let next = (pos + isize::from(delta)).rem_euclid(Self::PRESETS.len() as isize) as usize;
+        Self::PRESETS[next]
+    }
+}
+
+impl std::fmt::Display for TimeSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.numerator, self.denominator)
+    }
+}
 
 /// What song playback does at the end of the arrangement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -631,7 +837,7 @@ pub fn note_name(midi: u8) -> String {
 }
 
 /// Authoritative musical scale definition shared by `scale_name`, `scale_label`,
-/// `named_scale`, `cycle_scale`, `:key`, and the Song Properties modal (`gP`).
+/// `named_scale`, `cycle_scale`, `Action::SetKey`, and the Song Properties modal (`gP`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScaleSpec {
     pub id: &'static str,

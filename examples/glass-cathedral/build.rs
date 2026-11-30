@@ -1749,6 +1749,7 @@ fn build_glass_cathedral() -> Result<Project> {
         version: VERSION,
         title: "Glass Cathedral".into(),
         bpm: 108.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: 50, // D3 (D Dorian)
         scale: vec![0, 2, 3, 5, 7, 9, 10],
         bars: 32,

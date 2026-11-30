@@ -21,13 +21,13 @@ Inside the **Arrange deck (`ga` / `Ctrl+a`)**, navigate lanes and bars with `h`/
 For any lane at a song step, the **highest sheet** that places an item (`Item::Play(Placement)` or `Item::Silence`) wins; where higher sheets say nothing, lower sheets show through:
 
 1. **Song sheet:** The song's own placements (`start_step >= 0`). Anything placed here (like a continuous pad or arp) runs straight across section boundaries unless covered by a section.
-2. **Section sheet (`§`):** A **Section** is defined once with a length, **`ConductorSlots`** (`key`, `harmony`, `tempo`, `feel`), pinned **`Section.values`**, and its own `items`, then placed as one or more disjoint **instances**. Section items may begin before bar 1 (`start_step < 0`, pickups) or extend past the end (tails)—across adjacent instances, an incoming section's pickup always beats the previous section's overhanging tail.
+2. **Section sheet (`§`):** A **Section** is defined once with a length, **`ConductorSlots`** (`key`, `harmony`, `tempo`, `feel`, `time_signature`), pinned **`Section.values`**, and its own `items`, then placed as one or more disjoint **instances**. Section items may begin before bar 1 (`start_step < 0`, pickups) or extend past the end (tails)—across adjacent instances, an incoming section's pickup always beats the previous section's overhanging tail. When sections override `time_signature`, Arrange scales each bar proportionally on the bar ruler and marks every meter transition with a meter-change pill (e.g., `7/8`, `6/8`).
 3. **Instance sheet (`‡`):** Any placed instance can carry local `ConductorSlots`, **`SectionInstance.values`**, and per-lane `overrides` (replacing or silencing what the section plays on that lane for *this instance only*, e.g., Climax fills or modulating the final Chorus up a whole step).
 4. **Live sheet:** Active lane launches and live flags performed over the arrangement.
 
 ### Working with Sections & `Item::Silence`
 
-With the cursor on any bar in Arrange, use **`n → t`** (create section), **`r`** on a band (edit section / move instance), **`e`** Edit mode (`c` capture, `D` detach, `o` own/revert block, `s` silence lane), the **Fuzzy Action Palette (`:`)**, or typed JSON actions (`create_section`, `place_section`, `move_section_instance`, `unplace_section`, `resize_section`, `set_section_key`, `set_section_harmony`, `set_section_tempo`, `set_section_feel`, `set_section_value`, `set_instance_conductor`, `set_instance_value`, `capture_section`, `detach_section`, `own_section_block`, `revert_section_block`, `silence_lane`):
+With the cursor on any bar in Arrange, use **`n → t`** (create section), **`r`** on a band (edit section / move instance), **`e`** Edit mode (`c` capture, `D` detach, `o` own/revert block, `s` silence lane), the **Fuzzy Action Palette (`:`)**, or typed JSON actions (`create_section`, `place_section`, `move_section_instance`, `unplace_section`, `resize_section`, `set_section_key`, `set_section_harmony`, `set_section_tempo`, `set_section_time_signature`, `set_section_feel`, `set_section_value`, `set_instance_conductor`, `set_instance_value`, `capture_section`, `detach_section`, `own_section_block`, `revert_section_block`, `silence_lane`):
 
 - **Capture Into Section (`e` → `c` or `Action::CaptureSection`):** Moves the song's placements at the cursor into the section (drawn `§ Lead`) without changing what you hear—every other instance immediately plays them too, using `PhaseMode::Section` and `ContextMode::Own` so pickups stay in the section's key and harmony.
 - **Edit every instance vs. one instance (`e` → `o`):** Editing a `§` block updates every instance of that section (`in every Verse`). Pressing **`o`** in Arrange Edit mode (or `Action::OwnSectionBlock`) promotes it into that instance's own override (`‡ Lead`, `in this Verse`); `x` or `Action::RevertSectionBlock` restores the shared section block.
@@ -93,7 +93,7 @@ Press **`gj`** or **`Ctrl+Shift+j`** to toggle **Jam Mode**—framed by a glowin
 ## 3. Quantization Boundaries, Late Tolerance & Live Staging
 
 ### Boundaries & Live Timing
-Every launch, release, section jump, and lane mute/solo lands cleanly on your chosen **launch boundary**:
+Every launch, release, section jump, and lane mute/solo lands cleanly on your chosen **launch boundary** (resolved through `BarMap`, so `beat`, `bar`, and `N bars` respect compound `/8` beats and variable-meter section downbeats):
 - Standard grid: **`now`**, **`beat`**, **`bar`**, **`N bars`** (`2 bars`, `4 bars`, `8 bars`, …)
 - Polymetric cycle: **`cycle NODE`** — waits for a specific node (even a 5-step or 40-step cycle!) to finish its pass cleanly.
 

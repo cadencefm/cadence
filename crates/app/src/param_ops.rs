@@ -45,29 +45,8 @@ pub(crate) fn parse_normalized(raw: &str) -> Result<f32> {
     Ok(value)
 }
 
-/// Parse a percentage or unit-decimal scalar for `%`-labeled fields (`40`, `40%`, or `0.4` → `0.40`).
-///
-/// - Explicit `%` suffix: `0%..=100%` scaled to `0.0..=1.0` (e.g. `40%` → `0.40`, `12.5%` → `0.125`).
-/// - Unit decimals containing a decimal point in `0.0..=1.0`: kept as-is (e.g. `0.4` → `0.40`, `1.0` → `1.0`).
-/// - Bare percentages `0..=100`: scaled to `0.0..=1.0` (e.g. `0` → `0.0`, `1` → `0.01`, `40` → `0.40`, `100` → `1.0`, `12.5` → `0.125`).
-pub(crate) fn parse_percent(raw: &str) -> Result<f32> {
-    const MSG: &str = "Value must be 0%..100% (e.g. 40, 40%, or 0.4)";
-    let trimmed = raw.trim();
-    let normalized = if let Some(percent) = trimmed.strip_suffix('%') {
-        let value = percent.trim().parse::<f32>().context(MSG)?;
-        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
-        value / 100.0
-    } else {
-        let value = trimmed.parse::<f32>().context(MSG)?;
-        ensure!(value.is_finite() && (0.0..=100.0).contains(&value), "{MSG}");
-        if trimmed.contains('.') && value <= 1.0 {
-            value
-        } else {
-            value / 100.0
-        }
-    };
-    Ok(if normalized == 0.0 { 0.0 } else { normalized })
-}
+/// Unified percentage/unit-decimal parser (`40`, `40%`, or `0.4` → `0.40`, re-exported from `cadence_core::params`).
+pub(crate) use cadence_core::params::parse_percent;
 
 /// Unified pan parser accepting `C`/`center`, `L50`/`R50`/`L50%`/`R50%`,
 /// `-0.5`/`+0.5`/`0`, and `-50%`/`+50%` (re-exported from `cadence_core::params`).
@@ -1053,12 +1032,12 @@ impl App {
                 if param == EffectParam::EnvPattern
                     && matches!(
                         dev.kind,
-                        cadence_core::mixer::EffectKind::Filter(p) if p.env_pattern_id.is_some()
+                        cadence_core::mixer::EffectKind::Filter(p) if p.env_node_id.is_some()
                     )
                 {
                     let edit = self.effect_edit(device, |d| {
                         if let cadence_core::mixer::EffectKind::Filter(fp) = &mut d.kind {
-                            fp.env_pattern_id = None;
+                            fp.env_node_id = None;
                             fp.env_pattern =
                                 next.round().clamp(0.0, f32::from(FILTER_BANK_MAX_INDEX)) as u8;
                         }

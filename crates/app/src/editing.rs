@@ -8,6 +8,96 @@ use cadence_core::music::{
     note_name, Pitch, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER,
 };
 
+/// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
+pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
+
+/// Maximum number of independent sub-step events created interactively on one step.
+pub(crate) const MAX_SUB_STEP_EVENTS: usize = 8;
+
+/// Upper clamp for interactive sub-step nudging (`NoteEvent::validate` requires `< 1.0`).
+pub(crate) const MAX_SUB_STEP_OFFSET: f32 = 0.95;
+
+/// Parse an exact sub-step offset from decimal (`0`, `0.25`, `.5`) or musical fraction (`1/3`, `2/3`, `3/4`).
+pub(crate) fn parse_sub_step_offset(raw: &str) -> Result<f32> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('+')
+        .trim_end_matches('s')
+        .trim();
+    ensure!(
+        !trimmed.is_empty(),
+        "Enter an offset in 0..1 (e.g. 0, 0.5, 1/3, 2/3, 3/4)"
+    );
+    let value = if let Some((num_s, den_s)) = trimmed.split_once('/') {
+        let num: f32 = num_s.trim().parse().context("Invalid fraction numerator")?;
+        let den: f32 = den_s
+            .trim()
+            .parse()
+            .context("Invalid fraction denominator")?;
+        ensure!(
+            den > 0.0 && den.is_finite(),
+            "Fraction denominator must be positive"
+        );
+        num / den
+    } else {
+        trimmed
+            .parse::<f32>()
+            .context("Enter decimal (0..0.99) or fraction (e.g. 1/2, 1/3, 2/3, 3/4)")?
+    };
+    ensure!(
+        value.is_finite() && (0.0..=0.99).contains(&value),
+        "Sub-step offset must be within 0.00..=0.99 (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4)"
+    );
+    Ok((value * 10_000.0).round() / 10_000.0)
+}
+
+/// Format a sub-step offset compactly, recognizing common fractions (`1/4`, `1/3`, `1/2`, `2/3`, `3/4`).
+pub(crate) fn format_sub_step_offset(offset: f32) -> String {
+    let clamped = offset.clamp(0.0, 0.9999);
+    const NAMED: &[(f32, &str)] = &[
+        (0.0, "0 (on grid)"),
+        (0.25, "+1/4 (0.25)"),
+        (1.0 / 3.0, "+1/3 (0.33)"),
+        (0.5, "+1/2 (0.50)"),
+        (2.0 / 3.0, "+2/3 (0.67)"),
+        (0.75, "+3/4 (0.75)"),
+    ];
+    for &(pos, label) in NAMED {
+        if (clamped - pos).abs() < 0.005 {
+            return label.into();
+        }
+    }
+    format!("+{clamped:.2}s")
+}
+
+/// Choose the midpoint of the largest open gap in `[0.0, 1.0)` among existing event offsets.
+fn next_sub_step_offset(events: &[NoteEvent]) -> f32 {
+    let mut pts: Vec<f32> = events.iter().map(|e| e.offset.clamp(0.0, 0.9999)).collect();
+    pts.sort_by(|a, b| a.total_cmp(b));
+    let mut best_gap = -1.0f32;
+    let mut best_mid = 0.5f32;
+    if let Some(&first) = pts.first() {
+        if first > best_gap {
+            best_gap = first;
+            best_mid = first * 0.5;
+        }
+    }
+    for pair in pts.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap > best_gap + 1e-4 {
+            best_gap = gap;
+            best_mid = (pair[0] + pair[1]) * 0.5;
+        }
+    }
+    if let Some(&last) = pts.last() {
+        let tail = 1.0 - last;
+        if tail > best_gap + 1e-4 {
+            best_mid = (last + 1.0) * 0.5;
+        }
+    }
+    ((best_mid * 10_000.0).round() / 10_000.0).clamp(0.0, MAX_SUB_STEP_OFFSET)
+}
+
 /// Authoritative location of one voice inside a step's `Vec<NoteEvent>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StepVoiceSlot {
@@ -222,6 +312,69 @@ impl App {
         (project.root_midi, project.scale.as_slice())
     }
 
+    /// Resolve the time signature active for the current editing scope, placement, or section
+    /// via `project.time_signature_for(song_step, owner)`.
+    pub(crate) fn editing_time_signature(&self) -> cadence_core::music::TimeSignature {
+        let project = self.doc.project();
+        if let EditScope::Placement(pid) = self.scope {
+            if let Some(block) = self.block(pid) {
+                if let Some(pl) = block.as_play() {
+                    let song_step = (i64::from(pl.start_step) + self.cursor as i64).max(0) as u64;
+                    let owner =
+                        project.conductor_owner(song_step, pl.context, block.home.instance());
+                    return project.time_signature_for(song_step, owner);
+                }
+            }
+        }
+        if let Some(node_id) = self.selected_node {
+            if let Some(pid) = self.selected_placement {
+                if let Some(block) = self.block(pid) {
+                    if let Some(pl) = block.as_play() {
+                        if pl.node == node_id || project.derives_from(pl.node, node_id) {
+                            let local = (self.cursor as i64)
+                                .min(i64::from(pl.length_steps.saturating_sub(1)));
+                            let song_step = (i64::from(pl.start_step) + local).max(0) as u64;
+                            let owner = project.conductor_owner(
+                                song_step,
+                                pl.context,
+                                block.home.instance(),
+                            );
+                            return project.time_signature_for(song_step, owner);
+                        }
+                    }
+                }
+            }
+            let sheets = project.sheets();
+            let mut common_meter: Option<cadence_core::music::TimeSignature> = None;
+            let mut saw_any = false;
+            for lane in &project.lanes {
+                for played in sheets.lane(lane.id) {
+                    let Some(pl) = played.as_play() else {
+                        continue;
+                    };
+                    if pl.node != node_id && !project.derives_from(pl.node, node_id) {
+                        continue;
+                    }
+                    let song_step = u64::from(played.from);
+                    let owner = project.conductor_owner(song_step, pl.context, played.instance);
+                    let meter = project.time_signature_for(song_step, owner);
+                    saw_any = true;
+                    match common_meter {
+                        None => common_meter = Some(meter),
+                        Some(prev) if prev == meter => {}
+                        Some(_) => return project.time_signature,
+                    }
+                }
+            }
+            if saw_any {
+                if let Some(meter) = common_meter {
+                    return meter;
+                }
+            }
+        }
+        project.time_signature
+    }
+
     /// MIDI note corresponding to `pitch` in the active editing key.
     pub(crate) fn editing_midi_of(&self, pitch: Pitch) -> u8 {
         let (root_midi, scale) = self.editing_key();
@@ -270,7 +423,7 @@ impl App {
             (Some(pl), Some(played)) => {
                 project.conductor_owner(song_step, pl.context, played.instance)
             }
-            _ => None,
+            _ => project.conductor_at(song_step),
         };
         let ctx = project.context_for(
             song_step,
@@ -843,6 +996,192 @@ impl App {
         Ok(out)
     }
 
+    /// Shift the focused note event's sub-step micro-timing offset (`(`/`)` musical grid snap,
+    /// `n`/`N` fine ±0.05 step), preserving focus on the moved sub-step event.
+    pub(crate) fn edit_selected_voice_offset(
+        &mut self,
+        direction: i8,
+        grid: bool,
+        coalesce: bool,
+    ) -> Result<Outcome> {
+        let mut events = self.current_notes()?;
+        if events.is_empty() {
+            self.status = "Empty step · press o or i to add a note first".into();
+            return Ok(Outcome::default());
+        }
+        let slot = self
+            .selected_slot_in(&events)
+            .unwrap_or(StepVoiceSlot::Event(0));
+        let idx = slot.event_index().min(events.len() - 1);
+        let cur = events[idx].offset;
+        let next = if grid {
+            const EPS: f32 = 1e-3;
+            if direction > 0 {
+                SUB_STEP_GRID
+                    .iter()
+                    .copied()
+                    .find(|&pos| pos > cur + EPS)
+                    .unwrap_or(*SUB_STEP_GRID.last().unwrap())
+            } else {
+                SUB_STEP_GRID
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&pos| pos < cur - EPS)
+                    .unwrap_or(0.0)
+            }
+        } else {
+            (((cur + f32::from(direction) * 0.05) * 100.0).round() / 100.0)
+                .clamp(0.0, MAX_SUB_STEP_OFFSET)
+        };
+        events[idx].offset = (next * 10_000.0).round() / 10_000.0;
+        let out = self.commit_step_coalesced(events.clone(), coalesce)?;
+        self.retrack_slot(&events, slot);
+        Ok(out)
+    }
+
+    /// Set the focused note event's exact sub-step offset (`0.0..=0.99`).
+    pub(crate) fn set_selected_voice_offset(&mut self, offset: f32) -> Result<Outcome> {
+        let mut events = self.current_notes()?;
+        if events.is_empty() {
+            self.status = "Empty step · press o or i to add a note first".into();
+            return Ok(Outcome::default());
+        }
+        let slot = self
+            .selected_slot_in(&events)
+            .unwrap_or(StepVoiceSlot::Event(0));
+        let idx = slot.event_index().min(events.len() - 1);
+        events[idx].offset = (offset.clamp(0.0, 0.99) * 10_000.0).round() / 10_000.0;
+        let edit = self.edits_for_current_notes(events.clone())?;
+        let out = self.apply(Action::Edit { edit })?;
+        self.retrack_slot(&events, slot);
+        Ok(out)
+    }
+
+    /// Add a new independent sub-step event on the current step (`O`, horizontal companion to `o`).
+    /// Places the new hit at the midpoint of the largest open offset gap in `[0.0, 1.0)` (e.g.
+    /// `+0.50` on a single downbeat note) and focuses it immediately.
+    pub(crate) fn add_sub_step_event(&mut self) -> Result<Outcome> {
+        ensure!(
+            self.can_edit_current_node_notes(),
+            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
+        );
+        let mut events = self.current_notes()?;
+        let step_u32 = self.cursor as u32;
+        let (target_slot, new_midi, new_vel, off_label) = if events.is_empty() {
+            let ev = NoteEvent::note(step_u32, self.first_note_pitch())
+                .with_velocity(DEFAULT_VELOCITY)
+                .with_gate(DEFAULT_GATE);
+            let midi = self.editing_midi_of(ev.pitch);
+            let vel = ev.velocity;
+            events.push(ev);
+            (
+                StepVoiceSlot::Event(0),
+                midi,
+                vel,
+                format_sub_step_offset(0.0),
+            )
+        } else {
+            ensure!(
+                events.len() < MAX_SUB_STEP_EVENTS,
+                "Step already has maximum {MAX_SUB_STEP_EVENTS} sub-step events"
+            );
+            let offset = next_sub_step_offset(&events);
+            let source_idx = self
+                .selected_slot_in(&events)
+                .map_or(0, StepVoiceSlot::event_index)
+                .min(events.len() - 1);
+            let base = &events[source_idx];
+            let ev = NoteEvent::note(step_u32, base.pitch)
+                .with_offset(offset)
+                .with_velocity((base.velocity * 0.85).clamp(0.15, 1.0))
+                .with_gate(base.gate.min(0.45));
+            let midi = self.editing_midi_of(ev.pitch);
+            let vel = ev.velocity;
+            let new_idx = events.len();
+            events.push(ev);
+            (
+                StepVoiceSlot::Event(new_idx),
+                midi,
+                vel,
+                format_sub_step_offset(offset),
+            )
+        };
+        let edit = self.edits_for_current_notes(events.clone())?;
+        let mut out = self.apply(Action::Edit { edit })?;
+        self.attach_note_audition(&mut out, new_midi, new_vel);
+        self.retrack_slot(&events, target_slot);
+        self.status = format!(
+            "Added sub-step hit at {off_label} ({} on step {}) · (/)/n move · v/V voice",
+            events.len(),
+            self.cursor + 1
+        );
+        Ok(out)
+    }
+
+    /// Cycle even sub-step subdivisions on the current step (`s`): `1 → 2 → 3 → 4 → 1`.
+    pub(crate) fn subdivide_current_step(&mut self) -> Result<Outcome> {
+        ensure!(
+            self.can_edit_current_node_notes(),
+            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
+        );
+        let existing = self.current_notes()?;
+        let step_u32 = self.cursor as u32;
+        let (base_pitch, base_vel, base_chord, base_cond, base_prob) =
+            if let Some(first) = existing.first() {
+                (
+                    first.pitch,
+                    first.velocity,
+                    first.chord.clone(),
+                    first.condition,
+                    first.probability,
+                )
+            } else {
+                (
+                    self.first_note_pitch(),
+                    DEFAULT_VELOCITY,
+                    Vec::new(),
+                    cadence_core::music::StepCondition::default(),
+                    1.0,
+                )
+            };
+        let next_count: usize = match existing.len() {
+            0 | 1 => 2,
+            2 => 3,
+            3 => 4,
+            _ => 1,
+        };
+        let gate = if next_count == 1 {
+            DEFAULT_GATE
+        } else {
+            ((0.9 / next_count as f32) * 100.0).round() / 100.0
+        };
+        let mut events = Vec::with_capacity(next_count);
+        for i in 0..next_count {
+            let offset = (((i as f32) / (next_count as f32)) * 10_000.0).round() / 10_000.0;
+            let mut ev = NoteEvent::note(step_u32, base_pitch)
+                .with_offset(offset)
+                .with_velocity(base_vel)
+                .with_gate(gate)
+                .with_condition(base_cond)
+                .with_probability(base_prob);
+            ev.chord = base_chord.clone();
+            events.push(ev);
+        }
+        let midi = self.editing_midi_of(base_pitch);
+        let edit = self.edits_for_current_notes(events.clone())?;
+        let mut out = self.apply(Action::Edit { edit })?;
+        self.attach_note_audition(&mut out, midi, base_vel);
+        self.retrack_slot(&events, StepVoiceSlot::Event(0));
+        self.status = match next_count {
+            1 => format!("Step {} → single hit (on grid)", self.cursor + 1),
+            2 => format!("Step {} subdivided ×2 (0, 1/2)", self.cursor + 1),
+            3 => format!("Step {} subdivided ×3 (0, 1/3, 2/3)", self.cursor + 1),
+            _ => format!("Step {} subdivided ×4 (0, 1/4, 1/2, 3/4)", self.cursor + 1),
+        };
+        Ok(out)
+    }
+
     /// Move a node's primary transform or generator parameter (fine or coarse).
     /// Automatable `NodeParam`s route through `nudge_param` so driven score parameters ride live
     /// values and macro overrides report consistently; structural parameters (`TimeScale`, `Every`,
@@ -1131,5 +1470,240 @@ mod tests {
         };
         assert!((var_ev.probability - 0.75).abs() < 1e-6);
         assert_eq!(var_ev.retrigger, 3);
+    }
+
+    #[test]
+    fn sub_step_edit_controls_add_subdivide_grid_nudge_voice_focus_and_undo() {
+        let mut project = Project::empty();
+        let ch_id = 1;
+        let inst_id = 2;
+        let node_id = 3;
+        let lane_id = 4;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: "Lead".into(),
+            channel: ch_id,
+            rack: cadence_core::rack::RackPatch::default_synth(),
+        });
+        project.nodes.push(Node::named(
+            node_id,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        project.lanes.push(Lane::new(lane_id, "Lead", inst_id));
+
+        let mut app = App::new_in_memory(project, PathBuf::from("/tmp/substep-edit.json")).unwrap();
+        app.apply(Action::SelectNode { node: node_id }).unwrap();
+        assert_eq!(app.cursor, 0);
+
+        // Enter Pattern Mode::Edit (`e`) and press `O` to add an independent sub-step hit at +0.50.
+        app.press_keys(["e", "O"]).unwrap();
+        let step0 = app.current_notes().unwrap();
+        assert_eq!(step0.len(), 2);
+        assert!((step0[0].offset - 0.0).abs() < 1e-4);
+        assert!((step0[1].offset - 0.5).abs() < 1e-4);
+
+        // Focus must sit strictly on the newly inserted +0.50 pill in SubStepNoteView.
+        let focused_offsets = |app: &App| -> Vec<f32> {
+            let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
+            fv.decks
+                .into_iter()
+                .find_map(|d| match d.view {
+                    crate::view::DeckView::Pattern(pv) => match pv.content {
+                        crate::view::PatternContentView::Notes { sub_notes, .. } => Some(
+                            sub_notes
+                                .into_iter()
+                                .filter(|sn| sn.focused_voice)
+                                .map(|sn| sn.offset)
+                                .collect(),
+                        ),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let foc = focused_offsets(&app);
+        assert_eq!(foc.len(), 1);
+        assert!((foc[0] - 0.5).abs() < 1e-4);
+
+        // `(` snaps to 1/3; `)` snaps to 1/2 then 2/3; `n` nudges +0.05; `N` nudges -0.05.
+        app.press_keys(["("]).unwrap();
+        assert!((app.current_notes().unwrap()[1].offset - (1.0 / 3.0)).abs() < 1e-3);
+        app.press_keys([")", ")"]).unwrap();
+        assert!((app.current_notes().unwrap()[1].offset - (2.0 / 3.0)).abs() < 1e-3);
+        app.press_keys(["n"]).unwrap();
+        assert!((app.current_notes().unwrap()[1].offset - 0.72).abs() < 1e-2);
+        app.press_keys(["N"]).unwrap();
+        assert!((app.current_notes().unwrap()[1].offset - 0.67).abs() < 1e-2);
+
+        // `v` cycles voice focus within Mode::Edit back onto the downbeat 0.00 pill.
+        app.press_keys(["v"]).unwrap();
+        let foc2 = focused_offsets(&app);
+        assert_eq!(foc2.len(), 1);
+        assert!((foc2[0] - 0.0).abs() < 1e-4);
+
+        // `s` cycles step subdivisions: 2 -> 3 -> 4 -> 1.
+        app.press_keys(["s"]).unwrap();
+        let ev3 = app.current_notes().unwrap();
+        assert_eq!(ev3.len(), 3);
+        assert!((ev3[1].offset - (1.0 / 3.0)).abs() < 1e-3);
+        assert!((ev3[2].offset - (2.0 / 3.0)).abs() < 1e-3);
+        app.press_keys(["s"]).unwrap();
+        let ev4 = app.current_notes().unwrap();
+        assert_eq!(ev4.len(), 4);
+        assert!((ev4[3].offset - 0.75).abs() < 1e-3);
+        app.press_keys(["s"]).unwrap();
+        let ev1 = app.current_notes().unwrap();
+        assert_eq!(ev1.len(), 1);
+        assert!((ev1[0].offset - 0.0).abs() < 1e-4);
+
+        // Exact fractional offset via ValueInputTarget::NoteOffset + Undo!
+        app.begin_note_offset_value_input().unwrap();
+        app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!((app.current_notes().unwrap()[0].offset - (2.0 / 3.0)).abs() < 1e-3);
+        app.press_keys(["u"]).unwrap();
+        assert!((app.current_notes().unwrap()[0].offset - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixed_meter_sections_project_bar_map_chrome_arrange_and_pattern_grid() {
+        use cadence_core::material::{ConductorSlots, Placement, Section, SectionInstance};
+        use cadence_core::music::TimeSignature;
+
+        let mut project = Project::empty();
+        project.bars = 12; // 4 bars 4/4 (64) + 4 bars 7/8 (56) + 4 bars 6/8 (48) = 168 steps
+        let ch_id = 1;
+        let inst_id = 2;
+        let node_7_8 = 3;
+        let lane_id = 4;
+        let sec_7_8 = 10;
+        let inst_7_8 = 11;
+        let sec_6_8 = 12;
+        let inst_6_8 = 13;
+        let pl_id = 14;
+        project
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ch_id,
+                cadence_core::mixer::ChannelKind::Audio,
+                "Main",
+            ));
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: "Lead".into(),
+            channel: ch_id,
+            rack: cadence_core::rack::RackPatch::default_synth(),
+        });
+        project.nodes.push(Node::named(
+            node_7_8,
+            "OddRiff",
+            NodeBody::Notes {
+                length_steps: 28, // 2 bars of 7/8
+                events: vec![NoteEvent::degree(0, 1), NoteEvent::degree(14, 5)],
+            },
+        ));
+        let mut lane = Lane::new(lane_id, "Lead", inst_id);
+        lane.placements
+            .push(Placement::new(pl_id, node_7_8, 64, 56));
+        project.lanes.push(lane);
+        project.sections.push(Section {
+            id: sec_7_8,
+            name: "Bridge".into(),
+            length_steps: 56, // 4 bars of 7/8
+            conductor: ConductorSlots {
+                time_signature: Some(TimeSignature::new(7, 8).unwrap()),
+                ..ConductorSlots::default()
+            },
+            values: Vec::new(),
+            items: Vec::new(),
+        });
+        project.sections.push(Section {
+            id: sec_6_8,
+            name: "Chorus".into(),
+            length_steps: 48, // 4 bars of 6/8
+            conductor: ConductorSlots {
+                time_signature: Some(TimeSignature::new(6, 8).unwrap()),
+                ..ConductorSlots::default()
+            },
+            values: Vec::new(),
+            items: Vec::new(),
+        });
+        project
+            .instances
+            .push(SectionInstance::new(inst_7_8, sec_7_8, 64));
+        project
+            .instances
+            .push(SectionInstance::new(inst_6_8, sec_6_8, 120));
+
+        assert_eq!(project.arrangement_steps(), 168);
+        let mut app = App::new_in_memory(project, PathBuf::from("/tmp/mixed-meter.json")).unwrap();
+
+        // ArrangeDeckView carries exact proportional ArrangeBarView spans with meter-change badges.
+        let snap = cadence_core::runtime::AudioSnapshot::default();
+        let fv = app.frame_view(&snap, "");
+        assert_eq!(fv.chrome.time_signature, "4/4");
+        let arrange = fv
+            .decks
+            .into_iter()
+            .find_map(|d| match d.view {
+                crate::view::DeckView::Arrange(a) => Some(a),
+                _ => None,
+            })
+            .expect("Arrange deck");
+        assert_eq!(arrange.bars.len(), 12);
+        assert_eq!(arrange.bars[0].length_steps, 16);
+        assert_eq!(arrange.bars[0].meter_change.as_deref(), Some("4/4"));
+        assert_eq!(arrange.bars[4].start_step, 64);
+        assert_eq!(arrange.bars[4].length_steps, 14);
+        assert_eq!(arrange.bars[4].steps_per_beat, 2);
+        assert_eq!(arrange.bars[4].meter_change.as_deref(), Some("7/8"));
+        assert_eq!(arrange.bars[8].start_step, 120);
+        assert_eq!(arrange.bars[8].length_steps, 12);
+        assert_eq!(arrange.bars[8].steps_per_beat, 6);
+        assert_eq!(arrange.bars[8].meter_change.as_deref(), Some("6/8"));
+
+        // Chrome at step 126 (bar 9, beat 2 of compound 6/8 = 6 steps/beat) shows 6/8 & 009.2.1.
+        let snap_6_8 = cadence_core::runtime::AudioSnapshot {
+            playing: true,
+            absolute_step: 126,
+            ..Default::default()
+        };
+        let fv_6_8 = app.frame_view(&snap_6_8, "");
+        assert_eq!(fv_6_8.chrome.time_signature, "6/8");
+        assert_eq!(fv_6_8.chrome.bar, 9);
+        assert_eq!(fv_6_8.chrome.beat, 2);
+        assert_eq!(fv_6_8.chrome.substep, 1);
+
+        // Opening OddRiff (placed only in 7/8 Bridge) sets Pattern grid to 14 steps/bar, 2 steps/beat,
+        // and `}` jumps by 14 steps instead of 16!
+        app.apply(Action::SelectNode { node: node_7_8 }).unwrap();
+        let pv = app
+            .frame_view(&snap, "")
+            .decks
+            .into_iter()
+            .find_map(|d| match d.view {
+                crate::view::DeckView::Pattern(p) => Some(p),
+                _ => None,
+            })
+            .expect("Pattern deck");
+        assert_eq!(pv.steps_per_bar, 14);
+        assert_eq!(pv.steps_per_beat, 2);
+        assert_eq!(app.cursor, 0);
+        app.press_keys(["}"]).unwrap();
+        assert_eq!(app.cursor, 14);
     }
 }

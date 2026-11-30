@@ -403,7 +403,7 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
         "HELP_ENTRIES must document only active Alt live-performance chords (not Alt+hjkl / Alt+Backspace)"
     );
 
-    // Zero raw `:cmd` leaks across the entire `?` Help overlay.
+    // Help overlay entries advertise only valid keyboard shortcuts.
     for entry in HELP_ENTRIES {
         for field in [entry.keys, entry.summary] {
             for token in field.split_whitespace() {
@@ -411,7 +411,7 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
                     !(token.starts_with(':')
                         && token.len() > 1
                         && token.as_bytes()[1].is_ascii_alphabetic()),
-                    "HELP_ENTRIES[{}] must not leak raw Ex command `{token}`: {field:?}",
+                    "HELP_ENTRIES[{}] must not advertise colon-prefixed token `{token}`: {field:?}",
                     entry.category
                 );
             }

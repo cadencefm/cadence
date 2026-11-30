@@ -1041,11 +1041,11 @@ mod tests {
 
     #[test]
     fn trim_path_tail_preserves_rightmost_folders_and_filename() {
-        let long_path = "/Users/eve/Workspace/cadence/tmp/arrangement-space/examples/midnight-pulse/project.json";
+        let long_path = "/Users/studio/projects/cadence/sessions/midnight-pulse/project.json";
         assert_eq!(trim_path_tail(long_path, 120), long_path);
         assert_eq!(
             trim_path_tail(long_path, 42),
-            "…/examples/midnight-pulse/project.json"
+            "…/sessions/midnight-pulse/project.json"
         );
         assert_eq!(
             trim_path_tail(long_path, 29),

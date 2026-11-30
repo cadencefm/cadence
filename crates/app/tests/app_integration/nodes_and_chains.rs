@@ -595,13 +595,14 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
 
     let warnings = app.project().check_control_warnings();
     assert!(
-        warnings.iter().any(|w| w.contains("same target")),
+        warnings.iter().any(|w| w.message.contains("same target")),
         "expected duplicate control target warning, got {warnings:?}"
     );
     assert!(
         warnings
             .iter()
-            .any(|w| w.contains("nonexistent_knob") && w.contains("does not match")),
+            .any(|w| w.target.as_deref() == Some("nonexistent_knob")
+                && w.message.contains("does not match")),
         "expected unresolved control target warning, got {warnings:?}"
     );
 

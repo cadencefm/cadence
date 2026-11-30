@@ -4,7 +4,7 @@
 
 *Iron Circuit* is Cadence's Acid Electro flagship showcase — channeling Drexciya, Aphex Twin's *Analord*, and Underground Resistance through dual sampled `TR-808` + `TR-909` `Rack` kits, a filtered Detroit chord `Sampler` Rack, native `AcidLowPass` 303 squelch, West-Coast wavefolded electro bass, nested `Group → Group` bus routing, all 8 native effects, and all 8 assignable Project Macros.
 
-![Iron Circuit Interactive 5-Column Signal Graph](../../docs/screenshots/02-signal-graph.png)
+![Iron Circuit Interactive 6-Column Signal Graph](../../docs/screenshots/02-signal-graph.png)
 
 ## Play & Perform
 
@@ -47,7 +47,7 @@ Once open:
   - `808 Kit` + `909 Kit` → **`Percussion` Group** (`Compressor` + `Drive(Tape)`) → **`Rhythm` Group** (joined by `Fold Bass`, `Eq` + `Compressor`) → `Master`.
   - `Acid 303` + `Electro Stab` + `Gate Pad` → **`Synths` Group** (`Eq`, sidechain `Duck` off the `808 Kick` lane) → `Master`.
   - **3 Parallel Returns:** `Dub Tape` (`Delay(Stereo)` 3/16 + `Eq`), `PingPong` (`Delay(PingPong)` 6/16), and `Room` (`Reverb`), driven by automated `ParamAddress::Send` turnaround throws.
-- **All 8 Native Effects & Modes (22 devices total):** `Drive(HardClip)` (`303 Diode`), `Drive(Fold)` (`West Fold`), `Drive(Tape)` (`Perc Tape` & `Master Tape`), rhythmic `Filter` (`Pad Gate` triggered by custom `env_pattern_id` `"Pad Gate Groove"`), `Chorus`, `Delay(Stereo)` + `Delay(PingPong)`, `Reverb`, `Compressor`, `Eq`, and unity-gain `Master` `Limiter` (`-0.8 dBFS` ceiling).
+- **All 8 Native Effects & Modes (22 devices total):** `Drive(HardClip)` (`303 Diode`), `Drive(Fold)` (`West Fold`), `Drive(Tape)` (`Perc Tape` & `Master Tape`), rhythmic `Filter` (`Pad Gate` triggered by custom `env_node_id` `"Pad Gate Groove"`), `Chorus`, `Delay(Stereo)` + `Delay(PingPong)`, `Reverb`, `Compressor`, `Eq`, and unity-gain `Master` `Limiter` (`-0.8 dBFS` ceiling).
 - **All 8 Assignable Project Macros (`M1..M8`):**
   - `M1 Acid Squelch` *(automated)* — 303 cutoff, resonance, filter env & `HardClip` drive
   - `M2 Fold Grit` *(automated)* — Fold Bass wavefolder drive, tone & synth cutoff

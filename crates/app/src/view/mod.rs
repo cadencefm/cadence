@@ -23,11 +23,12 @@ mod tests;
 
 pub use crate::{DevicesTab, MixerSlot, RackTab};
 pub use arrange::{
-    ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark,
-    ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
+    ArrangeBarView, ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow,
+    ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
 };
 pub use bank::{
-    BankDeckView, BankLaneGroup, BankPartEntry, BankPartStatus, BankPatternItem, BankSectionItem,
+    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
+    BankSectionItem,
 };
 pub use composition::{
     CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
@@ -112,7 +113,7 @@ pub struct LaneLayerView {
     pub lane_index: usize,
     pub key_char: char,
     pub overriding: bool,
-    pub parts: Vec<(usize, String, bool, bool)>,
+    pub launches: Vec<(usize, String, bool, bool)>,
 }
 
 /// Top transport bar, trail, mode/hints bar, and status line.
@@ -128,6 +129,7 @@ pub struct ChromeView {
     pub source_label: &'static str,
     pub playing: bool,
     pub bpm: f64,
+    pub time_signature: String,
     pub song_step: u64,
     pub song_step_smooth: Option<f64>,
     pub bar: u64,
@@ -225,18 +227,27 @@ pub(crate) fn format_db(peak: f32) -> String {
     cadence_core::dsp::format_db_value(peak)
 }
 
-pub(crate) fn loop_label(region: Option<(u32, u32)>, end_rule: EndRule) -> String {
+pub(crate) fn loop_label(
+    region: Option<(u32, u32)>,
+    end_rule: EndRule,
+    bar_map: &cadence_core::material::BarMap,
+) -> String {
     match region {
         None => match end_rule {
             EndRule::Loop => "loop song".into(),
             EndRule::Stop | EndRule::Continue => "no loop".into(),
         },
-        Some((start_step, end_step))
-            if start_step.is_multiple_of(16) && end_step.is_multiple_of(16) =>
-        {
-            format!("loop B{:02}–{:02}", start_step / 16 + 1, end_step / 16)
+        Some((start_step, end_step)) => {
+            let start_span = bar_map.bar_at_step(u64::from(start_step));
+            let end_bar = bar_map.bars_covering(u64::from(end_step));
+            let aligned_start = u64::from(start_step) == start_span.start_step;
+            let aligned_end = u64::from(end_step) == bar_map.bar_start(end_bar);
+            if aligned_start && aligned_end && end_bar > start_span.bar {
+                format!("loop B{:02}–{:02}", start_span.bar + 1, end_bar)
+            } else {
+                format!("loop s{}–{}", start_step + 1, end_step)
+            }
         }
-        Some((start_step, end_step)) => format!("loop s{}–{}", start_step + 1, end_step),
     }
 }
 
@@ -380,7 +391,7 @@ impl App {
             lane_index,
             key_char,
             overriding: active_ov.is_some(),
-            parts,
+            launches: parts,
         })
     }
 
@@ -398,10 +409,11 @@ impl App {
             self.song_position(self.observed_transport_step(snapshot))
         };
         let song_step_smooth = self.song_position_smooth(snapshot);
+        let bar_map = self.project().bar_map();
         let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
-            loop_label(Some((0, aud.length as u32)), self.end_rule())
+            loop_label(Some((0, aud.length as u32)), self.end_rule(), &bar_map)
         } else {
-            loop_label(self.playing_loop(), self.end_rule())
+            loop_label(self.playing_loop(), self.end_rule(), &bar_map)
         };
         let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
         let master_meter = snapshot.channel_meter(ChannelRef::Master);
@@ -429,7 +441,7 @@ impl App {
             cadence_core::runtime::CapturePhase::Idle => None,
             cadence_core::runtime::CapturePhase::Armed => {
                 if let Some(req) = &self.recording.active_request {
-                    let bar = req.punch_in_song_step / 16 + 1;
+                    let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
                     } else {
@@ -449,13 +461,12 @@ impl App {
                 let secs = frames as f32 / sr as f32;
                 if let Some(req) = &self.recording.active_request {
                     if let Some(end) = req.punch_out_abs_step {
-                        let total_bars = end
-                            .saturating_sub(req.punch_in_abs_step)
-                            .div_ceil(16)
-                            .max(1);
-                        let done_bars =
-                            (snapshot.absolute_step.saturating_sub(req.punch_in_abs_step) / 16 + 1)
-                                .min(total_bars);
+                        let bar_map = self.project().bar_map();
+                        let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
+                        let end_bar = bar_map.bars_covering(end);
+                        let total_bars = end_bar.saturating_sub(start_bar).max(1);
+                        let cur_bar = bar_map.bar_at_step(snapshot.absolute_step).bar;
+                        let done_bars = (cur_bar.saturating_sub(start_bar) + 1).min(total_bars);
                         Some(format!("● REC {done_bars}/{total_bars}B · {secs:.1}s"))
                     } else {
                         Some(format!("● REC · {secs:.1}s"))
@@ -467,8 +478,9 @@ impl App {
             cadence_core::runtime::CapturePhase::Finishing => Some("● REC · saving…".into()),
         };
 
-        // The key shown is the key at the playhead: a section may set its own.
+        // The key and meter shown are those at the playhead: a section may set its own.
         let (key_root, key_scale) = self.project().key_at(song_step);
+        let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
         ChromeView {
             theme: self.config.theme,
             title: self.project().title.clone(),
@@ -480,11 +492,12 @@ impl App {
             source_label,
             playing: snapshot.playing,
             bpm: self.project().tempo_at(song_step, self.live.live_values()),
+            time_signature: self.project().time_signature_at(song_step).label(),
             song_step,
             song_step_smooth,
-            bar: song_step / 16 + 1,
-            beat: (song_step % 16) / 4 + 1,
-            substep: song_step % 4 + 1,
+            bar: bar as u64,
+            beat: beat as u64,
+            substep: substep as u64,
             root_note: note_name(key_root),
             scale_name: scale_label(key_scale),
             song_context: self.song_context_label(song_step),

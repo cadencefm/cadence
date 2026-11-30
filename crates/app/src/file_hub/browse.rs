@@ -203,7 +203,7 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 Ok(take) => format!(
                     "Live Take · \"{}\" · {} bars · {} change{}",
                     take.header.project.title,
-                    take.steps().div_ceil(16).max(1),
+                    take.bars(),
                     take.events.len(),
                     if take.events.len() == 1 { "" } else { "s" }
                 ),

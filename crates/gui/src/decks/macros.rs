@@ -1,6 +1,6 @@
 //! GPU Assignable Project Macros Deck (`gk`):
 //! 8-slot studio Macro console (`M1..M8`) with tactile 270° rotary arc gauges,
-//! glowing live modulated ghost arcs when automated via `ModulationTarget::Macro`,
+//! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
@@ -224,9 +224,9 @@ fn draw_macro_card(
     let accent = theme.track_color(usize::from(slot.index));
     let automated = slot.effective_value.is_some();
     let card_bg = if slot.learning {
-        theme.accent.warning_key.with_alpha(0.16)
+        theme.surface.recessed.mix(theme.accent.warning_key, 0.22)
     } else if slot.selected {
-        accent.with_alpha(0.14)
+        theme.surface.recessed.mix(accent, 0.20)
     } else if slot.configured {
         theme.surface.recessed
     } else {
@@ -364,7 +364,7 @@ fn draw_macro_card(
             None,
         );
 
-        // Glowing live modulated ghost arc + dot when automated via `ModulationTarget::Macro`!
+        // Glowing live modulated ghost arc + dot when automated via `ParamAddress::Macro`.
         if let Some(eff) = slot.effective_value {
             if eff > 0.004 {
                 let eff_steps = ((eff * ARC_SEGMENTS as f32).ceil() as usize).max(2);

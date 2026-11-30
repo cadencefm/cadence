@@ -28,9 +28,7 @@ impl App {
     }
 
     pub(super) fn take_step_bar(&mut self, delta: isize) {
-        let total_bars = self
-            .current_take()
-            .map_or(0, |t| t.steps().div_ceil(16).max(1) as usize);
+        let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
         if delta < 0 {
             self.takes.cursor_bar = self.takes.cursor_bar.saturating_sub(delta.unsigned_abs());
         } else if total_bars > 0 {
@@ -44,9 +42,7 @@ impl App {
     }
 
     pub(super) fn take_toggle_visual_mark(&mut self) {
-        let total_bars = self
-            .current_take()
-            .map_or(0, |t| t.steps().div_ceil(16).max(1) as usize);
+        let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
         if total_bars == 0 {
             self.status = "No take to mark · tr arms take recording".into();
             return;
@@ -312,12 +308,12 @@ impl App {
             self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lanes.len() - 1);
             let lane = &lanes[self.view_state.bank_lane_idx];
             let entry = if lane.launch.is_empty() {
-                self.view_state.bank_part_idx = 0;
+                self.view_state.bank_launch_idx = 0;
                 None
             } else {
-                self.view_state.bank_part_idx =
-                    self.view_state.bank_part_idx.min(lane.launch.len() - 1);
-                Some(lane.launch[self.view_state.bank_part_idx])
+                self.view_state.bank_launch_idx =
+                    self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
+                Some(lane.launch[self.view_state.bank_launch_idx])
             };
             (lane.id, lane.instrument, entry)
         };
@@ -334,11 +330,11 @@ impl App {
 
     pub(super) fn bank_toggle_mode(&mut self) {
         self.view_state.bank_mode = match self.view_state.bank_mode {
-            BankMode::Parts => BankMode::Material,
-            BankMode::Material => BankMode::Parts,
+            BankMode::Launch => BankMode::Material,
+            BankMode::Material => BankMode::Launch,
         };
         self.status = match self.view_state.bank_mode {
-            BankMode::Parts => {
+            BankMode::Launch => {
                 "Bank · Launchpad (hjkl lane/slot · Enter launch · v material)".into()
             }
             BankMode::Material => {
@@ -387,11 +383,11 @@ impl App {
             return;
         };
         if delta > 0 {
-            if !slots.is_empty() && self.view_state.bank_part_idx + 1 < slots.len() {
-                self.view_state.bank_part_idx += 1;
+            if !slots.is_empty() && self.view_state.bank_launch_idx + 1 < slots.len() {
+                self.view_state.bank_launch_idx += 1;
             }
         } else if delta < 0 {
-            self.view_state.bank_part_idx = self.view_state.bank_part_idx.saturating_sub(1);
+            self.view_state.bank_launch_idx = self.view_state.bank_launch_idx.saturating_sub(1);
         }
         self.sync_bank_part_selection();
     }
@@ -403,7 +399,7 @@ impl App {
         if let Some(entry) = slots
             .get(
                 self.view_state
-                    .bank_part_idx
+                    .bank_launch_idx
                     .min(slots.len().saturating_sub(1)),
             )
             .cloned()
@@ -436,7 +432,7 @@ impl App {
         };
         if let Some(entry) = slots.get(
             self.view_state
-                .bank_part_idx
+                .bank_launch_idx
                 .min(slots.len().saturating_sub(1)),
         ) {
             self.begin_workflow(WorkflowKind::EditLaunchable {
@@ -455,7 +451,7 @@ impl App {
         };
         if let Some(entry) = slots.get(
             self.view_state
-                .bank_part_idx
+                .bank_launch_idx
                 .min(slots.len().saturating_sub(1)),
         ) {
             let res = self.apply(Action::DropLaunchable {
@@ -478,7 +474,7 @@ impl App {
         };
         if let Some(entry) = slots.get(
             self.view_state
-                .bank_part_idx
+                .bank_launch_idx
                 .min(slots.len().saturating_sub(1)),
         ) {
             let node = entry.node;

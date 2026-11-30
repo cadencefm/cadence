@@ -219,7 +219,7 @@ impl App {
                 "Compose (Arrange + Pattern)",
             ),
             2 => {
-                self.view_state.bank_mode = crate::BankMode::Parts;
+                self.view_state.bank_mode = crate::BankMode::Launch;
                 (
                     Layout::new(
                         vec![

@@ -7,7 +7,7 @@
 //! mix on the launch boundary.
 use super::{
     ContextMode, EventOrigin, Id, InstrumentInstance, Launchable, LiveFlags, MacroControl,
-    Modulation, PhaseMode, Project, VoiceSlots, STEPS_PER_BAR,
+    Modulation, PhaseMode, Project, VoiceSlots, MAX_BARS, MAX_STEPS_PER_BAR,
 };
 use crate::mixer::{Channel, ChannelKind};
 use crate::params::{AddressClass, ConductorSlotParam, ParamAddress};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 pub const LIVE_RING_BARS: usize = 64;
-pub const LIVE_RING_STEPS: u64 = (LIVE_RING_BARS * STEPS_PER_BAR) as u64;
+pub const LIVE_RING_STEPS: u64 = 1024;
 /// Synthetic instrument id used when auditioning in a project with no instruments.
 pub const AUDITION_INSTRUMENT_ID: Id = u64::MAX - 1;
 
@@ -218,10 +218,10 @@ impl Project {
         segments: &[LiveSegment<'_>],
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
-        self.compile_live_window_with_audition(
+        self.compile_live_steps_with_audition(
             flags,
             base,
-            LIVE_RING_BARS,
+            LIVE_RING_STEPS,
             segments,
             audition_patch,
         )
@@ -304,7 +304,7 @@ impl Project {
         Ok(())
     }
 
-    /// Compiles `[base, base + bars * 16)` into a ring of that length.
+    /// Compiles `bars` musical bars starting at `base` into a live ring score.
     pub fn compile_live_window(
         &self,
         flags: &LiveFlags,
@@ -315,7 +315,7 @@ impl Project {
         self.compile_live_window_with_audition(flags, base, bars, segments, None)
     }
 
-    /// Compiles `[base, base + bars * 16)` into a ring of that length, synthesizing
+    /// Compiles `bars` musical bars starting at `base` into a live ring score, synthesizing
     /// a temporary audition instrument if an [`Audition`] targets an absent id.
     pub fn compile_live_window_with_audition(
         &self,
@@ -326,11 +326,31 @@ impl Project {
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
         ensure!(
-            (1..=super::MAX_BARS).contains(&bars),
-            "Live window must be 1..{} bars",
-            super::MAX_BARS
+            (1..=MAX_BARS).contains(&bars),
+            "Live window must be 1..{MAX_BARS} bars"
         );
-        let ring = (bars * STEPS_PER_BAR) as u64;
+        let ring = (bars * self.time_signature.steps_per_bar()) as u64;
+        self.compile_live_steps_with_audition(flags, base, ring, segments, audition_patch)
+    }
+
+    /// Compiles `[base, base + ring_steps)` into a live ring score, synthesizing
+    /// a temporary audition instrument if an [`Audition`] targets an absent id.
+    pub fn compile_live_steps_with_audition(
+        &self,
+        flags: &LiveFlags,
+        base: u64,
+        ring_steps: u64,
+        segments: &[LiveSegment<'_>],
+        audition_patch: Option<RackPatch>,
+    ) -> Result<ScoreWindow> {
+        let max_ring = (MAX_BARS * MAX_STEPS_PER_BAR) as u64;
+        ensure!(
+            (1..=max_ring).contains(&ring_steps),
+            "Live window must be 1..={max_ring} steps"
+        );
+        let ring = ring_steps;
+        let spb = self.time_signature.steps_per_bar().max(1) as u64;
+        let bars = (ring.div_ceil(spb) as usize).clamp(1, MAX_BARS);
         ensure!(
             segments.first().is_some_and(|s| s.from <= base),
             "Live compile needs a segment covering its first step"
@@ -376,7 +396,7 @@ impl Project {
         } else {
             flags
         };
-        let mut out = statics.score_builder(bars, builder_flags)?;
+        let mut out = statics.score_builder(bars, ring as usize, builder_flags)?;
         let end = base + ring;
         let stop_at = if solo_audition_any {
             None
@@ -600,9 +620,9 @@ impl Project {
     /// a live ring window.
     ///
     /// Returns `false` when static/immediate sound or global state changed (`instruments`,
-    /// `mixer`, `ducks`, `bpm`, `root_midi`, `scale`, sound-bound `macros`, or sound
-    /// `modulations`), so live playback hears those changes immediately and `Take::compile`
-    /// swaps the static `ScoreWindow` at that step.
+    /// `mixer`, `ducks`, `bpm`, `time_signature`, `root_midi`, `scale`, sound-bound `macros`,
+    /// or sound `modulations`), so live playback hears those changes immediately and
+    /// `Take::compile` swaps the static `ScoreWindow` at that step.
     pub fn timeline_compatible(&self, next: &Project) -> bool {
         let sound_macros_equal = self
             .macros
@@ -626,6 +646,7 @@ impl Project {
             && self.mixer == next.mixer
             && self.ducks == next.ducks
             && self.bpm == next.bpm
+            && self.time_signature == next.time_signature
             && self.root_midi == next.root_midi
             && self.scale == next.scale
             && sound_macros_equal
@@ -652,8 +673,8 @@ impl Project {
     /// Returns `true` only when sound-only state changed (rack/mixer/effect parameters,
     /// sound-only macros, or uniform song `bpm` when no section/modulation tempo overrides
     /// exist) and all score-level state (`nodes`, `lanes`, `sections`, `instances`, `bars`,
-    /// `root_midi`, `scale`, `harmony`, `feel`, `end`, `ducks`, `modulations`, and
-    /// score-bound `macros`) is unchanged.
+    /// `time_signature`, `root_midi`, `scale`, `harmony`, `feel`, `end`, `ducks`, `modulations`,
+    /// and score-bound `macros`) is unchanged.
     pub fn sound_patch_compatible(&self, next: &Project) -> bool {
         let macros_compatible = self.macros.len() == next.macros.len()
             && self.macros.iter().zip(&next.macros).all(|(a, b)| {
@@ -698,6 +719,7 @@ impl Project {
             && self.sections == next.sections
             && self.instances == next.instances
             && self.bars == next.bars
+            && self.time_signature == next.time_signature
             && self.root_midi == next.root_midi
             && self.scale == next.scale
             && self.harmony == next.harmony
@@ -816,6 +838,12 @@ mod tests {
         });
         assert!(base.timeline_compatible(&with_score_mod));
         assert!(!base.sound_patch_compatible(&with_score_mod));
+
+        // 6. Song time_signature change invalidates both live timeline reuse and sound patching.
+        let mut meter_edit = base.clone();
+        meter_edit.time_signature = crate::music::TimeSignature::new(5, 4).unwrap();
+        assert!(!base.timeline_compatible(&meter_edit));
+        assert!(!base.sound_patch_compatible(&meter_edit));
     }
 
     #[test]

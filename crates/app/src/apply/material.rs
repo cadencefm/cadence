@@ -442,7 +442,15 @@ impl App {
                     exceptions: Vec::new(),
                 },
             }],
-            format!("Placed node at bar {}", start_step / 16 + 1),
+            format!(
+                "Placed node at bar {}",
+                self.doc
+                    .project()
+                    .bar_map()
+                    .bar_at_step(u64::from(start_step.max(0) as u32))
+                    .bar
+                    + 1
+            ),
         )?;
         self.show_workspace(Workspace::Arrange);
         self.select_placement(id)?;
@@ -490,17 +498,20 @@ impl App {
                 None
             }
         };
-        let song_steps = self.doc.project().bars as u32 * 16;
+        let song_steps = self.doc.project().arrangement_steps() as u32;
         let remaining = song_steps
             .checked_sub(start_step as u32)
             .context("Placement starts beyond the song")?;
         let duration_steps = duration_steps.unwrap_or(remaining);
-        let ids = self.doc.fresh_ids(5)?;
-        let (node_id, lane_id, new_instrument, channel, placement_id) =
-            (ids[0], ids[1], ids[2], ids[3], ids[4]);
-        let instrument = match sound {
-            PlacedSound::Instrument(id) => id,
-            PlacedSound::New(_) => new_instrument,
+        let (node_id, lane_id, placement_id, instrument, new_channel) = match &sound {
+            PlacedSound::Instrument(id) => {
+                let ids = self.doc.fresh_ids(3)?;
+                (ids[0], ids[1], ids[2], *id, None)
+            }
+            PlacedSound::New(_) => {
+                let ids = self.doc.fresh_ids(5)?;
+                (ids[0], ids[1], ids[4], ids[2], Some(ids[3]))
+            }
         };
         // Inline unnamed 1-pointer Notes node owned by the new placement (spec §3.1).
         let mut edits = vec![Edit::PutNode {
@@ -512,7 +523,7 @@ impl App {
                 },
             ),
         }];
-        if let Some(rack) = new_rack {
+        if let (Some(rack), Some(channel)) = (new_rack, new_channel) {
             edits.push(Edit::CreateChannel {
                 channel: Channel::new(channel, ChannelKind::Audio, name.clone()),
             });
@@ -1032,7 +1043,11 @@ impl App {
 
     /// The edit that makes the song long enough to hold `end_step`, if it is not already.
     pub(crate) fn grow_song_to(&self, end_step: u32) -> Vec<Edit> {
-        let bars = end_step.div_ceil(16) as usize;
+        let bars = self
+            .doc
+            .project()
+            .bar_map()
+            .bars_covering(u64::from(end_step));
         if bars > self.doc.project().bars {
             vec![Edit::SetBars { bars }]
         } else {
@@ -1081,7 +1096,16 @@ impl App {
             .clone();
         let id = self.doc.fresh_ids(1)?[0];
         let instance = SectionInstance::new(id, section.id, start_step);
-        let label = format!("Placed {} at bar {}", section.name, start_step / 16 + 1);
+        let label = format!(
+            "Placed {} at bar {}",
+            section.name,
+            self.doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(start_step))
+                .bar
+                + 1
+        );
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance });
         let out = self.commit(edits, label)?;
@@ -1109,7 +1133,11 @@ impl App {
             || !instance.values.is_empty();
         let label = format!(
             "Took {name} off bar {} · {left} left{}",
-            instance.start_step / 16 + 1,
+            project
+                .bar_map()
+                .bar_at_step(u64::from(instance.start_step))
+                .bar
+                + 1,
             if has_local {
                 " · what it played of its own went with it · u restores it"
             } else {
@@ -1143,7 +1171,11 @@ impl App {
             start_step,
             ..instance
         };
-        let label = format!("Moved {} to bar {}", section.name, start_step / 16 + 1);
+        let label = format!(
+            "Moved {} to bar {}",
+            section.name,
+            project.bar_map().bar_at_step(u64::from(start_step)).bar + 1
+        );
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance: moved });
         let out = self.commit(edits, label)?;
@@ -1201,11 +1233,16 @@ impl App {
             .section(section_id)
             .context("Section missing")?
             .clone();
+        let sec_spb = section
+            .conductor
+            .time_signature
+            .unwrap_or(self.doc.project().time_signature)
+            .steps_per_bar() as u32;
         section.length_steps = length_steps;
         let label = format!(
             "Resized {} → {} bars",
             section.name,
-            length_steps.div_ceil(16)
+            length_steps.div_ceil(sec_spb)
         );
         let out = self.commit_section_update(section, label)?;
         if self.arrange_canvas_focused() && self.selected_lane.is_some() {
@@ -1281,6 +1318,41 @@ impl App {
             None => format!("{} tempo → Song", section.name),
         };
         self.commit_section_update(section, label)
+    }
+
+    pub(super) fn apply_set_section_time_signature(
+        &mut self,
+        section_id: Id,
+        time_signature: Option<cadence_core::music::TimeSignature>,
+    ) -> Result<Outcome> {
+        if let Some(ts) = time_signature {
+            ts.validate()?;
+        }
+        let project = self.doc.project();
+        let mut section = project
+            .section(section_id)
+            .context("Section missing")?
+            .clone();
+        section.conductor.time_signature = time_signature;
+        let label = match time_signature {
+            Some(ts) => format!("{} meter → {ts}", section.name),
+            None => format!("{} meter → Song", section.name),
+        };
+        let mut candidate = project.clone();
+        if let Some(s) = candidate.sections.iter_mut().find(|s| s.id == section.id) {
+            s.conductor.time_signature = time_signature;
+        }
+        let min_steps = candidate.minimum_occupied_steps();
+        let candidate_map = candidate.bar_map();
+        let needed_bars = candidate_map
+            .bars_covering(min_steps)
+            .max(candidate.bars)
+            .min(cadence_core::material::MAX_BARS);
+        let mut edits = vec![Edit::PutSection { section }];
+        if needed_bars > project.bars {
+            edits.push(Edit::SetBars { bars: needed_bars });
+        }
+        self.commit(edits, label)
     }
 
     pub(super) fn apply_set_section_feel(
@@ -1438,7 +1510,9 @@ impl App {
             .checked_add(length_steps)
             .context("Silence range overflow")?;
         ensure!(
-            end_step <= (cadence_core::material::MAX_BARS * 16) as u32,
+            end_step
+                <= (cadence_core::material::MAX_BARS * cadence_core::material::MAX_STEPS_PER_BAR)
+                    as u32,
             "Silence range exceeds arrangement bounds"
         );
         let mut next_id = self.doc.fresh_ids(1)?[0];
@@ -1580,17 +1654,14 @@ impl App {
                 end_step,
                 &mut next_id,
             );
+            let bar = project.bar_map().bar_at_step(u64::from(start_step)).bar + 1;
             ensure!(
                 placements != lane_obj.placements,
                 "No section or song placement covers '{}' at bar {}",
                 lane_obj.name,
-                start_step / 16 + 1
+                bar
             );
-            let label = format!(
-                "Silenced {} at bar {} · u restores",
-                lane_obj.name,
-                start_step / 16 + 1
-            );
+            let label = format!("Silenced {} at bar {bar} · u restores", lane_obj.name);
             (
                 Edit::PutLane {
                     lane: Lane {
@@ -1928,10 +1999,10 @@ impl App {
         for dev in project.mixer.all_inserts() {
             if let cadence_core::mixer::EffectKind::Filter(mut patch) = dev.kind {
                 if patch
-                    .env_pattern_id
+                    .env_node_id
                     .is_some_and(|env_id| del_nodes.contains(&env_id))
                 {
-                    patch.env_pattern_id = None;
+                    patch.env_node_id = None;
                     edits.push(Edit::UpdateEffect {
                         device: dev.id,
                         name: None,
@@ -2133,6 +2204,37 @@ impl App {
         self.commit(vec![Edit::SetTempo { bpm }], format!("Tempo {bpm:.1} BPM"))
     }
 
+    /// Build atomic edits for changing the song time signature, expanding `bars` in the same
+    /// transaction if a shorter meter would otherwise clip existing placements or sections.
+    pub(crate) fn song_time_signature_edits(
+        &self,
+        time_signature: cadence_core::music::TimeSignature,
+    ) -> Vec<Edit> {
+        let project = self.doc.project();
+        let mut candidate = project.clone();
+        candidate.time_signature = time_signature;
+        let min_steps = candidate.minimum_occupied_steps();
+        let candidate_map = candidate.bar_map();
+        let needed_bars = candidate_map
+            .bars_covering(min_steps)
+            .max(project.bars)
+            .min(cadence_core::material::MAX_BARS);
+        let mut edits = vec![Edit::SetTimeSignature { time_signature }];
+        if needed_bars > project.bars {
+            edits.push(Edit::SetBars { bars: needed_bars });
+        }
+        edits
+    }
+
+    pub(super) fn apply_set_time_signature(
+        &mut self,
+        time_signature: cadence_core::music::TimeSignature,
+    ) -> Result<Outcome> {
+        time_signature.validate()?;
+        let edits = self.song_time_signature_edits(time_signature);
+        self.commit(edits, format!("Time signature {time_signature}"))
+    }
+
     pub(super) fn apply_set_bars(&mut self, bars: u32) -> Result<Outcome> {
         self.commit(
             vec![Edit::SetBars {
@@ -2247,7 +2349,7 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
             matches!(
                 dev.kind,
                 cadence_core::mixer::EffectKind::Filter(patch)
-                    if patch.env_pattern_id.is_some_and(|env_id| visited.contains(&env_id))
+                    if patch.env_node_id.is_some_and(|env_id| visited.contains(&env_id))
             )
         })
         .count();

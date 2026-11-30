@@ -448,7 +448,7 @@ impl ActiveEffect {
             (Self::Drive(fx), EffectKind::Drive(patch)) => fx.set_parameters(patch),
             (Self::Filter(fx), EffectKind::Filter(patch)) => {
                 let compiled = patch
-                    .env_pattern_id
+                    .env_node_id
                     .and_then(|_| score.mixer.filter_env_trigger(id))
                     .unwrap_or_else(|| score.mixer.resolve_filter_groove(patch.env_pattern));
                 fx.set_parameters_with_clock(patch, compiled, clock_pos, bpm);

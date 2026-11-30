@@ -1653,7 +1653,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     }
     dl.pop_clip();
 
-    // Footer action cue bar (zero :cmd leaks, 100% aligned with modeless spec).
+    // Footer action cue bar aligned with modal Edit grammar.
     let total_rows = view.device_rows.len() + view.mappings.len();
     let pos_text = format!("{}/{}", view.cursor + 1, total_rows.max(1));
     let (hint_left, pos_right) = footer.split_right(52.0);

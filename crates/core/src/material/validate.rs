@@ -5,8 +5,8 @@ use super::{
     NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
     DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
     MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS,
-    MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS, STEPS_PER_BAR, SWING_AMOUNT,
-    TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
 use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
 use crate::music::{self, StepChange, StepCondition};
@@ -601,6 +601,9 @@ impl Project {
             *TEMPO_BPM.start(),
             *TEMPO_BPM.end()
         );
+        self.time_signature
+            .validate()
+            .context("Invalid song time signature")?;
         valid_key(self.root_midi, &self.scale)?;
         ensure!(
             (1..=MAX_BARS).contains(&self.bars),
@@ -659,7 +662,7 @@ impl Project {
         )?;
 
         // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
-        let max_value_period = (MAX_BARS * STEPS_PER_BAR) as u32;
+        let max_value_period = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
         for node in &self.nodes {
             match &node.body {
                 NodeBody::Notes {
@@ -901,10 +904,11 @@ impl Project {
             let Some(section) = self.section(instance.section) else {
                 continue;
             };
+            let bar_map = self.bar_map();
             let owner = format!(
                 "the instance of '{}' at bar {}",
                 section.name,
-                instance.start_step / STEPS_PER_BAR as u32 + 1
+                bar_map.bar_at_step(u64::from(instance.start_step)).bar + 1
             );
             self.validate_conductor_slots(&instance.conductor, &owner)?;
             self.validate_pinned_values(&instance.values, &owner)?;
@@ -973,7 +977,7 @@ impl Project {
         // Validate filter envelope trigger nodes.
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(node_id) = patch.env_pattern_id {
+                if let Some(node_id) = patch.env_node_id {
                     let ntype = self
                         .node_type(node_id)
                         .with_context(|| format!("Filter envelope node {node_id} is missing"))?;
@@ -1022,6 +1026,10 @@ impl Project {
                 *SWING_AMOUNT.end()
             );
         }
+        if let Some(ts) = conductor.time_signature {
+            ts.validate()
+                .with_context(|| format!("Time signature of {owner}"))?;
+        }
         Ok(())
     }
 
@@ -1050,7 +1058,7 @@ impl Project {
         instance_ids: &HashSet<Id>,
         placement_ids: &mut HashSet<Id>,
     ) -> Result<()> {
-        let max_steps = (MAX_BARS * STEPS_PER_BAR) as u32;
+        let max_steps = (MAX_BARS * MAX_STEPS_PER_BAR) as u32;
         let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
         for item in items {
             let id = item.id();

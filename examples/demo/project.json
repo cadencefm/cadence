@@ -2,6 +2,10 @@
   "version": 2,
   "title": "Afterglow",
   "bpm": 128.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 53,
   "scale": [
     0,
@@ -7807,7 +7811,7 @@
                 "drive": 0.06,
                 "mix": 1.0,
                 "env_pattern": 8,
-                "env_pattern_id": 1,
+                "env_node_id": 1,
                 "env_amount": 0.0,
                 "env_decay_ms": 165.0
               }

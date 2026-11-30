@@ -1004,7 +1004,7 @@ fn gate_pad_rack() -> RackPatch {
 fn build_iron_circuit() -> Result<Project> {
     let ids = IdGen::new();
 
-    // ─── 1. Pattern IDs needed ahead of mixer (Filter env_pattern_id) ───
+    // ─── 1. Pattern IDs needed ahead of mixer (Filter env_node_id) ───
     let pat_pad_gate_groove = ids.next();
 
     // ─── 2. Mixer Architecture: Nested Group -> Group DAG + 3 Returns + Master ───
@@ -1379,7 +1379,7 @@ fn build_iron_circuit() -> Result<Project> {
                 drive: 0.16,
                 mix: 1.0,
                 env_pattern: 0,
-                env_pattern_id: Some(pat_pad_gate_groove),
+                env_node_id: Some(pat_pad_gate_groove),
                 env_amount: 2.35,
                 env_decay_ms: 170.0,
             }),
@@ -1543,7 +1543,7 @@ fn build_iron_circuit() -> Result<Project> {
             .collect()
     };
 
-    // 4a. Custom rhythmic FilterEnv trigger groove for `Gate Pad` (`env_pattern_id`)
+    // 4a. Custom rhythmic FilterEnv trigger groove for `Gate Pad` (`env_node_id`)
     // Syncopated 16-step electro gate: X . x X . x X . x . X x . X x .
     let gate_vels: [f32; 16] = [
         1.0, 0.0, 0.72, 0.92, 0.0, 0.68, 1.0, 0.0, 0.80, 0.0, 0.95, 0.62, 0.0, 0.86, 0.70, 0.0,
@@ -3166,6 +3166,7 @@ fn build_iron_circuit() -> Result<Project> {
         version: VERSION,
         title: "Iron Circuit".into(),
         bpm: 132.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: SCALE_A_MINOR.to_vec(),
         bars: 48,

@@ -353,17 +353,16 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     for _ in 0..8 {
         app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
             .unwrap();
-        let EffectKind::Filter(FilterPatch { env_pattern_id, .. }) =
-            app.effect(fx_id).unwrap().1.kind
+        let EffectKind::Filter(FilterPatch { env_node_id, .. }) = app.effect(fx_id).unwrap().1.kind
         else {
             panic!("expected Filter");
         };
         assert_ne!(
-            env_pattern_id,
+            env_node_id,
             Some(harmony_id),
             "FilterEnvSource cycler must skip Values(Degrees) nodes"
         );
-        seen.push(env_pattern_id);
+        seen.push(env_node_id);
     }
     app.press_keys(["Esc"]).unwrap();
     assert!(seen.contains(&Some(pulse_id)));
@@ -382,7 +381,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
                 && g.columns[e.from_col].nodes[e.from_row].target == GraphTarget::Node(pulse_id)
                 && g.columns[e.to_col].nodes[e.to_row].target == GraphTarget::Effect(fx_id)
         }),
-        "Signal Graph must render FilterPatch.env_pattern_id trigger cable to Effect node"
+        "Signal Graph must render FilterPatch.env_node_id trigger cable to Effect node"
     );
 
     // Pressing `e` on Filter FX node edits the FilterEnv cable cleanly (opens Detail::Effect on FilterEnvSource).

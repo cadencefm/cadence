@@ -828,7 +828,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node, Some(val_node));
 
-    // 2. FilterEnv `&` and `x`: add a Filter insert, bind custom env_pattern_id, test `&` menu & `x` unlink!
+    // 2. FilterEnv `&` and `x`: add a Filter insert, bind custom env_node_id, test `&` menu & `x` unlink!
     app.apply(Action::AddEffect {
         channel: ChannelRef::Master,
         kind: "filter".into(),
@@ -857,7 +857,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     .unwrap();
     assert!(matches!(
         app.effect(filter_id).unwrap().1.kind,
-        EffectKind::Filter(fp) if fp.env_pattern_id == Some(val_node)
+        EffectKind::Filter(fp) if fp.env_node_id == Some(val_node)
     ));
     // `&` opens FilterEnv links menu with Jump + Unlink options.
     app.control_cursor = env_src_idx;
@@ -891,7 +891,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     app.press_keys(["x"]).unwrap();
     assert!(matches!(
         app.effect(filter_id).unwrap().1.kind,
-        EffectKind::Filter(fp) if fp.env_pattern_id.is_none()
+        EffectKind::Filter(fp) if fp.env_node_id.is_none()
     ));
 
     // 3. Multi-chain `PickSiteForControlTransform`: Lead has multiple chain sites targeting Saw

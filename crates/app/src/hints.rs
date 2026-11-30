@@ -31,10 +31,10 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             ("j/k J/K", "pitch/oct"),
             ("h/l H/L", "gate"),
             (",/. </>", "vel"),
-            ("[/]", "accid"),
-            ("c/C", "cond"),
-            ("p/t", "prob/retrig"),
-            ("o/m", "chord/mute"),
+            ("(/)/n", "offset"),
+            ("o/O/s", "chord/sub/div"),
+            ("v/V", "voice"),
+            ("c/p/t", "cond/prob/ret"),
             ("x/X", "del"),
             ("w/b {/}", "note/bar"),
             ("i", "insert"),
@@ -77,7 +77,7 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             ("Bksp", "reset"),
             ("Esc", "normal"),
         ],
-        NormalScope::BankParts => vec![
+        NormalScope::BankLaunch => vec![
             ("j/k", "reorder lane"),
             ("u/U", "undo/redo"),
             ("Esc", "normal"),
@@ -420,7 +420,7 @@ pub(crate) fn normal_hints_for_scope(
             ("m/s/f", "mute/solo/fold"),
             ("v", "view"),
         ],
-        NormalScope::BankParts => vec![
+        NormalScope::BankLaunch => vec![
             ("hjkl", "lane/slot"),
             ("Enter/Shift+Enter", "launch/now"),
             ("e", "reorder"),

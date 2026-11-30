@@ -1310,7 +1310,7 @@ impl App {
                         .iter()
                         .position(|e| e.node == node_id)
                     {
-                        self.view_state.bank_part_idx = slot_idx;
+                        self.view_state.bank_launch_idx = slot_idx;
                     }
                 }
                 self.sync_bank_part_selection();
@@ -1499,7 +1499,8 @@ mod tests {
             })
             .max()
             .unwrap_or(0);
-        project.bars = ((next_free_step as usize) / 16 + 8).max(project.bars);
+        project.bars =
+            (project.bar_map().bars_covering(u64::from(next_free_step)) + 8).max(project.bars);
         let mut app = App::new_in_memory(project, "wf-commit.json".into()).unwrap();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);

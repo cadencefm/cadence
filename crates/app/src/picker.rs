@@ -290,7 +290,13 @@ impl App {
 
     pub(super) fn open_replace(&mut self, placement: Id, what: Replace) -> Result<Outcome> {
         let (lane, p) = self.placement(placement).context("Placement missing")?;
-        let bar = p.start_step.max(0) / 16 + 1;
+        let bar = self
+            .doc
+            .project()
+            .bar_map()
+            .bar_at_step(p.start_step.max(0) as u64)
+            .bar
+            + 1;
         let (title, current) = match what {
             Replace::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
             Replace::Instrument => (
@@ -423,7 +429,11 @@ impl App {
             .section(inst.section)
             .map_or("Section", |s| s.name.as_str())
             .to_string();
-        let bar = inst.start_step / 16 + 1;
+        let bar = project
+            .bar_map()
+            .bar_at_step(u64::from(inst.start_step))
+            .bar
+            + 1;
         let existing: Vec<(ParamAddress, f32)> = inst.values.clone();
         let all = self.all_bindable_macro_targets();
         ensure!(
@@ -595,7 +605,7 @@ impl App {
     pub(super) fn open_filter_env_source_picker(&mut self, device: Id) -> Result<Outcome> {
         let (_, dev) = self.effect(device).context("Effect missing")?;
         let current_node = match dev.kind {
-            cadence_core::mixer::EffectKind::Filter(fp) => fp.env_pattern_id,
+            cadence_core::mixer::EffectKind::Filter(fp) => fp.env_node_id,
             _ => bail!("Only Filter effects support a rhythmic envelope source"),
         };
         let dev_name = dev.name.clone();
@@ -2254,7 +2264,7 @@ impl App {
                             .iter()
                             .position(|e| e.node == chosen)
                         {
-                            self.view_state.bank_part_idx = slot_idx;
+                            self.view_state.bank_launch_idx = slot_idx;
                         }
                     }
                     self.sync_bank_part_selection();

@@ -195,11 +195,12 @@ impl App {
                     .selected_placement
                     .and_then(|id| self.block(id))
                     .filter(|block| block.lane == lane);
+                let bar_map = self.doc.project().bar_map();
                 let start_i64 = match (after, &under) {
                     (true, Some(block)) => {
                         i64::from(block.start_step()) + i64::from(block.length_steps())
                     }
-                    _ => i64::from(self.arrange_ui.step / 16 * 16),
+                    _ => bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as i64,
                 };
                 let start = u32::try_from(start_i64)
                     .ok()
@@ -207,7 +208,7 @@ impl App {
                 let end_step = start
                     .checked_add(placement.length_steps)
                     .context("Pasted placement extends past arrangement bounds")?;
-                let end_bar = (end_step as usize).div_ceil(16).max(1);
+                let end_bar = bar_map.bars_covering(u64::from(end_step));
                 ensure!(
                     end_bar <= cadence_core::material::MAX_BARS,
                     "Cannot paste placement past the {}-bar arrangement limit",
@@ -227,13 +228,14 @@ impl App {
                     edits.push(Edit::SetBars { bars: end_bar });
                 }
                 edits.push(self.put_placement_in(home, lane, placement)?);
-                let label = if start.is_multiple_of(16) {
-                    format!("Pasted '{node_name}' at bar {}", start / 16 + 1)
+                let span = bar_map.bar_at_step(u64::from(start));
+                let label = if u64::from(start) == span.start_step {
+                    format!("Pasted '{node_name}' at bar {}", span.bar + 1)
                 } else {
                     format!(
                         "Pasted '{node_name}' at bar {} · step {}",
-                        start / 16 + 1,
-                        start % 16 + 1
+                        span.bar + 1,
+                        u64::from(start) - span.start_step + 1
                     )
                 };
                 let out = self.commit(edits, label)?;

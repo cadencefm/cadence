@@ -270,6 +270,7 @@ fn cached_definition_clock_remaps_periods_and_local_clock_clamps_after_shrink() 
 
 #[test]
 fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
+    let map = cadence_core::material::BarMap::uniform(cadence_core::music::TimeSignature::COMMON);
     let page = arrange_page(
         FollowMode::Active,
         PlaybackClock::Song { step: 80.0 },
@@ -277,6 +278,7 @@ fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
         None,
         4,
         16,
+        &map,
     )
     .unwrap();
     assert_eq!((page.start, page.count, page.anchor), (64, 64, Some(80)));
@@ -287,6 +289,7 @@ fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
         None,
         4,
         16,
+        &map,
     )
     .unwrap();
     assert_eq!(looped, page);
@@ -297,14 +300,23 @@ fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
         None,
         4,
         16,
+        &map,
     )
     .unwrap();
     assert_eq!(rewind.start, 0);
     for mode in [FollowMode::Off, FollowMode::Suspended] {
         assert_eq!(
-            arrange_page(mode, PlaybackClock::Song { step: 80.0 }, 16, None, 4, 16)
-                .unwrap()
-                .start,
+            arrange_page(
+                mode,
+                PlaybackClock::Song { step: 80.0 },
+                16,
+                None,
+                4,
+                16,
+                &map,
+            )
+            .unwrap()
+            .start,
             0
         );
     }
@@ -319,6 +331,7 @@ fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
         None,
         4,
         16,
+        &map,
     )
     .unwrap();
     assert_eq!((preview.start, preview.origin), (0, PageOrigin::Editing));
@@ -370,13 +383,15 @@ fn invalid_clock_and_viewport_requests_reject_without_panics() {
     assert!(state
         .pattern_page_sized(&project, &flags, request(4, 80.0), 0, 0)
         .is_err());
+    let map = project.bar_map();
     assert!(arrange_page(
         FollowMode::Active,
         PlaybackClock::Song { step: 0.0 },
         0,
         None,
         0,
-        16
+        16,
+        &map,
     )
     .is_err());
     assert!(arrange_page(
@@ -389,7 +404,8 @@ fn invalid_clock_and_viewport_requests_reject_without_panics() {
         0,
         None,
         4,
-        16
+        16,
+        &map,
     )
     .is_err());
 }

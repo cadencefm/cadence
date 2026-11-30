@@ -53,27 +53,32 @@ impl App {
         sample_rate: u32,
     ) -> Result<ExportRequest> {
         self.ensure_samples_ready()?;
-        let project_bars = self.doc.project().bars as u32;
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
+        let project_bars = project.bars as u32;
+        let full_steps = project.arrangement_steps().max(1) as u64;
         let (start_step, steps, bars, use_take) = match scope {
-            ExportScopeKind::FullSong => (0, u64::from(project_bars) * 16, project_bars, false),
+            ExportScopeKind::FullSong => (0, full_steps, project_bars, false),
             ExportScopeKind::LoopRegion => {
                 if let Some((start, end)) = self.playing_loop() {
-                    let len = u64::from(end.saturating_sub(start)).max(16);
-                    (u64::from(start), len, len.div_ceil(16) as u32, false)
+                    let len = u64::from(end.saturating_sub(start)).max(1);
+                    let start_bar = bar_map.bar_at_step(u64::from(start)).bar;
+                    let end_bar = bar_map.bars_covering(u64::from(end)).max(start_bar + 1);
+                    (u64::from(start), len, (end_bar - start_bar) as u32, false)
                 } else {
-                    (0, u64::from(project_bars) * 16, project_bars, false)
+                    (0, full_steps, project_bars, false)
                 }
             }
             ExportScopeKind::CustomBars => {
                 let b = custom_bars.clamp(1, 1024);
-                (0, u64::from(b) * 16, b, false)
+                (0, bar_map.bar_start(b as usize), b, false)
             }
             ExportScopeKind::ActiveTake => {
                 let take = self
                     .current_take()
                     .context("No recorded take yet · play a performance first")?;
-                let len = take.steps().max(16);
-                (0, len, len.div_ceil(16) as u32, true)
+                let len = take.steps().max(take.steps_per_bar());
+                (0, len, take.bars() as u32, true)
             }
         };
         Ok(ExportRequest {

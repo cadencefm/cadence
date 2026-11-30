@@ -311,6 +311,15 @@ mod tests {
             song_bars: 8,
             page_start_step: 0,
             page_steps: 128,
+            bars: (0..8)
+                .map(|i| cadence_app::view::ArrangeBarView {
+                    bar_number: i + 1,
+                    start_step: (i * 16) as u32,
+                    length_steps: 16,
+                    steps_per_beat: 4,
+                    meter_change: None,
+                })
+                .collect(),
             cursor_step: 0,
             selected_lane: Some(1),
             playhead_step: None,

@@ -7,7 +7,7 @@ use super::{
 use crate::mixer::{
     Channel, ChannelKind, ChannelParam, ChannelRef, Duck, EffectDevice, MasterChannel,
 };
-use crate::music::{EndRule, NoteEvent};
+use crate::music::{EndRule, NoteEvent, TimeSignature};
 use crate::params::{ParamAddress, ValueMode};
 use crate::rack::RackPatch;
 
@@ -17,6 +17,7 @@ impl Project {
             version: VERSION,
             title: "Untitled".into(),
             bpm: 128.0,
+            time_signature: TimeSignature::COMMON,
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
             bars: 16,

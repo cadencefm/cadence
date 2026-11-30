@@ -32,6 +32,7 @@ pub enum ControlTarget {
     },
     Placement(Id),
     PlacementScope(Id),
+    SectionTimeSignature(Id),
     PlacementContext(Id),
     PlacementVoice {
         placement: Id,
@@ -922,7 +923,7 @@ impl App {
                     let is_filter =
                         matches!(device.kind, cadence_core::mixer::EffectKind::Filter(_));
                     let custom_node_id = match device.kind {
-                        cadence_core::mixer::EffectKind::Filter(p) => p.env_pattern_id,
+                        cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
                         _ => None,
                     };
                     for p in device.parameter_descriptors() {
@@ -1399,6 +1400,16 @@ impl App {
                                 controlled: self.param_is_controlled(addr),
                             });
                         }
+                        let meter_display = project
+                            .section(placed.section)
+                            .and_then(|s| s.conductor.time_signature)
+                            .map_or_else(|| "Inherited".into(), |ts| ts.label());
+                        result.push(text(
+                            "SECTION",
+                            &format!("{} Meter", placed.name),
+                            meter_display,
+                            ControlTarget::SectionTimeSignature(placed.section),
+                        ));
                         if let Some(sec) = project.section(placed.section) {
                             for &(addr, val) in &sec.values {
                                 result.push(text(
@@ -1554,7 +1565,12 @@ impl App {
                     .and_then(|i| Some((i, project.section(i.section)?)))
                 {
                     Some((inst, sec)) => {
-                        format!("Instance · {} (B{})", sec.name, inst.start_step / 16 + 1)
+                        let bar = project
+                            .bar_map()
+                            .bar_at_step(u64::from(inst.start_step))
+                            .bar
+                            + 1;
+                        format!("Instance · {} (B{bar})", sec.name)
                     }
                     None => format!("Instance #{inst_id} (missing → Follow)"),
                 }
@@ -1577,6 +1593,8 @@ impl App {
     }
 
     pub(crate) fn format_placement_starts(&self, start_step: i32, home: Home) -> String {
+        let project = self.doc.project();
+        let bar_map = project.bar_map();
         let song_pos = if start_step < 0 {
             let steps = -start_step;
             format!(
@@ -1584,7 +1602,9 @@ impl App {
                 if steps == 1 { "" } else { "s" }
             )
         } else {
-            format!("bar {} · step {}", start_step / 16 + 1, start_step % 16 + 1)
+            let span = bar_map.bar_at_step(start_step as u64);
+            let step_in_bar = (start_step as u64 - span.start_step) + 1;
+            format!("bar {} · step {step_in_bar}", span.bar + 1)
         };
         let Some(placed) = self.placed_section_of(home) else {
             return song_pos;
@@ -1595,8 +1615,13 @@ impl App {
             let suffix = if steps == 1 { "" } else { "s" };
             format!("{song_pos} (-{steps} step{suffix} before {})", placed.name)
         } else {
-            let sec_bar = local / 16 + 1;
-            let sec_step = local % 16 + 1;
+            let sec_spb = project
+                .section(placed.section)
+                .and_then(|s| s.conductor.time_signature)
+                .unwrap_or(project.time_signature)
+                .steps_per_bar() as i64;
+            let sec_bar = local / sec_spb + 1;
+            let sec_step = local % sec_spb + 1;
             if sec_step == 1 {
                 format!("{song_pos} ({} bar {sec_bar})", placed.name)
             } else {
@@ -1789,7 +1814,7 @@ impl App {
             }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
-                    cadence_core::mixer::EffectKind::Filter(p) => p.env_pattern_id,
+                    cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
                     _ => return Ok(Outcome::default()),
                 };
                 let mut candidates: Vec<Option<Id>> = vec![None];
@@ -1818,12 +1843,35 @@ impl App {
                     Home::Song => Ok(Outcome::default()),
                 }
             }
+            ControlTarget::SectionTimeSignature(section_id) => {
+                let cur = self
+                    .doc
+                    .project()
+                    .section(section_id)
+                    .context("Section missing")?
+                    .conductor
+                    .time_signature;
+                let mut choices: Vec<Option<cadence_core::music::TimeSignature>> = vec![None];
+                choices.extend(
+                    cadence_core::music::TimeSignature::PRESETS
+                        .iter()
+                        .copied()
+                        .map(Some),
+                );
+                let idx = choices.iter().position(|&c| c == cur).unwrap_or(0) as isize;
+                let step = if coarse { 3 } else { 1 } * isize::from(direction.signum());
+                let next = (idx + step).rem_euclid(choices.len() as isize) as usize;
+                self.apply(Action::SetSectionTimeSignature {
+                    section: section_id,
+                    time_signature: choices[next],
+                })
+            }
             ControlTarget::PlacementStart(id) => {
-                let shift = i64::from(direction) * if coarse { 16 } else { 4 };
+                let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 self.reshape_placement(id, shift, 0, coalesce)
             }
             ControlTarget::PlacementLength(id) => {
-                let resize = i64::from(direction) * if coarse { 16 } else { 4 };
+                let resize = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 self.reshape_placement(id, 0, resize, coalesce)
             }
             ControlTarget::PlacementPhase(id) => {
@@ -1844,7 +1892,12 @@ impl App {
                 let block = self.block(id).context("Placement missing")?;
                 let cur_phase = block.phase().context("Silence block has no offset")?;
                 let cur_offset = block.offset_steps().unwrap_or(0);
-                let step = i32::from(direction) * if coarse { 16 } else { 1 };
+                let step = i32::from(direction)
+                    * if coarse {
+                        self.placement_nudge_stride(id, true) as i32
+                    } else {
+                        1
+                    };
                 let offset = (cur_offset + step).clamp(-1_048_576, 1_048_576);
                 self.commit_coalesced(
                     vec![self.put_placement_clock(id, cur_phase, offset)?],
@@ -2075,6 +2128,12 @@ impl App {
                     Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
                     Home::Section(_) | Home::Song => Ok(Outcome::default()),
                 }
+            }
+            ControlTarget::SectionTimeSignature(section_id) => {
+                self.apply(Action::SetSectionTimeSignature {
+                    section: section_id,
+                    time_signature: None,
+                })
             }
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;

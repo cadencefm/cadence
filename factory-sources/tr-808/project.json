@@ -2,6 +2,10 @@
   "version": 2,
   "title": "TR-808",
   "bpm": 120.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 60,
   "scale": [
     0,

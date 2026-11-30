@@ -5,7 +5,6 @@ use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_core::mixer::{ChannelRef, EffectKind, MAX_MIXER_CHANNELS};
-use cadence_core::music::STEPS_PER_BAR;
 use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
 use cadence_core::score::ScoreWindow;
 use serde::{Deserialize, Serialize};
@@ -106,6 +105,14 @@ impl RenderSignalAccumulator {
     }
 }
 
+fn score_steps_for_bars(project: &ScoreWindow, bars: u32) -> u64 {
+    if usize::try_from(bars).ok() == Some(project.bars()) {
+        project.arrangement_steps() as u64
+    } else {
+        u64::from(bars) * project.time_signature.steps_per_bar() as u64
+    }
+}
+
 /// Render through the production engine and report pre-protection channel
 /// overloads plus exact PCM statistics. No normalization or corrective audio
 /// processing is added. Preparation and report allocation stay off the callback.
@@ -122,7 +129,7 @@ pub fn render_wav_with_samples_report(
     render_schedule_report(
         &[(0, project)],
         0,
-        u64::from(bars) * STEPS_PER_BAR as u64,
+        score_steps_for_bars(project, bars),
         samples,
         path,
         sample_rate,
@@ -143,7 +150,7 @@ pub fn render_measure_report(
     render_schedule_measure(
         &[(0, project)],
         0,
-        u64::from(bars) * STEPS_PER_BAR as u64,
+        score_steps_for_bars(project, bars),
         samples,
         sample_rate,
     )
@@ -593,8 +600,14 @@ fn render_schedule_validated(
         }
     }
     let (channels, effects) = engine.collect_render_telemetry();
+    let first = schedule[0].1;
+    let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
+        first.bars() as u32
+    } else {
+        steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
+    };
     Ok(RenderReport {
-        bars: steps.div_ceil(STEPS_PER_BAR as u64) as u32,
+        bars: report_bars,
         sample_rate,
         frames,
         channels,

@@ -40,6 +40,16 @@ pub struct Inheritance {
     pub feel: bool,
 }
 
+/// Resolved Conductor anchor for a placement or evaluation query.
+///
+/// Distinguishes anchoring to the Song's own conductor (ignoring section overrides) from
+/// anchoring to a specific section instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConductorAnchor {
+    Song,
+    Instance(InstanceAt),
+}
+
 /// Shared per-query memoization table across `evaluate_memoized`, `evaluate_notes_events_memoized`,
 /// and `evaluate_rhythm_offsets_memoized`. Keying by `(node_id, time, song_step)` preserves exact
 /// evaluation for subgraphs with driven score parameters (including `Swing`/`Ratchet` carry-over)
@@ -189,51 +199,78 @@ impl Project {
         instances
     }
 
-    /// Resolve which section instance supplies Conductor context (`key`, `harmony`, `feel`)
-    /// for a placement using `context` at `song_step`, given its sheet owner `owner`.
+    /// Resolve the active section instance (or Song) covering `song_step`.
+    pub fn conductor_at(&self, song_step: u64) -> ConductorAnchor {
+        self.instance_at(song_step)
+            .map_or(ConductorAnchor::Song, |(inst, _)| {
+                ConductorAnchor::Instance(InstanceAt::from(inst))
+            })
+    }
+
+    /// Resolve which conductor anchor (`Song` or a section `Instance`) supplies Conductor context
+    /// (`key`, `harmony`, `feel`, `time_signature`) for a placement using `context` at `song_step`,
+    /// given its sheet owner `owner`.
     pub fn conductor_owner(
         &self,
         song_step: u64,
         context: ContextMode,
         owner: Option<InstanceAt>,
-    ) -> Option<InstanceAt> {
+    ) -> ConductorAnchor {
         match context {
-            ContextMode::Follow => self
-                .instance_at(song_step)
-                .map(|(inst, _)| InstanceAt::from(inst)),
-            ContextMode::Own => owner,
-            ContextMode::Instance(id) => self.instance(id).map(InstanceAt::from).or_else(|| {
-                self.instance_at(song_step)
-                    .map(|(inst, _)| InstanceAt::from(inst))
-            }),
+            ContextMode::Follow => self.conductor_at(song_step),
+            ContextMode::Own => owner.map_or(ConductorAnchor::Song, ConductorAnchor::Instance),
+            ContextMode::Instance(id) => self
+                .instance(id)
+                .map(|inst| ConductorAnchor::Instance(InstanceAt::from(inst)))
+                .unwrap_or_else(|| self.conductor_at(song_step)),
         }
     }
 
     fn resolve_conductor(
         &self,
-        song_step: u64,
-        owner: Option<InstanceAt>,
+        anchor: ConductorAnchor,
     ) -> Option<(Option<&SectionInstance>, &Section, u32)> {
-        match owner {
-            Some(at) => {
+        match anchor {
+            ConductorAnchor::Song => None,
+            ConductorAnchor::Instance(at) => {
                 let inst = self.instance(at.id);
                 let sec = self.section(at.section)?;
                 Some((inst, sec, inst.map_or(at.start_step, |i| i.start_step)))
             }
-            None => self
-                .instance_at(song_step)
-                .map(|(inst, sec)| (Some(inst), sec, inst.start_step)),
         }
     }
 
     /// The key at `song_step`: `Instance.conductor.key` -> `Section.conductor.key` -> song key.
     pub fn key_at(&self, song_step: u64) -> (u8, &[i8]) {
-        self.key_for(song_step, None)
+        self.key_for(song_step, self.conductor_at(song_step))
     }
 
-    /// The key for an item at `song_step` with optional resolved conductor owner.
-    pub fn key_for(&self, song_step: u64, owner: Option<InstanceAt>) -> (u8, &[i8]) {
-        if let Some((inst, sec, _)) = self.resolve_conductor(song_step, owner) {
+    /// The time signature at `song_step`: `Instance.conductor.time_signature` ->
+    /// `Section.conductor.time_signature` -> `self.time_signature`.
+    pub fn time_signature_at(&self, song_step: u64) -> crate::music::TimeSignature {
+        self.time_signature_for(song_step, self.conductor_at(song_step))
+    }
+
+    /// The time signature for an item at `song_step` with a resolved conductor anchor.
+    pub fn time_signature_for(
+        &self,
+        _song_step: u64,
+        anchor: ConductorAnchor,
+    ) -> crate::music::TimeSignature {
+        if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
+            if let Some(ts) = inst
+                .and_then(|i| i.conductor.time_signature)
+                .or(sec.conductor.time_signature)
+            {
+                return ts;
+            }
+        }
+        self.time_signature
+    }
+
+    /// The key for an item at `song_step` with a resolved conductor anchor.
+    pub fn key_for(&self, _song_step: u64, anchor: ConductorAnchor) -> (u8, &[i8]) {
+        if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
             if let Some(key) = inst
                 .and_then(|i| i.conductor.key.as_ref())
                 .or(sec.conductor.key.as_ref())
@@ -246,13 +283,13 @@ impl Project {
 
     /// The harmony at `song_step`: `(curve_node_id, curve_time)`.
     pub fn harmony_at(&self, song_step: u64) -> Option<(Id, u64)> {
-        self.harmony_for(song_step, None)
+        self.harmony_for(song_step, self.conductor_at(song_step))
     }
 
     /// The harmony for an item at `song_step`: checks `Instance.conductor.harmony` ->
     /// `Section.conductor.harmony` -> song harmony, clamping negative pickup offsets to step `0`.
-    pub fn harmony_for(&self, song_step: u64, owner: Option<InstanceAt>) -> Option<(Id, u64)> {
-        if let Some((inst, sec, start_step)) = self.resolve_conductor(song_step, owner) {
+    pub fn harmony_for(&self, song_step: u64, anchor: ConductorAnchor) -> Option<(Id, u64)> {
+        if let Some((inst, sec, start_step)) = self.resolve_conductor(anchor) {
             if let Some(curve) = inst
                 .and_then(|i| i.conductor.harmony)
                 .or(sec.conductor.harmony)
@@ -302,7 +339,7 @@ impl Project {
     pub fn feel_for(
         &self,
         song_step: u64,
-        owner: Option<InstanceAt>,
+        anchor: ConductorAnchor,
         lane: &Lane,
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
@@ -321,7 +358,7 @@ impl Project {
         if let Some(feel) = self.resolve_param_native_at(lane_addr, Some(song_step), live_values) {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
         }
-        self.conductor_feel_at(song_step, owner, live_values)
+        self.conductor_feel_at(song_step, anchor, live_values)
     }
 
     /// Effective conductor swing feel (`0.0..=0.45`) at `song_step` (Section dynamic ->
@@ -329,10 +366,10 @@ impl Project {
     pub fn conductor_feel_at(
         &self,
         song_step: u64,
-        owner: Option<InstanceAt>,
+        anchor: ConductorAnchor,
         live_values: &[(ParamAddress, f32)],
     ) -> f32 {
-        if let Some((inst, sec, _)) = self.resolve_conductor(song_step, owner) {
+        if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
             let sec_addr = ParamAddress::Section {
                 section: sec.id,
                 slot: ConductorSlotParam::Feel,
@@ -381,20 +418,20 @@ impl Project {
 
     /// Context for a chain sounding at `song_step` following conductor context by time.
     pub fn context_at(&self, song_step: u64, inherits: Inheritance) -> EvalContext<'_> {
-        self.context_for(song_step, None, inherits, &[])
+        self.context_for(song_step, self.conductor_at(song_step), inherits, &[])
     }
 
-    /// Context for a chain sounding at `song_step` with optional resolved conductor owner
+    /// Context for a chain sounding at `song_step` with a resolved conductor anchor
     /// and active live parameter values.
     pub fn context_for<'a>(
         &'a self,
         song_step: u64,
-        owner: Option<InstanceAt>,
+        anchor: ConductorAnchor,
         inherits: Inheritance,
         live_values: &'a [(ParamAddress, f32)],
     ) -> EvalContext<'a> {
-        let (root_midi, scale) = self.key_for(song_step, owner);
-        let harmony = match self.harmony_for(song_step, owner) {
+        let (root_midi, scale) = self.key_for(song_step, anchor);
+        let harmony = match self.harmony_for(song_step, anchor) {
             Some((curve, time)) if inherits.harmony => self
                 .value_inner(curve, time as f64)
                 .map_or(0, |degrees| degrees.round() as i16),
@@ -1312,7 +1349,7 @@ impl Project {
         }
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(node) = patch.env_pattern_id {
+                if let Some(node) = patch.env_node_id {
                     visit(node, "effect", dev.id, &dev.name);
                 }
             }

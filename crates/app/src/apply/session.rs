@@ -151,14 +151,16 @@ impl App {
 
     pub(super) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
         self.ensure_samples_ready()?;
-        let bars = bars.unwrap_or(self.doc.project().bars as u32);
+        let project = self.doc.project();
+        let bars = bars.unwrap_or(project.bars as u32);
+        let steps = project.bar_map().bar_start(bars as usize);
         self.status = format!("Rendered {}", path.display());
         Ok(Outcome {
             export: Some(ExportRequest {
                 path,
                 bars,
                 start_step: 0,
-                steps: u64::from(bars) * 16,
+                steps,
                 sample_rate: 48_000,
                 mode: ExportMode::MasterWav,
                 use_take: false,
@@ -181,6 +183,7 @@ impl App {
             "status": self.status,
             "dirty": self.doc.dirty(),
             "bpm": self.doc.project().bpm,
+            "time_signature": self.doc.project().time_signature.label(),
             "project": self.doc.project(),
             "flags": self.doc.flags(),
             "selection": {
@@ -224,6 +227,7 @@ impl App {
             "playing": self.transport.playing,
             "step": self.transport.step,
             "bpm": self.doc.project().bpm,
+            "time_signature": self.doc.project().time_signature.label(),
             "status": self.status,
             "message": self.status,
             "dirty": self.doc.dirty(),

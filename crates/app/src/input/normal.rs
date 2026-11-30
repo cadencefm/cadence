@@ -28,7 +28,7 @@ impl App {
         }
         if self.bank_focused() {
             return match self.view_state.bank_mode {
-                BankMode::Parts => NormalScope::BankParts,
+                BankMode::Launch => NormalScope::BankLaunch,
                 BankMode::Material => NormalScope::BankMaterial,
             };
         }
@@ -139,11 +139,12 @@ impl App {
         match verb {
             NormalVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;
-                let bar = if self.transport.playing {
-                    self.song_step_heard() / 16 + 1
+                let step = if self.transport.playing {
+                    self.song_step_heard()
                 } else {
-                    u64::from(self.arrange_ui.step / 16 + 1)
+                    u64::from(self.arrange_ui.step)
                 };
+                let bar = self.doc.project().bar_map().bar_at_step(step).bar + 1;
                 self.status = if self.from_here {
                     format!("' From here armed · next pattern edit forks from bar {bar}")
                 } else {
@@ -228,7 +229,7 @@ impl App {
                 NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
                 NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
                 NormalScope::Macros => Some(self.activate_macro_focused()),
-                NormalScope::BankParts => {
+                NormalScope::BankLaunch => {
                     Some(self.bank_parts_launch(modifiers.contains(KeyModifiers::SHIFT)))
                 }
                 NormalScope::Sample => {
@@ -256,7 +257,7 @@ impl App {
                     }
                     NormalScope::DevicesAudio | NormalScope::DevicesMidi => {}
                     NormalScope::Macros => self.step_macro_slot(-(count as isize)),
-                    NormalScope::BankParts => self.bank_parts_step_part(-1),
+                    NormalScope::BankLaunch => self.bank_parts_step_part(-1),
                     NormalScope::BankMaterial => {
                         self.move_deck_focus(layout::Direction::Left);
                     }
@@ -278,13 +279,15 @@ impl App {
                     }
                     NormalScope::Mixer => self.move_selection(-(count as isize)),
                     NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                        let count = count.min(u32::MAX as usize / 16) as u32;
-                        let stride = if scope == NormalScope::ArrangePlacements {
-                            16 * count
+                        if scope == NormalScope::ArrangePlacements {
+                            let bar_map = self.doc.project().bar_map();
+                            let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+                            let target_bar = cur_bar.saturating_sub(count);
+                            self.arrange_ui.step = bar_map.bar_start(target_bar) as u32;
                         } else {
-                            count
-                        };
-                        self.arrange_ui.step = self.arrange_ui.step.saturating_sub(stride);
+                            let stride = count.min(u32::MAX as usize) as u32;
+                            self.arrange_ui.step = self.arrange_ui.step.saturating_sub(stride);
+                        }
                         self.select_at_cursor();
                     }
                     s if keymap::ScopeSet::PatternAll.matches(s) => {
@@ -303,7 +306,7 @@ impl App {
                     }
                     NormalScope::DevicesAudio | NormalScope::DevicesMidi => {}
                     NormalScope::Macros => self.step_macro_slot(count as isize),
-                    NormalScope::BankParts => self.bank_parts_step_part(1),
+                    NormalScope::BankLaunch => self.bank_parts_step_part(1),
                     NormalScope::BankMaterial => {
                         return Some(self.open_current());
                     }
@@ -325,17 +328,21 @@ impl App {
                     }
                     NormalScope::Mixer => self.move_selection(count as isize),
                     NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                        let count = count.min(u32::MAX as usize / 16) as u32;
-                        let stride = if scope == NormalScope::ArrangePlacements {
-                            16 * count
+                        let project = self.doc.project();
+                        let max_step = project.arrangement_steps().saturating_sub(1) as u32;
+                        if scope == NormalScope::ArrangePlacements {
+                            let bar_map = project.bar_map();
+                            let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+                            let target_bar = cur_bar
+                                .saturating_add(count)
+                                .min(project.bars.saturating_sub(1));
+                            self.arrange_ui.step =
+                                (bar_map.bar_start(target_bar) as u32).min(max_step);
                         } else {
-                            count
-                        };
-                        self.arrange_ui.step = self.arrange_ui.step.saturating_add(stride).min(
-                            (self.doc.project().bars as u32)
-                                .saturating_mul(16)
-                                .saturating_sub(1),
-                        );
+                            let stride = count.min(u32::MAX as usize) as u32;
+                            self.arrange_ui.step =
+                                self.arrange_ui.step.saturating_add(stride).min(max_step);
+                        }
                         self.select_at_cursor();
                     }
                     s if keymap::ScopeSet::PatternAll.matches(s) => {
@@ -360,7 +367,7 @@ impl App {
                         self.clamp_macro_binding_cursor();
                         self.step_macro_vertical(count.min(isize::MAX as usize) as isize, false);
                     }
-                    NormalScope::BankParts => self.bank_parts_step_lane(1),
+                    NormalScope::BankLaunch => self.bank_parts_step_lane(1),
                     NormalScope::Sample => self.step_sample_toolbar(count.max(1) as isize),
                     NormalScope::DetailInstrumentPatchbay => {
                         if let Detail::Instrument(id) = self.detail {
@@ -386,7 +393,7 @@ impl App {
                         self.clamp_macro_binding_cursor();
                         self.step_macro_vertical(-(count.min(isize::MAX as usize) as isize), false);
                     }
-                    NormalScope::BankParts => self.bank_parts_step_lane(-1),
+                    NormalScope::BankLaunch => self.bank_parts_step_lane(-1),
                     NormalScope::Sample => self.step_sample_toolbar(-(count.max(1) as isize)),
                     NormalScope::DetailInstrumentPatchbay => {
                         if let Detail::Instrument(id) = self.detail {
@@ -402,26 +409,26 @@ impl App {
                 None
             }
             NormalVerb::NavigatePagePrev => {
-                if scope == NormalScope::BankParts && self.bank_parts_empty_notice() {
+                if scope == NormalScope::BankLaunch && self.bank_parts_empty_notice() {
                     return Some(Ok(Outcome::default()));
                 }
                 Some(self.navigate_page(false, count))
             }
             NormalVerb::NavigatePageNext => {
-                if scope == NormalScope::BankParts && self.bank_parts_empty_notice() {
+                if scope == NormalScope::BankLaunch && self.bank_parts_empty_notice() {
                     return Some(Ok(Outcome::default()));
                 }
                 Some(self.navigate_page(true, count))
             }
             NormalVerb::NavigateEdgeStart => {
-                if scope == NormalScope::BankParts && self.bank_parts_empty_notice() {
+                if scope == NormalScope::BankLaunch && self.bank_parts_empty_notice() {
                     return Some(Ok(Outcome::default()));
                 }
                 self.navigate_edge(false);
                 None
             }
             NormalVerb::NavigateEdgeEnd => {
-                if scope == NormalScope::BankParts && self.bank_parts_empty_notice() {
+                if scope == NormalScope::BankLaunch && self.bank_parts_empty_notice() {
                     return Some(Ok(Outcome::default()));
                 }
                 self.navigate_edge(true);
@@ -468,14 +475,16 @@ impl App {
                 None
             }
             NormalVerb::JumpBarPrev => {
-                self.cursor = self.cursor.saturating_sub(16 * count);
+                let bar_steps = self.editing_time_signature().steps_per_bar();
+                self.cursor = self.cursor.saturating_sub(bar_steps.saturating_mul(count));
                 self.clamp_note_voice();
                 None
             }
             NormalVerb::JumpBarNext => {
+                let bar_steps = self.editing_time_signature().steps_per_bar();
                 self.cursor = self
                     .cursor
-                    .saturating_add(16 * count)
+                    .saturating_add(bar_steps.saturating_mul(count))
                     .min(self.current_length().saturating_sub(1));
                 self.clamp_note_voice();
                 None
@@ -542,7 +551,7 @@ impl App {
             NormalVerb::SetLoopStart => Some(self.set_loop_edge(false)),
             NormalVerb::SetLoopEnd => Some(self.set_loop_edge(true)),
             NormalVerb::ToggleLaneMute => {
-                if scope == NormalScope::BankParts {
+                if scope == NormalScope::BankLaunch {
                     return Some(self.bank_parts_toggle_mute());
                 }
                 let lane = self.selected_lane?;
@@ -552,7 +561,7 @@ impl App {
                 }))
             }
             NormalVerb::ToggleLaneSolo => {
-                if scope == NormalScope::BankParts {
+                if scope == NormalScope::BankLaunch {
                     return Some(self.bank_parts_toggle_solo());
                 }
                 let lane = self.selected_lane?;
@@ -826,10 +835,10 @@ impl App {
                 self.bank_toggle_mode();
                 Some(Ok(Outcome::default()))
             }
-            NormalVerb::BankAddPartOrLane => Some(self.bank_parts_add()),
+            NormalVerb::BankAddLaunchOrLane => Some(self.bank_parts_add()),
             NormalVerb::BankEditLaunchable => Some(self.bank_parts_edit_part()),
             NormalVerb::BankDropLaunchable => Some(self.bank_parts_drop_part()),
-            NormalVerb::BankAuditionPart => Some(self.bank_parts_audition_part()),
+            NormalVerb::BankAuditionLaunch => Some(self.bank_parts_audition_part()),
 
             // --- Sample deck verbs ---
             NormalVerb::SampleScrubCoarsePrev => {
@@ -1161,7 +1170,7 @@ impl App {
                 Some(Ok(Outcome::default()))
             }
             NormalScope::Macros => Some(self.delete_or_clear_macro_focused()),
-            NormalScope::BankParts => Some(self.bank_parts_release_lane()),
+            NormalScope::BankLaunch => Some(self.bank_parts_release_lane()),
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.delete_sample_slice_at_cursor(inst, zone, module))
@@ -1456,9 +1465,9 @@ mod tests {
         app.press_keys(["g", "m"]).unwrap();
         record(&app, NormalScope::Mixer);
 
-        // 9-10. BankParts & BankMaterial
+        // 9-10. BankLaunch & BankMaterial
         app.press_keys(["g", "b"]).unwrap();
-        record(&app, NormalScope::BankParts);
+        record(&app, NormalScope::BankLaunch);
         app.press_keys(["v"]).unwrap();
         record(&app, NormalScope::BankMaterial);
 

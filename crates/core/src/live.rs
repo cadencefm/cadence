@@ -7,7 +7,7 @@
 //! snapshot to be *heard* from the change's boundary.
 use crate::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
-    LIVE_RING_STEPS, STEPS_PER_BAR,
+    LIVE_RING_STEPS,
 };
 use crate::params::ParamAddress;
 use crate::rack::RackPatch;
@@ -297,16 +297,13 @@ impl Performance {
         if !self.playing {
             return Ok(self.next_step);
         }
-        let Some(quantum) = boundary.quantum(project)? else {
-            return Ok(self.next_step);
-        };
         let next = self.next_step;
-        let upcoming = next.div_ceil(quantum) * quantum;
+        let Some((previous, upcoming)) = boundary.previous_and_upcoming(project, next)? else {
+            return Ok(next);
+        };
         if next > 0 && upcoming > next {
             // A press just after a boundary usually meant that boundary.
-            let last = next - 1;
-            let previous = last / quantum * quantum;
-            let missed = last - previous + 1;
+            let missed = next - previous;
             if missed <= u64::from(project.timing.late_tolerance_steps) && previous != upcoming {
                 return Ok(previous);
             }
@@ -547,7 +544,7 @@ impl Performance {
         audition_patch: Option<RackPatch>,
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
-        self.base = last / STEPS_PER_BAR as u64 * STEPS_PER_BAR as u64;
+        self.base = statics.bar_map().snap_bar_down(last);
         let mut owned: Vec<(u64, PerformanceState)> = vec![(0, self.state.clone())];
         for pending in self.ordered() {
             let mut next = owned.last().expect("first segment").1.clone();
@@ -595,19 +592,15 @@ pub(crate) fn launch_into(
     active.sort_by_key(|a| a.lane);
 }
 
-/// `bar.beat.step`, one-based, for a transport step.
-pub fn position_label(step: u64) -> String {
-    format!(
-        "{:03}.{}.{}",
-        step / 16 + 1,
-        step % 16 / 4 + 1,
-        step % 4 + 1
-    )
+/// `bar.beat.step`, one-based, for a transport step under `bar_map`.
+pub fn position_label_in(step: u64, bar_map: &crate::material::BarMap) -> String {
+    bar_map.format_pos(step)
 }
 
-/// Beats (rounded up) until a step, from the step about to play.
-pub fn beats_until(next_step: u64, at: u64) -> u64 {
-    at.saturating_sub(next_step).div_ceil(4)
+/// Beats (rounded up) until `at`, from the step about to play under `bar_map`.
+pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap) -> u64 {
+    let spb = (bar_map.bar_at_step(next_step).meter.steps_per_beat() as u64).max(1);
+    at.saturating_sub(next_step).div_ceil(spb)
 }
 
 #[cfg(test)]

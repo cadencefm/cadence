@@ -125,6 +125,13 @@ fn typed_actions_round_trip_through_json_without_loss() {
             section: 11,
             bpm: Some(132.0),
         },
+        Action::SetTimeSignature {
+            time_signature: cadence_core::music::TimeSignature::new(7, 8).unwrap(),
+        },
+        Action::SetSectionTimeSignature {
+            section: 11,
+            time_signature: Some(cadence_core::music::TimeSignature::new(6, 8).unwrap()),
+        },
         Action::SetSectionFeel {
             section: 11,
             amount: Some(0.0),
@@ -141,6 +148,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
                 key: None,
                 harmony: None,
                 feel: Some(0.25),
+                time_signature: None,
             },
         },
         Action::SetInstanceValue {
@@ -479,7 +487,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     .unwrap();
     assert!(matches!(
         app.effect(fx_id).unwrap().1.kind,
-        EffectKind::Filter(fp) if fp.env_pattern_id == Some(rhythm_id)
+        EffectKind::Filter(fp) if fp.env_node_id == Some(rhythm_id)
     ));
     app.apply(Action::SetFilterEnvSource {
         device: fx_id,
@@ -488,7 +496,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     .unwrap();
     assert!(matches!(
         app.effect(fx_id).unwrap().1.kind,
-        EffectKind::Filter(fp) if fp.env_pattern_id.is_none()
+        EffectKind::Filter(fp) if fp.env_node_id.is_none()
     ));
     app.apply(Action::SelectEffect { device: fx_id }).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));

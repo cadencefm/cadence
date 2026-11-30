@@ -565,8 +565,7 @@ impl App {
         }
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(node_id))
-                {
+                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                     chips.push(PatternConsumerChip {
                         label: format!("Filter Env · {}", dev.name),
                         detail: ch.name.clone(),
@@ -575,7 +574,7 @@ impl App {
             }
         }
         for dev in &project.mixer.master.inserts {
-            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(node_id)) {
+            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 chips.push(PatternConsumerChip {
                     label: format!("Filter Env · {}", dev.name),
                     detail: "Master".into(),
@@ -626,11 +625,13 @@ impl App {
                     inst_name.into(),
                 ));
             }
+            let bar_map = project.bar_map();
             for pl in &lane.placements {
                 let nname = self.node_name(pl.node);
+                let bar = bar_map.bar_at_step(pl.start_step.max(0) as u64).bar + 1;
                 out.push((
                     ChainSite::Placement(pl.id),
-                    format!("{} · B{} {nname}", lane.name, pl.start_step.max(0) / 16 + 1),
+                    format!("{} · B{bar} {nname}", lane.name),
                     inst_name.into(),
                 ));
             }
@@ -1169,16 +1170,19 @@ impl App {
                 },
                 "section value override".into(),
             ));
+            let sec_bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(sec.start_step))
+                .bar
+                + 1;
             entries.push((
                 LinkMenuAction::PinInstanceValue {
                     instance: sec.instance,
                     address,
                 },
-                format!(
-                    "+ Pin value on this {} (B{})…",
-                    sec.name,
-                    sec.start_step / 16 + 1
-                ),
+                format!("+ Pin value on this {} (B{sec_bar})…", sec.name),
                 "instance value override".into(),
             ));
         }
@@ -1246,7 +1250,7 @@ impl App {
         let (_, dev) = self.effect(device).context("Effect missing")?;
         let dev_name = dev.name.clone();
         let env_node = match dev.kind {
-            EffectKind::Filter(fp) => fp.env_pattern_id,
+            EffectKind::Filter(fp) => fp.env_node_id,
             _ => None,
         };
         let mut entries = Vec::new();
@@ -1328,7 +1332,7 @@ impl App {
             ));
         }
         if let EffectKind::Filter(fp) = dev.kind {
-            if let Some(nid) = fp.env_pattern_id {
+            if let Some(nid) = fp.env_node_id {
                 let nname = self.node_name(nid);
                 entries.push((
                     LinkMenuAction::JumpToNode(nid),
@@ -1396,8 +1400,7 @@ impl App {
         // 2. Filter FX envelope triggers using this node.
         for ch in &project.mixer.channels {
             for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(node_id))
-                {
+                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                     entries.push((
                         LinkMenuAction::JumpToEffect(dev.id),
                         format!("Jump to Filter FX: {} ({})", dev.name, ch.name),
@@ -1412,7 +1415,7 @@ impl App {
             }
         }
         for dev in &project.mixer.master.inserts {
-            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_pattern_id == Some(node_id)) {
+            if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 entries.push((
                     LinkMenuAction::JumpToEffect(dev.id),
                     format!("Jump to Filter FX: {} (Master)", dev.name),
@@ -1773,9 +1776,9 @@ impl App {
                 }))
             }
             ControlTarget::FilterEnvSource(device) => {
-                let has_custom = self.effect(device).is_some_and(|(_, d)| {
-                    matches!(d.kind, EffectKind::Filter(fp) if fp.env_pattern_id.is_some())
-                });
+                let has_custom = self.effect(device).is_some_and(
+                    |(_, d)| matches!(d.kind, EffectKind::Filter(fp) if fp.env_node_id.is_some()),
+                );
                 if has_custom {
                     Some(self.set_filter_env_source(device, None))
                 } else {

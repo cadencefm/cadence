@@ -351,14 +351,14 @@ pub fn draw_jam_hud(
         let r = Rect::new(sx, sec_row.y + 6.0, pw, 24.0);
         let (bg, border, fg, glow) = if *queued {
             (
-                theme.accent.warning_key.with_alpha(0.28),
+                theme.surface.recessed.mix(theme.accent.warning_key, 0.24),
                 theme.accent.warning_key,
                 theme.accent.warning_key,
                 0.38,
             )
         } else if *active {
             (
-                theme.accent.playhead.with_alpha(0.24),
+                theme.surface.recessed.mix(theme.accent.playhead, 0.22),
                 theme.accent.playhead,
                 theme.accent.playhead,
                 0.26,
@@ -410,9 +410,9 @@ pub fn draw_jam_hud(
             theme.border.subtle
         };
         let bg = if *overriding {
-            theme.accent.override_bar.with_alpha(0.22)
+            theme.surface.recessed.mix(theme.accent.override_bar, 0.22)
         } else if *focused {
-            col.with_alpha(0.22)
+            theme.surface.recessed.mix(col, 0.22)
         } else {
             theme.surface.recessed
         };
@@ -595,7 +595,7 @@ pub fn draw_lane_layer_hud(
 
     let cw = theme.char_width(theme.font.small);
     let mut px = parts_row.x;
-    for (num, name, active, is_ov) in &layer.parts {
+    for (num, name, active, is_ov) in &layer.launches {
         let lbl = format!(
             "{num} {}{}",
             trim_label(name, 14),
@@ -614,14 +614,14 @@ pub fn draw_lane_layer_hud(
         let r = Rect::new(px, parts_row.y + 3.0, pw, 24.0);
         let (bg, border, fg, glow) = if *is_ov {
             (
-                theme.accent.override_bar.with_alpha(0.26),
+                theme.surface.recessed.mix(theme.accent.override_bar, 0.24),
                 theme.accent.override_bar,
                 theme.accent.override_bar,
                 0.35,
             )
         } else if *active {
             (
-                theme.accent.playhead.with_alpha(0.20),
+                theme.surface.recessed.mix(theme.accent.playhead, 0.20),
                 theme.accent.playhead,
                 theme.accent.playhead,
                 0.20,
@@ -772,7 +772,7 @@ mod tests {
             lane_name: "Lead".into(),
             key_char: 'q',
             overriding: true,
-            parts: vec![(1, "Lead A".into(), true, true)],
+            launches: vec![(1, "Lead A".into(), true, true)],
         };
         let mut dl = DisplayList::new(1280.0, 760.0, 1.0);
         draw_lane_layer_hud(&mut dl, viewport, 56.0, &layer, &theme);

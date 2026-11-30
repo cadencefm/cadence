@@ -65,13 +65,32 @@ impl LiveTiming {
 }
 
 impl Boundary {
-    /// Steps between boundaries, or `None` for `now`.
-    pub fn quantum(self, project: &Project) -> Result<Option<u64>> {
+    /// `(previous, upcoming)` boundary steps around `next` under `project`'s bar map,
+    /// or `None` for `Boundary::Now`. `upcoming >= next` and `previous < next` (or `0` at step 0).
+    pub fn previous_and_upcoming(self, project: &Project, next: u64) -> Result<Option<(u64, u64)>> {
         Ok(match self {
             Self::Now => None,
-            Self::Beat => Some(4),
-            Self::Bar => Some(16),
-            Self::Bars { count } => Some(u64::from(count.max(1)) * 16),
+            Self::Beat => Some(project.bar_map().prev_and_next_beat(next)),
+            Self::Bar => Some(project.bar_map().prev_and_next_bar_group(next, 1)),
+            Self::Bars { count } => Some(project.bar_map().prev_and_next_bar_group(next, count)),
+            Self::Cycle { node } => {
+                let q = project.node_period(node)?.max(1);
+                let upcoming = next.div_ceil(q) * q;
+                let previous = if next == 0 { 0 } else { (next - 1) / q * q };
+                Some((previous, upcoming))
+            }
+        })
+    }
+
+    /// Approximate step stride for callers needing a scalar step length (`Beat` / `Bar` use
+    /// `project.time_signature`). Prefer [`Self::previous_and_upcoming`] for live quantization.
+    pub fn quantum(self, project: &Project) -> Result<Option<u64>> {
+        let ts = project.time_signature;
+        Ok(match self {
+            Self::Now => None,
+            Self::Beat => Some(ts.steps_per_beat() as u64),
+            Self::Bar => Some(ts.steps_per_bar() as u64),
+            Self::Bars { count } => Some(u64::from(count.max(1)) * ts.steps_per_bar() as u64),
             Self::Cycle { node } => Some(project.node_period(node)?.max(1)),
         })
     }
@@ -180,6 +199,7 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         Edit::PutDuck { .. } | Edit::RemoveDuck { .. } => "duck",
         Edit::SetMacroValue { .. } | Edit::PutMacro { .. } | Edit::RemoveMacro { .. } => "macro",
         Edit::SetTempo { .. } => "tempo",
+        Edit::SetTimeSignature { .. } => "time_signature",
         Edit::SetKey { .. } => "key",
         Edit::SetHarmony { .. } => "harmony",
         Edit::SetFeel { .. } => "feel",

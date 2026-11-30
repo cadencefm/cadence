@@ -195,7 +195,8 @@ impl App {
         } else if let Some(sec) = self.section_at_cursor() {
             (sec.start_step, sec.length_steps)
         } else {
-            ((step / 16) * 16, 16)
+            let span = self.doc.project().bar_map().bar_at_step(u64::from(step));
+            (span.start_step as u32, span.length_steps)
         };
         self.apply(Action::SilenceLane {
             lane,
@@ -294,12 +295,12 @@ impl App {
                 }
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             if let Some(lane) = self.doc.project().lanes.get(self.view_state.bank_lane_idx) {
-                if self.view_state.bank_part_idx < lane.launch.len() {
+                if self.view_state.bank_launch_idx < lane.launch.len() {
                     return Some(ChainSite::Launch {
                         lane: lane.id,
-                        slot: self.view_state.bank_part_idx,
+                        slot: self.view_state.bank_launch_idx,
                     });
                 }
             }
@@ -363,13 +364,13 @@ impl App {
                 _ => {}
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Parts {
+        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             if let Some(node_id) = self
                 .doc
                 .project()
                 .lanes
                 .get(self.view_state.bank_lane_idx)
-                .and_then(|l| l.launch.get(self.view_state.bank_part_idx))
+                .and_then(|l| l.launch.get(self.view_state.bank_launch_idx))
                 .map(|entry| entry.node)
             {
                 return Some(node_id);
@@ -385,10 +386,19 @@ impl App {
         self.input.mode == Mode::ArrangementInspect
     }
     pub fn arrange_page_steps(&self) -> usize {
-        self.arrange_ui
-            .page_steps
-            .unwrap_or_else(|| self.arrange_visible_bars() * 16)
-            .clamp(1, arrangement_view::MAX_VISIBLE_STEPS)
+        if let Some(steps) = self.arrange_ui.page_steps {
+            return steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS);
+        }
+        let project = self.doc.project();
+        let visible_bars = self.arrange_visible_bars();
+        let bar_map = project.bar_map();
+        let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+        let start_bar = cur_bar.min(project.bars.saturating_sub(visible_bars));
+        let end_bar = (start_bar + visible_bars).min(project.bars.max(1));
+        let span = bar_map
+            .bar_start(end_bar)
+            .saturating_sub(bar_map.bar_start(start_bar)) as usize;
+        span.clamp(1, arrangement_view::MAX_VISIBLE_STEPS)
     }
     pub fn set_arrange_page_size(&mut self, steps: usize) {
         self.arrange_ui.page_steps = Some(steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS));
@@ -488,11 +498,13 @@ impl App {
         self.arrange_ui.step = key.song_step;
         self.set_arrangement_event_context(&note);
         self.arrange_ui.source_cursor = 0;
+        let bar_map = self.doc.project().bar_map();
+        let span = bar_map.bar_at_step(u64::from(key.song_step));
         self.status = format!(
             "{} at bar {} · step {} · Enter provenance",
             cadence_core::music::note_name(note.midi),
-            key.song_step / 16 + 1,
-            key.song_step % 16 + 1
+            span.bar + 1,
+            u64::from(key.song_step) - span.start_step + 1
         );
         Ok(Outcome::default())
     }
@@ -722,14 +734,17 @@ impl App {
                 note.gate,
                 note.key.tone + 1
             ),
-            format!(
-                "Song {:03}.{}.{} · offset {} · lane {}",
-                note.key.song_step / 16 + 1,
-                (note.key.song_step % 16) / 4 + 1,
-                note.key.song_step % 4 + 1,
-                note.key.song_step,
-                lane.name
-            ),
+            {
+                let pos = self
+                    .doc
+                    .project()
+                    .bar_map()
+                    .format_pos(u64::from(note.key.song_step));
+                format!(
+                    "Song {pos} · offset {} · lane {}",
+                    note.key.song_step, lane.name
+                )
+            },
             {
                 // The clock as written: a section's block names the section's clock.
                 let (phase, offset_steps) = self.block(placement.id).map_or(

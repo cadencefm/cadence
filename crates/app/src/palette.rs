@@ -101,6 +101,9 @@ enum PaletteAction {
     AddControlTransform,
     AddVelocityTransform,
     SetSectionConductor(Option<Id>, ConductorSlotParam),
+    SetSongTimeSignature,
+    SetSectionTimeSignature(Id),
+    SetNoteSubStepOffset,
     PinSectionValue(Id),
     PinInstanceValue(Id),
     SetPlacementContext(Id),
@@ -774,13 +777,14 @@ impl App {
             "Palette",
             PaletteAction::ExtractContour,
         );
+        let bar_map = p.bar_map();
         let silence_detail = self.selected_lane.and_then(|id| self.lane(id)).map_or_else(
             || "Silence the focused Arrange lane over the highlighted block or section".into(),
             |lane| {
                 format!(
                     "Toggle silence on '{}' at bar {}",
                     lane.name,
-                    self.arrange_ui.step / 16 + 1
+                    bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1
                 )
             },
         );
@@ -1670,16 +1674,51 @@ impl App {
             PaletteAction::Redo,
         );
 
-        // 7. Dynamic Live Project Entries (Sections, Patterns, Instruments, Parts, Channels, Effects, Lanes, Modulations)
+        if self.can_edit_current_node_notes() {
+            push(
+                &mut entries,
+                "AUTHOR",
+                "Set Note Sub-Step Offset",
+                format!(
+                    "Set exact micro-timing offset on step {} (e.g. 1/3, 1/2, 2/3, 3/4, 0.15)",
+                    self.cursor + 1
+                ),
+                "substep offset micro timing flam triplet swing nudge fraction pattern note",
+                "e: (/)/n",
+                PaletteAction::SetNoteSubStepOffset,
+            );
+        }
+        push(
+            &mut entries,
+            "SONG",
+            "Set Song Time Signature",
+            format!(
+                "Currently {} ({} steps/bar) · e.g. 4/4, 3/4, 6/8, 7/8, 5/4",
+                p.time_signature.label(),
+                p.time_signature.steps_per_bar()
+            ),
+            "time signature meter bars beats compound 3/4 4/4 5/4 6/8 7/8 9/8 12/8",
+            "gP",
+            PaletteAction::SetSongTimeSignature,
+        );
+
+        // 7. Dynamic Live Project Entries (Sections, Nodes, Instruments, Channels, Effects, Lanes, Modulations)
         for sec in &p.sections {
-            let len_bars = sec.length_steps.div_ceil(16);
+            let sec_meter = sec.conductor.time_signature.unwrap_or(p.time_signature);
+            let len_bars = sec
+                .length_steps
+                .div_ceil(sec_meter.steps_per_bar() as u32)
+                .max(1);
             let placed = match p.instances_of(sec.id).as_slice() {
                 [] => "not placed".to_string(),
-                [only] => format!("bar {}", only.start_step / 16 + 1),
+                [only] => format!(
+                    "bar {}",
+                    bar_map.bar_at_step(u64::from(only.start_step)).bar + 1
+                ),
                 several => format!(
                     "placed {} times from bar {}",
                     several.len(),
-                    several[0].start_step / 16 + 1
+                    bar_map.bar_at_step(u64::from(several[0].start_step)).bar + 1
                 ),
             };
             push(
@@ -1701,11 +1740,12 @@ impl App {
                 PaletteAction::LoopSection(sec.id),
             );
             // What can be done with the section at the Arrange cursor's bar.
-            let here = self.arrange_ui.step / 16 + 1;
+            let here = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1;
             let placed_here = self
                 .section_at_cursor()
                 .filter(|placed| placed.section == sec.id);
             if let Some(placed_here) = placed_here {
+                let placed_bar = bar_map.bar_at_step(u64::from(placed_here.start_step)).bar + 1;
                 push(
                     &mut entries,
                     "SECTION",
@@ -1740,11 +1780,7 @@ impl App {
                 push(
                     &mut entries,
                     "SECTION",
-                    format!(
-                        "Pin Parameter on Instance: {} @ bar {}",
-                        sec.name,
-                        placed_here.start_step / 16 + 1
-                    ),
+                    format!("Pin Parameter on Instance: {} @ bar {placed_bar}", sec.name),
                     "Pin any sound or score parameter override for this section instance only",
                     format!("pin value parameter override instance section {}", sec.name),
                     "",
@@ -1764,9 +1800,8 @@ impl App {
                     "SECTION",
                     format!("Unplace Section Here: {}", sec.name),
                     format!(
-                        "Remove this instance of {} from bar {} (keeps the section definition)",
-                        sec.name,
-                        placed_here.start_step / 16 + 1
+                        "Remove this instance of {} from bar {placed_bar} (keeps the section definition)",
+                        sec.name
                     ),
                     format!("unplace remove instance section {}", sec.name),
                     "",
@@ -1824,6 +1859,24 @@ impl App {
                 format!("set section feel swing {}", sec.name),
                 "",
                 PaletteAction::SetSectionConductor(Some(sec.id), ConductorSlotParam::Feel),
+            );
+            push(
+                &mut entries,
+                "SECTION",
+                format!("Set Section Time Signature: {}", sec.name),
+                sec.conductor.time_signature.map_or_else(
+                    || format!("Currently inherited ({})", p.time_signature.label()),
+                    |ts| {
+                        format!(
+                            "Currently {} ({} steps/bar)",
+                            ts.label(),
+                            ts.steps_per_bar()
+                        )
+                    },
+                ),
+                format!("set section meter time signature {}", sec.name),
+                "",
+                PaletteAction::SetSectionTimeSignature(sec.id),
             );
         }
         for node in self.visible_nodes() {
@@ -2437,6 +2490,13 @@ impl App {
                 ),
                 None => self.open_section_conductor_slot_picker(slot),
             },
+            PaletteAction::SetSongTimeSignature => {
+                self.begin_song_time_signature_value_input(String::new())
+            }
+            PaletteAction::SetSectionTimeSignature(section) => {
+                self.begin_section_time_signature_value_input(section, String::new())
+            }
+            PaletteAction::SetNoteSubStepOffset => self.begin_note_offset_value_input(),
             PaletteAction::PinSectionValue(section) => self.open_pin_section_value_picker(section),
             PaletteAction::PinInstanceValue(instance) => {
                 self.open_pin_instance_value_picker(instance)
@@ -2548,7 +2608,12 @@ impl App {
             }
             PaletteAction::PlaceSection(id) => self.apply(Action::PlaceSection {
                 section: id,
-                start_step: (self.arrange_ui.step / 16) * 16,
+                start_step: self
+                    .doc
+                    .project()
+                    .bar_map()
+                    .snap_bar_down(u64::from(self.arrange_ui.step))
+                    as u32,
             }),
             PaletteAction::UnplaceSection(instance) => {
                 self.apply(Action::UnplaceSection { instance })
@@ -2557,7 +2622,12 @@ impl App {
                 let under_cursor = self
                     .section_at_cursor()
                     .is_some_and(|placed| placed.section == id);
-                let at_step = (!under_cursor).then_some(self.arrange_ui.step / 16 * 16);
+                let at_step = (!under_cursor).then(|| {
+                    self.doc
+                        .project()
+                        .bar_map()
+                        .snap_bar_down(u64::from(self.arrange_ui.step)) as u32
+                });
                 self.apply(Action::CaptureSection {
                     section: id,
                     at_step,

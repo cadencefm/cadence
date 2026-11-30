@@ -505,7 +505,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             drive: 0.3,
             mix: 0.85,
             env_pattern: 0,
-            env_pattern_id: Some(200),
+            env_node_id: Some(200),
             env_amount: 2.6,
             env_decay_ms: 90.0,
         }),

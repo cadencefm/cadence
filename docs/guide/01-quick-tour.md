@@ -27,7 +27,7 @@ Press **`Space`** to start playback and **`Space`** again to pause. Press **`Hom
 - Press **`:`** or **`Ctrl+Shift+p`** anywhere to open the **Fuzzy Action Palette**—search any deck, layout, workflow, FX, theme, section, node, lane, macro, or instrument by name (`↑`/`↓`/`Tab` select, `Enter` run, `Esc` close).
 - Press **`?`** (or **`Ctrl+Shift+/`**) anywhere to open the **tabbed, searchable Help reference** (`H`/`L`, `h`/`l`, or `Tab`/`Shift-Tab` switch tabs across *All*, *Navigate*, *Compose*, *Node Algebra*, *Sound & FX*, *Live & Jam*, and *Files & CLI*; press **`/`** to filter as you type, `Enter` to lock the filter for `j`/`k` scrolling, and `Esc` to clear the filter then close).
 - Open the Action Palette (`:` / `Ctrl+Shift+p`) and run **Interactive Tutorial** to walk through the built-in guided tour (`j`/`k` picks a lesson, `Enter` opens its action in the Palette).
-- Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), Key Root, Scale (all **13** named scales), the Song Harmony and Feel every lane inherits, Length (Bars), End Rule, and Live Timing on the normal `u` undo stack.
+- Press **`gP`** (or **`Ctrl+Shift+i`**) to open **Song Properties**—edit song Title, Tempo (BPM), **Time Signature**, Key Root, Scale (all **13** named scales), the Song Harmony and Feel every lane inherits, Length (Bars), End Rule, and Live Timing on the normal `u` undo stack.
 - Press **`g,`** (or **`Ctrl+,`**) to configure **Global Settings**—focus **GPU Theme** with `j`/`k`, press **`e`** to enter Edit mode and switch instantly between **Cadence Dark**, **Midnight Neon**, and **Studio Light** with **`h`/`l`**, press **`Esc`** to return to browse, and press **`Ctrl+s`** to save (see [Chapter 6 · Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md#4-global-settings--gpu-themes-g--ctrl) for all settings and themes).
 
 ![Afterglow Fuzzy Action Palette filtering effects, nodes, and modulations over Arrange](../screenshots/16-action-palette.png)
@@ -104,6 +104,11 @@ Cadence organizes everything into **decks**. Pinned decks stay anchored (wide de
 | `tE` | Toggle whether edits during playback land immediately or wait for the launch boundary |
 | `tb` / `tC` | Resample focused lane, node, bar range, or Rack zone to WAV (`tb`) · clear all clipped meters (`tC`) |
 
+### Song & Section Time Signatures (`gP` & `BarMap`)
+- **Song default (`gP` / `Ctrl+Shift+i`):** Select the **`Time Signature`** row—press **`e`** then **`h`/`l`** to cycle 14 common presets (`2/4` through `11/16`, `H`/`L` steps by 3, `Backspace` resets to `4/4`), or press **`Enter`** to type any exact `N/D` meter (denominator `2, 4, 8, 16`, up to `64` steps/bar). Also available in the Action Palette (`:` → **`Set Song Time Signature`**) and via `Action::SetTimeSignature`.
+- **Automatic bar expansion:** Switching to a shorter meter (for example `4/4` → `3/4` or `7/8`) automatically expands `Length (Bars)` in the same atomic undo transaction whenever needed so existing placements and sections are never clipped.
+- **Per-section & per-instance overrides:** Sections and instances can override the meter via `ConductorSlots` (in Section create/edit forms `n → t` / `r`, the `<Section> Meter` row in Placement/Lane Detail, or `Action::SetSectionTimeSignature` / `SetInstanceConductor`). Cadence builds one authoritative `BarMap` across the timeline: top Chrome displays the active meter and `BBB.B.S` readout at the playhead, Arrange draws proportional variable-width bars with meter-change pills (e.g., `7/8`, `6/8`) at every transition, and compound `/8` meters (`6/8`, `9/8`, `12/8`) group beats in dotted quarters (see [Chapter 2 · Per-Section Time Signatures & `BarMap`](02-patterns-and-algebra.md#per-section-time-signatures--barmap)).
+
 ---
 
 ## 5. Build a Living 3-Lane Groove from `--empty`
@@ -116,7 +121,7 @@ Launch an empty workspace:
 cargo run --release -- --empty
 ```
 
-Press **`Space`** whenever you want to hear your groove come alive as you build it, and press **`gP`** anytime to set your song's title, tempo, key, scale, song harmony, and song feel.
+Press **`Space`** whenever you want to hear your groove come alive as you build it, and press **`gP`** anytime to set your song's title, tempo, time signature, key, scale, song harmony, and song feel.
 
 ### Step 1 · Create Independent Material (Motif + Harmony + Follow Transform)
 

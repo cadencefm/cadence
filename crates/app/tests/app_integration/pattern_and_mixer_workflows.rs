@@ -1630,7 +1630,8 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"), // Key: Inherit
         cadence_app::KeyStep::stroke("Enter"), // Harmony: None (Song)
         cadence_app::KeyStep::stroke("Enter"), // Tempo: Inherit
-        cadence_app::KeyStep::stroke("Enter"), // Feel: Inherit -> Submit
+        cadence_app::KeyStep::stroke("Enter"), // Feel: Inherit
+        cadence_app::KeyStep::stroke("Enter"), // Meter: Inherit -> Submit
     ])
     .unwrap();
     assert_eq!(app.project().sections.len(), sec_count_before + 1);
@@ -1664,7 +1665,8 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"), // Key
         cadence_app::KeyStep::stroke("Enter"), // Harmony
         cadence_app::KeyStep::stroke("Enter"), // Tempo
-        cadence_app::KeyStep::stroke("Enter"), // Feel -> Submit
+        cadence_app::KeyStep::stroke("Enter"), // Feel
+        cadence_app::KeyStep::stroke("Enter"), // Meter -> Submit
     ])
     .unwrap();
     let edited = app.project().section(bridge.id).unwrap().clone();
@@ -2524,11 +2526,11 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let EffectKind::Filter(FilterPatch { env_pattern_id, .. }) = app.effect(fx_id).unwrap().1.kind
+    let EffectKind::Filter(FilterPatch { env_node_id, .. }) = app.effect(fx_id).unwrap().1.kind
     else {
         panic!("expected Filter");
     };
-    assert_eq!(env_pattern_id, Some(long_id));
+    assert_eq!(env_node_id, Some(long_id));
 
     // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep node!
     app.press_keys(["g", "s"]).unwrap();

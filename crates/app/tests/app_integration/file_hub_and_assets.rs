@@ -864,7 +864,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     );
     assert!(
         !app.status.contains("press Enter or s"),
-        "reset_config status must not advertise obsolete Enter/s save hint: {}",
+        "reset_config status must advertise Ctrl+s rather than Enter/s: {}",
         app.status
     );
     // `Ctrl+s` saves config via HostIo cleanly.

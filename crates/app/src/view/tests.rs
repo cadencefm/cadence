@@ -2462,7 +2462,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         "Placed · idle here"
     );
 
-    // 7. Filter.env_pattern_id shows live playhead in Song clock and "At song end · Filter Env" at PastEnd.
+    // 7. Filter.env_node_id shows live playhead in Song clock and "At song end · Filter Env" at PastEnd.
     let mut fx_proj = Project::demo();
     fx_proj.end = EndRule::Stop;
     let env_pat_id = fx_proj.max_id() + 1;
@@ -2476,7 +2476,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     let flt_id = env_pat_id + 1;
     let mut flt = EffectDevice::filter(flt_id);
     if let EffectKind::Filter(ref mut fp) = flt.kind {
-        fp.env_pattern_id = Some(env_pat_id);
+        fp.env_node_id = Some(env_pat_id);
     }
     fx_proj.mixer.channels[0].inserts.push(flt);
 

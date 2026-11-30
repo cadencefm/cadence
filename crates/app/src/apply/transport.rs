@@ -74,9 +74,15 @@ impl App {
             self.live.next_step = now;
             self.live.playing = false;
             self.refresh_audio()?;
+            let start_bar = self
+                .doc
+                .project()
+                .bar_map()
+                .bar_at_step(u64::from(start))
+                .bar
+                + 1;
             self.status = format!(
-                "Paused at loop start (bar {}) · Home again for song start · Space resumes",
-                start / 16 + 1
+                "Paused at loop start (bar {start_bar}) · Home again for song start · Space resumes"
             );
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
@@ -151,13 +157,14 @@ impl App {
 
     pub(super) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
+        let bar_map = self.doc.project().bar_map();
+        let target_step = bar_map.bar_start(bar);
         if !self.transport.playing || self.is_solo_auditioning() {
-            return self.cue_song(bar * 16, false);
+            return self.cue_song(target_step as usize, false);
         }
         let now = self.transport.next_step;
-        let at = now.div_ceil(16) * 16;
-        let seg =
-            cadence_core::timeline::Segment::new(at, (bar * 16) as u64, None, self.end_rule());
+        let at = bar_map.snap_bar_up(now);
+        let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
         let pending_id = self.live.enqueue(
             at,
@@ -251,7 +258,13 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        let bar = self.song_position(step_at) / 16 + 1;
+        let bar = self
+            .doc
+            .project()
+            .bar_map()
+            .bar_at_step(self.song_position(step_at))
+            .bar
+            + 1;
         self.status = format!("{} at bar {bar}", target.name);
         out.changed = true;
         Ok(out)

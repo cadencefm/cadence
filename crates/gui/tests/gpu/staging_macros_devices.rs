@@ -407,7 +407,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let bank_snap = build_snapshot(&bank_proj, 12);
         let mut bank_app = App::new_in_memory(bank_proj, PathBuf::from("bank_32.json")).unwrap();
         bank_app.open_deck(DeckKind::Bank).unwrap();
-        bank_app.view_state.bank_part_idx = 14;
+        bank_app.view_state.bank_launch_idx = 14;
         let px_compact = render_checked(
             gpu,
             "stage-03-bank-32slot-compact.png",

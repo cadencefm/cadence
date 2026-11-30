@@ -725,7 +725,7 @@ fn filter_custom_project_node_drives_rhythmic_envelope() {
             drive: 0.15,
             mix: 1.0,
             env_pattern: 0,
-            env_pattern_id: Some(env_node_id),
+            env_node_id: Some(env_node_id),
             env_amount: 3.2,
             env_decay_ms: 140.0,
         }),

@@ -70,7 +70,7 @@ impl App {
                 "EDIT Patchbay · h/l cable amt · j/k cable · c patch · x cut · Bksp reset · Esc normal"
                     .into()
             }
-            NormalScope::BankParts => {
+            NormalScope::BankLaunch => {
                 "EDIT Bank · j/k reorder lane · Esc normal".into()
             }
             NormalScope::Sample => {
@@ -140,11 +140,12 @@ impl App {
             EditVerb::RepeatLast => Some(self.repeat_last()),
             EditVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;
-                let bar = if self.transport.playing {
-                    self.song_step_heard() / 16 + 1
+                let step = if self.transport.playing {
+                    self.song_step_heard()
                 } else {
-                    u64::from(self.arrange_ui.step / 16 + 1)
+                    u64::from(self.arrange_ui.step)
                 };
+                let bar = self.doc.project().bar_map().bar_at_step(step).bar + 1;
                 self.status = if self.from_here {
                     format!("' From here armed · next pattern edit forks from bar {bar}")
                 } else {
@@ -325,7 +326,7 @@ impl App {
                     self.status = "No placement under cursor · Enter places a node".into();
                     return Some(Ok(Outcome::default()));
                 };
-                let shift = i64::from(direction) * if coarse { 16 } else { 4 };
+                let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 Some(self.reshape_placement(id, shift, 0, repeat))
             }
             EditVerb::MovePlacementLaneOrReorder(delta) => {
@@ -344,7 +345,7 @@ impl App {
                     self.status = "No placement under cursor · Enter places a node".into();
                     return Some(Ok(Outcome::default()));
                 };
-                let resize = i64::from(direction) * if coarse { 16 } else { 4 };
+                let resize = i64::from(direction) * self.placement_nudge_stride(id, coarse);
                 Some(self.reshape_placement(id, 0, resize, repeat))
             }
             EditVerb::DuplicatePlacement => Some(self.duplicate_selected_placement()),
@@ -394,9 +395,18 @@ impl App {
                 Some(self.edit_selected_voice_probability(delta, repeat))
             }
             EditVerb::EditNoteRetrigger(delta) => Some(self.edit_selected_voice_retrigger(delta)),
+            EditVerb::EditNoteOffset { direction, grid } => {
+                Some(self.edit_selected_voice_offset(direction, grid, repeat))
+            }
             EditVerb::EditAccidental(delta) => Some(self.edit_selected_voice_accidental(delta)),
             EditVerb::CycleStepCondition(delta) => Some(self.cycle_step_condition(delta)),
             EditVerb::StackChordVoice => Some(self.stack_chord_voice()),
+            EditVerb::AddSubStepEvent => Some(self.add_sub_step_event()),
+            EditVerb::SubdivideStep => Some(self.subdivide_current_step()),
+            EditVerb::StepNoteVoice(delta) => {
+                self.step_note_voice(delta, true);
+                None
+            }
             EditVerb::ToggleNoteMute => Some(self.toggle_material()),
             EditVerb::DeleteSelectedVoice => Some(self.delete_selected_voice()),
             EditVerb::ClearCurrentStep => Some(self.clear_current_step()),
@@ -431,14 +441,16 @@ impl App {
             EditVerb::JumpEventNext => Some(self.move_point(true, count)),
             EditVerb::JumpEventPrev => Some(self.move_point(false, count)),
             EditVerb::JumpBarPrev => {
-                self.cursor = self.cursor.saturating_sub(16 * count);
+                let bar_steps = self.editing_time_signature().steps_per_bar();
+                self.cursor = self.cursor.saturating_sub(bar_steps.saturating_mul(count));
                 self.clamp_note_voice();
                 None
             }
             EditVerb::JumpBarNext => {
+                let bar_steps = self.editing_time_signature().steps_per_bar();
                 self.cursor = self
                     .cursor
-                    .saturating_add(16 * count)
+                    .saturating_add(bar_steps.saturating_mul(count))
                     .min(self.current_length().saturating_sub(1));
                 self.clamp_note_voice();
                 None

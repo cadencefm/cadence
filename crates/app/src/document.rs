@@ -100,6 +100,7 @@ pub(super) enum CoalesceKey {
         node: Id,
     },
     SongTempo,
+    SongTimeSignature,
     SongKey,
     SongFeel,
     SongBars,
@@ -365,7 +366,7 @@ impl Document {
         for dev in next.all_inserts_mut() {
             if dev.id == device_id {
                 if let cadence_core::mixer::EffectKind::Filter(fp) = &mut dev.kind {
-                    fp.env_pattern_id = None;
+                    fp.env_node_id = None;
                     fp.env_pattern = groove_id;
                     found = true;
                 }
@@ -684,17 +685,18 @@ impl App {
         let Some(orig_node) = project.node(target_node) else {
             return Ok(None);
         };
+        let bar_map = project.bar_map();
         let from_step = if self.transport.playing {
             let at = self
                 .live
                 .boundary(project, project.timing.launch)
                 .unwrap_or(self.live.next_step);
-            (self.song_position(at) / 16 * 16) as u32
+            bar_map.snap_bar_down(self.song_position(at)) as u32
         } else {
-            self.arrange_ui.step / 16 * 16
+            bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
         };
         let from_i = from_step as i32;
-        let bar_num = from_step / 16 + 1;
+        let bar_num = bar_map.bar_at_step(u64::from(from_step)).bar as u32 + 1;
         let mut next_id = self.doc.fresh_ids(1)?[0];
         let mut node_map: HashMap<Id, Id> = HashMap::new();
         let mut new_edits: Vec<Edit> = Vec::new();
@@ -1226,7 +1228,7 @@ impl App {
         self.view_state.mixer_detail_scroll.set(0);
         self.view_state.mixer_detail_channel.set(None);
         self.view_state.bank_lane_idx = 0;
-        self.view_state.bank_part_idx = 0;
+        self.view_state.bank_launch_idx = 0;
         self.view_state.graph_col = 0;
         self.view_state.graph_row = 0;
         self.view_state.composition_col = 0;

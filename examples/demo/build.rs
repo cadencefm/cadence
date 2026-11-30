@@ -1,7 +1,7 @@
 //! Reproducible builder for Cadence's flagship modern melodic EDM showcase: **"Afterglow"**.
 //!
 //! 64 bars · 128 BPM · F natural minor (~2:00 full journey).
-//! Demonstrates Cadence's arrangement-space production stack:
+//! Demonstrates Cadence's full production stack:
 //! - Retained node algebra (`Harmony` driving harmonic layers via `Follow`, `Mask`, `Arp`,
 //!   `RangeFold`, `Shape`, `Velocity`, `Control`, `Stack`, `Every`, `Concat`, `Ratchet`, `Swing`,
 //!   `Chance`, `Euclidean`, `SeededValues`, and sub-step/retrigger `NoteEvent` flourishes)
@@ -1537,7 +1537,7 @@ fn build_afterglow() -> Result<Project> {
                 drive: 0.06,
                 mix: 1.0,
                 env_pattern: 8,
-                env_pattern_id: Some(pat_gate_rhythm),
+                env_node_id: Some(pat_gate_rhythm),
                 env_amount: 0.0,
                 env_decay_ms: 165.0,
             }),
@@ -3897,6 +3897,7 @@ fn build_afterglow() -> Result<Project> {
         version: VERSION,
         title: "Afterglow".into(),
         bpm: 128.0,
+        time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: F_MINOR.to_vec(),
         bars: 64,

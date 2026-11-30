@@ -1,7 +1,8 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Key, NodeBody, STEPS_PER_BAR, SWING_AMOUNT};
+use cadence_core::material::{BarMap, Id, Key, NodeBody, SWING_AMOUNT};
+use cadence_core::music::TimeSignature;
 use cadence_core::params::ConductorSlotParam;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,7 @@ pub enum DraftField {
     SectionHarmony,
     SectionTempo,
     SectionFeel,
+    SectionTimeSignature,
     Phase,
     Offset,
     InstrumentName,
@@ -98,7 +100,7 @@ pub enum DraftField {
 }
 
 impl DraftField {
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 90] = [
         Self::Kind,
         Self::Name,
         Self::Period,
@@ -154,6 +156,7 @@ impl DraftField {
         Self::SectionHarmony,
         Self::SectionTempo,
         Self::SectionFeel,
+        Self::SectionTimeSignature,
         Self::Phase,
         Self::Offset,
         Self::InstrumentName,
@@ -247,6 +250,7 @@ impl DraftField {
             Self::SectionHarmony => "Harmony",
             Self::SectionTempo => "Tempo (blank=Song)",
             Self::SectionFeel => "Feel / swing (blank=Song)",
+            Self::SectionTimeSignature => "Meter (blank=Song)",
             Self::Phase => "Clock phase",
             Self::Offset => "Offset / steps",
             Self::InstrumentName => "New instrument name",
@@ -585,6 +589,19 @@ pub(super) fn parse_section_feel(raw: &str) -> Result<Option<f32>> {
     Ok(Some(amount))
 }
 
+/// Parse a section meter override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `N/D`).
+pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSignature>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("song")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(None);
+    }
+    Ok(Some(TimeSignature::parse(trimmed)?))
+}
+
 pub(super) fn parse_midi_note(text: &str) -> Result<u8> {
     let trimmed = text.trim();
     if let Ok(n) = trimmed.parse::<u8>() {
@@ -612,14 +629,13 @@ fn parse_units(text: &str) -> Result<(u32, bool)> {
     Ok((value, steps))
 }
 
-pub fn parse_position(text: &str) -> Result<u32> {
+pub fn parse_position_in(text: &str, bar_map: &BarMap) -> Result<u32> {
     let (value, steps) = parse_units(text)?;
     if steps {
         Ok(value - 1)
     } else {
-        (value - 1)
-            .checked_mul(STEPS_PER_BAR as u32)
-            .context("Start position overflow")
+        let step = bar_map.bar_start((value - 1) as usize);
+        u32::try_from(step).context("Start position overflow")
     }
 }
 
@@ -633,7 +649,11 @@ pub(crate) enum PlacementPosition {
 
 /// Parse a placement start position, allowing signed negative pickup offsets (`-4s`, `-2`, `-1b`)
 /// alongside standard 1-based song bars/steps (`2`, `2b`, `17s`).
-pub(crate) fn parse_placement_position(text: &str) -> Result<PlacementPosition> {
+pub(crate) fn parse_placement_position_in(
+    text: &str,
+    bar_map: &BarMap,
+    meter: TimeSignature,
+) -> Result<PlacementPosition> {
     const FMT_ERR: &str =
         "Use whole bars (4 or 4b), sixteenth steps (5s), or a negative pickup (-4s, -2, -1b)";
     let trimmed = text.trim();
@@ -655,7 +675,7 @@ pub(crate) fn parse_placement_position(text: &str) -> Result<PlacementPosition> 
         let count = i32::try_from(count_u32).context("Pickup offset overflow")?;
         let steps = if bars {
             count
-                .checked_mul(STEPS_PER_BAR as i32)
+                .checked_mul(meter.steps_per_bar() as i32)
                 .context("Pickup offset overflow")?
         } else {
             count
@@ -663,31 +683,35 @@ pub(crate) fn parse_placement_position(text: &str) -> Result<PlacementPosition> 
         let signed = steps.checked_neg().context("Pickup offset overflow")?;
         return Ok(PlacementPosition::Pickup(signed));
     }
-    Ok(PlacementPosition::Absolute(parse_position(trimmed)?))
+    Ok(PlacementPosition::Absolute(parse_position_in(
+        trimmed, bar_map,
+    )?))
 }
 
-pub fn parse_duration(text: &str) -> Result<u32> {
+pub fn parse_duration_in(text: &str, meter: TimeSignature) -> Result<u32> {
     let (value, steps) = parse_units(text)?;
     if steps {
         Ok(value)
     } else {
         value
-            .checked_mul(STEPS_PER_BAR as u32)
+            .checked_mul(meter.steps_per_bar() as u32)
             .context("Duration overflow")
     }
 }
 
-pub(super) fn format_start(step: u32) -> String {
-    if step.is_multiple_of(16) {
-        (step / 16 + 1).to_string()
+pub(super) fn format_start_in(step: u32, bar_map: &BarMap) -> String {
+    let span = bar_map.bar_at_step(u64::from(step));
+    if u64::from(step) == span.start_step {
+        (span.bar + 1).to_string()
     } else {
         format!("{}s", step + 1)
     }
 }
 
-pub(super) fn format_duration(length: u32) -> String {
-    if length.is_multiple_of(16) {
-        (length / 16).to_string()
+pub(super) fn format_duration_in(length: u32, meter: TimeSignature) -> String {
+    let spb = meter.steps_per_bar() as u32;
+    if length.is_multiple_of(spb) {
+        (length / spb).to_string()
     } else {
         format!("{length}s")
     }

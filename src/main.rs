@@ -744,13 +744,14 @@ fn run() -> Result<()> {
                 "control_warnings": control_warnings,
                 "title": app.project().title,
                 "bpm": app.project().bpm,
+                "time_signature": app.project().time_signature.label(),
                 "nodes": app.project().nodes.len(),
                 "instruments": app.project().instruments.len(),
                 "lanes": app.project().lanes.len(),
                 "sections": app.project().sections.len(),
                 "instances": app.project().instances.len(),
                 "bars": app.project().bars,
-                "arrangement_steps": app.project().bars * 16,
+                "arrangement_steps": app.project().arrangement_steps(),
                 "revision": app.revision(),
             })
         );
@@ -764,7 +765,7 @@ fn run() -> Result<()> {
         let scores = take.compile(args.take_tail_bars)?;
         let bank = host::load_take_samples(&scores, &mut app.assets.library)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(16);
+        let tail_steps = u64::from(args.take_tail_bars).saturating_mul(take.steps_per_bar());
         let steps = take
             .steps()
             .checked_add(tail_steps)
@@ -782,7 +783,7 @@ fn run() -> Result<()> {
         }
         eprintln!(
             "Rendered take of {} bars ({} changes) at {} Hz to {}",
-            steps.div_ceil(16),
+            steps.div_ceil(take.steps_per_bar()),
             take.events.len(),
             args.sample_rate,
             path.display()
@@ -810,13 +811,14 @@ fn run() -> Result<()> {
     if let Some(stems_dir) = &args.stems {
         app.ensure_samples_ready()?;
         let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let stem_steps = app.project().bar_map().bar_start(bars as usize);
         let stems = audio::render_stems_with_samples_report(
             app.project(),
             app.flags(),
             app.sample_bank(),
             stems_dir,
             0,
-            u64::from(bars) * 16,
+            stem_steps,
             args.sample_rate,
         )?;
         eprintln!(

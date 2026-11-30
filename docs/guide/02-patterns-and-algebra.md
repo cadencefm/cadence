@@ -2,7 +2,7 @@
 
 > Previous: [Quick Tour](01-quick-tour.md) · **Chapter 2** · Next: [Modular Rack Instruments & Assets](03-instruments-and-assets.md)
 
-Cadence never forces you to bake musical ideas into disconnected clips. This chapter covers the four nouns of arrangement space, unnamed inline nodes vs. named Bank material, all **5 source bodies + 18 transforms + `Variation`**, **Conductor vs. Voice context** (`Follow` / `Own` / `Instance`), native sub-step `NoteEvent`s, and the Pattern & Value Curve editor.
+Cadence never forces you to bake musical ideas into disconnected clips. This chapter covers the four nouns of arrangement space, unnamed inline nodes vs. named Bank material, **Conductor vs. Voice context** (`Follow` / `Own` / `Instance`), **per-section time signatures & `BarMap`**, all **5 source bodies + 18 transforms + `Variation`**, native sub-step `NoteEvent`s with interactive sub-step editing, and the Pattern & Value Curve editor.
 
 ---
 
@@ -14,7 +14,7 @@ Picture the arrangement as a plane with **sheets** stacked above it (Song, Secti
 |---|---|---|
 | **Node** | Anything musical: a source (`Notes`, `Rhythm`, `Values`, `SeededValues`, `Euclidean`), a transform (`Apply`), or a `Variation` over another node. Has no song position of its own. | Stable `Id`, optional `name` (`Option<String>`), static output type (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`) and static period. |
 | **Lane** | A voice: owns its instrument and the line of non-overlapping music that instrument plays. | `instrument: Id`, **`VoiceSlots`** (`transpose`, `dynamics`, optional local `feel`), Song-sheet placements, and **`launch`** slots (`Launchable { node, phase, offset_steps }`). Multiple lanes can share one instrument (bracketed & foldable with `f` in Arrange). |
-| **Section** | A reusable length of time with placements/silences, conductor context, and pinned parameter values, defined once and placed as one or more disjoint **SectionInstances**. | `ConductorSlots` (`key`, `harmony`, `tempo`, `feel`), **`Section.values`** / **`SectionInstance.values`** (`Vec<(ParamAddress, f32)>`), `items` (`Item::Play(Placement)` or `Item::Silence`), and per-instance `overrides`. |
+| **Section** | A reusable length of time with placements/silences, conductor context, and pinned parameter values, defined once and placed as one or more disjoint **SectionInstances**. | `ConductorSlots` (`key`, `harmony`, `tempo`, `feel`, `time_signature`), **`Section.values`** / **`SectionInstance.values`** (`Vec<(ParamAddress, f32)>`), `items` (`Item::Play(Placement)` or `Item::Silence`), and per-instance `overrides`. |
 | **Placement** | A lane, a span of time, and a pointer to a `Notes` node—where the graph surfaces on the plane. | `start_step` (may be `< 0` in sections for pickups), `length_steps`, `PhaseMode` (`Song` \| `Section` \| `Restart`), `offset_steps`, **`ContextMode`** (`Follow` \| `Own` \| `Instance`), **`VoiceSlots`**, and one-off **`exceptions`**. |
 
 ### Identity, Optional Names & Inline Folding
@@ -41,6 +41,7 @@ Context splits cleanly into **Conductor** (shared across the band by time: `Song
 | **Key** *(root & scale)* | Conductor | Song, Section, Instance | Nearest wins | Degree-to-pitch resolution, `Transpose`, `RangeFold`, `Arp` |
 | **Harmony** *(degree curve)* | Conductor | Song, Section, Instance | Nearest wins | At each `Notes` source (section harmony indexes from `instance.start_step`, clamping negative `Own` pickups to step `0`) |
 | **Tempo** *(BPM)* | Conductor | Song, Section, Instance | Nearest wins | Global scheduler clock, offline render, and tempo-synced DSP (`Delay`, `Lfo`, `Filter`) |
+| **Time Signature** *(meter)* | Conductor | Song, Section, Instance | Nearest wins | `BarMap` bar/beat boundaries, Arrange ruler & meter pills, Pattern grid & `{`/`}` jumps, Chrome `BBB.B.S`, and live beat/bar quantization |
 | **Feel** *(swing `0..0.45`)* | Conductor (+ Voice override) | Song, Section, Instance; optionally overridden on Lane or Placement | Nearest wins (`Placement → Lane → Conductor`) | After the chain, on the song's 16th grid |
 | **Transpose** *(semitones)* | Voice | Lane, Placement | Adds (`lane + placement`) | After the chain (degree notes only; fixed MIDI notes ignore it) |
 | **Dynamics** *(velocity scale)* | Voice | Lane, Placement | Multiplies (`lane × placement`) | After the chain |
@@ -48,11 +49,24 @@ Context splits cleanly into **Conductor** (shared across the band by time: `Song
 **Explicit beats inherited** for nearest-wins slots: a chain containing `Follow` does not also receive inherited conductor harmony, and a chain containing `Swing` does not also receive inherited conductor or voice feel. `Transpose` and `Dynamics` always combine with whatever the chain does.
 
 ### `ContextMode`: `Follow`, `Own` or `Instance`
-`ContextMode` governs how a placement inherits **Conductor** context (`key`, `harmony`, `feel`; tempo is never anchored because two tempos cannot run at once):
+`ContextMode` governs how a placement inherits **Conductor** context (`key`, `harmony`, `feel`, `time_signature`; tempo is never anchored because two tempos cannot run at once):
 
-- **`Follow`** *(default on the Song sheet)*: Reads the conductor at each event's own time. A pad or arp placed across bars 1–32 on the Song sheet automatically changes key, harmony, and feel whenever it crosses into a Chorus.
-- **`Own`** *(default inside a Section or Instance override)*: Reads the conductor of its own section instance for the placement's entire span—including **pickups** (`start_step < 0`, where section harmony clamps to step `0` so the pickup already sings in the Chorus's key and chord 1) and **overhanging tails** past the section's end.
-- **`Instance(id)`**: Anchors a Song-sheet placement to a specific section instance so it foreshadows or echoes that instance's key, harmony, and feel without belonging to the section. (If that instance is removed, it falls back cleanly to `Follow`.)
+- **`Follow`** *(default on the Song sheet)*: Reads the conductor at each event's own time. A pad or arp placed across bars 1–32 on the Song sheet automatically changes key, harmony, feel, and active meter whenever it crosses into a Chorus.
+- **`Own`** *(default inside a Section or Instance override)*: Anchors to its own sheet's conductor—inside a Section/Instance override it reads that instance's conductor for the placement's entire span, including **pickups** (`start_step < 0`, where section harmony clamps to step `0` so the pickup already sings in the Chorus's key and chord 1) and **overhanging tails** past the section's end; when explicitly set on a Song-sheet placement, it stays anchored to the Song conductor even while crossing covering sections.
+- **`Instance(id)`**: Anchors a Song-sheet placement to a specific section instance so it foreshadows or echoes that instance's key, harmony, feel, and meter without belonging to the section. (If that instance is removed, it falls back cleanly to `Follow`.)
+
+### Per-Section Time Signatures & `BarMap`
+Cadence represents musical meter in 16th-note step units (`TimeSignature { numerator, denominator }` with `denominator ∈ {2, 4, 8, 16}`, `1 <= numerator <= 32`, and up to `64` steps/bar), computed across the song through one authoritative **`BarMap`**:
+
+- **Song Default (`gP` / Palette `:` `"Set Song Time Signature"`):** Open **Song Properties (`gP` / `Ctrl+Shift+i`)** and select **`Time Signature`** (`e` + `h`/`l` cycles 14 built-in presets `2/4`–`11/16`, `H`/`L` steps by 3, `Enter` parses any exact `N/D` meter, `Backspace` resets to `4/4`), or send `Action::SetTimeSignature`. Whenever switching to a shorter meter (e.g., `4/4` → `3/4` or `7/8`) would otherwise leave existing placements or sections past `bars`, Cadence atomically expands `bars` in the same undo transaction so nothing is clipped.
+- **Per-Section & Per-Instance Overrides:** Any Section or Section Instance can set `ConductorSlots.time_signature` via Section create/edit forms (`n → t` / `r`), the `<Section> Meter` row inside Placement/Lane Detail (`e` + `h`/`l` cycles `Inherited` and all 14 presets, `Enter` types `N/D`, `Backspace` clears to `Inherited`), or `Action::SetSectionTimeSignature` / `Action::SetInstanceConductor`.
+- **Uniform vs. Variable `BarMap`:** Uniform-meter songs use a zero-allocation `O(1)` `BarMap::Uniform(meter)` path. Mixed-meter songs build `BarMap::Variable`—partitioning `[0, ∞)` into exact contiguous `BarSpan`s and starting a fresh downbeat whenever the effective meter changes (cleanly truncating any partial preceding bar at mid-bar transitions). Top Chrome (`BBB.B.S` + active meter), Arrange bar spans, live beat/bar quantization, and `--render`/`--stems`/`ctl listen --bars` all read this single `BarMap`.
+- **Compound vs. Simple Beat Grouping:**
+  - **Simple `/4` meters** (`2/4`, `3/4`, `4/4`, `5/4`, `6/4`, `7/4`): **4** 16th-steps per beat (quarter-note pulse).
+  - **Compound `/8` meters** (`6/8`, `9/8`, `12/8`, … where `numerator >= 6` and divisible by 3): **6** 16th-steps per beat (dotted-quarter pulse: `6/8` = 2 beats of 6 steps, `9/8` = 3, `12/8` = 4).
+  - **Odd & short `/8` meters** (`3/8`, `5/8`, `7/8`): **2** 16th-steps per beat (eighth-note pulse).
+  - **`/2` & `/16` meters:** `2/2` = **8** steps/beat; `7/16`, `11/16` = **1** step/beat.
+- **Variable-Meter Arrange Ruler & Meter-Aware Pattern Grid:** Arrange renders bars at proportional widths matching each bar's exact `length_steps`, drawing accented downbeat barlines and meter-change pills (such as `7/8`, `6/8`, `4/4`) on every bar that introduces a meter change (plus bar 1 on non-`4/4` or mixed-meter songs). Opening a node or placement in the **Pattern deck (`gp`)** resolves its active editing meter from its placement/section context (falling back to song meter) so grid barlines, beat accents, step rulers, and `{`/`}` (`PgUp`/`PgDn`) bar jumps match the exact `steps_per_bar` and `steps_per_beat`.
 
 ---
 
@@ -147,17 +161,26 @@ Every `NoteEvent` in a `Notes` node carries rich per-event articulation directly
 
 Open any node in the **Pattern deck (`gp` / `Ctrl+p`)**. In **`NORMAL`** mode, **`hjkl` strictly navigates**; press **`e`** to enter **`EDIT`** mode for home-row sculpting (`Esc` returns to `NORMAL`), or **`i`** on editable `Notes` for **`Step Insert`**.
 
+![Afterglow Bell Shimmer Pattern Deck showing native sub-step hits, offset grid, and live voice readout](../screenshots/08-pattern-substeps.png)
+
 ### 2D Polyphonic `Notes` & `Rhythm` Controls
 - **Navigate (`NORMAL` — never mutates):**
-  - **`h`/`l`** step · **`{`/`}`** (or `PgUp`/`PgDn`) jump 16 steps (1 bar) · **`0`/`$`/`G`** first/last step · **`w`/`b`** jump active notes/hits · **`=`/`-`** quick zoom.
-  - **`j`/`k`** select stacked chord voices vertically (sorted from lowest pitch `0` to highest `N-1`; status bar shows pitch, length, velocity, condition, probability, and retrigger).
+  - **`h`/`l`** step · **`{`/`}`** (or `PgUp`/`PgDn`) jump 1 meter-aware bar (`steps_per_bar`, e.g., `16` in `4/4`, `14` in `7/8`, `12` in `6/8` or `3/4`) · **`0`/`$`/`G`** first/last step · **`w`/`b`** jump active notes/hits · **`=`/`-`** quick zoom.
+  - **`j`/`k`** select stacked chord voices and sub-step hits vertically (sorted from lowest pitch `0` to highest `N-1`; status/header readout shows voice index, pitch, length, velocity, `+{offset}s`, probability, and retrigger, while multi-hit steps display a `×N` badge).
 - **Sculpting inside `EDIT` mode (`e` … `Esc`, also works inside `Variation` or Placement-local `o` scope):**
   - **`j`/`k`** nudge pitch `±1` degree (or `±1` semitone on fixed MIDI notes) · **`J`/`K`** `±1` octave · **`[`/`]`** (and **`#`**) flat/sharp accidental.
   - **`h`/`l`** gate length `±0.25` steps (**`H`/`L`** `±1.0`, range `0.05..64.0`).
   - **`,`/`.`** velocity `±5%` (**`<`/`>`** `±15%`).
   - **`p`/`P`** probability `±10%` · **`t`/`T`** retrigger count `±1` (`1..=8`) · **`c`/`C`** cycle `StepCondition`.
-  - **`o`** stack chord voice (up to 6 voices) · **`m`** toggle step rest/active (preserving pitch/chord) · **`x`** delete focused voice · **`X`** clear step · **`Backspace`** (in Placement-local scope) re-inherit step from base/source.
-  - **`w`/`b`** jump active note · **`{`/`}`** jump bar · **`i`** switch straight into `Step Insert`.
+  - **`o`** stack chord voice (up to 6 simultaneous tones) · **`m`** toggle step rest/active (preserving pitch/chord) · **`x`** delete focused voice · **`X`** clear step · **`Backspace`** (in Placement-local or `Variation` scope) re-inherit step from base/source.
+  - **`w`/`b`** jump active note · **`{`/`}`** jump 1 meter-aware bar · **`i`** switch straight into `Step Insert`.
+- **Interactive Sub-Step Editing inside `EDIT` mode (`e` … `Esc`):**
+  - **`O`** *(horizontal companion to `o`)* — add a new independent sub-step hit at the midpoint of the largest open offset gap in `[0.0, 1.0)` (for example `+0.50` on a single downbeat hit; up to **8** independent sub-step events per step) and focus it immediately.
+  - **`s`** — cycle even subdivisions across the current step: **`1 → 2 → 3 → 4 → 1`** (`0`; `0, 1/2`; `0, 1/3, 2/3`; `0, 1/4, 1/2, 3/4`), preserving pitch, chord tones, velocity, condition, and probability.
+  - **`(` / `)`** — snap the focused event's offset backward/forward across the musical grid: **`0`, `1/4`, `1/3`, `1/2`, `2/3`, `3/4`**.
+  - **`n` / `N`** — fine micro-timing nudge **`+0.05` / `-0.05`** steps (`0.00..=0.95`), coalescing key-repeats into a single `u` undo entry.
+  - **`v` / `V`** — cycle focused voice/sub-step hit forward/backward on the current step *without leaving `Mode::Edit`*, highlighting the single focused sub-step pill on the piano roll.
+  - **Action Palette (`:`) → `"Set Note Sub-Step Offset"`** — enter any exact decimal (`0.00..=0.99`) or musical fraction (e.g., `5/8`, `1/3`, `2/3`, `3/4`) via `ValueInput`.
 - **Editing `Rhythm`:** **`Enter`** or **`x`** toggles the hit in `NORMAL`, or press **`e`** (`h`/`l` step, `j`/`k`/`Enter` toggle).
 - **Piano Step Entry (`Step Insert` via `i` on `Notes`; `Esc` → `NORMAL`):**
   - **`1–8`** enters scale degrees; **`z s x d c v g b h n j m ,`** plays and writes chromatic notes (`Shift` accents to `1.0` velocity); **`<`/`>`** shifts octave; **`.`** writes a rest; `Left`/`Right` steps cursor. Sibling chord voices are preserved cleanly when overwriting one voice.
@@ -167,7 +190,7 @@ Open any node in the **Pattern deck (`gp` / `Ctrl+p`)**. In **`NORMAL`** mode, *
   - Pickers order related nodes first: current node, nodes derived from it, its upstream sources, then the rest.
 
 ### Value Curve Editor (`Degrees` & `Normalized`)
-- **Navigate (`NORMAL`):** **`[count]h`/`l`** steps across time offsets · **`{`/`}`** (or `PgUp`/`PgDn`) jumps 1 bar · **`w`/`b`** jumps between authored breakpoints · **`0`/`$`/`G`** first/last step · **`Enter`** opens unified instant-validated **Value Entry** (`0.5` or `50%` for Normalized; signed integers for Degrees) · **`x`** deletes breakpoint · **`&`** / **`gl`** inspects or jumps to downstream Modulation, Control, or Harmony consumers.
+- **Navigate (`NORMAL`):** **`[count]h`/`l`** steps across time offsets · **`{`/`}`** (or `PgUp`/`PgDn`) jumps 1 meter-aware bar · **`w`/`b`** jumps between authored breakpoints · **`0`/`$`/`G`** first/last step · **`Enter`** opens unified instant-validated **Value Entry** (`0.5` or `50%` for Normalized; signed integers for Degrees) · **`x`** deletes breakpoint · **`&`** / **`gl`** inspects or jumps to downstream Modulation, Control, or Harmony consumers.
 - **Sculpt inside `EDIT` mode (`e` … `Esc`):** **`j`/`k`** (or `,`/`.`) nudges value fine (`±0.01` / `±1` deg) · **`J`/`K`** (or `<`/`>`) coarse (`±0.10` / `±7` deg) · **`h`/`l`** slides breakpoint in time `±1` step (**`H`/`L`** `±4` steps) · **`m`** toggles `Hold ↔ Ramp` · **`x`** deletes breakpoint · **`Enter`** exact `ValueInput`.
 - **Direct edit from scripts or `--ctl`:** `{"op": "set_value", "node": ID, "step": 0_BASED_STEP, "value": FLOAT_OR_NULL}` or `{"op": "set_value_mode", "node": ID, "mode": "hold" | "ramp"}`.
 

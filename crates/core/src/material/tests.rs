@@ -625,11 +625,11 @@ fn value_mode_ramp_preserved_filter_pattern_64_substep_and_consumers() {
     .unwrap();
     assert_eq!(p.value_mode(frozen_id).unwrap(), ValueMode::Ramp);
 
-    // compile_filter_pattern: preserves smooth_attack on derived Ramp, rejects Values(Degrees),
+    // compile_filter_node: preserves smooth_attack on derived Ramp, rejects Values(Degrees),
     // detects sub-step >= 0.125, and supports up to 64 steps.
-    assert!(p.compile_filter_pattern(reversed).unwrap().smooth_attack);
+    assert!(p.compile_filter_node(reversed).unwrap().smooth_attack);
     assert!(
-        p.compile_filter_pattern(2).is_none(),
+        p.compile_filter_node(2).is_none(),
         "Values(Degrees) must be rejected for filter envelope"
     );
     let sub_id = p.max_id() + 1;
@@ -667,22 +667,22 @@ fn value_mode_ramp_preserved_filter_pattern_64_substep_and_consumers() {
             side: Vec::new(),
         },
     ));
-    let compiled_flt = p.compile_filter_pattern(swung32).unwrap();
+    let compiled_flt = p.compile_filter_node(swung32).unwrap();
     assert_eq!(compiled_flt.resolution, 32);
     assert_eq!(compiled_flt.length, 64);
 
-    // Validate rejects Filter with Values(Degrees) env_pattern_id, accepts swung32,
-    // and Project::consumers() includes both env_pattern_id and Boundary::Cycle.
+    // Validate rejects Filter with Values(Degrees) env_node_id, accepts swung32,
+    // and Project::consumers() includes both env_node_id and Boundary::Cycle.
     let flt_id = p.max_id() + 1;
     let mut flt = EffectDevice::filter(flt_id);
     if let EffectKind::Filter(ref mut fp) = flt.kind {
-        fp.env_pattern_id = Some(2); // Harmony = Values(Degrees)
+        fp.env_node_id = Some(2); // Harmony = Values(Degrees)
     }
     p.mixer.master.inserts.push(flt);
     assert!(p.validate().is_err());
 
     if let EffectKind::Filter(ref mut fp) = p.mixer.master.inserts.last_mut().unwrap().kind {
-        fp.env_pattern_id = Some(swung32);
+        fp.env_node_id = Some(swung32);
     }
     p.timing.launch = Boundary::Cycle { node: sub_id };
     p.validate().unwrap();
@@ -4416,7 +4416,7 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Lead"));
     let fp = FilterPatch {
-        env_pattern_id: Some(19),
+        env_node_id: Some(19),
         ..Default::default()
     };
     p.mixer.channels[0].inserts.push(EffectDevice {
@@ -4484,7 +4484,7 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     // Unnamed nodes kept alive strictly by non-placement pointers:
     // 7: lane.launch, 8: song harmony, 9: section harmony, 14: instance harmony,
     // 15: modulation curve, 16: timing.launch Boundary::Cycle, 17: section item,
-    // 18: instance override, 19: Filter env_pattern_id.
+    // 18: instance override, 19: Filter env_node_id.
     p.nodes.push(Node::new(
         7,
         NodeBody::Notes {
@@ -5506,21 +5506,78 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 
     let warnings = p.check_control_warnings();
     assert!(
-        warnings.iter().any(|w| w.contains("does not match")),
+        warnings
+            .iter()
+            .any(|w| matches!(w.kind, ControlWarningKind::Unresolved)
+                && w.message.contains("does not match")),
         "expected unresolved warning, got: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|w| w.contains("ambiguous")),
+        warnings
+            .iter()
+            .any(|w| matches!(w.kind, ControlWarningKind::Ambiguous { .. })
+                && w.message.contains("ambiguous")),
         "expected ambiguous warning, got: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|w| w.contains("same target")),
+        warnings.iter().any(
+            |w| matches!(w.kind, ControlWarningKind::DuplicateTarget { .. })
+                && w.message.contains("same target")
+        ),
         "expected duplicate-target warning, got: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|w| w.contains("exceeds maximum")),
+        warnings.iter().any(
+            |w| matches!(w.kind, ControlWarningKind::ExceedsMaxLinks { .. })
+                && w.message.contains("exceeds maximum")
+        ),
         "expected over-limit warning, got: {warnings:?}"
     );
+
+    // Explicit non-pinned cable resolution: bare `cN` reports Ambiguous across multi-zone racks,
+    // qualified `zN.cN` resolves unambiguously, and bare `cN` resolves directly on single-zone racks.
+    let multi_zone_rack = &p.instruments[0].rack;
+    let first_cable_id = multi_zone_rack.zones[0].cables[0].id;
+    assert_eq!(
+        crate::params::resolve_control_for_rack(&format!("c{first_cable_id}"), multi_zone_rack),
+        Err(crate::params::ControlResolveError::Ambiguous(vec![
+            format!("z{}.c{first_cable_id}", multi_zone_rack.zones[0].id),
+            format!("z{}.c{first_cable_id}", multi_zone_rack.zones[1].id),
+        ]))
+    );
+    assert_eq!(
+        crate::params::resolve_control_for_rack(
+            &format!("z{}.c{first_cable_id}", multi_zone_rack.zones[0].id),
+            multi_zone_rack
+        ),
+        Ok(InstrumentParam::Cable {
+            zone: multi_zone_rack.zones[0].id,
+            cable: first_cable_id
+        })
+    );
+    let single_zone_rack = RackPatch::default_synth();
+    let single_cable_id = single_zone_rack.zones[0].cables[0].id;
+    assert_eq!(
+        crate::params::resolve_control_for_rack(&format!("c{single_cable_id}"), &single_zone_rack),
+        Ok(InstrumentParam::Cable {
+            zone: single_zone_rack.zones[0].id,
+            cable: single_cable_id
+        })
+    );
+
+    // Core `%`-displayed Rack/Module/Effect ratio params accept bare percents (`40`, `40%`, `0.4`).
+    assert!((RackParam::Resonance.parse_value_native("40").unwrap() - 0.40).abs() < 1e-6);
+    assert!((RackParam::Resonance.parse_value_native("40%").unwrap() - 0.40).abs() < 1e-6);
+    assert!((RackParam::Resonance.parse_value_native("0.4").unwrap() - 0.40).abs() < 1e-6);
+    assert!(
+        (crate::rack::ModuleParam::Sustain
+            .parse_value_native("65")
+            .unwrap()
+            - 0.65)
+            .abs()
+            < 1e-6
+    );
+    assert!((crate::mixer::EffectParam::Mix.parse_value("35").unwrap() - 0.35).abs() < 1e-6);
 
     // Compilation stays resilient (ignores bad/ambiguous targets) and caps per-event locks at MAX_LINKS.
     let score = p.compile().unwrap();
@@ -5675,6 +5732,7 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
         harmony: Some(2),
         tempo: Some(128.0),
         feel: Some(0.0),
+        time_signature: None,
     };
     // Chorus pickup: starts 8 steps before Chorus origin (Default ContextMode::Own).
     chorus.items.push(Item::Play {
@@ -6426,18 +6484,40 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
         "Chorus instance explicit written tempo must beat Section written & Song Macro"
     );
 
-    assert!((project.feel_for(0, None, lane, &voice, inherits, &[]) - 0.30).abs() < 1e-3);
-    assert!((project.feel_for(48, None, lane, &voice, inherits, &[]) - 0.30).abs() < 1e-3);
+    assert!(
+        (project.feel_for(0, project.conductor_at(0), lane, &voice, inherits, &[]) - 0.30).abs()
+            < 1e-3
+    );
+    assert!(
+        (project.feel_for(48, project.conductor_at(48), lane, &voice, inherits, &[]) - 0.30).abs()
+            < 1e-3
+    );
     assert!(
         project
-            .feel_for(16, None, lane, &voice, inherits, &[])
+            .feel_for(16, project.conductor_at(16), lane, &voice, inherits, &[])
             .abs()
             < 1e-6,
         "Chorus explicit written straight feel (0.0) must beat Song Macro"
     );
     assert!(
-        (project.feel_for(32, None, lane, &voice, inherits, &[]) - 0.08).abs() < 1e-6,
+        (project.feel_for(32, project.conductor_at(32), lane, &voice, inherits, &[]) - 0.08).abs()
+            < 1e-6,
         "Chorus instance explicit written feel must beat Section written & Song Macro"
+    );
+    // A Song-sheet placement explicitly pinned to `ContextMode::Own` (`ConductorAnchor::Song`)
+    // must stay anchored to Song's own conductor even over Chorus's straight feel override.
+    assert!(
+        (project.feel_for(
+            16,
+            project.conductor_owner(16, ContextMode::Own, None),
+            lane,
+            &voice,
+            inherits,
+            &[],
+        ) - 0.30)
+            .abs()
+            < 1e-3,
+        "Song-sheet ContextMode::Own must anchor to Song conductor rather than following Chorus"
     );
 
     // 2. Song-level DirectMod and Song LiveValue affect inheriting Verse (step 0) but NEVER
@@ -6459,11 +6539,27 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     assert!((with_song_mod.tempo_at(0, &song_live) - 150.0).abs() < 0.05);
     assert!((with_song_mod.tempo_at(16, &song_live) - 128.0).abs() < 1e-6);
     assert!(
-        (with_song_mod.feel_for(0, None, lane, &voice, inherits, &song_live) - 0.40).abs() < 1e-3
+        (with_song_mod.feel_for(
+            0,
+            with_song_mod.conductor_at(0),
+            lane,
+            &voice,
+            inherits,
+            &song_live
+        ) - 0.40)
+            .abs()
+            < 1e-3
     );
     assert!(
         with_song_mod
-            .feel_for(16, None, lane, &voice, inherits, &song_live)
+            .feel_for(
+                16,
+                with_song_mod.conductor_at(16),
+                lane,
+                &voice,
+                inherits,
+                &song_live
+            )
             .abs()
             < 1e-6
     );
@@ -6485,7 +6581,10 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     ));
     sec_dyn.macros.push(sec_macro);
     assert!((sec_dyn.tempo_at(16, &[]) - 145.0).abs() < 0.05);
-    assert!((sec_dyn.feel_for(16, None, lane, &voice, inherits, &[]) - 0.12).abs() < 1e-3);
+    assert!(
+        (sec_dyn.feel_for(16, sec_dyn.conductor_at(16), lane, &voice, inherits, &[]) - 0.12).abs()
+            < 1e-3
+    );
 
     // SectionValue beats Section Macro.
     sec_dyn.sections[1].values.push((chorus_tempo, 152.0));

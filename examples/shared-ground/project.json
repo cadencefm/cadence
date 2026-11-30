@@ -2,6 +2,10 @@
   "version": 2,
   "title": "Shared Ground",
   "bpm": 122.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 62,
   "scale": [
     0,

@@ -765,7 +765,7 @@ fn frame(app: &App) -> cadence_app::view::FrameView {
 
 #[test]
 fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
-    use cadence_app::view::{BankPartStatus, DeckView};
+    use cadence_app::view::{BankLaunchStatus, DeckView};
     let mut app = app();
     let bass_lane = lane(&app, "Bass");
     let bass_entry = launchable(&app, "Bass", 0);
@@ -828,8 +828,8 @@ fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
     assert!(
         bank.lanes
             .iter()
-            .flat_map(|l| &l.parts)
-            .any(|p| p.status == BankPartStatus::Overriding),
+            .flat_map(|l| &l.launches)
+            .any(|p| p.status == BankLaunchStatus::Overriding),
         "the Bank marks the override"
     );
 

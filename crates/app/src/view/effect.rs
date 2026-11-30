@@ -816,9 +816,9 @@ impl App {
                 };
                 let eff = mod_patch.unwrap_or(patch);
                 let env_visual = if eff.env_amount.abs() > 0.01 {
-                    let (compiled, source_label) = match eff.env_pattern_id {
+                    let (compiled, source_label) = match eff.env_node_id {
                         Some(pid) => {
-                            let c = project.compile_filter_pattern(pid).unwrap_or_else(|| {
+                            let c = project.compile_filter_node(pid).unwrap_or_else(|| {
                                 self.assets.filter_grooves.compiled(eff.env_pattern)
                             });
                             let lbl = project.node(pid).map_or_else(

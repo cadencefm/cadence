@@ -224,6 +224,24 @@ impl App {
         self.apply(Action::ReorderLane { lane, target_index })
     }
 
+    /// Active meter stride (in 16th-note steps) for nudging a placement horizontally:
+    /// one bar on `coarse`, one musical beat otherwise.
+    pub(super) fn placement_nudge_stride(&self, id: Id, coarse: bool) -> i64 {
+        let project = self.doc.project();
+        let meter = self
+            .block(id)
+            .map(|b| {
+                let step = b.start_step().max(0) as u64;
+                project.bar_map().bar_at_step(step).meter
+            })
+            .unwrap_or(project.time_signature);
+        if coarse {
+            meter.steps_per_bar() as i64
+        } else {
+            meter.steps_per_beat() as i64
+        }
+    }
+
     /// Move or resize a placement (or explicit silence block) to absolute song coordinates
     /// `(start, length)`, preserving pickup/tail bounds and song expansion cleanly.
     pub(super) fn set_placement_span(
@@ -259,7 +277,8 @@ impl App {
         ensure!(end_step > 0, "Placement must end after bar 1");
         let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
         let length_u32 = u32::try_from(length).context("Placement length exceeds step bounds")?;
-        let end_bar = (end_step as usize).div_ceil(16).max(1);
+        let bar_map = self.doc.project().bar_map();
+        let end_bar = bar_map.bars_covering(end_step as u64);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Placement cannot extend past the {}-bar arrangement limit",
@@ -269,7 +288,9 @@ impl App {
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
             ensure!(
-                local.unsigned_abs() <= (cadence_core::material::MAX_BARS * 16) as u64,
+                local.unsigned_abs()
+                    <= (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR)
+                        as u64,
                 "Placement start exceeds arrangement bounds"
             );
         }
@@ -279,20 +300,30 @@ impl App {
         }
         let what = self.block_label(&block);
         let label = match (&within, moved_start) {
-            (None, true) => format!(
-                "Moved {what} → bar {} · step {}",
-                start / 16 + 1,
-                start % 16 + 1
-            ),
+            (None, true) => {
+                let span = bar_map.bar_at_step(start as u64);
+                format!(
+                    "Moved {what} → bar {} · step {}",
+                    span.bar + 1,
+                    start as u64 - span.start_step + 1
+                )
+            }
             (Some(placed), true) => {
                 let local = start - i64::from(placed.start_step);
                 if local < 0 {
                     format!("Moved {what} → pickup {local} steps before {}", placed.name)
                 } else {
+                    let sec_spb = self
+                        .doc
+                        .project()
+                        .section(placed.section)
+                        .and_then(|s| s.conductor.time_signature)
+                        .unwrap_or(self.doc.project().time_signature)
+                        .steps_per_bar() as i64;
                     format!(
                         "Moved {what} → its bar {} · step {}",
-                        local / 16 + 1,
-                        local % 16 + 1
+                        local / sec_spb + 1,
+                        local % sec_spb + 1
                     )
                 }
             }
@@ -433,7 +464,8 @@ impl App {
         let end_step = start_step
             .checked_add(duplicated.length_steps)
             .context("Duplicated placement extends past arrangement bounds")?;
-        let end_bar = (end_step as usize).div_ceil(16).max(1);
+        let bar_map = self.doc.project().bar_map();
+        let end_bar = bar_map.bars_covering(u64::from(end_step));
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Cannot duplicate placement past the {}-bar arrangement limit",
@@ -447,7 +479,10 @@ impl App {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {
-            None => format!("Duplicated '{node_name}' at bar {}", start_step / 16 + 1),
+            None => format!(
+                "Duplicated '{node_name}' at bar {}",
+                bar_map.bar_at_step(u64::from(start_step)).bar + 1
+            ),
             Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);

@@ -2,6 +2,10 @@
   "version": 2,
   "title": "Iron Circuit",
   "bpm": 132.0,
+  "time_signature": {
+    "numerator": 4,
+    "denominator": 4
+  },
   "root_midi": 45,
   "scale": [
     0,
@@ -7492,7 +7496,7 @@
                 "drive": 0.16,
                 "mix": 1.0,
                 "env_pattern": 0,
-                "env_pattern_id": 1,
+                "env_node_id": 1,
                 "env_amount": 2.35,
                 "env_decay_ms": 170.0
               }

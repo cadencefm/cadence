@@ -390,6 +390,10 @@ fn transport_json(
         "pending": snapshot.pending,
         "next_step": snapshot.next_step,
         "active_bpm": effective_bpm(app, Some(snapshot), audio, false),
+        "active_time_signature": app
+            .project()
+            .time_signature_at(app.song_position(snapshot.absolute_step))
+            .label(),
     })
 }
 
@@ -479,8 +483,10 @@ fn execute_listen_bars(
 
     let flags = apply_temporary_solo_flags(app, solo)?;
     let score = app.project().compile_with_flags(&flags)?;
-    let start_step = u64::from(start_bar - 1) * 16;
-    let steps = u64::from(bar_count) * 16;
+    let bar_map = app.project().bar_map();
+    let start_step = bar_map.bar_start((start_bar - 1) as usize);
+    let end_step = bar_map.bar_start((end_bar - 1) as usize);
+    let steps = end_step.saturating_sub(start_step).max(1);
     let (report, f32_frames) = render_schedule_f32(
         &[(0, &score)],
         start_step,
@@ -631,6 +637,13 @@ fn finish_state_response(
         ctx.audio.as_deref(),
         opts.prefer_model_bpm,
     ));
+    let active_step = snapshot
+        .as_ref()
+        .map_or(app.transport.step, |snap| snap.absolute_step);
+    response["active_time_signature"] = serde_json::json!(app
+        .project()
+        .time_signature_at(app.song_position(active_step))
+        .label());
 
     if let Some(snap) = snapshot.as_ref() {
         if opts.compact {
@@ -939,6 +952,8 @@ pub fn execute_host_request(
                 "step": step,
                 "bpm": app.project().bpm,
                 "active_bpm": active_bpm,
+                "time_signature": app.project().time_signature.label(),
+                "active_time_signature": app.project().time_signature_at(app.song_position(step)).label(),
                 "status": app.status,
                 "dirty": app.dirty(),
                 "channel_meters": channel_meters,

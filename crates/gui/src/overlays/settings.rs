@@ -26,49 +26,8 @@ pub(super) fn draw_settings(
 
     // Pre-compute vertical layout for all groups and rows so the viewport scrolls smoothly
     // around the active cursor without ever clipping the selected row or its group header.
-    enum Item<'a> {
-        Header(&'static str),
-        Row(&'a cadence_app::view::SettingsRowView),
-    }
-    let mut items: Vec<(f32, f32, Item<'_>)> = Vec::with_capacity(view.rows.len() + 6);
-    let mut cursor_y = 2.0_f32;
-    let mut selected_top = 0.0_f32;
-    let mut selected_bottom = 44.0_f32;
-    let mut last_group = "";
-    for row in &view.rows {
-        let mut group_top = cursor_y;
-        if row.group != last_group {
-            if !last_group.is_empty() {
-                cursor_y += 6.0;
-            }
-            group_top = cursor_y;
-            items.push((cursor_y, 18.0, Item::Header(row.group)));
-            cursor_y += 18.0;
-            last_group = row.group;
-        }
-        if row.selected {
-            selected_top = group_top;
-            selected_bottom = cursor_y + 42.0;
-        }
-        items.push((cursor_y, 42.0, Item::Row(row)));
-        cursor_y += 46.0;
-    }
-    let total_h = cursor_y;
-    let max_scroll = (total_h - body.h).max(0.0);
-    let scroll_y = if max_scroll <= 0.0 {
-        0.0
-    } else {
-        let desired =
-            ((selected_top + selected_bottom) * 0.5 - body.h * 0.5).clamp(0.0, max_scroll);
-        // Ensure both selected row and its header remain inside the viewport.
-        if selected_bottom - desired > body.h {
-            (selected_bottom - body.h + 4.0).clamp(0.0, max_scroll)
-        } else if selected_top < desired {
-            selected_top.clamp(0.0, max_scroll)
-        } else {
-            desired
-        }
-    };
+    let (items, scroll_y) =
+        super::layout_grouped_rows(&view.rows, 2.0, body.h, |row| row.group, |row| row.selected);
 
     dl.push_clip(body);
     for (item_y, item_h, item) in items {
@@ -77,7 +36,7 @@ pub(super) fn draw_settings(
             continue;
         }
         match item {
-            Item::Header(group) => {
+            super::GroupedListItem::Header(group) => {
                 dl.text(
                     Rect::new(body.x + 2.0, y, body.w, 16.0),
                     group,
@@ -87,7 +46,7 @@ pub(super) fn draw_settings(
                     TextAlign::Left,
                 );
             }
-            Item::Row(row) => {
+            super::GroupedListItem::Row(row) => {
                 let r = Rect::new(body.x, y, body.w, 42.0);
                 dl.panel(
                     r,
@@ -265,14 +224,14 @@ mod tests {
             rows: vec![SettingsRowView {
                 group: "ASSET DIRECTORIES",
                 label: "↪ Sample Dir".into(),
-                value: "/Users/eve/Music/Production/DrumMachines/Roland-TR-909/Kicks".into(),
+                value: "/Users/studio/Music/Production/DrumMachines/Roland-TR-909/Kicks".into(),
                 detail: "x remove · a add another · Ctrl+s saves config.json".into(),
                 selected: true,
                 adjustable: false,
             }],
             cursor: 0,
             dirty: false,
-            config_path: "/Users/eve/Library/Application Support/dev.cadence.studio/profiles/live/config.json".into(),
+            config_path: "/Users/studio/Library/Application Support/dev.cadence.studio/profiles/live/config.json".into(),
             editing_prompt: None,
         };
         let mut dl = DisplayList::new(600.0, 460.0, 1.0);

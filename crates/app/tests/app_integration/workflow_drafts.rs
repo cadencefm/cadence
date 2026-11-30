@@ -464,11 +464,19 @@ fn repeated_accept_and_numeric_boundaries_do_not_skip_validation() {
     assert_eq!(out, WorkflowOutcome::Continue);
     assert_eq!(d.view(&p).field, DraftField::Name);
     text(&mut d, &p, "Road\n");
-    assert!(cadence_app::workflow::parse_position("0").is_err());
-    assert!(cadence_app::workflow::parse_duration("1.5").is_err());
-    assert!(cadence_app::workflow::parse_duration("4294967295b").is_err());
-    assert_eq!(cadence_app::workflow::parse_position("17s").unwrap(), 16);
-    assert_eq!(cadence_app::workflow::parse_duration("5s").unwrap(), 5);
+    let bar_map = p.bar_map();
+    let meter = p.time_signature;
+    assert!(cadence_app::workflow::parse_position_in("0", &bar_map).is_err());
+    assert!(cadence_app::workflow::parse_duration_in("1.5", meter).is_err());
+    assert!(cadence_app::workflow::parse_duration_in("4294967295b", meter).is_err());
+    assert_eq!(
+        cadence_app::workflow::parse_position_in("17s", &bar_map).unwrap(),
+        16
+    );
+    assert_eq!(
+        cadence_app::workflow::parse_duration_in("5s", meter).unwrap(),
+        5
+    );
 }
 
 #[test]

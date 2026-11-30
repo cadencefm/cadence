@@ -10,7 +10,7 @@ pub struct BankDeckView {
     pub zoomed: bool,
     pub staging_count: Option<usize>,
     pub selected_lane_idx: usize,
-    pub selected_part_idx: usize,
+    pub selected_launch_idx: usize,
     pub search_query: Option<String>,
     pub section_bank: usize,
     pub section_bank_count: usize,
@@ -35,8 +35,8 @@ pub struct BankSectionItem {
 }
 
 /// Number of launch slots displayed per lane window in the Bank deck (scrolling across up to
-/// `MAX_LANE_LAUNCHABLES = 32` slots as `bank_part_idx` moves).
-pub const BANK_VISIBLE_PART_SLOTS: usize = 9;
+/// `MAX_LANE_LAUNCHABLES = 32` slots as `bank_launch_idx` moves).
+pub const BANK_VISIBLE_LAUNCH_SLOTS: usize = 9;
 
 #[derive(Clone, Debug)]
 pub struct BankLaneGroup {
@@ -50,25 +50,25 @@ pub struct BankLaneGroup {
     pub staged_mute: Option<bool>,
     pub staged_solo: Option<bool>,
     pub staged_release: bool,
-    pub total_parts: usize,
-    pub part_window_start: usize,
-    pub parts: Vec<BankPartEntry>,
+    pub total_launches: usize,
+    pub launch_window_start: usize,
+    pub launches: Vec<BankLaunchEntry>,
 }
 
 #[derive(Clone, Debug)]
-pub struct BankPartEntry {
+pub struct BankLaunchEntry {
     pub slot_num: usize,
     pub node_id: Id,
     pub node_name: String,
     pub phase: PhaseMode,
     pub offset_steps: i32,
-    pub status: BankPartStatus,
+    pub status: BankLaunchStatus,
     pub staged_launch: bool,
     pub staged_release: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BankPartStatus {
+pub enum BankLaunchStatus {
     Idle,
     Arranged,
     Overriding,
@@ -106,6 +106,7 @@ impl App {
             });
         let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
         let staged_section = self.staged_section();
+        let bar_map = project.bar_map();
         let sections: Vec<BankSectionItem> = self
             .effective_bank_sections()
             .into_iter()
@@ -113,14 +114,19 @@ impl App {
             .filter_map(|(i, id)| {
                 let s = project.section(id)?;
                 let instances = project.instances_of(id);
+                let sec_spb = s
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature)
+                    .steps_per_bar();
                 Some(BankSectionItem {
                     key_char: SECTION_KEYS.get(i).copied(),
                     name: s.name.clone(),
-                    start_bar: instances
-                        .first()
-                        .map(|instance| instance.start_step as usize / 16 + 1),
+                    start_bar: instances.first().map(|instance| {
+                        bar_map.bar_at_step(u64::from(instance.start_step)).bar + 1
+                    }),
                     placed: instances.len(),
-                    bars: (s.length_steps as usize).div_ceil(16).max(1),
+                    bars: (s.length_steps as usize).div_ceil(sec_spb).max(1),
                     active: heard_section == Some(id),
                     queued: queued_section == Some(id),
                     staged: staged_section == Some(s.id),
@@ -152,16 +158,16 @@ impl App {
                 .and_then(|played| played.as_play().map(|p| p.node))
                 .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
             let all_launch = &lane.launch;
-            let total_parts = all_launch.len();
-            let part_window_start = if total_parts <= BANK_VISIBLE_PART_SLOTS {
+            let total_launches = all_launch.len();
+            let launch_window_start = if total_launches <= BANK_VISIBLE_LAUNCH_SLOTS {
                 0
             } else if index == selected_lane_idx {
                 let sel = self
                     .view_state
-                    .bank_part_idx
-                    .min(total_parts.saturating_sub(1));
-                sel.saturating_sub(BANK_VISIBLE_PART_SLOTS / 2)
-                    .min(total_parts - BANK_VISIBLE_PART_SLOTS)
+                    .bank_launch_idx
+                    .min(total_launches.saturating_sub(1));
+                sel.saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
+                    .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
                     self.live.pending.iter().any(|p| {
@@ -177,31 +183,31 @@ impl App {
                         arranged.and_then(|arr| all_launch.iter().position(|e| e.node == arr))
                     });
                 focus_idx.map_or(0, |idx| {
-                    idx.saturating_sub(BANK_VISIBLE_PART_SLOTS / 2)
-                        .min(total_parts - BANK_VISIBLE_PART_SLOTS)
+                    idx.saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
+                        .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
                 })
             };
             let parts = all_launch
                 .iter()
                 .enumerate()
-                .skip(part_window_start)
-                .take(BANK_VISIBLE_PART_SLOTS)
+                .skip(launch_window_start)
+                .take(BANK_VISIBLE_LAUNCH_SLOTS)
                 .map(|(n, slot)| {
                     let pending = self.live.pending.iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
-                        BankPartStatus::PendingLaunch {
-                            bar: self.song_position(p.at) / 16 + 1,
+                        BankLaunchStatus::PendingLaunch {
+                            bar: bar_map.bar_at_step(self.song_position(p.at)).bar as u64 + 1,
                         }
                     } else if overriding == Some(*slot) {
-                        BankPartStatus::Overriding
+                        BankLaunchStatus::Overriding
                     } else if arranged == Some(slot.node) {
-                        BankPartStatus::Arranged
+                        BankLaunchStatus::Arranged
                     } else {
-                        BankPartStatus::Idle
+                        BankLaunchStatus::Idle
                     };
-                    BankPartEntry {
+                    BankLaunchEntry {
                         slot_num: n + 1,
                         node_id: slot.node,
                         node_name: self
@@ -226,9 +232,9 @@ impl App {
                 staged_mute: self.staged_lane_mute(lane_id),
                 staged_solo: self.staged_lane_solo(lane_id),
                 staged_release,
-                total_parts,
-                part_window_start,
-                parts,
+                total_launches,
+                launch_window_start,
+                launches: parts,
             });
         }
 
@@ -274,7 +280,7 @@ impl App {
             zoomed: self.layout.zoomed(),
             staging_count: self.staging().map(<[_]>::len),
             selected_lane_idx,
-            selected_part_idx: self.view_state.bank_part_idx,
+            selected_launch_idx: self.view_state.bank_launch_idx,
             search_query: self.search_line().map(str::to_owned),
             section_bank,
             section_bank_count,

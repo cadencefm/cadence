@@ -1,7 +1,8 @@
 //! Choice list builders, default naming, view projection, and shortcut tests for `WorkflowDraft`.
 use super::form::{
-    is_name, is_picker, parse_section_feel, parse_section_key, parse_section_tempo, unique_name,
-    DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView,
+    is_name, is_picker, parse_section_feel, parse_section_key, parse_section_tempo,
+    parse_section_time_signature, unique_name, DraftCandidate, DraftField, DraftFieldView,
+    DraftInput, DraftView,
 };
 use super::plan::WorkflowKind;
 use super::workflow::{
@@ -1568,6 +1569,9 @@ impl WorkflowDraft {
                         extras.push(format!("swing {:.0}%", feel * 100.0));
                     }
                 }
+                if let Ok(Some(ts)) = parse_section_time_signature(&self.section_time_signature) {
+                    extras.push(ts.label());
+                }
                 let suffix = if extras.is_empty() {
                     String::new()
                 } else {
@@ -1833,6 +1837,7 @@ impl WorkflowDraft {
                         | DraftField::SectionKey
                         | DraftField::SectionTempo
                         | DraftField::SectionFeel
+                        | DraftField::SectionTimeSignature
                         | DraftField::BounceRange
                         | DraftField::BounceZoneMidi
                         | DraftField::RecordBars
@@ -1947,6 +1952,13 @@ impl WorkflowDraft {
                     }
                 } else {
                     self.section_feel.clone()
+                }
+            }
+            DraftField::SectionTimeSignature => {
+                if self.section_time_signature.trim().is_empty() {
+                    format!("Song ({})", project.time_signature.label())
+                } else {
+                    self.section_time_signature.clone()
                 }
             }
             DraftField::Offset => format!("{} steps", self.offset),

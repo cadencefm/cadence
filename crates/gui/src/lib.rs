@@ -37,7 +37,7 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 pub struct HostPollResult {
     /// Set when host background work (e.g. a `--ctl` control request) mutated state and needs redraw.
     pub redraw: bool,
-    /// Set when a host command requested clean GUI shutdown (e.g. `:q`).
+    /// Set when a host action requested clean GUI shutdown (e.g. `Action::Quit`).
     pub quit: bool,
 }
 
@@ -430,8 +430,9 @@ impl GuiApp<'_> {
             mixer_bank_capacity(metrics.mixer_inner_w, total_channels, true).max(1);
         self.app.view_state.mixer_detail_rows =
             mixer_detail_visible_rows(metrics.mixer_inner_h).max(1);
-        self.app
-            .set_arrange_page_size(self.app.arrange_visible_bars() * 16);
+        self.app.arrange_ui.page_steps = None;
+        let page_steps = self.app.arrange_page_steps();
+        self.app.set_arrange_page_size(page_steps);
     }
 
     fn record_normal_window_size(&mut self, lw: f32, lh: f32) {

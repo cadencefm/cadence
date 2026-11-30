@@ -230,7 +230,7 @@ pub enum Unit {
 }
 
 crate::define_choice_enum! {
-    /// Neutral bare engine templates for `:new <template>` and bare default presets.
+    /// Neutral bare engine templates for new instruments and bare default presets.
     pub enum RackTemplate {
         Synth => ("synth", "Synth", ["syn", "init", "init_synth"]),
         Sampler => ("sampler", "Sampler", ["smp", "sample", "blank_sampler"]),

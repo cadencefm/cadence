@@ -2,7 +2,9 @@
 //!
 //! A frontend may observe clocks to retain the last active Song use through a gap.
 //! The immutable query also works for a one-shot/headless snapshot with no history.
-use crate::material::{Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS, STEPS_PER_BAR};
+use crate::material::{
+    BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS, MAX_STEPS_PER_BAR,
+};
 use crate::mixer::LiveFlags;
 use crate::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
@@ -308,7 +310,7 @@ pub fn arrange_scrolloff_bars(visible_bars: usize) -> usize {
     }
 }
 
-/// Arrange pages use song-step units (bar-aligned multiples of `STEPS_PER_BAR = 16`).
+/// Arrange pages use song-step units aligned to [`BarMap`] bar boundaries.
 ///
 /// When `prev_start_step` is supplied, slides smoothly bar-by-bar once the active position
 /// enters the leading/trailing scrolloff margin (`arrange_scrolloff_bars`), and jumps cleanly
@@ -323,6 +325,7 @@ pub fn arrange_page(
     prev_start_step: Option<usize>,
     visible_bars: usize,
     song_bars: usize,
+    bar_map: &BarMap,
 ) -> Result<FollowPage> {
     ensure!((1..=MAX_BARS).contains(&song_bars), "Invalid song horizon");
     ensure!(
@@ -330,7 +333,7 @@ pub fn arrange_page(
         "Invalid Arrange page size"
     );
     validate_clock(clock)?;
-    let horizon = song_bars * STEPS_PER_BAR;
+    let horizon = (bar_map.bar_start(song_bars) as usize).max(1);
     let (position, origin) = if mode == FollowMode::Active {
         if let PlaybackClock::Song { step } = clock {
             (
@@ -348,6 +351,7 @@ pub fn arrange_page(
         prev_start_step,
         visible_bars,
         song_bars,
+        bar_map,
         origin,
     ))
 }
@@ -356,7 +360,7 @@ fn validate_clock(clock: PlaybackClock) -> Result<()> {
         PlaybackClock::Song { step } => step,
         PlaybackClock::Audition { step, length, .. } => {
             ensure!(
-                length > 0 && length <= MAX_BARS * STEPS_PER_BAR,
+                length > 0 && length <= MAX_BARS * MAX_STEPS_PER_BAR,
                 "Invalid audition length"
             );
             step
@@ -388,15 +392,18 @@ fn scrolled_arrange_page(
     prev_start_step: Option<usize>,
     visible_bars: usize,
     song_bars: usize,
+    bar_map: &BarMap,
     origin: PageOrigin,
 ) -> FollowPage {
-    let horizon = song_bars * STEPS_PER_BAR;
+    let horizon = (bar_map.bar_start(song_bars) as usize).max(1);
     let position = position.min(horizon - 1);
     let vis = visible_bars.min(song_bars).max(1);
-    let page_steps = vis * STEPS_PER_BAR;
     let max_start_bar = song_bars.saturating_sub(vis);
     let scrolloff = arrange_scrolloff_bars(vis);
-    let bar = position / STEPS_PER_BAR;
+    let bar = bar_map
+        .bar_at_step(position as u64)
+        .bar
+        .min(song_bars.saturating_sub(1));
 
     let jump_anchor = |target_bar: usize| -> usize {
         if target_bar < vis.saturating_sub(scrolloff) {
@@ -409,7 +416,7 @@ fn scrolled_arrange_page(
     let start_bar = if max_start_bar == 0 {
         0
     } else if let Some(prev_step) = prev_start_step {
-        let prev_bar = (prev_step / STEPS_PER_BAR).min(max_start_bar);
+        let prev_bar = bar_map.bar_at_step(prev_step as u64).bar.min(max_start_bar);
         let cont_lo = if scrolloff == 0 {
             prev_bar.saturating_sub(1)
         } else {
@@ -437,10 +444,12 @@ fn scrolled_arrange_page(
         jump_anchor(bar)
     };
 
-    let start = start_bar * STEPS_PER_BAR;
+    let start = bar_map.bar_start(start_bar) as usize;
+    let end_bar = (start_bar + vis).min(song_bars);
+    let end = (bar_map.bar_start(end_bar) as usize).min(horizon);
     FollowPage {
         start,
-        count: horizon.saturating_sub(start).min(page_steps),
+        count: end.saturating_sub(start).max(1),
         anchor: if origin == PageOrigin::Editing {
             None
         } else {
@@ -456,6 +465,7 @@ mod tests {
 
     #[test]
     fn arrange_page_clamps_partial_tail_pages_to_fill_viewport() {
+        let map = BarMap::uniform(crate::music::TimeSignature::COMMON);
         // 12-bar song at 10-bar zoom: bars 1..=8 stay at start 0; bars 11..=12 clamp back to bar 3 (step 32).
         let early = arrange_page(
             FollowMode::Off,
@@ -464,6 +474,7 @@ mod tests {
             None,
             10,
             12,
+            &map,
         )
         .unwrap();
         assert_eq!((early.start, early.count), (0, 160));
@@ -475,6 +486,7 @@ mod tests {
             None,
             10,
             12,
+            &map,
         )
         .unwrap();
         assert_eq!(
@@ -489,6 +501,7 @@ mod tests {
             None,
             10,
             12,
+            &map,
         )
         .unwrap();
         assert_eq!(
@@ -509,6 +522,7 @@ mod tests {
             None,
             6,
             16,
+            &map,
         )
         .unwrap();
         assert_eq!((odd_divisor.start, odd_divisor.count), (160, 96));
@@ -521,6 +535,7 @@ mod tests {
             None,
             16,
             4,
+            &map,
         )
         .unwrap();
         assert_eq!((wide.start, wide.count), (0, 64));
@@ -528,6 +543,7 @@ mod tests {
 
     #[test]
     fn arrange_page_smooth_scrolloff_slides_with_lookahead_deadzone_and_jumps() {
+        let map = BarMap::uniform(crate::music::TimeSignature::COMMON);
         // Scrolloff table: ~20-25% margin when visible_bars >= 3, 0 for 1-2 bars.
         assert_eq!(arrange_scrolloff_bars(1), 0);
         assert_eq!(arrange_scrolloff_bars(2), 0);
@@ -547,6 +563,7 @@ mod tests {
                 Some(start),
                 16,
                 64,
+                &map,
             )
             .unwrap();
             let expected_start_bar = bar.saturating_sub(11).min(48);
@@ -569,6 +586,7 @@ mod tests {
                 Some(start),
                 16,
                 64,
+                &map,
             )
             .unwrap();
             let expected_start_bar = if bar >= 52 { 48 } else { bar.saturating_sub(4) };
@@ -590,6 +608,7 @@ mod tests {
             Some(0),
             16,
             64,
+            &map,
         )
         .unwrap();
         assert_eq!(jumped.start, 20 * 16);
@@ -606,6 +625,7 @@ mod tests {
                 Some(follow_start),
                 8, // scrolloff = 2 -> right_limit = start + 5
                 64,
+                &map,
             )
             .unwrap();
             assert_eq!(p.start, bar.saturating_sub(5) * 16);
@@ -619,6 +639,7 @@ mod tests {
             Some(follow_start),
             8,
             64,
+            &map,
         )
         .unwrap();
         assert_eq!(wrapped.start, 0);
@@ -631,6 +652,7 @@ mod tests {
             Some(0),
             2,
             16,
+            &map,
         )
         .unwrap();
         assert_eq!(p2_fwd.start, 16);
@@ -641,6 +663,7 @@ mod tests {
             Some(16),
             2,
             16,
+            &map,
         )
         .unwrap();
         assert_eq!(p2_back.start, 0);

@@ -1073,8 +1073,8 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     assert_eq!(row(&app, "Harmony"), "none");
     assert_eq!(row(&app, "Feel"), "straight");
 
-    // Rows: Title, Tempo, Key Root, Scale, Harmony, Feel.
-    app.press_keys([cadence_app::KeyStep::text("jjjjel")])
+    // Rows: Title, Tempo, Time Signature, Key Root, Scale, Harmony, Feel.
+    app.press_keys([cadence_app::KeyStep::text("jjjjjel")])
         .unwrap();
     assert_eq!(row(&app, "Harmony"), "Verse");
     app.press_keys(["l"]).unwrap();
@@ -1546,7 +1546,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
         "it lands after the last step of the verse being heard"
     );
 
-    // `:section NAME` moves the cursor the same way, and the loop takes the instance under it.
+    // Moving the cursor into a section instance lets `LoopSection` target that instance.
     app.apply(Action::Stop).unwrap();
     app.arrange_ui.step = 70;
     app.press_keys(["t", "l"]).unwrap();
@@ -2450,7 +2450,7 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
 }
 
 #[test]
-fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
+fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     use cadence_app::{ControlTarget, Detail};
     use cadence_core::music::EndRule;
 
@@ -2574,7 +2574,7 @@ fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
     app.press_keys(["Enter"]).unwrap();
     assert!(
         !app.status.contains(":section"),
-        "block reach status must never leak Ex syntax: {}",
+        "block reach status must stay concise and human-readable: {}",
         app.status
     );
     let scope_idx = app
@@ -2628,7 +2628,7 @@ fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
     );
     assert!(app.project().instances[1].overrides.is_empty());
 
-    // OpenLocalScope via 'o' in Detail::Placement works without Ex commands.
+    // OpenLocalScope via 'o' in Detail::Placement opens the placement-local scope cleanly.
     app.press_keys(["o"]).unwrap();
     assert!(matches!(app.scope, cadence_app::EditScope::Placement(_)));
 
@@ -3975,7 +3975,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     })
     .unwrap();
     app.view_state.bank_lane_idx = 2;
-    app.view_state.bank_part_idx = 0;
+    app.view_state.bank_launch_idx = 0;
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
@@ -4549,7 +4549,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     let dirty_cursors = |app: &mut App| {
         app.view_state.mixer_slot = MixerSlot::Output;
         app.view_state.bank_lane_idx = 3;
-        app.view_state.bank_part_idx = 2;
+        app.view_state.bank_launch_idx = 2;
         app.view_state.graph_col = 4;
         app.view_state.graph_row = 5;
         app.view_state.composition_col = 3;
@@ -4560,7 +4560,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     let assert_cursors_reset = |app: &App, context: &str| {
         assert_eq!(app.view_state.mixer_slot, MixerSlot::Fader, "{context}");
         assert_eq!(app.view_state.bank_lane_idx, 0, "{context}");
-        assert_eq!(app.view_state.bank_part_idx, 0, "{context}");
+        assert_eq!(app.view_state.bank_launch_idx, 0, "{context}");
         assert_eq!(app.view_state.graph_col, 0, "{context}");
         assert_eq!(app.view_state.graph_row, 0, "{context}");
         assert_eq!(app.view_state.composition_col, 0, "{context}");
