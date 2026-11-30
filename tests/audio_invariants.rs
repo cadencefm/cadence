@@ -10,9 +10,19 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[derive(Clone, Copy)]
+enum TailExpectation {
+    /// Seamless looping showcase whose final beat plays at full energy into bar 1.
+    Looping,
+    /// Song ends with an outro fade/ring that drops at least 6 dB below main peak.
+    Decays,
+    /// Song ends with an explicit tail decaying below -30 dBFS.
+    Silent,
+}
+
 struct HygieneExpectation {
     name: &'static str,
-    require_silent_tail: bool,
+    tail: TailExpectation,
 }
 
 fn measure_example_window(
@@ -133,21 +143,31 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
 
     let main_peak_db = lin_to_db_f64(rep.output.peak[0].max(rep.output.peak[1]));
     let tail_peak_db = lin_to_db_f64(rep.tail.peak[0].max(rep.tail.peak[1]));
-    assert!(
-        tail_peak_db <= main_peak_db - 6.0,
-        "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
-    );
-    if expect.require_silent_tail {
-        assert!(
-            tail_peak_db < -30.0,
-            "{name}: explicit tail peak {tail_peak_db:.2} dBFS must decay below -30 dBFS"
-        );
+    match expect.tail {
+        TailExpectation::Looping => {}
+        TailExpectation::Decays => {
+            assert!(
+                tail_peak_db <= main_peak_db - 6.0,
+                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
+            );
+        }
+        TailExpectation::Silent => {
+            assert!(
+                tail_peak_db <= main_peak_db - 6.0,
+                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
+            );
+            assert!(
+                tail_peak_db < -30.0,
+                "{name}: explicit tail peak {tail_peak_db:.2} dBFS must decay below -30 dBFS"
+            );
+        }
     }
 }
 
 const CANONICAL_EXAMPLES: &[&str] = &[
     "demo",
     "shared-ground",
+    "midnight-pulse",
     "glass-cathedral",
     "iron-circuit",
     "fivefold-live",
@@ -521,28 +541,71 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
     // In release mode, render every bar of every showcase song and take in parallel.
     // In debug mode, render full `material-lab` plus representative climax+outro windows
     // of the longer 32–64 bar showcases in parallel so `cargo test` stays brisk (<15s).
-    let (demo_start, glass_start, iron_start, fivefold_start, take_start) =
-        if cfg!(debug_assertions) {
-            (832_u64, 320_u64, 576_u64, 704_u64, Some(704_u64))
-        } else {
-            (0_u64, 0_u64, 0_u64, 0_u64, None)
-        };
+    let (
+        demo_start,
+        shared_start,
+        midnight_start,
+        glass_start,
+        iron_start,
+        fivefold_start,
+        take_start,
+    ) = if cfg!(debug_assertions) {
+        (
+            832_u64,
+            320_u64,
+            320_u64,
+            320_u64,
+            576_u64,
+            704_u64,
+            Some(704_u64),
+        )
+    } else {
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, None)
+    };
 
     let reports: Vec<(HygieneExpectation, RenderReport)> = std::thread::scope(|s| {
         let h_demo = s.spawn(|| {
             (
                 HygieneExpectation {
                     name: "demo",
-                    require_silent_tail: false,
+                    tail: TailExpectation::Decays,
                 },
                 measure_example_window("examples/demo/project.json", demo_start, None, sr),
+            )
+        });
+        let h_shared = s.spawn(|| {
+            (
+                HygieneExpectation {
+                    name: "shared-ground",
+                    tail: TailExpectation::Looping,
+                },
+                measure_example_window(
+                    "examples/shared-ground/project.json",
+                    shared_start,
+                    None,
+                    sr,
+                ),
+            )
+        });
+        let h_midnight = s.spawn(|| {
+            (
+                HygieneExpectation {
+                    name: "midnight-pulse",
+                    tail: TailExpectation::Looping,
+                },
+                measure_example_window(
+                    "examples/midnight-pulse/project.json",
+                    midnight_start,
+                    None,
+                    sr,
+                ),
             )
         });
         let h_glass = s.spawn(|| {
             (
                 HygieneExpectation {
                     name: "glass-cathedral",
-                    require_silent_tail: false,
+                    tail: TailExpectation::Decays,
                 },
                 measure_example_window(
                     "examples/glass-cathedral/project.json",
@@ -556,7 +619,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             (
                 HygieneExpectation {
                     name: "iron-circuit",
-                    require_silent_tail: true,
+                    tail: TailExpectation::Silent,
                 },
                 measure_example_window("examples/iron-circuit/project.json", iron_start, None, sr),
             )
@@ -565,7 +628,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             (
                 HygieneExpectation {
                     name: "material-lab",
-                    require_silent_tail: true,
+                    tail: TailExpectation::Silent,
                 },
                 measure_example_window("examples/material-lab/project.json", 0, None, sr),
             )
@@ -574,7 +637,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             (
                 HygieneExpectation {
                     name: "fivefold-live",
-                    require_silent_tail: true,
+                    tail: TailExpectation::Silent,
                 },
                 measure_example_window(
                     "examples/fivefold-live/project.json",
@@ -588,7 +651,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             (
                 HygieneExpectation {
                     name: "fivefold_take",
-                    require_silent_tail: true,
+                    tail: TailExpectation::Silent,
                 },
                 measure_fivefold_take_window(take_start, sr),
             )
@@ -596,6 +659,8 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
 
         vec![
             h_demo.join().unwrap(),
+            h_shared.join().unwrap(),
+            h_midnight.join().unwrap(),
             h_glass.join().unwrap(),
             h_iron.join().unwrap(),
             h_lab.join().unwrap(),
