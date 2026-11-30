@@ -103,6 +103,11 @@ impl StepScheduler {
         self.clear_pending();
     }
 
+    #[inline]
+    pub(super) fn last_abs_step(&self) -> u64 {
+        self.last_abs_step
+    }
+
     /// Return `(last_abs_step, frac)` for control-rate automation and snapshot reporting.
     #[inline]
     pub(super) fn step_position(&self, playing: bool) -> (u64, f64) {
@@ -191,6 +196,7 @@ impl StepScheduler {
         &mut self,
         project: &ScoreWindow,
         abs_step: u64,
+        step_seconds: f64,
         sample_rate: f64,
         event_overflows: &AtomicU64,
         mut on_immediate: impl FnMut(&ScoreEvent, &[ParamLock], u32, f64),
@@ -203,7 +209,7 @@ impl StepScheduler {
         if start == end {
             return;
         }
-        let step_frames = (project.step_seconds() * sample_rate).max(1.0);
+        let step_frames = (step_seconds * sample_rate).max(1.0);
         // Clamp sub-step delay strictly inside the current step so offset=0.9999
         // always fires before the next downbeat.
         let max_delay = (step_frames.floor() as u64).saturating_sub(1).max(1);

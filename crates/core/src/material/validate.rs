@@ -1,36 +1,36 @@
-//! Project structural validation, pattern type/period signature checks, and dependency queries.
+//! Project structural validation, node type/period signature checks, and dependency queries.
 
 use super::{
-    ArpMode, Boundary, Consumer, Id, InstrumentInstance, Item, LiveFlags, ModulationTarget,
-    PatternKind, PatternType, PhaseMode, Project, ValueUnit, MAX_BARS, MAX_DEPTH,
-    MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS,
-    MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
-    MAX_SECTION_INSTANCES, VERSION,
+    ArpMode, ConductorSlots, ContextMode, Id, InstrumentInstance, Item, Lane, LiveFlags, NodeBody,
+    NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
+    MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS,
+    MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS, STEPS_PER_BAR, SWING_AMOUNT,
+    TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
-use super::{
-    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SWING_AMOUNT,
-    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES,
-};
-use crate::mixer::{ChannelKind, ChannelRef, EffectKind};
-use crate::music::{self, Step, StepCondition};
+use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
+use crate::music::{self, StepChange, StepCondition};
 use crate::params::{InstrumentParam, ParamAddress, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
 impl Project {
-    pub fn validate_macro_target(&self, target: ParamAddress) -> Result<()> {
-        if let Some((instrument, param)) = target.as_instrument() {
+    /// Validate that `address` names an existing entity and an automatable parameter
+    /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`),
+    /// Score (`Node`, `Lane`, `Song`, `Section`), and `Macro` addresses.
+    pub fn validate_address(&self, address: ParamAddress) -> Result<()> {
+        if let Some((instrument, param)) = address.as_instrument() {
             let inst = self
                 .instrument(instrument)
-                .context("Macro target instrument is missing")?;
+                .context("Target instrument is missing")?;
             return valid_instrument_parameter(inst, param);
         }
-        match target {
+        match address {
             ParamAddress::Channel { channel, .. } => {
                 ensure!(
                     matches!(channel, ChannelRef::Master)
                         || matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some()),
-                    "Macro target channel is missing"
+                    "Target channel is missing"
                 );
             }
             ParamAddress::Send { channel, target } => {
@@ -40,19 +40,47 @@ impl Project {
                         ChannelRef::Channel(id)
                             if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
                     ),
-                    "Macro send source channel must be an existing Audio or Group channel"
+                    "Send source channel must be an existing Audio or Group channel"
                 );
                 ensure!(
                     self.channel(target)
                         .is_some_and(|c| c.kind == ChannelKind::Return),
-                    "Macro send target must be an existing Return channel"
+                    "Send target must be an existing Return channel"
                 );
             }
             ParamAddress::Effect { device, param } => {
                 ensure!(
                     self.device(device)
                         .is_some_and(|(_, d)| d.read_normalized(param).is_some()),
-                    "Macro target effect device or parameter is missing"
+                    "Target effect device or parameter is missing"
+                );
+            }
+            ParamAddress::Macro { index } => {
+                ensure!(
+                    usize::from(index) < MAX_PROJECT_MACROS && self.macro_control(index).is_some(),
+                    "Target Macro {} does not exist",
+                    usize::from(index) + 1
+                );
+            }
+            ParamAddress::Node { node, param } => {
+                let target = self
+                    .node(node)
+                    .with_context(|| format!("Target node {node} is missing"))?;
+                ensure!(
+                    target.body.supported_params().contains(&param),
+                    "Node '{}' does not support parameter {}",
+                    target.display_name(),
+                    param.label()
+                );
+            }
+            ParamAddress::Lane { lane, .. } => {
+                ensure!(self.lane(lane).is_some(), "Target lane {lane} is missing");
+            }
+            ParamAddress::Song { .. } => {}
+            ParamAddress::Section { section, .. } => {
+                ensure!(
+                    self.section(section).is_some(),
+                    "Target section {section} is missing"
                 );
             }
             ParamAddress::Rack { .. }
@@ -62,13 +90,97 @@ impl Project {
         }
         Ok(())
     }
-    pub fn dependencies(&self, id: Id) -> Result<Vec<Id>> {
-        Ok(self
-            .pattern(id)
-            .context("Pattern does not exist")?
-            .kind
-            .sources())
+
+    /// Validate that `value` is finite and within the native domain of `address`.
+    pub(super) fn validate_param_native_value(
+        &self,
+        address: ParamAddress,
+        value: f32,
+    ) -> Result<()> {
+        match address {
+            ParamAddress::Rack { param, .. } => {
+                let (lo, hi) = param.range();
+                ensure!(
+                    value.is_finite() && (lo..=hi).contains(&value),
+                    "Rack {} must be finite and within {lo}..={hi}",
+                    param.label()
+                );
+            }
+            ParamAddress::Zone { param, .. } => {
+                let (lo, hi) = param.range();
+                ensure!(
+                    value.is_finite() && (lo..=hi).contains(&value),
+                    "Zone {} must be finite and within {lo}..={hi}",
+                    param.label()
+                );
+            }
+            ParamAddress::Module { param, .. } => param.validate_native(value)?,
+            ParamAddress::Cable {
+                instrument,
+                zone,
+                cable,
+            } => {
+                let inst = self
+                    .instrument(instrument)
+                    .context("Cable instrument is missing")?;
+                let z = inst
+                    .rack
+                    .zone(zone)
+                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+                let c = z
+                    .cable(cable)
+                    .with_context(|| format!("Cable c{cable} does not exist"))?;
+                let to_kind = z
+                    .module(c.to_module)
+                    .context("Cable target module is missing")?
+                    .kind
+                    .tag();
+                let (lo, hi) = crate::rack::modules::cable_amount_range(to_kind, c.to_port);
+                ensure!(
+                    value.is_finite() && (lo..=hi).contains(&value),
+                    "Cable c{cable} amount must be finite and within {lo}..={hi}"
+                );
+            }
+            ParamAddress::Channel { param, .. } => match param {
+                ChannelParam::Gain => ensure!(
+                    value.is_finite() && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
+                    "Channel gain must be finite and within 0..={}",
+                    crate::dsp::MAX_CHANNEL_GAIN
+                ),
+                ChannelParam::Pan => ensure!(
+                    value.is_finite() && (-1.0..=1.0).contains(&value),
+                    "Channel pan must be finite and within -1..=1"
+                ),
+            },
+            ParamAddress::Send { .. } => ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "Send amount must be finite and within 0..=1"
+            ),
+            ParamAddress::Effect { param, .. } => {
+                let (lo, hi) = param.range();
+                ensure!(
+                    value.is_finite() && (lo..=hi).contains(&value),
+                    "Effect {} must be finite and within {lo}..={hi}",
+                    param.label()
+                );
+            }
+            ParamAddress::Macro { .. } => ensure!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "Macro value must be finite and within 0..=1"
+            ),
+            ParamAddress::Node { param, .. } => param.validate_native(value)?,
+            ParamAddress::Lane { slot, .. } => slot.validate_native(value)?,
+            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
+                slot.validate_native(value)?
+            }
+        }
+        Ok(())
     }
+
+    pub fn dependencies(&self, id: Id) -> Result<Vec<Id>> {
+        Ok(self.node(id).context("Node does not exist")?.body.sources())
+    }
+
     /// Everything placed above the song: the items of every section and the overrides of
     /// every instance.
     pub fn sheet_items(&self) -> impl Iterator<Item = &Item> {
@@ -81,278 +193,116 @@ impl Project {
                     .flat_map(|instance| instance.overrides.iter()),
             )
     }
-    /// Every part `lane` plays or can launch: placed on the song, placed by a section or
-    /// one of its instances, or listed on the lane.
-    pub fn lane_parts<'a>(&'a self, lane: &'a super::Lane) -> impl Iterator<Item = Id> + 'a {
+
+    /// Every node `lane` plays or can launch: placed on the song, placed by a section or
+    /// one of its instances, or listed in `lane.launch`.
+    pub fn lane_nodes<'a>(&'a self, lane: &'a Lane) -> impl Iterator<Item = Id> + 'a {
         lane.placements
             .iter()
-            .map(|placement| placement.part)
-            .chain(lane.parts.iter().map(|entry| entry.part))
+            .map(|placement| placement.node)
+            .chain(lane.launch.iter().map(|entry| entry.node))
             .chain(
                 self.sheet_items()
                     .filter(move |item| item.lane() == lane.id)
-                    .filter_map(|item| item.as_play().map(|p| p.part)),
+                    .filter_map(|item| item.as_play().map(|p| p.node)),
             )
     }
+
     /// How many items lie on `lane`, on every sheet: the song's and those of every
     /// section and instance.
-    pub fn placements_on(&self, lane: &super::Lane) -> usize {
+    pub fn placements_on(&self, lane: &Lane) -> usize {
         lane.placements.len()
             + self
                 .sheet_items()
                 .filter(|item| item.lane() == lane.id)
                 .count()
     }
-    /// The IDs of everything placed that plays a part `plays` accepts: the song's
-    /// placements and the `Play` items of every section and instance. What has to go when
-    /// those parts go.
+
+    /// The IDs of every placement (on Song, Section, or Instance) playing a node accepted by `plays`.
     pub fn placements_playing(&self, plays: impl Fn(Id) -> bool) -> Vec<Id> {
         self.lanes
             .iter()
-            .flat_map(|lane| lane.placements.iter().map(|p| (p.id, p.part)))
+            .flat_map(|lane| lane.placements.iter().map(|p| (p.id, p.node)))
             .chain(
                 self.sheet_items()
-                    .filter_map(|item| item.as_play().map(|p| (p.id, p.part))),
+                    .filter_map(|item| item.as_play().map(|p| (p.id, p.node))),
             )
-            .filter(|(_, part)| plays(*part))
+            .filter(|(_, node)| plays(*node))
             .map(|(id, _)| id)
             .collect()
     }
-    /// Combined repeat period of `part` (its pattern and all per-note parameter links)
-    /// when every reachable node in its subgraph is strictly periodic (no time-hashed
-    /// `Chance` or `Arp(Random)` nodes). Returns `None` when any reachable node depends on
-    /// unwrapped clock time or the part is missing.
-    pub fn strictly_periodic_period(&self, part_id: Id) -> Option<u64> {
-        let part = self.part(part_id)?;
-        let roots: Vec<Id> = std::iter::once(part.pattern)
-            .chain(part.parameter_links.iter().map(|l| l.pattern))
-            .collect();
-        let mut pending = roots.clone();
+
+    /// Repeat period of `node_id` when every active reachable node in its subgraph is strictly
+    /// periodic (no active `Chance`, `Arp(Random)`, or `NoteEvent.probability < 1.0`).
+    /// Returns `None` when any active reachable node depends on unwrapped clock time or is missing.
+    pub fn strictly_periodic_period(&self, node_id: Id) -> Option<u64> {
+        let mut pending = vec![node_id];
         let mut seen = HashSet::new();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            let pat = self.pattern(id)?;
-            if matches!(
-                pat.kind,
-                PatternKind::Chance { .. }
-                    | PatternKind::Arp {
-                        mode: ArpMode::Random,
-                        ..
+            let node = self.node(id)?;
+            match &node.body {
+                NodeBody::Notes { events, .. } => {
+                    if events.iter().any(|ev| ev.probability < 1.0) {
+                        return None;
                     }
-            ) {
-                return None;
+                }
+                NodeBody::Variation { base, changes } => {
+                    if changes
+                        .iter()
+                        .any(|c| c.events.iter().any(|ev| ev.probability < 1.0))
+                    {
+                        return None;
+                    }
+                    pending.push(*base);
+                }
+                NodeBody::Apply {
+                    op,
+                    bypassed,
+                    main,
+                    side,
+                } => {
+                    if *bypassed && op.can_bypass() {
+                        pending.push(*main);
+                        continue;
+                    }
+                    if matches!(
+                        op,
+                        TransformOp::Chance { .. }
+                            | TransformOp::Arp {
+                                mode: ArpMode::Random,
+                                ..
+                            }
+                    ) {
+                        return None;
+                    }
+                    pending.push(*main);
+                    pending.extend_from_slice(side);
+                }
+                _ => {}
             }
-            pending.extend(pat.kind.sources());
         }
-        let mut period = 1u64;
-        for id in roots {
-            let p = self.pattern_period(id).ok()?;
-            period = lcm(period, p).ok()?;
-        }
+        let period = self.node_period(node_id).ok()?;
         (period > 0 && i64::try_from(period).is_ok()).then_some(period)
     }
-    /// True when `lane` places or can launch a part that plays `instrument`.
-    pub fn lane_plays(&self, lane: &super::Lane, instrument: Id) -> bool {
-        self.lane_parts(lane)
-            .any(|part| self.part(part).is_some_and(|p| p.instrument == instrument))
+
+    /// True when `lane` names `instrument`.
+    pub fn lane_plays(&self, lane: &Lane, instrument: Id) -> bool {
+        lane.instrument == instrument
     }
-    /// True when two lanes play at least one instrument in common.
-    pub fn lanes_share_an_instrument(&self, a: &super::Lane, b: &super::Lane) -> bool {
-        self.lane_parts(a)
-            .filter_map(|part| self.part(part))
-            .any(|part| self.lane_plays(b, part.instrument))
+
+    /// True when two lanes share the same instrument.
+    pub fn lanes_share_an_instrument(&self, a: &Lane, b: &Lane) -> bool {
+        a.instrument == b.instrument
     }
-    /// What the chain under `pattern` takes from the song around it. A chain that follows a
-    /// harmony of its own, or swings on its own, does not also take the song's.
-    pub fn inheritance(&self, pattern: Id) -> super::Inheritance {
-        let mut inherits = super::Inheritance {
-            harmony: true,
-            feel: true,
-        };
-        let mut pending = vec![pattern];
-        let mut seen = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(found) = self.pattern(id) else {
-                continue;
-            };
-            match &found.kind {
-                PatternKind::AddDegrees { notes, .. } => {
-                    inherits.harmony = false;
-                    pending.push(*notes);
-                }
-                PatternKind::Swing { source, .. } => {
-                    inherits.feel = false;
-                    pending.push(*source);
-                }
-                // Only inputs that carry notes are part of what the chain plays.
-                kind => {
-                    pending.extend(kind.sources().into_iter().filter(|source| {
-                        self.pattern_type(*source).ok() == Some(PatternType::Notes)
-                    }))
-                }
-            }
-        }
-        inherits
+
+    /// True when at least one entity points at `node_id`.
+    pub fn node_in_use(&self, id: Id) -> bool {
+        self.pointer_counts().contains_key(&id)
     }
-    /// True when the chain under `pattern` plays any degree note: only those follow a key
-    /// or a harmony. A chain of fixed notes, such as a kit pattern, does not.
-    pub fn plays_degree_notes(&self, pattern: Id) -> bool {
-        let mut pending = vec![pattern];
-        let mut seen = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(found) = self.pattern(id) else {
-                continue;
-            };
-            match &found.kind {
-                PatternKind::Notes { steps } => {
-                    let degree = |pitch: music::Pitch| !pitch.is_absolute();
-                    if steps.iter().any(|step| {
-                        step.active
-                            && (degree(step.pitch) || step.chord.iter().any(|t| degree(t.pitch)))
-                    }) {
-                        return true;
-                    }
-                }
-                PatternKind::Mini { .. } | PatternKind::NotesFromValues { .. } => return true,
-                kind => {
-                    pending.extend(kind.sources().into_iter().filter(|source| {
-                        self.pattern_type(*source).ok() == Some(PatternType::Notes)
-                    }))
-                }
-            }
-        }
-        false
-    }
-    /// The modulation that drives `target`: the last one written, as the compiler has it.
-    pub fn driver(&self, target: ModulationTarget) -> Option<&super::Modulation> {
-        self.modulations.iter().rev().find(|m| m.target == target)
-    }
-    /// True when a modulation drives `target`. A driven parameter takes a live value over
-    /// its curve; one that is not driven is simply set.
-    pub fn is_driven(&self, target: ModulationTarget) -> bool {
-        self.driver(target).is_some()
-    }
-    /// True when a part is placed on a lane or can be launched from one.
-    pub fn part_in_use(&self, id: Id) -> bool {
-        self.lanes
-            .iter()
-            .any(|lane| self.lane_parts(lane).any(|part| part == id))
-    }
-    /// The chain under `pattern`, in the order events pass through it: the source pattern
-    /// first, then each transform along the main inputs, ending with `pattern` itself.
-    pub fn chain(&self, pattern: Id) -> Vec<Id> {
-        let mut chain = Vec::new();
-        let mut current = Some(pattern);
-        while let Some(id) = current {
-            if chain.contains(&id) {
-                break;
-            }
-            let Some(found) = self.pattern(id) else {
-                break;
-            };
-            chain.push(id);
-            current = found.kind.main_source();
-        }
-        chain.reverse();
-        chain
-    }
-    /// True when `id` reaches `ancestor` through its sources, at any depth.
-    pub fn derives_from(&self, id: Id, ancestor: Id) -> bool {
-        let mut pending = vec![id];
-        let mut seen = HashSet::new();
-        while let Some(current) = pending.pop() {
-            if !seen.insert(current) {
-                continue;
-            }
-            let Some(pattern) = self.pattern(current) else {
-                continue;
-            };
-            for source in pattern.kind.sources() {
-                if source == ancestor {
-                    return true;
-                }
-                pending.push(source);
-            }
-        }
-        false
-    }
-    /// Calls `visit(pattern, kind, id, name)` once for each thing that reads a pattern: a
-    /// derived pattern, a part, a modulation, a filter groove, the song or a section as
-    /// its harmony, and the launch cycle. A reader that reads one pattern twice is
-    /// reported once.
-    fn for_each_reader(&self, mut visit: impl FnMut(Id, &'static str, Id, &str)) {
-        for p in &self.patterns {
-            let mut sources = p.kind.sources();
-            sources.sort_unstable();
-            sources.dedup();
-            for source in sources {
-                visit(source, "pattern", p.id, &p.name);
-            }
-        }
-        for part in &self.parts {
-            visit(part.pattern, "part", part.id, &part.name);
-            let mut links: Vec<Id> = part
-                .parameter_links
-                .iter()
-                .map(|link| link.pattern)
-                .filter(|pattern| *pattern != part.pattern)
-                .collect();
-            links.sort_unstable();
-            links.dedup();
-            for pattern in links {
-                visit(pattern, "part", part.id, &part.name);
-            }
-        }
-        for m in &self.modulations {
-            visit(m.pattern, "modulation", m.id, &m.name);
-        }
-        for dev in self.all_inserts() {
-            if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(pattern) = patch.env_pattern_id {
-                    visit(pattern, "effect", dev.id, &dev.name);
-                }
-            }
-        }
-        if let Some(pattern) = self.harmony {
-            visit(pattern, "song", 0, "Song harmony");
-        }
-        for section in &self.sections {
-            if let Some(pattern) = section.harmony {
-                visit(pattern, "section", section.id, &section.name);
-            }
-        }
-        if let Boundary::Cycle { pattern } = self.timing.launch {
-            visit(pattern, "timing", 0, "Launch cycle");
-        }
-    }
-    /// Everything that reads `id`.
-    pub fn consumers(&self, id: Id) -> Vec<Consumer> {
-        let mut consumers = Vec::new();
-        self.for_each_reader(|pattern, kind, reader, name| {
-            if pattern == id {
-                consumers.push(Consumer {
-                    kind: kind.into(),
-                    id: reader,
-                    name: name.into(),
-                });
-            }
-        });
-        consumers
-    }
-    /// How many things read each pattern, in one pass. A pattern nothing reads is absent.
-    pub fn reader_counts(&self) -> HashMap<Id, usize> {
-        let mut counts = HashMap::new();
-        self.for_each_reader(|pattern, _, _, _| *counts.entry(pattern).or_insert(0) += 1);
-        counts
-    }
+
     pub fn validate_flags(&self, flags: &LiveFlags) -> Result<()> {
         for &id in flags.muted_lanes.iter().chain(&flags.solo_lanes) {
             ensure!(
@@ -368,6 +318,7 @@ impl Project {
         }
         Ok(())
     }
+
     pub fn prune_flags(&self, flags: &mut LiveFlags) {
         flags.muted_lanes.retain(|id| self.lane(*id).is_some());
         flags.solo_lanes.retain(|id| self.lane(*id).is_some());
@@ -376,180 +327,254 @@ impl Project {
             .retain(|id| self.channel(*id).is_some());
         flags.solo_channels.retain(|id| self.channel(*id).is_some());
     }
+
     pub(super) fn signature(
         &self,
         id: Id,
         depth: usize,
         visiting: &mut HashSet<Id>,
-        memo: &mut HashMap<(Id, usize), (PatternType, u64)>,
-    ) -> Result<(PatternType, u64)> {
+        memo: &mut HashMap<(Id, usize), (NodeType, u64)>,
+    ) -> Result<(NodeType, u64)> {
         ensure!(
             depth < MAX_DEPTH,
-            "Pattern dependency depth exceeds {MAX_DEPTH}"
+            "Node dependency depth exceeds {MAX_DEPTH}"
         );
-        // Depth is part of the key: a shared subtree reached farther down must
-        // still respect the root-to-leaf bound. Memoization prevents a compact
-        // DAG with shared branches from causing exponential validation work.
+        // Depth is part of the key: a shared subtree reached farther down must still respect
+        // the root-to-leaf bound. Memoization prevents a compact DAG from blowing up validation.
         if let Some(result) = memo.get(&(id, depth)) {
             return Ok(*result);
         }
-        ensure!(visiting.insert(id), "Pattern dependency cycle at {id}");
-        let p = self
-            .pattern(id)
-            .with_context(|| format!("Missing pattern {id}"))?;
-        let result = match &p.kind {
-            PatternKind::Notes { steps } => {
-                let turns = steps.iter().try_fold(1u64, |turns, step| {
-                    lcm(turns, u64::from(step.condition.every))
+        ensure!(visiting.insert(id), "Node dependency cycle at {id}");
+        let node = self
+            .node(id)
+            .with_context(|| format!("Missing node {id}"))?;
+        let result = match &node.body {
+            NodeBody::Notes {
+                length_steps,
+                events,
+            } => {
+                let turns = events.iter().try_fold(1u64, |turns, ev| {
+                    lcm(turns, u64::from(ev.condition.every.max(1)))
                 })?;
-                let period = (steps.len() as u64)
+                let period = u64::from(*length_steps)
                     .checked_mul(turns)
-                    .context("Conditional pattern period exceeds clock range")?;
-                (PatternType::Notes, period)
+                    .context("Conditional node period exceeds clock range")?;
+                (NodeType::Notes, period)
             }
-            PatternKind::Rhythm { steps } => (PatternType::Rhythm, steps.len() as u64),
-            PatternKind::Values { unit, period, .. }
-            | PatternKind::SeededValues { unit, period, .. } => {
-                (PatternType::Values(*unit), u64::from(*period))
+            NodeBody::Rhythm { steps } => (NodeType::Rhythm, steps.len() as u64),
+            NodeBody::Values { unit, period, .. } | NodeBody::SeededValues { unit, period, .. } => {
+                (NodeType::Values(*unit), u64::from(*period))
             }
-            PatternKind::Mini { code, steps } => {
-                let ast = crate::mini::parse_mini(code)?;
-                let cycles = crate::mini::mini_cycle_multiplier(&ast)?;
-                let period = u64::from(*steps)
-                    .checked_mul(cycles)
-                    .context("Mini pattern period exceeds clock range")?;
-                (PatternType::Notes, period)
-            }
-            PatternKind::Euclidean { steps, .. } => (PatternType::Rhythm, u64::from(*steps)),
-            PatternKind::AddDegrees { notes, values } => {
-                let (a, ap) = self.signature(*notes, depth + 1, visiting, memo)?;
-                let (b, bp) = self.signature(*values, depth + 1, visiting, memo)?;
+            NodeBody::Euclidean { steps, .. } => (NodeType::Rhythm, u64::from(*steps)),
+            NodeBody::Variation { base, changes } => {
+                let (kind, base_period) = self.signature(*base, depth + 1, visiting, memo)?;
                 ensure!(
-                    a == PatternType::Notes && b == PatternType::Values(ValueUnit::Degrees),
-                    "Degree-add needs Notes and degree Values"
+                    kind == NodeType::Notes,
+                    "Variation base must be a Notes node"
                 );
-                (PatternType::Notes, lcm(ap, bp)?)
+                let turns = changes
+                    .iter()
+                    .flat_map(|c| c.events.iter())
+                    .try_fold(1u64, |turns, ev| {
+                        lcm(turns, u64::from(ev.condition.every.max(1)))
+                    })?;
+                let period = base_period
+                    .checked_mul(turns)
+                    .context("Variation period exceeds clock range")?;
+                (NodeType::Notes, period)
             }
-            PatternKind::Mask { notes, rhythm } => {
-                let (a, ap) = self.signature(*notes, depth + 1, visiting, memo)?;
-                let (b, bp) = self.signature(*rhythm, depth + 1, visiting, memo)?;
-                ensure!(
-                    a == PatternType::Notes
-                        && matches!(b, PatternType::Rhythm | PatternType::Notes),
-                    "Mask needs Notes and a Rhythm/Notes source"
-                );
-                (PatternType::Notes, lcm(ap, bp)?)
-            }
-            PatternKind::Transpose { source, .. } => {
-                let (kind, period) = self.signature(*source, depth + 1, visiting, memo)?;
-                ensure!(kind == PatternType::Notes, "Transpose needs Notes");
-                (kind, period)
-            }
-            PatternKind::NotesFromValues { values, rhythm, .. } => {
-                let (a, ap) = self.signature(*values, depth + 1, visiting, memo)?;
-                let (b, bp) = self.signature(*rhythm, depth + 1, visiting, memo)?;
-                ensure!(
-                    a == PatternType::Values(ValueUnit::Degrees)
-                        && matches!(b, PatternType::Rhythm | PatternType::Notes),
-                    "Notes-from-values needs degree Values and Rhythm/Notes"
-                );
-                (PatternType::Notes, lcm(ap, bp)?)
-            }
-            PatternKind::TimeScale { source, num, den } => {
-                let (kind, period) = self.signature(*source, depth + 1, visiting, memo)?;
-                let n = u64::from((*num).max(1));
-                let d = u64::from((*den).max(1));
-                let scaled = (lcm(period.saturating_mul(d), n)? / n).max(1);
-                (kind, scaled)
-            }
-            PatternKind::Swing { source, .. } => {
-                let (kind, period) = self.signature(*source, depth + 1, visiting, memo)?;
-                ensure!(kind == PatternType::Notes, "Swing needs Notes");
-                (kind, lcm(period, 2)?)
-            }
-            PatternKind::Ratchet { source, .. }
-            | PatternKind::Arp { source, .. }
-            | PatternKind::RangeFold { source, .. } => {
-                let (kind, period) = self.signature(*source, depth + 1, visiting, memo)?;
-                ensure!(kind == PatternType::Notes, "Operation needs Notes");
-                (kind, period)
-            }
-            PatternKind::Shift { source, .. } | PatternKind::Reverse { source } => {
-                self.signature(*source, depth + 1, visiting, memo)?
-            }
-            PatternKind::Chance { source, .. } => {
-                let (kind, period) = self.signature(*source, depth + 1, visiting, memo)?;
-                ensure!(
-                    matches!(kind, PatternType::Notes | PatternType::Rhythm),
-                    "Chance needs Notes or Rhythm"
-                );
-                (kind, period)
-            }
-            PatternKind::Every {
-                interval,
-                base,
-                alt,
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
             } => {
-                let (ka, pa) = self.signature(*base, depth + 1, visiting, memo)?;
-                let (kb, pb) = self.signature(*alt, depth + 1, visiting, memo)?;
-                ensure!(ka == kb, "Every requires base and alt of the same type");
-                let base_span = pa
-                    .checked_mul(u64::from((*interval).max(1)))
-                    .context("Every period overflow")?;
-                let total = lcm(base_span, pb)?;
-                (ka, total)
-            }
-            PatternKind::Concat { parts } => {
-                ensure!(!parts.is_empty(), "Concat needs at least one source");
-                let (first_kind, mut total) =
-                    self.signature(parts[0], depth + 1, visiting, memo)?;
-                for &part in &parts[1..] {
-                    let (k, p) = self.signature(part, depth + 1, visiting, memo)?;
-                    ensure!(k == first_kind, "Concat sources must share the same type");
-                    total = total.checked_add(p).context("Concat period overflow")?;
-                }
-                (first_kind, total)
-            }
-            PatternKind::Stack { parts } => {
-                ensure!(!parts.is_empty(), "Stack needs at least one source");
-                let (first_kind, mut period) =
-                    self.signature(parts[0], depth + 1, visiting, memo)?;
                 ensure!(
-                    matches!(first_kind, PatternType::Notes | PatternType::Rhythm),
-                    "Stack needs Notes or Rhythm sources"
+                    !*bypassed || op.can_bypass(),
+                    "Transform '{}' cannot be bypassed",
+                    op.label()
                 );
-                for &part in &parts[1..] {
-                    let (k, p) = self.signature(part, depth + 1, visiting, memo)?;
-                    ensure!(k == first_kind, "Stack sources must share the same type");
-                    period = lcm(period, p)?;
+                let (main_type, main_period) = self.signature(*main, depth + 1, visiting, memo)?;
+                match op {
+                    TransformOp::Follow => {
+                        ensure!(
+                            side.len() == 1,
+                            "Follow requires exactly one degree curve side input"
+                        );
+                        let (side_type, side_period) =
+                            self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            main_type == NodeType::Notes
+                                && side_type == NodeType::Values(ValueUnit::Degrees),
+                            "Follow requires Notes and a degree Values curve"
+                        );
+                        let period = if *bypassed {
+                            main_period
+                        } else {
+                            lcm(main_period, side_period)?
+                        };
+                        (NodeType::Notes, period)
+                    }
+                    TransformOp::Mask => {
+                        ensure!(
+                            side.len() == 1,
+                            "Mask requires exactly one Rhythm or Notes side input"
+                        );
+                        let (side_type, side_period) =
+                            self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            main_type == NodeType::Notes
+                                && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
+                            "Mask requires Notes and a Rhythm/Notes side input"
+                        );
+                        let period = if *bypassed {
+                            main_period
+                        } else {
+                            lcm(main_period, side_period)?
+                        };
+                        (NodeType::Notes, period)
+                    }
+                    TransformOp::Transpose { .. }
+                    | TransformOp::Velocity { .. }
+                    | TransformOp::Ratchet { .. }
+                    | TransformOp::Arp { .. }
+                    | TransformOp::RangeFold { .. } => {
+                        ensure!(side.is_empty(), "{} does not take side inputs", op.label());
+                        ensure!(
+                            main_type == NodeType::Notes,
+                            "{} requires a Notes main input",
+                            op.label()
+                        );
+                        (NodeType::Notes, main_period)
+                    }
+                    TransformOp::Shape => {
+                        ensure!(
+                            (1..=2).contains(&side.len()),
+                            "Shape requires 1 or 2 normalized Values side inputs"
+                        );
+                        ensure!(main_type == NodeType::Notes, "Shape requires Notes");
+                        let (kv, pv) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            kv == NodeType::Values(ValueUnit::Normalized),
+                            "Shape velocity input must be normalized Values"
+                        );
+                        let mut period = lcm(main_period, pv)?;
+                        if let Some(&gate_id) = side.get(1) {
+                            let (kg, pg) = self.signature(gate_id, depth + 1, visiting, memo)?;
+                            ensure!(
+                                kg == NodeType::Values(ValueUnit::Normalized),
+                                "Shape gate input must be normalized Values"
+                            );
+                            period = lcm(period, pg)?;
+                        }
+                        let final_period = if *bypassed { main_period } else { period };
+                        (NodeType::Notes, final_period)
+                    }
+                    TransformOp::Control { .. } => {
+                        ensure!(
+                            side.len() == 1,
+                            "Control requires exactly one normalized Values side input"
+                        );
+                        ensure!(main_type == NodeType::Notes, "Control requires Notes");
+                        let (kc, pc) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            kc == NodeType::Values(ValueUnit::Normalized),
+                            "Control side input must be normalized Values"
+                        );
+                        let period = if *bypassed {
+                            main_period
+                        } else {
+                            lcm(main_period, pc)?
+                        };
+                        (NodeType::Notes, period)
+                    }
+                    TransformOp::NotesFromValues { .. } => {
+                        ensure!(
+                            side.len() == 1,
+                            "Notes from values requires one Rhythm or Notes side input"
+                        );
+                        let (side_type, side_period) =
+                            self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            main_type == NodeType::Values(ValueUnit::Degrees)
+                                && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
+                            "Notes from values requires degree Values and Rhythm/Notes"
+                        );
+                        (NodeType::Notes, lcm(main_period, side_period)?)
+                    }
+                    TransformOp::TimeScale { num, den } => {
+                        ensure!(side.is_empty(), "Time scale does not take side inputs");
+                        let n = u64::from((*num).max(1));
+                        let d = u64::from((*den).max(1));
+                        let scaled = (lcm(main_period.saturating_mul(d), n)? / n).max(1);
+                        (main_type, scaled)
+                    }
+                    TransformOp::Swing { .. } => {
+                        ensure!(side.is_empty(), "Swing does not take side inputs");
+                        ensure!(main_type == NodeType::Notes, "Swing requires Notes");
+                        let period = if *bypassed {
+                            main_period
+                        } else {
+                            lcm(main_period, 2)?
+                        };
+                        (NodeType::Notes, period)
+                    }
+                    TransformOp::Shift { .. } | TransformOp::Reverse => {
+                        ensure!(side.is_empty(), "{} does not take side inputs", op.label());
+                        (main_type, main_period)
+                    }
+                    TransformOp::Chance { .. } => {
+                        ensure!(side.is_empty(), "Chance does not take side inputs");
+                        ensure!(
+                            matches!(main_type, NodeType::Notes | NodeType::Rhythm),
+                            "Chance requires Notes or Rhythm"
+                        );
+                        (main_type, main_period)
+                    }
+                    TransformOp::Every { interval } => {
+                        ensure!(
+                            side.len() == 1,
+                            "Every requires exactly one alternative side input"
+                        );
+                        let (kb, pb) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        ensure!(
+                            main_type == kb,
+                            "Every requires main and alternative inputs of the same type"
+                        );
+                        let base_span = main_period
+                            .checked_mul(u64::from((*interval).max(1)))
+                            .context("Every period overflow")?;
+                        (main_type, lcm(base_span, pb)?)
+                    }
+                    TransformOp::Concat => {
+                        ensure!(side.len() < 16, "Concat accepts at most 16 inputs in total");
+                        let mut total = main_period;
+                        for &s in side {
+                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            ensure!(k == main_type, "Concat inputs must share the same type");
+                            total = total.checked_add(p).context("Concat period overflow")?;
+                        }
+                        (main_type, total)
+                    }
+                    TransformOp::Stack => {
+                        ensure!(side.len() < 16, "Stack accepts at most 16 inputs in total");
+                        ensure!(
+                            matches!(main_type, NodeType::Notes | NodeType::Rhythm),
+                            "Stack requires Notes or Rhythm inputs"
+                        );
+                        let mut period = main_period;
+                        for &s in side {
+                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            ensure!(k == main_type, "Stack inputs must share the same type");
+                            period = lcm(period, p)?;
+                        }
+                        (main_type, period)
+                    }
                 }
-                (first_kind, period)
-            }
-            PatternKind::Shape {
-                source,
-                velocity,
-                gate,
-            } => {
-                let (ks, ps) = self.signature(*source, depth + 1, visiting, memo)?;
-                let (kv, pv) = self.signature(*velocity, depth + 1, visiting, memo)?;
-                ensure!(
-                    ks == PatternType::Notes && kv == PatternType::Values(ValueUnit::Normalized),
-                    "Shape needs Notes and normalized Values"
-                );
-                let mut period = lcm(ps, pv)?;
-                if let Some(g) = gate {
-                    let (kg, pg) = self.signature(*g, depth + 1, visiting, memo)?;
-                    ensure!(
-                        kg == PatternType::Values(ValueUnit::Normalized),
-                        "Shape gate needs normalized Values"
-                    );
-                    period = lcm(period, pg)?;
-                }
-                (PatternType::Notes, period)
             }
         };
         visiting.remove(&id);
-        ensure!(result.1 > 0, "Pattern periods must be positive");
+        ensure!(result.1 > 0, "Node periods must be positive");
         memo.insert((id, depth), result);
         Ok(result)
     }
@@ -562,47 +587,58 @@ impl Project {
         );
         valid_name(&self.title)?;
         ensure!(
-            self.bpm.is_finite() && (20.0..=300.0).contains(&self.bpm),
-            "Tempo must be 20..300 BPM"
+            self.bpm.is_finite() && TEMPO_BPM.contains(&self.bpm),
+            "Tempo must be finite and within {}..={} BPM",
+            *TEMPO_BPM.start(),
+            *TEMPO_BPM.end()
         );
         valid_key(self.root_midi, &self.scale)?;
         ensure!(
             (1..=MAX_BARS).contains(&self.bars),
-            "Arrangement must have 1..{MAX_BARS} bars"
+            "Arrangement must have 1..={MAX_BARS} bars"
         );
         if let Some(harmony) = self.harmony {
             ensure!(
-                self.pattern(harmony).is_some(),
-                "The song harmony points at a missing pattern"
+                self.node(harmony).is_some(),
+                "The song harmony points at a missing node"
             );
             ensure!(
-                self.pattern_type(harmony)? == PatternType::Values(ValueUnit::Degrees),
+                self.node_type(harmony)? == NodeType::Values(ValueUnit::Degrees),
                 "The song harmony must be a degree curve"
             );
         }
         if let Some(feel) = self.feel {
             ensure!(
                 feel.is_finite() && SWING_AMOUNT.contains(&feel),
-                "The song feel must be a swing of 0–45%"
+                "The song feel must be finite and within {}..={}",
+                *SWING_AMOUNT.start(),
+                *SWING_AMOUNT.end()
             );
         }
         ensure!(
-            self.patterns.len() <= MAX_PATTERNS
+            self.nodes.len() <= MAX_NODES
                 && self.instruments.len() <= MAX_INSTRUMENTS
-                && self.parts.len() <= MAX_PARTS
                 && self.lanes.len() <= MAX_LANES
                 && self.sections.len() <= MAX_SECTIONS,
             "Authoring object count exceeds workspace bounds"
         );
-        unique(
-            self.patterns.iter().map(|p| (p.id, p.name.as_str())),
-            "pattern",
-        )?;
+
+        // Node IDs are unique; named nodes have valid unique names while unnamed nodes carry `None`.
+        {
+            let mut ids = HashSet::with_capacity(self.nodes.len());
+            let mut names = HashSet::new();
+            for node in &self.nodes {
+                ensure!(ids.insert(node.id), "Duplicate node ID {}", node.id);
+                if let Some(name) = &node.name {
+                    valid_name(name)?;
+                    ensure!(names.insert(name.as_str()), "Duplicate node name {name}");
+                }
+            }
+        }
         unique(
             self.instruments.iter().map(|p| (p.id, p.name.as_str())),
             "instrument",
         )?;
-        unique(self.parts.iter().map(|p| (p.id, p.name.as_str())), "part")?;
         unique(self.lanes.iter().map(|p| (p.id, p.name.as_str())), "lane")?;
         unique(
             self.sections.iter().map(|p| (p.id, p.name.as_str())),
@@ -612,30 +648,41 @@ impl Project {
             self.modulations.iter().map(|p| (p.id, p.name.as_str())),
             "modulation",
         )?;
-        for p in &self.patterns {
-            match &p.kind {
-                PatternKind::Notes { steps } => {
+
+        // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
+        let max_value_period = (MAX_BARS * STEPS_PER_BAR) as u32;
+        for node in &self.nodes {
+            match &node.body {
+                NodeBody::Notes {
+                    length_steps,
+                    events,
+                } => {
                     ensure!(
-                        !steps.is_empty() && steps.len() <= MAX_LITERAL_STEPS,
-                        "Notes must have 1..{MAX_LITERAL_STEPS} steps"
+                        (1..=(MAX_LITERAL_STEPS as u32)).contains(length_steps),
+                        "Notes must have 1..={MAX_LITERAL_STEPS} steps"
                     );
-                    for step in steps {
-                        validate_source_step(step)?;
+                    for ev in events {
+                        ensure!(
+                            ev.step < *length_steps,
+                            "Note event step {} exceeds node length {length_steps}",
+                            ev.step
+                        );
+                        music::validate_note_event(ev)?;
                     }
                 }
-                PatternKind::Rhythm { steps } => ensure!(
+                NodeBody::Rhythm { steps } => ensure!(
                     !steps.is_empty() && steps.len() <= MAX_LITERAL_STEPS,
-                    "Rhythm must have 1..{MAX_LITERAL_STEPS} steps"
+                    "Rhythm must have 1..={MAX_LITERAL_STEPS} steps"
                 ),
-                PatternKind::Values {
+                NodeBody::Values {
                     unit,
                     period,
                     mode,
                     points,
                 } => {
                     ensure!(
-                        (1..=(MAX_BARS * 16) as u32).contains(period),
-                        "Value period exceeds the bounded timeline"
+                        (1..=max_value_period).contains(period),
+                        "Value period must be 1..={max_value_period}"
                     );
                     ensure!(
                         !points.is_empty() && points.len() <= *period as usize,
@@ -655,7 +702,7 @@ impl Project {
                         previous = Some(point.step);
                     }
                 }
-                PatternKind::SeededValues {
+                NodeBody::SeededValues {
                     unit,
                     period,
                     min,
@@ -663,90 +710,50 @@ impl Project {
                     ..
                 } => {
                     ensure!(
-                        (1..=(MAX_BARS * 16) as u32).contains(period),
-                        "Seed period exceeds the bounded timeline"
+                        (1..=max_value_period).contains(period),
+                        "Seed period must be 1..={max_value_period}"
                     );
                     valid_value(*unit, *min)?;
                     valid_value(*unit, *max)?;
                     ensure!(min <= max, "Seeded minimum exceeds maximum");
                 }
-                PatternKind::Mini { code, steps } => {
-                    ensure!(
-                        (1..=(MAX_LITERAL_STEPS as u16)).contains(steps),
-                        "Mini steps must be 1..={MAX_LITERAL_STEPS}"
-                    );
-                    crate::mini::parse_mini(code)?;
-                }
-                PatternKind::Euclidean { pulses, steps, .. } => {
+                NodeBody::Euclidean { pulses, steps, .. } => {
                     ensure!(
                         (1..=(MAX_LITERAL_STEPS as u16)).contains(steps) && pulses <= steps,
                         "Euclidean requires 0 <= pulses <= steps <= {MAX_LITERAL_STEPS}"
                     );
                 }
-                PatternKind::TimeScale { num, den, .. } => ensure!(
-                    TIME_SCALE_FACTOR.contains(num) && TIME_SCALE_FACTOR.contains(den),
-                    "TimeScale ratio num/den must be 1..=16"
-                ),
-                PatternKind::Swing { amount, .. } => ensure!(
-                    amount.is_finite() && SWING_AMOUNT.contains(amount),
-                    "Swing amount must be within 0.0..=0.45"
-                ),
-                PatternKind::Ratchet { count, .. } => {
-                    ensure!(RATCHET_COUNT.contains(count), "Ratchet count must be 1..=8")
-                }
-                PatternKind::Chance { probability, .. } => ensure!(
-                    probability.is_finite() && CHANCE_PROBABILITY.contains(probability),
-                    "Chance probability must be 0..=1"
-                ),
-                PatternKind::Every { interval, .. } => {
-                    ensure!(
-                        EVERY_INTERVAL.contains(interval),
-                        "Every interval must be 2..=64"
-                    )
-                }
-                PatternKind::Arp { rate, .. } => ensure!(
-                    ARP_RATE.contains(rate),
-                    "Arp rate must be 1..=4 notes per step"
-                ),
-                PatternKind::RangeFold {
-                    low_midi,
-                    high_midi,
-                    ..
-                } => ensure!(
-                    *low_midi <= *high_midi && *high_midi <= 127 && (*high_midi - *low_midi) >= 11,
-                    "RangeFold requires at least one octave within 0..=127"
-                ),
-                PatternKind::Concat { parts } | PatternKind::Stack { parts } => ensure!(
-                    !parts.is_empty() && parts.len() <= 16,
-                    "Concat/Stack requires 1..=16 parts"
-                ),
-                PatternKind::Transpose { semitones, .. } => ensure!(
-                    TRANSPOSE_SEMITONES.contains(semitones),
-                    "Transpose must be within ±{} semitones",
-                    *TRANSPOSE_SEMITONES.end()
-                ),
-                PatternKind::NotesFromValues {
-                    degree_offset,
-                    velocity,
-                    gate,
-                    ..
+                NodeBody::Apply {
+                    op, bypassed, side, ..
                 } => {
                     ensure!(
-                        DEGREE_OFFSET.contains(degree_offset),
-                        "Degree offset is outside bounds"
+                        !*bypassed || op.can_bypass(),
+                        "Transform '{}' cannot be bypassed",
+                        op.label()
                     );
-                    validate_source_step(&Step {
-                        active: true,
-                        velocity: *velocity,
-                        gate: *gate,
-                        ..Step::default()
-                    })?;
+                    validate_transform_op(op, side.len())?;
                 }
-                _ => {}
+                NodeBody::Variation { base, changes } => {
+                    let base_period = self.node_period(*base).with_context(|| {
+                        format!("Variation '{}' base node is invalid", node.display_name())
+                    })?;
+                    let mut seen_steps = HashSet::with_capacity(changes.len());
+                    for change in changes {
+                        ensure!(
+                            u64::from(change.step) < base_period && seen_steps.insert(change.step),
+                            "Variation step changes must have unique steps inside base period {base_period}"
+                        );
+                        for ev in &change.events {
+                            music::validate_note_event(ev)?;
+                        }
+                    }
+                }
             }
-            self.pattern_type(p.id)
-                .with_context(|| format!("Pattern {}", p.name))?;
+            self.node_type(node.id)
+                .with_context(|| format!("Node '{}'", node.display_name()))?;
         }
+
+        // Validate instruments.
         for instrument in &self.instruments {
             instrument
                 .rack
@@ -769,109 +776,13 @@ impl Project {
                 instrument.name
             );
         }
-        for part in &self.parts {
-            ensure!(
-                self.pattern_type(part.pattern)? == PatternType::Notes,
-                "Part {} needs a Notes pattern",
-                part.name
-            );
-            let instrument = self
-                .instrument(part.instrument)
-                .with_context(|| format!("Part {} has a missing instrument", part.name))?;
-            ensure!(
-                TRANSPOSE_SEMITONES.contains(&part.transpose)
-                    && part.velocity_scale.is_finite()
-                    && (0.0..=1.0).contains(&part.velocity_scale),
-                "Part transpose/velocity is out of range"
-            );
-            ensure!(
-                part.parameter_links.len() <= MAX_LINKS,
-                "Too many per-note control links"
-            );
-            let mut targets = HashSet::new();
-            for link in &part.parameter_links {
-                ensure!(
-                    targets.insert(link.target),
-                    "Duplicate per-note parameter link"
-                );
-                ensure!(
-                    self.pattern_type(link.pattern)? == PatternType::Values(ValueUnit::Normalized),
-                    "Per-note controls need normalized Values"
-                );
-                valid_instrument_parameter(instrument, link.target)?;
-            }
-        }
-        let mut placement_ids = HashSet::new();
-        for lane in &self.lanes {
-            let mut ranges = Vec::new();
-            for place in &lane.placements {
-                ensure!(
-                    placement_ids.insert(place.id),
-                    "Duplicate placement ID {}",
-                    place.id
-                );
-                ensure!(placement_ids.len() <= MAX_PLACEMENTS, "Too many placements");
-                ensure!(
-                    place.start_step >= 0,
-                    "Song placement {} cannot have a negative start step",
-                    place.id
-                );
-                ensure!(
-                    place.phase != PhaseMode::Section,
-                    "Song placement {} cannot use Section phase; use Song or Restart",
-                    place.id
-                );
-                let end = place.end_step().context("Placement range overflow")?;
-                ensure!(
-                    place.length_steps > 0 && end <= self.arrangement_steps() as i32,
-                    "Placement must fit the arrangement"
-                );
-                ensure!(
-                    place.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Phase offset exceeds bounds"
-                );
-                ensure!(
-                    self.part(place.part).is_some(),
-                    "Placement {} has a missing part",
-                    place.id
-                );
-                ranges.push((place.start_step, end, place.id));
-                valid_exceptions(&place.exceptions, place.length_steps)?;
-            }
-            nonoverlap(
-                &mut ranges,
-                &format!("Lane {} has overlapping placements", lane.name),
-            )?;
-        }
-        // A section's items and an instance's overrides: items in the section's own
-        // time (negative starts for pickups and overhangs past section end for tails are
-        // valid; audible output clips to the song bounds).
-        for section in &self.sections {
-            self.valid_sheet_items(
-                &section.items,
-                &format!("section '{}'", section.name),
-                &mut placement_ids,
-            )?;
-        }
-        for instance in &self.instances {
-            let Some(section) = self.section(instance.section) else {
-                continue;
-            };
-            self.valid_sheet_items(
-                &instance.overrides,
-                &format!(
-                    "the instance of '{}' at bar {}",
-                    section.name,
-                    instance.start_step / 16 + 1
-                ),
-                &mut placement_ids,
-            )?;
-        }
+
+        // Validate section instance spans & uniqueness first so placements can validate `ContextMode::Instance`.
         ensure!(
             self.instances.len() <= MAX_SECTION_INSTANCES,
-            "Too many section instances"
+            "Too many section instances (max {MAX_SECTION_INSTANCES})"
         );
-        let mut instance_ids = HashSet::new();
+        let mut instance_ids = HashSet::with_capacity(self.instances.len());
         let mut spans = Vec::with_capacity(self.instances.len());
         for instance in &self.instances {
             ensure!(
@@ -895,90 +806,127 @@ impl Project {
             spans.push((instance.start_step, end, instance.id));
         }
         nonoverlap(&mut spans, "Sections are placed over one another")?;
+
+        // Validate lanes and song placements.
+        let mut placement_ids = HashSet::new();
+        for lane in &self.lanes {
+            ensure!(
+                self.instrument(lane.instrument).is_some(),
+                "Lane '{}' references a missing instrument",
+                lane.name
+            );
+            validate_voice_slots(&lane.voice).with_context(|| format!("Lane '{}'", lane.name))?;
+            let mut ranges = Vec::with_capacity(lane.placements.len());
+            for place in &lane.placements {
+                ensure!(
+                    placement_ids.insert(place.id),
+                    "Duplicate placement ID {}",
+                    place.id
+                );
+                ensure!(
+                    placement_ids.len() <= MAX_PLACEMENTS,
+                    "Too many placements (max {MAX_PLACEMENTS})"
+                );
+                ensure!(
+                    place.start_step >= 0,
+                    "Song placement {} cannot have a negative start step",
+                    place.id
+                );
+                ensure!(
+                    place.phase != PhaseMode::Section,
+                    "Song placement {} cannot use Section phase; use Song or Restart",
+                    place.id
+                );
+                let end = place.end_step().context("Placement range overflow")?;
+                ensure!(
+                    place.length_steps > 0 && end <= self.arrangement_steps() as i32,
+                    "Placement must fit the arrangement"
+                );
+                ensure!(
+                    place.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                    "Phase offset exceeds bounds"
+                );
+                ensure!(
+                    self.node_type(place.node).with_context(|| format!(
+                        "Placement {} has a missing or invalid node",
+                        place.id
+                    ))? == NodeType::Notes,
+                    "Placement {} must point at a Notes node",
+                    place.id
+                );
+                validate_context_mode(place.context, &instance_ids)?;
+                validate_voice_slots(&place.voice)
+                    .with_context(|| format!("Placement {}", place.id))?;
+                ranges.push((place.start_step, end, place.id));
+                valid_exceptions(&place.exceptions, place.length_steps)?;
+            }
+            nonoverlap(
+                &mut ranges,
+                &format!("Lane {} has overlapping placements", lane.name),
+            )?;
+        }
+
+        // Validate sections: length, conductor slots, pinned values, and sheet items.
         for section in &self.sections {
             ensure!(
                 section.length_steps > 0 && section.length_steps <= self.arrangement_steps() as u32,
-                "Section '{}' is longer than the song",
-                section.name
+                "Section '{}' length must be 1..={} steps",
+                section.name,
+                self.arrangement_steps()
             );
-            if let Some(key) = &section.key {
-                valid_key(key.root_midi, &key.scale)
-                    .with_context(|| format!("Section '{}'", section.name))?;
-            }
-            if let Some(harmony) = section.harmony {
-                ensure!(
-                    self.pattern(harmony).is_some(),
-                    "The harmony of section '{}' points at a missing pattern",
-                    section.name
-                );
-                ensure!(
-                    self.pattern_type(harmony)? == PatternType::Values(ValueUnit::Degrees),
-                    "The harmony of section '{}' must be a degree curve",
-                    section.name
-                );
-            }
+            self.validate_conductor_slots(
+                &section.conductor,
+                &format!("section '{}'", section.name),
+            )?;
+            self.validate_pinned_values(&section.values, &format!("section '{}'", section.name))?;
+            self.valid_sheet_items(
+                &section.items,
+                &format!("section '{}'", section.name),
+                &instance_ids,
+                &mut placement_ids,
+            )?;
         }
+
+        // Validate section instances: conductor slots, pinned values, and item overrides.
+        for instance in &self.instances {
+            let Some(section) = self.section(instance.section) else {
+                continue;
+            };
+            let owner = format!(
+                "the instance of '{}' at bar {}",
+                section.name,
+                instance.start_step / STEPS_PER_BAR as u32 + 1
+            );
+            self.validate_conductor_slots(&instance.conductor, &owner)?;
+            self.validate_pinned_values(&instance.values, &owner)?;
+            self.valid_sheet_items(
+                &instance.overrides,
+                &owner,
+                &instance_ids,
+                &mut placement_ids,
+            )?;
+        }
+
+        // Validate global modulations.
         ensure!(
             self.modulations.len() <= MAX_GLOBAL_MODULATIONS,
-            "Too many global control relationships"
+            "Too many global modulations (max {MAX_GLOBAL_MODULATIONS})"
         );
-        let mut global_targets = HashSet::new();
+        let mut global_targets = HashSet::with_capacity(self.modulations.len());
         for modulation in &self.modulations {
             ensure!(
                 global_targets.insert(modulation.target),
-                "A parameter has multiple global sources; compose its source explicitly"
+                "A parameter has multiple global modulations; compose its source explicitly"
             );
             ensure!(
-                self.pattern_type(modulation.pattern)?
-                    == PatternType::Values(ValueUnit::Normalized),
-                "Global controls need normalized Values"
+                self.node_type(modulation.node)? == NodeType::Values(ValueUnit::Normalized),
+                "Modulations require normalized Values nodes"
             );
-            match modulation.target {
-                ModulationTarget::Instrument {
-                    instrument,
-                    parameter,
-                } => valid_instrument_parameter(
-                    self.instrument(instrument)
-                        .context("Modulated instrument is missing")?,
-                    parameter,
-                )?,
-                ModulationTarget::Effect { device, parameter } => ensure!(
-                    self.device(device)
-                        .is_some_and(|(_, d)| d.read_normalized(parameter).is_some()),
-                    "Effect parameter target is missing or unsupported"
-                ),
-                ModulationTarget::ChannelGain { channel } => ensure!(
-                    matches!(channel, ChannelRef::Master)
-                        || matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some()),
-                    "Level-shape target is missing"
-                ),
-                ModulationTarget::ChannelPan { channel } => ensure!(
-                    matches!(channel, ChannelRef::Master)
-                        || matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some()),
-                    "Pan-automation target is missing"
-                ),
-                ModulationTarget::Send { channel, target } => {
-                    ensure!(
-                        matches!(
-                            channel,
-                            ChannelRef::Channel(id)
-                                if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
-                        ),
-                        "Send modulation source must be an existing Audio or Group channel"
-                    );
-                    ensure!(
-                        self.channel(target)
-                            .is_some_and(|c| c.kind == ChannelKind::Return),
-                        "Send modulation target must be an existing Return channel"
-                    );
-                }
-                ModulationTarget::Macro { index } => ensure!(
-                    usize::from(index) < MAX_PROJECT_MACROS && self.macro_control(index).is_some(),
-                    "Modulated Macro {} does not exist",
-                    usize::from(index) + 1
-                ),
-            }
+            self.validate_address(modulation.target)
+                .with_context(|| format!("Modulation '{}'", modulation.name))?;
         }
+
+        // Validate project macros.
         if !self.macros.is_empty() {
             ensure!(
                 self.macros.len() <= MAX_PROJECT_MACROS,
@@ -993,34 +941,300 @@ impl Project {
                     mac.index + 1
                 );
                 for binding in &mac.bindings {
-                    self.validate_macro_target(binding.target)?;
+                    ensure!(
+                        !matches!(binding.target, ParamAddress::Macro { .. }),
+                        "Macro {} cannot bind to another Macro",
+                        mac.index + 1
+                    );
+                    self.validate_address(binding.target)
+                        .with_context(|| format!("Macro {} binding", mac.index + 1))?;
                 }
             }
         }
+
+        // Validate sidechain ducks.
         for duck in &self.ducks {
             ensure!(
-                self.part(duck.source_part).is_some(),
-                "Duck source part is missing"
+                self.lane(duck.source_lane).is_some(),
+                "Duck source lane {} is missing",
+                duck.source_lane
             );
         }
+
+        // Validate filter envelope trigger nodes.
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(pat_id) = patch.env_pattern_id {
-                    let ptype = self
-                        .pattern_type(pat_id)
-                        .with_context(|| format!("Filter envelope pattern {pat_id} is missing"))?;
+                if let Some(node_id) = patch.env_pattern_id {
+                    let ntype = self
+                        .node_type(node_id)
+                        .with_context(|| format!("Filter envelope node {node_id} is missing"))?;
                     ensure!(
-                        !matches!(ptype, PatternType::Values(ValueUnit::Degrees)),
-                        "Filter envelope pattern {pat_id} cannot use degree Values; use Notes, Rhythm, or normalized Values"
+                        !matches!(ntype, NodeType::Values(ValueUnit::Degrees)),
+                        "Filter envelope node {node_id} cannot use degree Values; use Notes, Rhythm, or normalized Values"
                     );
                 }
             }
         }
+
         self.validate_live_setup()?;
         let mixer = self.performance_mixer(&LiveFlags::default());
         mixer.validate(self.arrangement_steps() as u32)?;
         Ok(())
     }
+
+    fn validate_conductor_slots(&self, conductor: &ConductorSlots, owner: &str) -> Result<()> {
+        if let Some(key) = &conductor.key {
+            valid_key(key.root_midi, &key.scale)
+                .with_context(|| format!("Conductor key of {owner}"))?;
+        }
+        if let Some(harmony) = conductor.harmony {
+            ensure!(
+                self.node(harmony).is_some(),
+                "The harmony of {owner} points at a missing node"
+            );
+            ensure!(
+                self.node_type(harmony)? == NodeType::Values(ValueUnit::Degrees),
+                "The harmony of {owner} must be a degree curve"
+            );
+        }
+        if let Some(tempo) = conductor.tempo {
+            ensure!(
+                tempo.is_finite() && TEMPO_BPM.contains(&tempo),
+                "Tempo of {owner} must be finite and within {}..={} BPM",
+                *TEMPO_BPM.start(),
+                *TEMPO_BPM.end()
+            );
+        }
+        if let Some(feel) = conductor.feel {
+            ensure!(
+                feel.is_finite() && SWING_AMOUNT.contains(&feel),
+                "Feel of {owner} must be finite and within {}..={}",
+                *SWING_AMOUNT.start(),
+                *SWING_AMOUNT.end()
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_pinned_values(&self, values: &[(ParamAddress, f32)], owner: &str) -> Result<()> {
+        let mut seen = HashSet::with_capacity(values.len());
+        for &(address, value) in values {
+            ensure!(
+                seen.insert(address),
+                "Duplicate pinned value address in {owner}"
+            );
+            self.validate_address(address)
+                .with_context(|| format!("Pinned value in {owner}"))?;
+            self.validate_param_native_value(address, value)
+                .with_context(|| format!("Pinned value in {owner}"))?;
+        }
+        Ok(())
+    }
+
+    /// Validate sheet items (`Section.items` or `SectionInstance.overrides`): lanes exist,
+    /// spans are bounded, play items point at valid Notes nodes with valid context/voice/exceptions,
+    /// and no two items overlap on the same lane.
+    fn valid_sheet_items(
+        &self,
+        items: &[Item],
+        owner: &str,
+        instance_ids: &HashSet<Id>,
+        placement_ids: &mut HashSet<Id>,
+    ) -> Result<()> {
+        let max_steps = (MAX_BARS * STEPS_PER_BAR) as u32;
+        let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
+        for item in items {
+            let id = item.id();
+            let lane = item.lane();
+            let start = item.start_step();
+            let length = item.length_steps();
+            ensure!(placement_ids.insert(id), "Duplicate placement ID {id}");
+            ensure!(
+                placement_ids.len() <= MAX_PLACEMENTS,
+                "Too many placements (max {MAX_PLACEMENTS})"
+            );
+            ensure!(
+                self.lane(lane).is_some(),
+                "A block of {owner} targets a missing lane"
+            );
+            ensure!(
+                length > 0 && length <= max_steps,
+                "A block of {owner} must have length 1..={max_steps}"
+            );
+            ensure!(
+                start.unsigned_abs() <= max_steps,
+                "A block of {owner} starts outside arrangement bounds"
+            );
+            let end = item
+                .end_step()
+                .with_context(|| format!("A block of {owner} overflows step bounds"))?;
+            if let Item::Play { placement, .. } = item {
+                ensure!(
+                    self.node_type(placement.node)
+                        .with_context(|| format!("A block of {owner} points at a missing node"))?
+                        == NodeType::Notes,
+                    "A block of {owner} must point at a Notes node"
+                );
+                ensure!(
+                    placement.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                    "Phase offset exceeds bounds"
+                );
+                validate_context_mode(placement.context, instance_ids)?;
+                validate_voice_slots(&placement.voice)
+                    .with_context(|| format!("A block of {owner}"))?;
+                valid_exceptions(&placement.exceptions, placement.length_steps)?;
+            }
+            by_lane.entry(lane).or_default().push((start, end, id));
+        }
+        for ranges in by_lane.values_mut() {
+            nonoverlap(
+                ranges,
+                &format!("Two blocks of {owner} lie over each other on a lane"),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
+    match op {
+        TransformOp::Transpose { semitones } => ensure!(
+            TRANSPOSE_SEMITONES.contains(semitones),
+            "Transpose must be within {}..={} semitones",
+            *TRANSPOSE_SEMITONES.start(),
+            *TRANSPOSE_SEMITONES.end()
+        ),
+        TransformOp::Velocity { scale } => ensure!(
+            scale.is_finite() && VELOCITY_SCALE.contains(scale),
+            "Velocity scale must be finite and within {}..={}",
+            *VELOCITY_SCALE.start(),
+            *VELOCITY_SCALE.end()
+        ),
+        TransformOp::Control { target } => {
+            ensure!(
+                !target.trim().is_empty()
+                    && target.chars().count() <= 120
+                    && !target.chars().any(char::is_control),
+                "Control target name requires 1..=120 printable characters"
+            );
+        }
+        TransformOp::NotesFromValues {
+            degree_offset,
+            velocity,
+            gate,
+        } => {
+            ensure!(
+                DEGREE_OFFSET.contains(degree_offset),
+                "Degree offset must be within {}..={}",
+                *DEGREE_OFFSET.start(),
+                *DEGREE_OFFSET.end()
+            );
+            ensure!(
+                velocity.is_finite() && (0.0..=1.0).contains(velocity),
+                "Notes from values velocity must be between 0 and 1"
+            );
+            ensure!(
+                gate.is_finite() && (music::MIN_GATE_STEPS..=music::MAX_GATE_STEPS).contains(gate),
+                "Notes from values gate must be between {} and {} steps",
+                music::MIN_GATE_STEPS,
+                music::MAX_GATE_STEPS
+            );
+        }
+        TransformOp::TimeScale { num, den } => ensure!(
+            TIME_SCALE_FACTOR.contains(num) && TIME_SCALE_FACTOR.contains(den),
+            "Time scale ratio num/den must be {}..={}",
+            *TIME_SCALE_FACTOR.start(),
+            *TIME_SCALE_FACTOR.end()
+        ),
+        TransformOp::Swing { amount } => ensure!(
+            amount.is_finite() && SWING_AMOUNT.contains(amount),
+            "Swing amount must be finite and within {}..={}",
+            *SWING_AMOUNT.start(),
+            *SWING_AMOUNT.end()
+        ),
+        TransformOp::Ratchet { count } => ensure!(
+            RATCHET_COUNT.contains(count),
+            "Ratchet count must be {}..={}",
+            *RATCHET_COUNT.start(),
+            *RATCHET_COUNT.end()
+        ),
+        TransformOp::Shift { steps } => ensure!(
+            SHIFT_STEPS.contains(steps),
+            "Shift steps must be within {}..={}",
+            *SHIFT_STEPS.start(),
+            *SHIFT_STEPS.end()
+        ),
+        TransformOp::Chance { probability, .. } => ensure!(
+            probability.is_finite() && CHANCE_PROBABILITY.contains(probability),
+            "Chance probability must be finite and within {}..={}",
+            *CHANCE_PROBABILITY.start(),
+            *CHANCE_PROBABILITY.end()
+        ),
+        TransformOp::Every { interval } => ensure!(
+            EVERY_INTERVAL.contains(interval),
+            "Every interval must be {}..={}",
+            *EVERY_INTERVAL.start(),
+            *EVERY_INTERVAL.end()
+        ),
+        TransformOp::Arp { rate, .. } => ensure!(
+            ARP_RATE.contains(rate),
+            "Arp rate must be {}..={} notes per step",
+            *ARP_RATE.start(),
+            *ARP_RATE.end()
+        ),
+        TransformOp::RangeFold {
+            low_midi,
+            high_midi,
+        } => ensure!(
+            *low_midi <= *high_midi && *high_midi <= 127 && (*high_midi - *low_midi) >= 11,
+            "Range fold requires at least one octave within 0..=127"
+        ),
+        TransformOp::Concat | TransformOp::Stack => ensure!(
+            side_len < 16,
+            "{} accepts at most 16 inputs in total",
+            op.label()
+        ),
+        TransformOp::Follow | TransformOp::Mask | TransformOp::Shape | TransformOp::Reverse => {}
+    }
+    Ok(())
+}
+
+fn validate_voice_slots(voice: &VoiceSlots) -> Result<()> {
+    if let Some(transpose) = voice.transpose {
+        ensure!(
+            TRANSPOSE_SEMITONES.contains(&transpose),
+            "Voice transpose must be within {}..={} semitones",
+            *TRANSPOSE_SEMITONES.start(),
+            *TRANSPOSE_SEMITONES.end()
+        );
+    }
+    if let Some(dynamics) = voice.dynamics {
+        ensure!(
+            dynamics.is_finite() && VELOCITY_SCALE.contains(&dynamics),
+            "Voice dynamics must be finite and within {}..={}",
+            *VELOCITY_SCALE.start(),
+            *VELOCITY_SCALE.end()
+        );
+    }
+    if let Some(feel) = voice.feel {
+        ensure!(
+            feel.is_finite() && SWING_AMOUNT.contains(&feel),
+            "Voice feel must be finite and within {}..={}",
+            *SWING_AMOUNT.start(),
+            *SWING_AMOUNT.end()
+        );
+    }
+    Ok(())
+}
+
+fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Result<()> {
+    if let ContextMode::Instance(id) = context {
+        ensure!(
+            instance_ids.contains(&id),
+            "Placement context references missing section instance {id}"
+        );
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -1028,10 +1242,11 @@ fn valid_name(name: &str) -> Result<()> {
         !name.trim().is_empty()
             && name.chars().count() <= 120
             && !name.chars().any(char::is_control),
-        "Names require 1..120 printable characters"
+        "Names require 1..=120 printable characters"
     );
     Ok(())
 }
+
 fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<()> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
@@ -1042,29 +1257,26 @@ fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<
     }
     Ok(())
 }
-fn validate_source_step(step: &Step) -> Result<()> {
-    music::validate_step(step)?;
-    ensure!(
-        step.source_part.is_none(),
-        "Source notes cannot contain compiled part provenance"
-    );
-    Ok(())
-}
 
 fn valid_value(unit: ValueUnit, value: f32) -> Result<()> {
     ensure!(value.is_finite(), "Value must be finite");
     match unit {
-        ValueUnit::Degrees => ensure!(
-            value.fract() == 0.0 && (-63.0..=63.0).contains(&value),
-            "Degree values must be integral and within ±63"
-        ),
+        ValueUnit::Degrees => {
+            let lo = f32::from(*DEGREE_OFFSET.start());
+            let hi = f32::from(*DEGREE_OFFSET.end());
+            ensure!(
+                value.fract() == 0.0 && (lo..=hi).contains(&value),
+                "Degree values must be integral and within {lo}..={hi}"
+            );
+        }
         ValueUnit::Normalized => ensure!(
             (0.0..=1.0).contains(&value),
-            "Normalized values must be within 0..1"
+            "Normalized values must be within 0..=1"
         ),
     };
     Ok(())
 }
+
 impl InstrumentInstance {
     /// Validate that `target` is supported and automatable on this instrument.
     pub fn validate_parameter(&self, target: InstrumentParam) -> Result<()> {
@@ -1081,78 +1293,23 @@ fn valid_instrument_parameter(
         .validate_automatable_param(target)
         .with_context(|| format!("Instrument {}", instrument.name))
 }
-impl Project {
-    /// The items of one sheet target lanes that exist, carry valid lengths/bounds, and do
-    /// not lie over one another on a lane (using signed ranges so pickups and tails are
-    /// supported cleanly).
-    fn valid_sheet_items(
-        &self,
-        items: &[Item],
-        owner: &str,
-        placement_ids: &mut HashSet<Id>,
-    ) -> Result<()> {
-        let max_steps = (MAX_BARS * 16) as u32;
-        let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
-        for item in items {
-            let id = item.id();
-            let lane = item.lane();
-            let start = item.start_step();
-            let length = item.length_steps();
-            ensure!(placement_ids.insert(id), "Duplicate placement ID {id}");
-            ensure!(placement_ids.len() <= MAX_PLACEMENTS, "Too many placements");
-            ensure!(
-                self.lane(lane).is_some(),
-                "A block of {owner} targets a missing lane"
-            );
-            ensure!(
-                length > 0 && length <= max_steps,
-                "A block of {owner} must have a positive bounded length"
-            );
-            ensure!(
-                start.unsigned_abs() <= max_steps,
-                "A block of {owner} starts outside arrangement bounds"
-            );
-            let end = item
-                .end_step()
-                .with_context(|| format!("A block of {owner} overflows step bounds"))?;
-            if let Item::Play { placement, .. } = item {
-                ensure!(
-                    self.part(placement.part).is_some(),
-                    "A block of {owner} plays a missing part"
-                );
-                ensure!(
-                    placement.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Phase offset exceeds bounds"
-                );
-                valid_exceptions(&placement.exceptions, placement.length_steps)?;
-            }
-            by_lane.entry(lane).or_default().push((start, end, id));
-        }
-        for ranges in by_lane.values_mut() {
-            nonoverlap(
-                ranges,
-                &format!("Two blocks of {owner} lie over each other on a lane"),
-            )?;
-        }
-        Ok(())
-    }
-}
 
 /// Exceptions address single steps of the placement that carries them.
-fn valid_exceptions(exceptions: &[super::Exception], length_steps: u32) -> Result<()> {
-    let mut seen = HashSet::new();
+fn valid_exceptions(exceptions: &[StepChange], length_steps: u32) -> Result<()> {
+    let mut seen = HashSet::with_capacity(exceptions.len());
     for local in exceptions {
         ensure!(
             local.step < length_steps && seen.insert(local.step),
             "Placement exceptions must have unique relative positions inside their placement"
         );
-        validate_source_step(&local.value)?;
-        // An exception addresses one occurrence, not another repeating source. Conditional
-        // repetition belongs to the reusable pattern that supplies the occurrence.
-        ensure!(
-            local.value.condition == StepCondition::ALWAYS,
-            "Placement-local exceptions must be unconditional; put repeating conditions on the source pattern"
-        );
+        for ev in &local.events {
+            music::validate_note_event(ev)?;
+            // An exception addresses one occurrence, not another repeating source.
+            ensure!(
+                ev.condition == StepCondition::ALWAYS,
+                "Placement-local exceptions must be unconditional; put repeating conditions on the source node"
+            );
+        }
     }
     Ok(())
 }
@@ -1165,8 +1322,9 @@ fn nonoverlap<T: Ord + Copy>(ranges: &mut [(T, T, Id)], message: &str) -> Result
     );
     Ok(())
 }
+
 fn lcm(a: u64, b: u64) -> Result<u64> {
-    ensure!(a > 0 && b > 0, "Pattern periods must be positive");
+    ensure!(a > 0 && b > 0, "Node periods must be positive");
     let (mut x, mut y) = (a, b);
     while y != 0 {
         let r = x % y;
@@ -1175,7 +1333,7 @@ fn lcm(a: u64, b: u64) -> Result<u64> {
     }
     (a / x)
         .checked_mul(b)
-        .context("Combined pattern period exceeds clock range")
+        .context("Combined node period exceeds clock range")
 }
 
 /// A key is a MIDI root and a scale of 1 to 12 strictly ascending offsets starting at 0.

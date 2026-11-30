@@ -28,7 +28,7 @@ target/release/cadence --project examples/fivefold-live/project.json --sample-ro
 
 ## The project
 
-Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Lift / Noise` part to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `tE` interactively) so song edits during playback land on the next bar boundary.
+Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Two-bar Lift` node to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `tE` interactively) so song edits during playback land on the next bar boundary.
 
 The number row addresses the sections:
 
@@ -44,18 +44,18 @@ The number row addresses the sections:
 | `8` | Landing | 49–56 |
 | `9` | Afterglow | 57–60 |
 
-Each lane holds its arrangement parts in song order (plus any configured phase overrides):
+Each lane holds its launchable nodes in song order (plus any configured phase overrides):
 
-| Key | Lane | Parts |
+| Key | Lane | Launchable nodes |
 | --- | --- | --- |
-| `q` | Cell | 1 Cell / Acid · 2 Current / Acid |
-| `w` | Pulse | 1 Quarter / Kick |
+| `q` | Cell | 1 Five-step Cell · 2 Cell + Current |
+| `w` | Pulse | 1 Four on the Floor |
 | `e` | Prism | 1 Cell / Air · 2 Current / Air |
-| `r` | Weight | 1 Tonic Offbeat · 2 Current Roll · 3 Current Offbeat |
-| `t` | Spark | 1 Eighths / Closed |
-| `y` | Breath | 1 Offbeats / Open |
-| `u` | Hands | 1 Backbeat · 2 Build Eighths · 3 Build Sixteenths · 4 Crest Throw |
-| `i` | Lift | 1 Lift / Noise (restart phase) |
+| `r` | Weight | 1 Tonic Offbeat / Bass · 2 Current Roll / Bass · 3 Current Offbeat / Bass |
+| `t` | Spark | 1 Spark Eighths |
+| `y` | Breath | 1 Open Offbeats |
+| `u` | Hands | 1 Clap Backbeat · 2 Clap Build Eighths · 3 Clap Build Sixteenths |
+| `i` | Lift | 1 Two-bar Lift (restart phase) |
 
 ## The performance
 

@@ -37,21 +37,16 @@ impl App {
                     }
                     Ok(Outcome::default())
                 }
-                Detail::Part(part_id) => {
-                    if let Some(ControlTarget::Chain { pattern, .. }) = self
-                        .control_descriptors()
-                        .get(self.control_cursor)
-                        .map(|c| c.target.clone())
+                Detail::Placement(_) | Detail::Lane(_) => {
+                    if let Some(ControlTarget::Chain { node, .. }) =
+                        self.selected_control().map(|c| c.target)
                     {
-                        if let Some(part) = self.part(part_id) {
-                            let chain = self.doc.project().chain(part.pattern);
-                            if let Some(index) = chain.iter().position(|&id| id == pattern) {
-                                return self.apply(Action::ReorderChain {
-                                    site: ChainSite::Part(part_id),
-                                    index,
-                                    delta: delta.clamp(-1, 1) as i8,
-                                });
-                            }
+                        if let Some(site) = self.outer_chain_site_for_detail() {
+                            return self.apply(Action::ReorderChain {
+                                site,
+                                stage: node,
+                                direction: delta.clamp(-1, 1) as i32,
+                            });
                         }
                     }
                     Ok(Outcome::default())
@@ -113,10 +108,10 @@ impl App {
         if self.graph_focused() {
             // On the Composition Graph a transform's parameter moves where it sits.
             if self.view_state.graph_mode == GraphMode::Composition {
-                if let Some(crate::view::CompositionTarget::Pattern(pattern)) =
+                if let Some(crate::view::CompositionTarget::Node(node)) =
                     self.selected_composition_target()
                 {
-                    return self.nudge_pattern_parameter(pattern, direction, coarse, repeat);
+                    return self.nudge_node_parameter(node, direction, coarse, repeat);
                 }
             }
             return Ok(Outcome::default());
@@ -149,7 +144,7 @@ impl App {
         if self.arrange_canvas_focused() && self.arrange_ui.view == ArrangeView::Placements {
             let resize = i64::from(direction) * if coarse { 16 } else { 4 };
             let Some(id) = self.selected_placement else {
-                self.status = "No placement under cursor · Enter places a part".into();
+                self.status = "No placement under cursor · Enter places a node".into();
                 return Ok(Outcome::default());
             };
             return self.reshape_placement(id, 0, resize, repeat);
@@ -158,13 +153,13 @@ impl App {
             if self.value_canvas() {
                 return self.nudge_value(direction, count, coarse, repeat);
             }
-            if self.can_edit_current_pattern_notes() {
+            if self.can_edit_current_node_notes() {
                 let delta = f32::from(direction) * if coarse { 0.15 } else { 0.05 };
                 return self.edit_selected_voice_velocity(delta, repeat);
             }
             if self.scope == EditScope::Definition {
-                if let Some(pattern) = self.selected_pattern {
-                    return self.nudge_pattern_parameter(pattern, direction, coarse, repeat);
+                if let Some(node) = self.selected_node {
+                    return self.nudge_node_parameter(node, direction, coarse, repeat);
                 }
             }
         }

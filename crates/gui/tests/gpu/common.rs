@@ -1,9 +1,17 @@
 use cadence_app::view::FrameView;
 use cadence_app::App;
-use cadence_core::material::{Id, ModulationTarget, Project};
-use cadence_core::mixer::{ChannelParam, ChannelRef};
-use cadence_core::music::{Pitch, Step};
-use cadence_core::params::{InstrumentParam, ParamAddress};
+use cadence_core::macros::{MacroBinding, MacroControl};
+use cadence_core::material::{
+    ConductorSlots, Id, InstrumentInstance, Item, Key, Lane, Launchable, Modulation, Node,
+    NodeBody, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit,
+    VoiceSlots,
+};
+use cadence_core::mixer::{
+    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, EffectDevice,
+};
+use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
+use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::rack::RackPatch;
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
@@ -100,11 +108,241 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Load `examples/demo/project.json` (Afterglow) and return `(project, path)`.
-pub fn load_demo_project() -> (Project, PathBuf) {
-    let path = repo_root().join("examples/demo/project.json");
-    let project = cadence_app::load_project(&path).expect("load Afterglow project");
-    (project, path)
+/// Build a self-contained multi-section, multi-channel synthetic v2 showcase song
+/// (32 bars, 13 channels, 9 instruments, Conductor section badges, Macros, and inline transforms).
+pub fn build_showcase_project() -> (Project, PathBuf) {
+    let mut project = Project::demo();
+    project.title = "Afterglow Showcase".into();
+    project.bars = 32;
+    project.bpm = 124.0;
+    project.feel = Some(0.16);
+
+    // Rename lead instrument to "Anthem Lead" and add extra channels/instruments so Mixer
+    // console scrolling (`page_size = 10`) exercises `<` and `>` overflow rails cleanly.
+    project.instruments[0].name = "Anthem Lead".into();
+    let music_group_id = project
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Group)
+        .expect("Music group channel")
+        .id;
+    let echo_return_id = project
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Return)
+        .expect("Echo return channel")
+        .id;
+
+    let mut next_id = project.max_id() + 1;
+    let mut alloc = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    let verb_ret_id = alloc();
+    let mut verb_ret = Channel::new(verb_ret_id, ChannelKind::Return, "Verb");
+    verb_ret.strip.gain = 0.35;
+    verb_ret.inserts.push(EffectDevice::reverb(alloc()));
+    project.mixer.channels.push(verb_ret);
+
+    let drums_grp_id = alloc();
+    let drums_grp = Channel::new(drums_grp_id, ChannelKind::Group, "DrumBus");
+    project.mixer.channels.push(drums_grp);
+
+    let extra_specs = [
+        ("Pad", RackPatch::default_synth(), music_group_id),
+        ("Arp", RackPatch::default_synth(), music_group_id),
+        ("Pluck", RackPatch::default_synth(), music_group_id),
+        ("Sub", RackPatch::default_synth(), music_group_id),
+        ("Hats", RackPatch::default_synth(), drums_grp_id),
+        ("Snare", RackPatch::default_synth(), drums_grp_id),
+    ];
+    let motif_id = project.nodes[0].id;
+    let harmony_id = project.nodes[1].id;
+    project.harmony = Some(harmony_id);
+
+    for (idx, (name, rack, bus)) in extra_specs.into_iter().enumerate() {
+        let ch_id = alloc();
+        let mut ch = Channel::new(ch_id, ChannelKind::Audio, name);
+        ch.output = ChannelRef::Channel(bus);
+        if idx % 2 == 0 {
+            ch.sends.push(ChannelSend {
+                target: echo_return_id,
+                amount: 0.18,
+            });
+        }
+        project.mixer.channels.push(ch);
+
+        let inst_id = alloc();
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: name.into(),
+            rack,
+            channel: ch_id,
+        });
+
+        let lane_id = alloc();
+        let mut lane = Lane::new(lane_id, name, inst_id);
+        if idx == 1 {
+            lane.voice = VoiceSlots {
+                transpose: Some(12),
+                dynamics: Some(0.80),
+                feel: None,
+            };
+        } else if idx == 4 {
+            lane.voice = VoiceSlots {
+                transpose: None,
+                dynamics: None,
+                feel: Some(0.18),
+            };
+        }
+        let node_id = if idx % 2 == 0 {
+            let n = alloc();
+            project.nodes.push(Node::named(
+                n,
+                format!("{name} Line"),
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: degree_events(&[
+                        Some(0),
+                        None,
+                        Some(2),
+                        None,
+                        Some(4),
+                        None,
+                        Some(7),
+                        None,
+                    ]),
+                },
+            ));
+            n
+        } else {
+            motif_id
+        };
+        lane.launch.push(Launchable::new(node_id));
+        lane.placements
+            .push(Placement::new(alloc(), node_id, 0, 32 * 16));
+        project.lanes.push(lane);
+    }
+
+    // Extend primary demo lanes across the full 32-bar form.
+    for lane in project.lanes.iter_mut().take(3) {
+        if let Some(last) = lane.placements.last_mut() {
+            last.length_steps = (32 * 16u32).saturating_sub(last.start_step.max(0) as u32);
+        }
+    }
+
+    // Build 4 sections with rich Conductor overrides (key, harmony, tempo, feel, pinned values).
+    let lift_harm_id = alloc();
+    project.nodes.push(Node::named(
+        lift_harm_id,
+        "Chorus Lift",
+        NodeBody::Values {
+            unit: ValueUnit::Degrees,
+            period: 32,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                },
+                ValuePoint {
+                    step: 16,
+                    value: 3.0,
+                },
+            ],
+        },
+    ));
+
+    let lead_inst_id = project.instruments[0].id;
+    let lead_cutoff = InstrumentParam::parse_for_rack("cutoff", &project.instruments[0].rack, true)
+        .map(|p| ParamAddress::from_instrument(lead_inst_id, p));
+
+    let intro_id = alloc();
+    let verse_id = alloc();
+    let chorus_id = alloc();
+    let outro_id = alloc();
+
+    let intro = Section::new(intro_id, "Intro", 8 * 16);
+    let verse = Section::new(verse_id, "Verse", 8 * 16);
+    let mut chorus = Section::new(chorus_id, "Chorus", 8 * 16);
+    chorus.conductor = ConductorSlots {
+        key: Some(Key {
+            root_midi: parse_root_midi("F4").unwrap(),
+            scale: named_scale("major").unwrap(),
+        }),
+        harmony: Some(lift_harm_id),
+        tempo: Some(128.0),
+        feel: Some(0.0),
+    };
+    if let Some(addr) = lead_cutoff {
+        chorus.values.push((addr, 4200.0));
+    }
+    let outro = Section::new(outro_id, "Outro", 8 * 16);
+
+    project.sections = vec![intro, verse, chorus, outro];
+    project.instances = vec![
+        SectionInstance::new(alloc(), intro_id, 0),
+        SectionInstance::new(alloc(), verse_id, 8 * 16),
+        SectionInstance::new(alloc(), chorus_id, 16 * 16),
+        SectionInstance::new(alloc(), outro_id, 24 * 16),
+    ];
+
+    // Add a couple of Project Macros bound to Anthem Lead so MIDI badge overlays light up cleanly.
+    if let Some(addr) = lead_cutoff {
+        project.macros.push(MacroControl {
+            index: 0,
+            name: "Lead Brightness".into(),
+            value: 0.68,
+            bindings: vec![MacroBinding {
+                target: addr,
+                min: 0.15,
+                max: 0.92,
+            }],
+        });
+    }
+    if let Some(res) =
+        InstrumentParam::parse_for_rack("resonance", &project.instruments[0].rack, true)
+    {
+        project.macros.push(MacroControl {
+            index: 1,
+            name: "Lead Bite".into(),
+            value: 0.42,
+            bindings: vec![MacroBinding {
+                target: ParamAddress::from_instrument(lead_inst_id, res),
+                min: 0.10,
+                max: 0.78,
+            }],
+        });
+    }
+
+    // Add an unnamed inline transform + a named bypassed transform so Composition Graph
+    // showcases folded 1-pointer inline chains and bypassed cards out of the box.
+    let inline_trans_id = alloc();
+    project.nodes.push(Node::new(
+        inline_trans_id,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 5 },
+            bypassed: false,
+            main: motif_id,
+            side: Vec::new(),
+        },
+    ));
+    let lead_lane_id = project.lanes[0].id;
+    if let Some(chorus_sec) = project.sections.iter_mut().find(|s| s.id == chorus_id) {
+        chorus_sec.items.push(Item::Play {
+            lane: lead_lane_id,
+            placement: Placement::new(alloc(), inline_trans_id, 0, 8 * 16),
+        });
+    }
+
+    project
+        .validate()
+        .expect("synthetic showcase project validates");
+    (project, PathBuf::from("showcase_v2.json"))
 }
 
 /// Build a deterministic live `AudioSnapshot` populated with master/track waveforms and meters.
@@ -183,7 +421,11 @@ pub fn reset_inserts_and_channel_gain_automation(project: &mut Project) {
     project.modulations.retain(|m| {
         !matches!(
             m.target,
-            ModulationTarget::Effect { .. } | ModulationTarget::ChannelGain { .. }
+            ParamAddress::Effect { .. }
+                | ParamAddress::Channel {
+                    param: ChannelParam::Gain,
+                    ..
+                }
         )
     });
     for mac in &mut project.macros {
@@ -209,6 +451,9 @@ pub fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
             (2.0 * std::f32::consts::PI * 220.0 * t).sin() * env * 0.6
         })
         .collect();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create test WAV parent dir");
+    }
     write_wav_with_metadata(
         path,
         &samples,
@@ -244,19 +489,17 @@ impl Drop for TempTestDir {
     }
 }
 
-/// Build literal note `Step` entries from zero-based scale degrees (`None` = rest).
-pub fn degree_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+/// Build sparse [`NoteEvent`] entries from zero-based scale degrees (`None` = rest).
+pub fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
     degrees
         .iter()
-        .map(|&deg| match deg {
-            None => Step::default(),
-            Some(d) => Step {
-                active: true,
-                pitch: Pitch::degree(d + 1),
-                velocity: 0.8,
-                gate: 0.75,
-                ..Step::default()
-            },
+        .enumerate()
+        .filter_map(|(step, deg)| {
+            deg.map(|d| {
+                NoteEvent::degree(step as u32, d + 1)
+                    .with_velocity(0.8)
+                    .with_gate(0.75)
+            })
         })
         .collect()
 }
@@ -280,21 +523,25 @@ pub fn channel_id_named(app: &App, name: &str) -> Id {
         .id
 }
 
-pub fn pattern_id_named(app: &App, name: &str) -> Id {
+pub fn node_id_named(app: &App, name: &str) -> Id {
     app.project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-        .unwrap_or_else(|| panic!("pattern '{name}' missing"))
+        .find(|n| {
+            n.name
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        })
+        .unwrap_or_else(|| panic!("node '{name}' missing"))
         .id
 }
 
-pub fn part_id_named(app: &App, name: &str) -> Id {
+pub fn lane_id_named(app: &App, name: &str) -> Id {
     app.project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-        .unwrap_or_else(|| panic!("part '{name}' missing"))
+        .find(|l| l.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("lane '{name}' missing"))
         .id
 }
 
@@ -324,13 +571,9 @@ pub fn instrument_param_addr(app: &App, instrument_name: &str, param_name: &str)
 
 #[test]
 fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation() {
-    use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{Modulation, Pattern, PatternKind, ValuePoint, ValueUnit};
     use cadence_core::mixer::{
-        ChannelKind, CompressorPatch, EffectDevice, EffectKind, EffectParam, EqPatch,
-        MAX_EFFECT_DEVICES, MAX_INSERTS,
+        CompressorPatch, EffectKind, EffectParam, EqPatch, MAX_EFFECT_DEVICES, MAX_INSERTS,
     };
-    use cadence_core::params::ValueMode;
 
     let mut project = Project::demo();
     let mut next_id = project.max_id() + 1;
@@ -368,12 +611,12 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
 
     let packed_dev_id = project.mixer.master.inserts[0].id;
     let ch0_id = project.mixer.channels[0].id;
-    let pat_id = next_id;
+    let node_id = next_id;
     next_id += 1;
-    project.patterns.push(Pattern {
-        id: pat_id,
-        name: "Stress Auto".into(),
-        kind: PatternKind::Values {
+    project.nodes.push(Node::named(
+        node_id,
+        "Stress Auto",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -382,23 +625,24 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
                 value: 0.5,
             }],
         },
-    });
+    ));
     project.modulations.push(Modulation {
         id: next_id,
         name: "Packed Dev Mod".into(),
-        pattern: pat_id,
-        target: ModulationTarget::Effect {
+        node: node_id,
+        target: ParamAddress::Effect {
             device: packed_dev_id,
-            parameter: EffectParam::Low,
+            param: EffectParam::Low,
         },
     });
     next_id += 1;
     project.modulations.push(Modulation {
         id: next_id,
         name: "Conflicting Ch0 Gain".into(),
-        pattern: pat_id,
-        target: ModulationTarget::ChannelGain {
+        node: node_id,
+        target: ParamAddress::Channel {
             channel: ChannelRef::Channel(ch0_id),
+            param: ChannelParam::Gain,
         },
     });
     next_id += 1;
@@ -469,10 +713,13 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
     project
         .validate()
         .expect("normalized fixture must validate after pushing dedicated test FX");
-    assert!(project
-        .modulations
-        .iter()
-        .all(|m| !matches!(m.target, ModulationTarget::ChannelGain { .. })));
+    assert!(project.modulations.iter().all(|m| !matches!(
+        m.target,
+        ParamAddress::Channel {
+            param: ChannelParam::Gain,
+            ..
+        }
+    )));
     assert!(project.macros[0].bindings.is_empty());
 }
 

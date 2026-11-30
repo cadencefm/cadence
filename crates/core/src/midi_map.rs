@@ -162,7 +162,8 @@ impl MidiTransportAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MidiTarget {
-    /// Fixed explicit parameter address (Rack, Zone, Module, Cable, Channel, Send, Effect).
+    /// Fixed explicit parameter address (Rack, Zone, Module, Cable, Channel, Send, Effect,
+    /// Macro, Node, Lane, Song, or Section).
     Param { address: ParamAddress },
     /// Smart auto-mapped macro slot (`0..=7`) tracking the currently focused instrument/effect/channel
     /// (or Project Macro 1–8 when configured and not focused in an object deck).
@@ -175,10 +176,10 @@ pub enum MidiTarget {
     Transport { action: MidiTransportAction },
     /// Jump to arrangement section index (`0..=9`).
     LaunchSection { index: usize },
-    /// Launch part slot `part_index` on lane `lane_index`.
-    LaunchLanePart {
+    /// Launch node slot `slot_index` on lane `lane_index`.
+    LaunchLaneSlot {
         lane_index: usize,
-        part_index: usize,
+        slot_index: usize,
     },
     /// Toggle mute on arrangement lane `lane_index`.
     MuteLane { lane_index: usize },
@@ -210,16 +211,23 @@ impl MidiTarget {
                 }
                 ParamAddress::Send { channel, target } => format!("{channel} → ch:{target}"),
                 ParamAddress::Effect { param, .. } => format!("FX · {}", param.label()),
+                ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
+                ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
+                ParamAddress::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
+                ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
+                ParamAddress::Section { section, slot } => {
+                    format!("Section #{section} · {}", slot.label())
+                }
             },
             Self::FocusedMacro { slot } => format!("Focused Macro {}", slot + 1),
             Self::ProjectMacro { slot } => format!("Project Macro {}", slot + 1),
             Self::LaneGain { lane_index } => format!("Lane {} Gain", lane_index + 1),
             Self::Transport { action } => format!("Transport · {}", action.label()),
             Self::LaunchSection { index } => format!("Section {}", index + 1),
-            Self::LaunchLanePart {
+            Self::LaunchLaneSlot {
                 lane_index,
-                part_index,
-            } => format!("Lane {} · Part {}", lane_index + 1, part_index + 1),
+                slot_index,
+            } => format!("Lane {} · Slot {}", lane_index + 1, slot_index + 1),
             Self::MuteLane { lane_index } => format!("Mute Lane {}", lane_index + 1),
             Self::SoloLane { lane_index } => format!("Solo Lane {}", lane_index + 1),
         }

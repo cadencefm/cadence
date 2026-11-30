@@ -1479,7 +1479,7 @@ impl App {
         zone: u16,
         module: u16,
         replace_existing: bool,
-        create_pattern: bool,
+        create_node: bool,
         choke_group: Option<u8>,
         kit_name: Option<String>,
     ) -> Result<Outcome> {
@@ -1529,8 +1529,8 @@ impl App {
         if !replace_existing {
             id_count += 2; // channel + instrument
         }
-        if create_pattern {
-            id_count += 4; // pattern + part + lane + placement
+        if create_node {
+            id_count += 3; // node + lane + placement
         }
         let ids = self.doc.fresh_ids(id_count)?;
         let mut id_cursor = 0usize;
@@ -1574,14 +1574,13 @@ impl App {
             (inst_id, inst_name)
         };
 
-        let mut created_pat: Option<(Id, Id, Id, Id, usize)> = None;
-        if create_pattern {
-            let pat_id = ids[id_cursor];
-            let part_id = ids[id_cursor + 1];
-            let lane_id = ids[id_cursor + 2];
-            let placement_id = ids[id_cursor + 3];
+        let mut created_node: Option<(Id, Id, Id, usize)> = None;
+        if create_node {
+            let node_id = ids[id_cursor];
+            let lane_id = ids[id_cursor + 1];
+            let placement_id = ids[id_cursor + 2];
 
-            // Build a musically timed sequential chromatic slice pattern (C2 = MIDI 36 + i).
+            // Build a musically timed sequential chromatic slice node (C2 = MIDI 36 + i).
             let crop_span = crop_end.saturating_sub(crop_start).max(1);
             let step_secs = 60.0 / project.bpm.max(20.0) / 4.0;
             let crop_secs = crop_span as f64 / f64::from(sample.sample_rate.max(1));
@@ -1598,7 +1597,7 @@ impl App {
             let pat_len = musical_len
                 .max(pad_count)
                 .clamp(1, material::MAX_LITERAL_STEPS);
-            let mut steps = vec![Step::default(); pat_len];
+            let mut occupied = vec![false; pat_len];
 
             // Place each slice at its proportional musical step (resolving collisions forward).
             let mut last_step: Option<usize> = None;
@@ -1610,19 +1609,20 @@ impl App {
                     None => ideal.min(pat_len - 1),
                     Some(prev) => ideal.max(prev + 1).min(pat_len - 1),
                 };
-                if steps[step_idx].active {
+                if occupied[step_idx] {
                     // Fallback: tightly pack remaining slices if crowded near the end.
-                    if let Some(free) = steps.iter().position(|s| !s.active) {
+                    if let Some(free) = occupied.iter().position(|&used| !used) {
                         placed_steps.push((free, i));
-                        steps[free].active = true;
+                        occupied[free] = true;
                         last_step = Some(free);
                     }
                 } else {
                     placed_steps.push((step_idx, i));
-                    steps[step_idx].active = true;
+                    occupied[step_idx] = true;
                     last_step = Some(step_idx);
                 }
             }
+            let mut events = Vec::with_capacity(placed_steps.len());
             for idx_pos in 0..placed_steps.len() {
                 let (step_idx, slice_i) = placed_steps[idx_pos];
                 let next_step = placed_steps
@@ -1632,23 +1632,15 @@ impl App {
                 let gate = (next_step.saturating_sub(step_idx).max(1) as f32).clamp(0.5, 16.0);
                 // A slice is triggered by its own key whatever the song key becomes.
                 let midi = (36usize + slice_i).min(127) as u8;
-                steps[step_idx] = Step {
-                    active: true,
-                    pitch: cadence_core::music::Pitch::Midi(midi),
-                    velocity: 0.9,
-                    gate,
-                    ..Step::default()
-                };
+                let mut ev = cadence_core::music::NoteEvent::midi(step_idx as u32, midi);
+                ev.velocity = 0.9;
+                ev.gate = gate;
+                events.push(ev);
             }
 
-            let pat_name = crate::unique_name(
+            let node_name = crate::unique_name(
                 &format!("{inst_display_name} Slices"),
-                project.patterns.iter().map(|p| p.name.as_str()),
-                None,
-            );
-            let part_name = crate::unique_name(
-                &inst_display_name,
-                project.parts.iter().map(|p| p.name.as_str()),
+                project.nodes.iter().filter_map(|n| n.name_str()),
                 None,
             );
             let lane_name = crate::unique_name(
@@ -1663,45 +1655,41 @@ impl App {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
 
-            edits.push(Edit::PutPattern {
-                pattern: Pattern {
-                    id: pat_id,
-                    name: pat_name,
-                    kind: PatternKind::Notes { steps },
-                },
-            });
-            edits.push(Edit::PutPart {
-                part: Part {
-                    id: part_id,
-                    name: part_name,
-                    pattern: pat_id,
-                    instrument: target_inst_id,
-                    transpose: 0,
-                    velocity_scale: 1.0,
-                    parameter_links: Vec::new(),
-                },
+            edits.push(Edit::PutNode {
+                node: cadence_core::material::Node::named(
+                    node_id,
+                    node_name,
+                    cadence_core::material::NodeBody::Notes {
+                        length_steps: pat_len as u32,
+                        events,
+                    },
+                ),
             });
             edits.push(Edit::PutLane {
                 lane: Lane {
                     id: lane_id,
                     name: lane_name,
-                    parts: vec![LanePart {
-                        part: part_id,
+                    instrument: target_inst_id,
+                    voice: cadence_core::material::VoiceSlots::default(),
+                    launch: vec![cadence_core::material::Launchable {
+                        node: node_id,
                         phase: PhaseMode::Restart,
                         offset_steps: 0,
                     }],
                     placements: vec![Placement {
                         id: placement_id,
-                        part: part_id,
+                        node: node_id,
                         start_step: start_step as i32,
                         length_steps,
                         phase: PhaseMode::Restart,
                         offset_steps: 0,
+                        context: cadence_core::material::ContextMode::Follow,
+                        voice: cadence_core::material::VoiceSlots::default(),
                         exceptions: Vec::new(),
                     }],
                 },
             });
-            created_pat = Some((pat_id, part_id, lane_id, placement_id, pat_len));
+            created_node = Some((node_id, lane_id, placement_id, pat_len));
         }
 
         let truncation = if regions.len() > MAX_ZONES {
@@ -1709,9 +1697,9 @@ impl App {
         } else {
             String::new()
         };
-        let label = match created_pat {
-            Some((_, _, _, _, pat_len)) => format!(
-                "Sliced {pad_count} regions → '{inst_display_name}' ({pad_count} zones + {pat_len}-step pattern){truncation}"
+        let label = match created_node {
+            Some((_, _, _, pat_len)) => format!(
+                "Sliced {pad_count} regions → '{inst_display_name}' ({pad_count} zones + {pat_len}-step node){truncation}"
             ),
             None => format!("Sliced {pad_count} regions → '{inst_display_name}' ({pad_count} zones){truncation}"),
         };
@@ -1719,9 +1707,8 @@ impl App {
         let mut out = self.commit(edits, label)?;
         self.sync_loaded_samples();
         out.samples_changed = true;
-        if let Some((pat_id, part_id, lane_id, placement_id, _)) = created_pat {
-            self.selected_pattern = Some(pat_id);
-            self.selected_part = Some(part_id);
+        if let Some((node_id, lane_id, placement_id, _)) = created_node {
+            self.selected_node = Some(node_id);
             self.selected_lane = Some(lane_id);
             self.selected_placement = Some(placement_id);
         }

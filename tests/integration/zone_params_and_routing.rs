@@ -1,19 +1,19 @@
 //! Integration tests for zone-scoped parameter addressing (`ParamAddress::Zone`,
 //! `InstrumentParam::Zone`), Rack zone inspector pages, cycle-checked `Group → Group`
-//! bus routing, `ModulationTarget::Send`, and unified parameter operations.
+//! bus routing, `ParamAddress::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{
-    Action, App, ControlTarget, DeckKind, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    MemoryHostIo, RackTab,
+    Action, App, ChainSite, ControlTarget, DeckKind, Detail, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MemoryHostIo, RackTab,
 };
 use cadence_core::dsp::EnvMode;
 use cadence_core::material::{
-    Edit, InstrumentInstance, Lane, LiveFlags, Modulation, ModulationTarget, Part, Pattern,
-    PatternKind, PhaseMode, Placement, Project, ValuePoint, ValueUnit,
+    Edit, InstrumentInstance, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Project,
+    TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
 use cadence_core::midi_map::{MidiMapping, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, MixerParamTarget};
-use cadence_core::music::Step;
+use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
     module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind, ModuleParam,
@@ -80,14 +80,10 @@ fn synthetic_sample_data(frames: usize, sample_rate: u32, freq_hz: f32) -> Arc<S
     })
 }
 
-fn note_step(degree: i16, velocity: f32, gate: f32) -> Step {
-    Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(degree),
-        velocity,
-        gate,
-        ..Step::default()
-    }
+fn note_event(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(velocity)
+        .with_gate(gate)
 }
 
 fn build_hybrid_kit_project(sample_rel: &str) -> Project {
@@ -246,19 +242,22 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
     p.scale = (0..12).collect();
     let (bd_deg, _) = cadence_core::music::midi_to_degree(p.root_midi, &p.scale, 36, 0);
     let (smp_deg, _) = cadence_core::music::midi_to_degree(p.root_midi, &p.scale, 48, 0);
-    let mut steps = vec![Step::default(); 16];
-    steps[0] = note_step(bd_deg, 0.85, 4.0);
-    steps[8] = note_step(smp_deg, 0.85, 4.0);
-    p.patterns = vec![
-        Pattern {
-            id: 20,
-            name: "KitNotes".into(),
-            kind: PatternKind::Notes { steps },
-        },
-        Pattern {
-            id: 21,
-            name: "Sweep".into(),
-            kind: PatternKind::Values {
+    p.nodes = vec![
+        Node::named(
+            20,
+            "KitNotes",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    note_event(0, bd_deg, 0.85, 4.0),
+                    note_event(8, smp_deg, 0.85, 4.0),
+                ],
+            },
+        ),
+        Node::named(
+            21,
+            "Sweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Ramp,
@@ -273,11 +272,11 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
                     },
                 ],
             },
-        },
-        Pattern {
-            id: 22,
-            name: "LowVal".into(),
-            kind: PatternKind::Values {
+        ),
+        Node::named(
+            22,
+            "LowVal",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -286,30 +285,15 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
                     value: 0.15,
                 }],
             },
-        },
+        ),
     ];
-    p.parts = vec![Part {
-        id: 30,
-        name: "KitPart".into(),
-        pattern: 20,
-        instrument: 10,
-        transpose: 0,
-        velocity_scale: 1.0,
-        parameter_links: Vec::new(),
-    }];
     p.lanes = vec![Lane {
         id: 40,
         name: "Drums".into(),
-        placements: vec![Placement {
-            id: 50,
-            part: 30,
-            start_step: 0,
-            length_steps: 32,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        }],
-        parts: Vec::new(),
+        instrument: 10,
+        voice: VoiceSlots::default(),
+        launch: Vec::new(),
+        placements: vec![Placement::new(50, 20, 0, 32)],
     }];
     p.validate().unwrap();
     p
@@ -463,15 +447,13 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             modulation: Modulation {
                 id: 90,
                 name: "BD Dark".into(),
-                target: ModulationTarget::Instrument {
+                target: ParamAddress::Module {
                     instrument: 10,
-                    parameter: InstrumentParam::Module {
-                        zone: 1,
-                        module: 2,
-                        param: ModuleParam::Cutoff,
-                    },
+                    zone: 1,
+                    module: 2,
+                    param: ModuleParam::Cutoff,
                 },
-                pattern: 22, // Hold 0.15 => low cutoff
+                node: 22, // Hold 0.15 => low cutoff
             },
         })
         .unwrap();
@@ -532,20 +514,18 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             modulation: Modulation {
                 id: 91,
                 name: "BD Pan Sweep".into(),
-                target: ModulationTarget::Instrument {
+                target: ParamAddress::Zone {
                     instrument: 10,
-                    parameter: InstrumentParam::Zone {
-                        zone: 1,
-                        param: ZoneParam::Pan,
-                    },
+                    zone: 1,
+                    param: ZoneParam::Pan,
                 },
-                pattern: 21, // Ramp 0.0 -> 1.0 across 16 steps
+                node: 21, // Ramp 0.0 -> 1.0 across 16 steps
             },
         })
         .unwrap();
-    if let PatternKind::Notes { steps } = &mut sweep_proj.patterns[0].kind {
-        steps[0].gate = 14.0;
-        steps[8] = Step::default(); // isolate BD so SMP doesn't overlap centered at step 8
+    if let NodeBody::Notes { events, .. } = &mut sweep_proj.nodes[0].body {
+        events.retain(|ev| ev.step == 0); // isolate BD so SMP doesn't overlap centered at step 8
+        events[0].gate = 14.0;
     }
     let sweep_score = sweep_proj.compile().unwrap();
     let (_, sweep_audio) =
@@ -557,7 +537,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Continuous ZoneParam::Pan must sweep a ringing voice from L to R: early=({early_l},{early_r}), late=({late_l},{late_r})"
     );
 
-    // 3. Typed Actions: BindMacro, SetMacro, CreateModulation, AddPartParamLink on zone/module targets!
+    // 3. Typed Actions: BindMacro, SetMacro, AddModulation, Wrap(TransformOp::Control) on zone/module targets!
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
@@ -599,64 +579,71 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         max: 0.75,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "BDMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Module {
             instrument: 10,
-            parameter: InstrumentParam::Module {
-                zone: 1,
-                module: 2,
-                param: ModuleParam::Resonance,
-            },
+            zone: 1,
+            module: 2,
+            param: ModuleParam::Resonance,
         },
-        pattern: 21,
+        node: 21,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "BDVcoMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Module {
             instrument: 10,
-            parameter: InstrumentParam::Module {
-                zone: 1,
-                module: 1,
-                param: ModuleParam::Tune,
-            },
+            zone: 1,
+            module: 1,
+            param: ModuleParam::Tune,
         },
-        pattern: 21,
+        node: 21,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "SMPMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Module {
             instrument: 10,
-            parameter: InstrumentParam::Module {
-                zone: 2,
-                module: 2,
-                param: ModuleParam::Cutoff,
-            },
+            zone: 2,
+            module: 2,
+            param: ModuleParam::Cutoff,
         },
-        pattern: 22,
+        node: 22,
     })
     .unwrap();
-    app.apply(Action::AddPartParamLink {
-        part: 30,
-        param: "BD.filter.cutoff".into(),
-        source: 21,
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(50),
+        transform: TransformOp::Control {
+            target: "BD.Filter.cutoff".into(),
+        },
+        side: vec![21],
+        name: None,
     })
     .unwrap();
-    app.apply(Action::AddPartParamLink {
-        part: 30,
-        param: "BD.vco.tune".into(),
-        source: 21,
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(50),
+        transform: TransformOp::Control {
+            target: "BD.VCO.tune".into(),
+        },
+        side: vec![21],
+        name: None,
     })
     .unwrap();
-    app.apply(Action::AddPartParamLink {
-        part: 30,
-        param: "KIT.SMP.sampler.sample_start".into(),
-        source: 22,
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(50),
+        transform: TransformOp::Control {
+            target: "SMP.Sampler.sample_start".into(),
+        },
+        side: vec![22],
+        name: None,
     })
     .unwrap();
-    assert_eq!(app.project().part(30).unwrap().parameter_links.len(), 3);
+    assert!(
+        app.project().check_control_warnings().is_empty(),
+        "all 3 zone-qualified Control stages must resolve cleanly on HybridKit: {:?}",
+        app.project().check_control_warnings()
+    );
     assert!(app.project().modulations.len() >= 3);
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 1);
 
@@ -769,20 +756,19 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         app.project().modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::Instrument {
+                == ParamAddress::Module {
                     instrument: 10,
-                    parameter: InstrumentParam::Module {
-                        zone: 1,
-                        module: 2,
-                        param: ModuleParam::Cutoff,
-                    },
+                    zone: 1,
+                    module: 2,
+                    param: ModuleParam::Cutoff,
                 }
         }),
-        "Live MIDI CC Rec must record a ModulationTarget::Instrument with InstrumentParam::Module"
+        "Live MIDI CC Rec must record a Modulation targeting ParamAddress::Module"
     );
 
-    // 5. Pruning: deleting zone 2 (SMP) via `Action::ZoneRemove` must cleanly prune SMP's MacroBinding,
-    // Modulation, and ParameterLink without failing project validation!
+    // 5. Pruning: deleting zone 2 (SMP) via `Action::ZoneRemove` must cleanly prune SMP's MacroBinding
+    // and Modulation without failing project validation, while instrument-agnostic Control transforms
+    // report a warning via `check_control_warnings`.
     app.apply(Action::ZoneSelect {
         instrument: Some(10),
         zone: "SMP".into(),
@@ -800,28 +786,27 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ModulationTarget::Instrument {
+            ParamAddress::Module {
                 instrument: 10,
-                parameter: InstrumentParam::Module { zone: 2, .. }
-                    | InstrumentParam::Zone { zone: 2, .. }
+                zone: 2,
+                ..
+            } | ParamAddress::Zone {
+                instrument: 10,
+                zone: 2,
+                ..
             }
         )),
         "Deleting SMP zone must prune its Modulation"
     );
     assert!(
-        !app.project()
-            .part(30)
-            .unwrap()
-            .parameter_links
+        app.project()
+            .check_control_warnings()
             .iter()
-            .any(|l| matches!(
-                l.target,
-                InstrumentParam::Module { zone: 2, .. } | InstrumentParam::Zone { zone: 2, .. }
-            )),
-        "Deleting SMP zone must prune its ParameterLink"
+            .any(|w| w.contains("SMP.Sampler.sample_start")),
+        "Deleting SMP zone must surface a control warning for unresolved SMP.Sampler.sample_start"
     );
 
-    // Deleting Filter module via `Action::RackRemoveModule` must cleanly prune Filter's Macro, Modulations, and Link!
+    // Deleting Filter module via `Action::RackRemoveModule` must cleanly prune Filter's Macro and Modulations!
     app.apply(Action::ZoneSelect {
         instrument: Some(10),
         zone: "BD".into(),
@@ -841,20 +826,25 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ModulationTarget::Instrument {
+            ParamAddress::Module {
                 instrument: 10,
-                parameter: InstrumentParam::Module {
-                    zone: 1,
-                    module: 2,
-                    ..
-                }
+                zone: 1,
+                module: 2,
+                ..
             }
         )),
         "Deleting BD Filter module must prune its Modulations"
     );
+    assert!(
+        app.project()
+            .check_control_warnings()
+            .iter()
+            .any(|w| w.contains("BD.Filter.cutoff")),
+        "Deleting BD Filter module must surface a control warning for unresolved BD.Filter.cutoff"
+    );
 
     // Swapping zone 1 from VCO synth -> Sampler via `Action::ZoneLoadPreset` must prune VCO-only
-    // MacroBinding / Modulation / ParameterLink!
+    // MacroBinding and Modulation while flagging BD.VCO.tune as an unresolved Control warning!
     app.apply(Action::ZoneLoadPreset {
         instrument: Some(10),
         preset: "blank".into(),
@@ -868,20 +858,21 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ModulationTarget::Instrument {
+            ParamAddress::Module {
                 instrument: 10,
-                parameter: InstrumentParam::Module {
-                    zone: 1,
-                    param: ModuleParam::Tune,
-                    ..
-                }
+                zone: 1,
+                param: ModuleParam::Tune,
+                ..
             }
         )),
         "Swapping BD from VCO synth to Sampler must prune VCO-only Modulations"
     );
     assert!(
-        app.project().part(30).unwrap().parameter_links.is_empty(),
-        "Swapping BD from VCO synth to Sampler must prune remaining VCO-only ParameterLinks"
+        app.project()
+            .check_control_warnings()
+            .iter()
+            .any(|w| w.contains("BD.VCO.tune")),
+        "Swapping BD from VCO synth to Sampler must surface a control warning for unresolved BD.VCO.tune"
     );
 }
 
@@ -1164,7 +1155,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 }
 
 #[test]
-fn modulation_target_send_compilation_views_param_and_midi_cc() {
+fn param_address_send_modulation_compilation_views_and_midi_cc() {
     let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
     let src_ch = app.project().mixer.channels[0].id;
     let ret_ch = app
@@ -1176,9 +1167,9 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         .unwrap()
         .id;
 
-    app.apply(Action::CreatePattern {
-        name: "SendRamp".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("SendRamp".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -1195,11 +1186,11 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         },
     })
     .unwrap();
-    let pat_id = app
+    let node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "SendRamp")
+        .find(|n| n.name_str() == Some("SendRamp"))
         .unwrap()
         .id;
 
@@ -1208,11 +1199,11 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     bad.modulations.push(Modulation {
         id: 9001,
         name: "BadSrc".into(),
-        target: ModulationTarget::Send {
+        target: ParamAddress::Send {
             channel: ChannelRef::Channel(ret_ch),
             target: ret_ch,
         },
-        pattern: pat_id,
+        node: node_id,
     });
     assert!(bad.validate().is_err());
 
@@ -1220,23 +1211,23 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     bad2.modulations.push(Modulation {
         id: 9002,
         name: "BadDst".into(),
-        target: ModulationTarget::Send {
+        target: ParamAddress::Send {
             channel: ChannelRef::Channel(src_ch),
             target: src_ch,
         },
-        pattern: pat_id,
+        node: node_id,
     });
     assert!(bad2.validate().is_err());
 
-    // 2. Typed `Action::CreateModulation` on `ModulationTarget::Send` compiles & synthesizes MixerParamTarget::Send.
+    // 2. Typed `Action::AddModulation` on `ParamAddress::Send` compiles & synthesizes MixerParamTarget::Send.
     let ret_name = app.channel(ret_ch).unwrap().name.clone();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "SendAuto".into(),
-        target: ModulationTarget::Send {
+        target: ParamAddress::Send {
             channel: ChannelRef::Channel(src_ch),
             target: ret_ch,
         },
-        pattern: pat_id,
+        node: node_id,
     })
     .unwrap();
 
@@ -1285,8 +1276,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     assert!(
         graph.edges.iter().any(|e| {
             e.kind == GraphEdgeKind::Modulation
-                && graph.columns[e.from_col].nodes[e.from_row].target
-                    == GraphTarget::Pattern(pat_id)
+                && graph.columns[e.from_col].nodes[e.from_row].target == GraphTarget::Node(node_id)
                 && graph.columns[e.to_col].nodes[e.to_row].target
                     == GraphTarget::Channel(ChannelRef::Channel(src_ch))
         }),
@@ -1337,7 +1327,7 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
         .amount;
     assert!((send_val - 0.45).abs() < 1e-4);
 
-    // 5. Live MIDI CC recording (`R`) on ParamAddress::Send records into ModulationTarget::Send.
+    // 5. Live MIDI CC recording (`R`) on ParamAddress::Send records a Modulation targeting ParamAddress::Send.
     let ch2 = app.project().mixer.channels[1].id;
     let send_addr = ParamAddress::Send {
         channel: ChannelRef::Channel(ch2),
@@ -1367,51 +1357,46 @@ fn modulation_target_send_compilation_views_param_and_midi_cc() {
     assert!(
         app.project().modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::Send {
+                == ParamAddress::Send {
                     channel: ChannelRef::Channel(ch2),
                     target: ret_ch,
                 }
         }),
-        "Live MIDI CC recording must create ModulationTarget::Send"
+        "Live MIDI CC recording must create a Modulation targeting ParamAddress::Send"
     );
 }
 
 #[test]
 fn step_gate_reaches_64_step_ceiling_in_edit_mode() {
     let mut app = App::new_in_memory(Project::demo(), "gate_ceiling.json".into()).unwrap();
-    app.apply(Action::CreatePattern {
-        name: "LongGate".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                note_step(1, 0.8, 1.0),
-                Step::default(),
-                Step::default(),
-                Step::default(),
-            ],
+    app.apply(Action::CreateNode {
+        name: Some("LongGate".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![note_event(0, 1, 0.8, 1.0)],
         },
     })
     .unwrap();
-    let pat_id = app
+    let node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "LongGate")
+        .find(|n| n.name_str() == Some("LongGate"))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: pat_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: node_id }).unwrap();
     app.set_edit_mode(true).unwrap();
     for _ in 0..70 {
         app.press_keys(["L"]).unwrap();
     }
     app.set_edit_mode(false).unwrap();
-    let pat = app.pattern(pat_id).unwrap();
-    let gate = match &pat.kind {
-        PatternKind::Notes { steps } => steps[0].gate,
+    let node = app.node(node_id).unwrap();
+    let gate = match &node.body {
+        NodeBody::Notes { events, .. } => events[0].gate,
         other => panic!("expected Notes, got {other:?}"),
     };
     assert!(
         gate > 16.5 && (gate - 64.0).abs() < 1e-3,
-        "Step.gate must reach 64.0 ceiling, got {gate}"
+        "NoteEvent.gate must reach 64.0 ceiling, got {gate}"
     );
 }

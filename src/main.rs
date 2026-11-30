@@ -20,7 +20,7 @@ use std::{
     name = "cadence",
     version,
     about = "A GPU-accelerated, keyboard-driven modal musical instrument",
-    long_about = "A modal musical workspace with independent patterns, retained derivations, parts, arrangement lanes, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
+    long_about = "A modal musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
 )]
 struct Args {
     #[command(subcommand)]
@@ -739,10 +739,11 @@ fn run() -> Result<()> {
                 "sample_issues": app.sample_issues(),
                 "title": app.project().title,
                 "bpm": app.project().bpm,
-                "patterns": app.project().patterns.len(),
+                "nodes": app.project().nodes.len(),
                 "instruments": app.project().instruments.len(),
-                "parts": app.project().parts.len(),
                 "lanes": app.project().lanes.len(),
+                "sections": app.project().sections.len(),
+                "instances": app.project().instances.len(),
                 "bars": app.project().bars,
                 "arrangement_steps": app.project().bars * 16,
                 "revision": app.revision(),
@@ -826,7 +827,7 @@ fn run() -> Result<()> {
     }
 
     if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler part(s) unavailable; affected parts are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
+        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (:) to inspect or repair.", app.sample_issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
     app.set_audio_inventory(engine.enumerate_inventory());

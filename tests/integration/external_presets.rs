@@ -11,11 +11,9 @@ use cadence_app::{
 use cadence_core::{
     assets::load_project_samples,
     filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog},
-    material::{
-        Edit, InstrumentInstance, Lane, Part, Pattern, PatternKind, PhaseMode, Placement, Project,
-    },
+    material::{Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project},
     mixer::{Channel, ChannelKind},
-    music::Step,
+    music::NoteEvent,
     params::{ParamAddress, ZoneParam},
     presets::{InstrumentPreset, PresetCatalog},
     rack::{drum_midi, ModuleKind, RackPatch, RackTemplate},
@@ -39,7 +37,7 @@ fn draft_keys(d: &mut WorkflowDraft, p: &Project, seq: &str) {
 }
 
 #[cfg(feature = "rbs")]
-fn minimal_synthetic_rbs_v42() -> Vec<u8> {
+fn minimal_synthetic_rbs() -> Vec<u8> {
     common::minimal_rbs_bytes("EmptyCat", 128_000)
 }
 
@@ -168,7 +166,7 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     // 5. Importing an `.rbs` file with an empty PresetCatalog NEVER crashes and surfaces clear notices!
     #[cfg(feature = "rbs")]
     {
-        let rbs_bytes = minimal_synthetic_rbs_v42();
+        let rbs_bytes = minimal_synthetic_rbs();
         let (rbs_proj, summary) =
             import_rbs_bytes_with_presets(&rbs_bytes, "EmptyCat", &PresetCatalog::empty())
                 .expect("RBS import must survive missing external presets");
@@ -595,41 +593,34 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             channel: 1,
             rack,
         });
-        let hit = |deg: i16, vel: f32| Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(deg),
-            velocity: vel,
-            gate: 1.0,
-            ..Step::default()
+        let hit = |step: u32, deg: i16, vel: f32| {
+            NoteEvent::degree(step, deg)
+                .with_velocity(vel)
+                .with_gate(1.0)
         };
-        let mut steps = vec![Step::default(); 16];
-        // Four-on-the-floor BD (36->1), SD (37->2), CH (42->7), CP (43->8), CB/CR (44->9), OH (46->11)
-        steps[0] = hit(1, 0.95); // BD
-        steps[2] = hit(11, 0.85); // OH
-        steps[3] = hit(7, 0.85); // CH chokes OH!
-        steps[4] = hit(2, 0.92); // SD
-        steps[6] = hit(7, 0.80); // CH
-        steps[8] = hit(1, 0.95); // BD
-        steps[10] = hit(9, 0.80); // CB / CR
-        steps[12] = hit(8, 0.92); // CP
-        steps[14] = hit(11, 0.82); // OH
-        steps[15] = hit(7, 0.85); // CH
-        p.patterns.push(Pattern {
-            id: 1,
-            name: "Beat".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        p.parts.push(Part::new(1, "Groove", 1, 1));
-        let mut lane = Lane::new(1, "Drums");
-        lane.placements.push(Placement {
-            id: 1,
-            part: 1,
-            start_step: 0,
-            length_steps: 16,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        });
+        let events = vec![
+            // Four-on-the-floor BD (36->1), SD (37->2), CH (42->7), CP (43->8), CB/CR (44->9), OH (46->11)
+            hit(0, 1, 0.95),   // BD
+            hit(2, 11, 0.85),  // OH
+            hit(3, 7, 0.85),   // CH chokes OH!
+            hit(4, 2, 0.92),   // SD
+            hit(6, 7, 0.80),   // CH
+            hit(8, 1, 0.95),   // BD
+            hit(10, 9, 0.80),  // CB / CR
+            hit(12, 8, 0.92),  // CP
+            hit(14, 11, 0.82), // OH
+            hit(15, 7, 0.85),  // CH
+        ];
+        p.nodes.push(Node::named(
+            1,
+            "Beat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(1, "Drums", 1);
+        lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
 
         let score = p.compile().unwrap();
@@ -817,7 +808,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     assert_eq!(factory_cat.len(), 24);
 
     // 1. Disk-free MemoryHostIo workflow: Browser, search, live preview, Esc cancel, Enter commit,
-    //    bank-aware stepping, Fork -> Pattern round-trip, and Save -> filter_grooves.json + reload!
+    //    bank-aware stepping, Fork -> Node round-trip, and Save -> filter_grooves.json + reload!
     let mem_io = Arc::new(MemoryHostIo::new("/virtual"));
     mem_io.set_filter_grooves(factory_cat.clone());
 
@@ -966,7 +957,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     );
     let _ = rev_before_browser;
 
-    // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Pattern!
+    // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Node!
     //    Verify single atomic undo step AND bit-identical compile_filter_pattern round-trip!
     let rev_before_fork = app.revision();
     app.press_keys(["f"]).unwrap();
@@ -987,9 +978,9 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         factory_cat.compiled(16),
         "Fork -> compile_filter_pattern must preserve exact 32nd-note timing & steps"
     );
-    // Single Undo cleanly removes forked pattern(s) and unbinds env_pattern_id!
+    // Single Undo cleanly removes forked node(s) and unbinds env_pattern_id!
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().patterns.is_empty());
+    assert!(app.project().nodes.is_empty());
     assert!(match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern_id.is_none(),
         _ => unreachable!(),
@@ -1132,7 +1123,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
-    assert_eq!(disk_app.project().patterns.len(), 1);
+    assert_eq!(disk_app.project().nodes.len(), 1);
     disk_app
         .press_keys([
             cadence_app::KeyStep::text(":Save Filter Groove to Bank"),

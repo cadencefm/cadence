@@ -1,13 +1,19 @@
-//! Unified parameter addressing (`InstrumentParam`, `ParamAddress`), normalization (`0.0..=1.0`),
-//! Rack path resolution (`parse_for_rack`), and value interpolation modes.
+//! Unified parameter addressing (`InstrumentParam`, `ParamAddress`), score parameter domains
+//! (`NodeParam`, `VoiceSlotParam`, `ConductorSlotParam`), normalization (`0.0..=1.0`),
+//! Rack path & Control resolution, and value interpolation modes.
 
-use crate::dsp::gain::MAX_CHANNEL_GAIN_CEILING_DB;
-use crate::dsp::MAX_CHANNEL_GAIN;
+use crate::dsp::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB};
+use crate::material::{
+    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
+    TEMPO_BPM, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+};
 use crate::mixer::{ChannelParam, ChannelRef, EffectParam};
-use crate::rack::{compile_zone_graph, ModuleKindTag};
+use crate::music::{note_name, parse_root_midi, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use crate::rack::{compile_zone_graph, ModuleKindTag, RackModule};
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
 pub fn normalize_choice_token(input: &str) -> String {
@@ -225,7 +231,7 @@ macro_rules! define_choice_enum {
     };
 }
 
-/// Authored parameter target for instruments (parameter links, modulations, and panel pins).
+/// Authored parameter target for instruments (controls, modulations, macros, and panel pins).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InstrumentParam {
@@ -448,6 +454,193 @@ impl InstrumentParam {
         // 3d. Rack-bus parameter fallback (`gain`, `pan`, `tune`, `cutoff`, `resonance`).
         RackParam::parse(trimmed).and_then(|param| ok(Self::Rack { param }))
     }
+
+    /// Resolve a `TransformOp::Control { target }` name deterministically against `rack`
+    /// using the strict 4-tier precedence rule (panel pins → rack params → unique module param
+    /// → qualified `ModuleName.param` / `zN.ModuleName.param`).
+    pub fn resolve_control_for_rack(
+        name: &str,
+        rack: &RackPatch,
+    ) -> std::result::Result<Self, ControlResolveError> {
+        resolve_control_for_rack(name, rack)
+    }
+}
+
+/// Resolution failure for a `TransformOp::Control { target }` control name on a [`RackPatch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlResolveError {
+    NotFound,
+    Ambiguous(Vec<String>),
+}
+
+impl fmt::Display for ControlResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "control target not found on rack"),
+            Self::Ambiguous(matches) => {
+                write!(
+                    f,
+                    "ambiguous control target; matches: {}",
+                    matches.join(", ")
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ControlResolveError {}
+
+/// Deterministically resolve a `TransformOp::Control` target name against `rack` in strict
+/// 4-tier precedence order:
+/// 1. Matching `rack.panel_pins` label (case-insensitive, automatable only)
+/// 2. `RackParam::parse(name)`
+/// 3. Unique matching automatable `ModuleParam` across `rack.zones` modules (`Ambiguous` if >1)
+/// 4. Qualified `"ModuleName.param"` or `"zN.ModuleName.param"` (case-insensitive module name
+///    match across zones, automatable only; `Ambiguous` if >1).
+pub fn resolve_control_for_rack(
+    name: &str,
+    rack: &RackPatch,
+) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ControlResolveError::NotFound);
+    }
+    let norm_key = normalize_choice_token(trimmed);
+
+    // 1. Matching curated `panel_pins` label (case-insensitive).
+    if let Some(pin) = rack.panel_pins.iter().find(|pin| {
+        (pin.display_label().eq_ignore_ascii_case(trimmed)
+            || normalize_choice_token(pin.display_label()) == norm_key)
+            && rack.supports_automatable_param(pin.target)
+    }) {
+        return Ok(pin.target);
+    }
+
+    // 2. Rack-level parameter name.
+    if !trimmed.contains('.') {
+        if let Some(param) = RackParam::parse(trimmed) {
+            return Ok(InstrumentParam::Rack { param });
+        }
+
+        // 3. Unique matching automatable `ModuleParam` across all zones/modules.
+        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+        for zone in &rack.zones {
+            for module in &zone.modules {
+                if let Some(param) = ModuleParam::parse_for_kind(trimmed, module.kind.tag()) {
+                    if param.is_automatable() {
+                        let label = if rack.zones.len() == 1 {
+                            format!("{}.{}", module.name, param.name())
+                        } else {
+                            format!("z{}.{}.{}", zone.id, module.name, param.name())
+                        };
+                        matches.push((
+                            InstrumentParam::Module {
+                                zone: zone.id,
+                                module: module.id,
+                                param,
+                            },
+                            label,
+                        ));
+                    }
+                }
+            }
+        }
+        return match matches.len() {
+            0 => Err(ControlResolveError::NotFound),
+            1 => Ok(matches[0].0),
+            _ => Err(ControlResolveError::Ambiguous(
+                matches.into_iter().map(|(_, label)| label).collect(),
+            )),
+        };
+    }
+
+    // 4. Qualified `"ModuleName.param"` or `"zN.ModuleName.param"`.
+    let parts: Vec<&str> = trimmed
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let module_matches = |module: &RackModule, query: &str| -> bool {
+        module.name.eq_ignore_ascii_case(query)
+            || normalize_choice_token(&module.name) == normalize_choice_token(query)
+    };
+    match parts.as_slice() {
+        [mod_tok, param_tok] => {
+            let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+            for zone in &rack.zones {
+                for module in &zone.modules {
+                    if module_matches(module, mod_tok) {
+                        if let Some(param) =
+                            ModuleParam::parse_for_kind(param_tok, module.kind.tag())
+                        {
+                            if param.is_automatable() {
+                                let label = if rack.zones.len() == 1 {
+                                    format!("{}.{}", module.name, param.name())
+                                } else {
+                                    format!("z{}.{}.{}", zone.id, module.name, param.name())
+                                };
+                                matches.push((
+                                    InstrumentParam::Module {
+                                        zone: zone.id,
+                                        module: module.id,
+                                        param,
+                                    },
+                                    label,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if matches.is_empty()
+                && (mod_tok.eq_ignore_ascii_case("rack") || mod_tok.eq_ignore_ascii_case("bus"))
+            {
+                if let Some(param) = RackParam::parse(param_tok) {
+                    return Ok(InstrumentParam::Rack { param });
+                }
+            }
+            match matches.len() {
+                0 => Err(ControlResolveError::NotFound),
+                1 => Ok(matches[0].0),
+                _ => Err(ControlResolveError::Ambiguous(
+                    matches.into_iter().map(|(_, label)| label).collect(),
+                )),
+            }
+        }
+        [zone_tok, mod_tok, param_tok] => {
+            let Some(zone_id) = rack.resolve_zone_id(zone_tok) else {
+                return Err(ControlResolveError::NotFound);
+            };
+            let Some(zone) = rack.zone(zone_id) else {
+                return Err(ControlResolveError::NotFound);
+            };
+            let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+            for module in &zone.modules {
+                if module_matches(module, mod_tok) {
+                    if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
+                        if param.is_automatable() {
+                            matches.push((
+                                InstrumentParam::Module {
+                                    zone: zone.id,
+                                    module: module.id,
+                                    param,
+                                },
+                                format!("z{}.{}.{}", zone.id, module.name, param.name()),
+                            ));
+                        }
+                    }
+                }
+            }
+            match matches.len() {
+                0 => Err(ControlResolveError::NotFound),
+                1 => Ok(matches[0].0),
+                _ => Err(ControlResolveError::Ambiguous(
+                    matches.into_iter().map(|(_, label)| label).collect(),
+                )),
+            }
+        }
+        _ => Err(ControlResolveError::NotFound),
+    }
 }
 
 fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
@@ -475,7 +668,440 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
     zone.cable(id).map(|c| c.id)
 }
 
-/// Unified native-value parameter address for `Edit::SetParam`, Macros, MIDI Learn, and UI controls.
+/// Dispatch and persistence class of a [`ParamAddress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressClass {
+    /// Sound-only parameter (rack, mixer, effect): heard at once without score recompilation.
+    Sound,
+    /// Score-level parameter (node transform parameter, lane voice slot, conductor tempo/feel):
+    /// alters evaluated events and recompiles on the edit boundary.
+    Score,
+    /// Structural parameter (changes voice topology, node period, or node type): edit-only.
+    Structural,
+}
+
+crate::define_choice_enum! {
+    /// Addressable scalar parameters on musical transform [`crate::material::Node`]s.
+    pub enum NodeParam {
+        Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
+        Velocity => ("velocity", "Velocity", ["vel", "scale", "velocity_scale"]),
+        SwingAmount => ("swing_amount", "Swing", ["swing", "amount"]),
+        RatchetCount => ("ratchet_count", "Ratchet", ["ratchet", "count"]),
+        ShiftSteps => ("shift_steps", "Shift", ["shift", "steps"]),
+        ChanceProb => ("chance_prob", "Chance", ["chance", "probability", "prob"]),
+        ArpRate => ("arp_rate", "Arp Rate", ["arp", "rate"]),
+        RangeLow => ("range_low", "Range Low", ["low", "low_midi"]),
+        RangeHigh => ("range_high", "Range High", ["high", "high_midi"]),
+        DegreeOffset => ("degree_offset", "Degree Offset", ["degree", "offset"]),
+        NotesVel => ("notes_vel", "Notes Velocity", ["note_vel", "notes_velocity"]),
+        NotesGate => ("notes_gate", "Notes Gate", ["note_gate", "gate"]),
+    }
+}
+
+impl NodeParam {
+    pub fn bounds(self) -> (f32, f32) {
+        match self {
+            Self::Transpose => (
+                f32::from(*TRANSPOSE_SEMITONES.start()),
+                f32::from(*TRANSPOSE_SEMITONES.end()),
+            ),
+            Self::Velocity => (*VELOCITY_SCALE.start(), *VELOCITY_SCALE.end()),
+            Self::SwingAmount => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
+            Self::RatchetCount => (
+                f32::from(*RATCHET_COUNT.start()),
+                f32::from(*RATCHET_COUNT.end()),
+            ),
+            Self::ShiftSteps => (*SHIFT_STEPS.start() as f32, *SHIFT_STEPS.end() as f32),
+            Self::ChanceProb => (*CHANCE_PROBABILITY.start(), *CHANCE_PROBABILITY.end()),
+            Self::ArpRate => (f32::from(*ARP_RATE.start()), f32::from(*ARP_RATE.end())),
+            Self::RangeLow | Self::RangeHigh => (0.0, 127.0),
+            Self::DegreeOffset => (
+                f32::from(*DEGREE_OFFSET.start()),
+                f32::from(*DEGREE_OFFSET.end()),
+            ),
+            Self::NotesVel => (0.0, 1.0),
+            Self::NotesGate => (MIN_GATE_STEPS, MAX_GATE_STEPS),
+        }
+    }
+
+    #[inline]
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::Transpose
+                | Self::RatchetCount
+                | Self::ShiftSteps
+                | Self::ArpRate
+                | Self::RangeLow
+                | Self::RangeHigh
+                | Self::DegreeOffset
+        )
+    }
+
+    pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
+        let (lo, hi) = self.bounds();
+        if self == Self::NotesGate {
+            log_to_norm(native, lo, hi)
+        } else {
+            ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn denormalize(self, norm: f32) -> f32 {
+        let n = if norm.is_finite() {
+            norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (lo, hi) = self.bounds();
+        if self == Self::NotesGate {
+            return norm_to_log(n, lo, hi);
+        }
+        let raw = lo + n * (hi - lo);
+        if self.is_integer() {
+            raw.round().clamp(lo, hi)
+        } else {
+            raw.clamp(lo, hi)
+        }
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
+        let (lo, hi) = self.bounds();
+        ensure!(
+            value.is_finite() && (lo..=hi).contains(&value),
+            "{} must be finite and within {lo}..={hi}",
+            self.label()
+        );
+        if self.is_integer() {
+            ensure!(
+                (value - value.round()).abs() < 1e-4,
+                "{} expects a whole value",
+                self.label()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn format_native(self, native: f32) -> String {
+        match self {
+            Self::Transpose => format!("{:+} st", native.round() as i32),
+            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
+                format!("{:.0}%", native * 100.0)
+            }
+            Self::RatchetCount | Self::ArpRate => {
+                let (lo, hi) = self.bounds();
+                format!("×{}", native.round().clamp(lo, hi) as u8)
+            }
+            Self::ShiftSteps => format!("{:+}", native.round() as i32),
+            Self::RangeLow | Self::RangeHigh => {
+                let midi = native.round().clamp(0.0, 127.0) as u8;
+                format!("{} ({midi})", note_name(midi))
+            }
+            Self::DegreeOffset => format!("{:+} deg", native.round() as i32),
+            Self::NotesGate => {
+                if native >= 10.0 {
+                    format!("{native:.1} steps")
+                } else {
+                    format!("{native:.2} steps")
+                }
+            }
+        }
+    }
+
+    pub fn format_normalized(self, norm: f32) -> String {
+        self.format_native(self.denormalize(norm))
+    }
+
+    pub fn parse_native(self, raw: &str) -> Result<f32> {
+        let trimmed = raw.trim();
+        ensure!(
+            !trimmed.is_empty(),
+            "{} value cannot be empty",
+            self.label()
+        );
+        let lower = trimmed.to_ascii_lowercase();
+        let value = match self {
+            Self::Transpose => strip_any_suffix(&lower, &["semitones", "semi", "st"])
+                .parse::<f32>()
+                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
+            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
+                parse_percent_or_unit(trimmed)?
+            }
+            Self::RatchetCount | Self::ArpRate => trimmed
+                .trim_start_matches(['×', 'x', 'X'])
+                .trim()
+                .parse::<f32>()
+                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
+            Self::ShiftSteps => strip_any_suffix(&lower, &["steps", "step"])
+                .parse::<f32>()
+                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
+            Self::RangeLow | Self::RangeHigh => parse_midi_or_note(trimmed)?,
+            Self::DegreeOffset => strip_any_suffix(&lower, &["degrees", "degree", "deg"])
+                .parse::<f32>()
+                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
+            Self::NotesGate => strip_any_suffix(&lower, &["steps", "step", "stp"])
+                .parse::<f32>()
+                .with_context(|| format!("Invalid {} value '{raw}'", self.label()))?,
+        };
+        self.validate_native(value)?;
+        Ok(if self.is_integer() {
+            value.round()
+        } else {
+            value
+        })
+    }
+
+    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
+        let (lo, hi) = self.bounds();
+        let next = match self {
+            Self::Transpose => nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse),
+            Self::Velocity => nudge_quantized(current, dir, 100.0, 5.0, 20.0, coarse),
+            Self::SwingAmount => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
+            Self::RatchetCount => nudge_quantized(current, dir, 1.0, 1.0, 2.0, coarse),
+            Self::ShiftSteps => nudge_quantized(current, dir, 1.0, 1.0, 4.0, coarse),
+            Self::ChanceProb | Self::NotesVel => {
+                nudge_quantized(current, dir, 100.0, 5.0, 15.0, coarse)
+            }
+            Self::ArpRate => nudge_quantized(current, dir, 1.0, 1.0, 1.0, coarse),
+            Self::RangeLow | Self::RangeHigh => {
+                nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse)
+            }
+            Self::DegreeOffset => nudge_quantized(current, dir, 1.0, 1.0, 7.0, coarse),
+            Self::NotesGate => nudge_log(current, dir, 1.15, 1.5, coarse),
+        };
+        next.clamp(lo, hi)
+    }
+}
+
+crate::define_choice_enum! {
+    /// Addressable voice-level context slots on a [`crate::material::Lane`] (or placement).
+    pub enum VoiceSlotParam {
+        Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
+        Dynamics => ("dynamics", "Dynamics", ["dyn", "velocity", "vel", "scale", "velocity_scale"]),
+        Feel => ("feel", "Feel", ["swing"]),
+    }
+}
+
+impl VoiceSlotParam {
+    pub fn bounds(self) -> (f32, f32) {
+        match self {
+            Self::Transpose => (
+                f32::from(*TRANSPOSE_SEMITONES.start()),
+                f32::from(*TRANSPOSE_SEMITONES.end()),
+            ),
+            Self::Dynamics => (*VELOCITY_SCALE.start(), *VELOCITY_SCALE.end()),
+            Self::Feel => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
+        }
+    }
+
+    #[inline]
+    pub fn is_integer(self) -> bool {
+        matches!(self, Self::Transpose)
+    }
+
+    pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
+        let (lo, hi) = self.bounds();
+        ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    pub fn denormalize(self, norm: f32) -> f32 {
+        let n = if norm.is_finite() {
+            norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (lo, hi) = self.bounds();
+        let raw = lo + n * (hi - lo);
+        if self.is_integer() {
+            raw.round().clamp(lo, hi)
+        } else {
+            raw.clamp(lo, hi)
+        }
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
+        let (lo, hi) = self.bounds();
+        ensure!(
+            value.is_finite() && (lo..=hi).contains(&value),
+            "Voice {} must be finite and within {lo}..={hi}",
+            self.label()
+        );
+        if self.is_integer() {
+            ensure!(
+                (value - value.round()).abs() < 1e-4,
+                "Voice {} expects a whole value",
+                self.label()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn format_native(self, native: f32) -> String {
+        match self {
+            Self::Transpose => format!("{:+} st", native.round() as i32),
+            Self::Dynamics | Self::Feel => format!("{:.0}%", native * 100.0),
+        }
+    }
+
+    pub fn format_normalized(self, norm: f32) -> String {
+        self.format_native(self.denormalize(norm))
+    }
+
+    pub fn parse_native(self, raw: &str) -> Result<f32> {
+        let trimmed = raw.trim();
+        ensure!(
+            !trimmed.is_empty(),
+            "Voice {} value cannot be empty",
+            self.label()
+        );
+        let lower = trimmed.to_ascii_lowercase();
+        let value = match self {
+            Self::Transpose => strip_any_suffix(&lower, &["semitones", "semi", "st"])
+                .parse::<f32>()
+                .with_context(|| format!("Invalid Voice {} value '{raw}'", self.label()))?,
+            Self::Dynamics | Self::Feel => parse_percent_or_unit(trimmed)?,
+        };
+        self.validate_native(value)?;
+        Ok(if self.is_integer() {
+            value.round()
+        } else {
+            value
+        })
+    }
+
+    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
+        let (lo, hi) = self.bounds();
+        let next = match self {
+            Self::Transpose => nudge_quantized(current, dir, 1.0, 1.0, 12.0, coarse),
+            Self::Dynamics => nudge_quantized(current, dir, 100.0, 5.0, 20.0, coarse),
+            Self::Feel => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
+        };
+        next.clamp(lo, hi)
+    }
+}
+
+crate::define_choice_enum! {
+    /// Addressable conductor-level context slots on the Song or a [`crate::material::Section`].
+    pub enum ConductorSlotParam {
+        Tempo => ("tempo", "Tempo", ["bpm"]),
+        Feel => ("feel", "Feel", ["swing"]),
+    }
+}
+
+impl ConductorSlotParam {
+    pub fn bounds(self) -> (f32, f32) {
+        match self {
+            Self::Tempo => (*TEMPO_BPM.start() as f32, *TEMPO_BPM.end() as f32),
+            Self::Feel => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
+        }
+    }
+
+    pub fn normalize(self, native: f32) -> f32 {
+        if !native.is_finite() {
+            return 0.0;
+        }
+        let (lo, hi) = self.bounds();
+        ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    pub fn denormalize(self, norm: f32) -> f32 {
+        let n = if norm.is_finite() {
+            norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (lo, hi) = self.bounds();
+        (lo + n * (hi - lo)).clamp(lo, hi)
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
+        let (lo, hi) = self.bounds();
+        ensure!(
+            value.is_finite() && (lo..=hi).contains(&value),
+            "Conductor {} must be finite and within {lo}..={hi}",
+            self.label()
+        );
+        Ok(())
+    }
+
+    pub fn format_native(self, native: f32) -> String {
+        match self {
+            Self::Tempo => {
+                if (native - native.round()).abs() < 0.05 {
+                    format!("{:.0} BPM", native.round())
+                } else {
+                    format!("{native:.1} BPM")
+                }
+            }
+            Self::Feel => format!("{:.0}%", native * 100.0),
+        }
+    }
+
+    pub fn format_normalized(self, norm: f32) -> String {
+        self.format_native(self.denormalize(norm))
+    }
+
+    pub fn parse_native(self, raw: &str) -> Result<f32> {
+        let trimmed = raw.trim();
+        ensure!(
+            !trimmed.is_empty(),
+            "Conductor {} value cannot be empty",
+            self.label()
+        );
+        let lower = trimmed.to_ascii_lowercase();
+        let value = match self {
+            Self::Tempo => lower
+                .strip_suffix("bpm")
+                .unwrap_or(&lower)
+                .trim()
+                .parse::<f32>()
+                .with_context(|| format!("Invalid Tempo value '{raw}'"))?,
+            Self::Feel => parse_percent_or_unit(trimmed)?,
+        };
+        self.validate_native(value)?;
+        Ok(value)
+    }
+
+    pub fn nudge_native(self, current: f32, dir: i8, coarse: bool) -> f32 {
+        let (lo, hi) = self.bounds();
+        let next = match self {
+            Self::Tempo => nudge_quantized(current, dir, 1.0, 1.0, 10.0, coarse),
+            Self::Feel => nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse),
+        };
+        next.clamp(lo, hi)
+    }
+}
+
+fn strip_any_suffix<'a>(lower: &'a str, suffixes: &[&str]) -> &'a str {
+    for suffix in suffixes {
+        if let Some(rest) = lower.strip_suffix(suffix) {
+            return rest.trim();
+        }
+    }
+    lower
+}
+
+fn parse_midi_or_note(raw: &str) -> Result<f32> {
+    let trimmed = raw.trim();
+    if let Ok(midi) = trimmed.parse::<u8>() {
+        ensure!(midi <= 127, "MIDI note must be within 0..=127");
+        Ok(f32::from(midi))
+    } else {
+        let midi =
+            parse_root_midi(trimmed).context("Expected a note name such as C4 or MIDI 0..127")?;
+        Ok(f32::from(midi))
+    }
+}
+
+/// Unified native-value parameter address for `Edit::SetParam`, `Modulation`s,
+/// Macros, section values, MIDI Learn, live values, and UI controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParamAddress {
@@ -510,6 +1136,24 @@ pub enum ParamAddress {
     Effect {
         device: u64,
         param: EffectParam,
+    },
+    Macro {
+        index: u8,
+    },
+    Node {
+        node: u64,
+        param: NodeParam,
+    },
+    Lane {
+        lane: u64,
+        slot: VoiceSlotParam,
+    },
+    Song {
+        slot: ConductorSlotParam,
+    },
+    Section {
+        section: u64,
+        slot: ConductorSlotParam,
     },
 }
 
@@ -568,8 +1212,51 @@ impl ParamAddress {
                 zone,
                 cable,
             } => Some((instrument, InstrumentParam::Cable { zone, cable })),
-            Self::Channel { .. } | Self::Send { .. } | Self::Effect { .. } => None,
+            Self::Channel { .. }
+            | Self::Send { .. }
+            | Self::Effect { .. }
+            | Self::Macro { .. }
+            | Self::Node { .. }
+            | Self::Lane { .. }
+            | Self::Song { .. }
+            | Self::Section { .. } => None,
         }
+    }
+
+    /// Static dispatch class of this address without inspecting macro bindings.
+    /// For `ParamAddress::Macro`, call `Project::address_class` so macros bound to
+    /// score addresses classify as `AddressClass::Score`.
+    #[inline]
+    pub fn static_class(self) -> AddressClass {
+        match self {
+            Self::Rack { .. } | Self::Zone { .. } | Self::Module { .. } | Self::Cable { .. } => {
+                if self.is_automatable() {
+                    AddressClass::Sound
+                } else {
+                    AddressClass::Structural
+                }
+            }
+            Self::Channel { .. } | Self::Send { .. } | Self::Effect { .. } | Self::Macro { .. } => {
+                AddressClass::Sound
+            }
+            Self::Node { .. } | Self::Lane { .. } | Self::Song { .. } | Self::Section { .. } => {
+                AddressClass::Score
+            }
+        }
+    }
+
+    /// True for `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
+    /// Direct modulations targeting channel gain multiply with the fader and duck
+    /// (`MixerParamTarget::ChannelGainScale`) rather than replacing the fader trim.
+    #[inline]
+    pub fn is_channel_gain(self) -> bool {
+        matches!(
+            self,
+            Self::Channel {
+                param: ChannelParam::Gain,
+                ..
+            }
+        )
     }
 
     /// Whether this parameter can be modulated, bound to Macros, or recorded via MIDI CC/Learn.
@@ -582,7 +1269,7 @@ impl ParamAddress {
 }
 
 crate::define_choice_enum! {
-    /// Interpolation mode for `Values` patterns and compiled automation/modulation lanes:
+    /// Interpolation mode for `Values` nodes and compiled automation/modulation lanes:
     /// `Hold` latches each breakpoint until the next; `Ramp` interpolates linearly in
     /// normalized space across audio control blocks.
     #[derive(Default)]
@@ -599,7 +1286,7 @@ impl ValueMode {
     }
 }
 
-pub use crate::dsp::math::{db_to_lin, lin_to_db, log_to_norm, norm_to_log};
+pub use crate::dsp::{db_to_lin, lin_to_db, log_to_norm, norm_to_log};
 
 pub fn format_pan(pan: f32) -> String {
     if pan.abs() < 0.02 {
@@ -994,6 +1681,9 @@ mod tests {
         }
 
         assert_choice_contract::<ValueMode>();
+        assert_choice_contract::<NodeParam>();
+        assert_choice_contract::<VoiceSlotParam>();
+        assert_choice_contract::<ConductorSlotParam>();
         assert_choice_contract::<crate::mixer::ChannelKind>();
         assert_choice_contract::<crate::mixer::ChannelParam>();
         assert_choice_contract::<crate::mixer::DelayMode>();
@@ -1033,5 +1723,203 @@ mod tests {
                 format!("\"{}\"", mode.slug())
             );
         }
+    }
+
+    #[test]
+    fn score_param_domains_normalize_format_and_parse_cleanly() {
+        for &param in NodeParam::ALL {
+            let (lo, hi) = param.bounds();
+            assert!((param.normalize(lo) - 0.0).abs() < 1e-6);
+            assert!((param.normalize(hi) - 1.0).abs() < 1e-6);
+            let mid = param.denormalize(0.5);
+            assert!(mid >= lo && mid <= hi);
+            assert!(param.validate_native(mid).is_ok());
+            assert!(!param.format_native(mid).is_empty());
+        }
+        assert_eq!(NodeParam::Transpose.parse_native("+12 st").unwrap(), 12.0);
+        assert_eq!(NodeParam::Velocity.parse_native("150%").unwrap(), 1.5);
+        assert_eq!(NodeParam::SwingAmount.parse_native("20%").unwrap(), 0.2);
+        assert_eq!(NodeParam::RatchetCount.parse_native("×4").unwrap(), 4.0);
+        assert_eq!(NodeParam::ShiftSteps.parse_native("-8").unwrap(), -8.0);
+        assert_eq!(NodeParam::ChanceProb.parse_native("75%").unwrap(), 0.75);
+        assert_eq!(NodeParam::ArpRate.parse_native("x2").unwrap(), 2.0);
+        assert_eq!(NodeParam::RangeLow.parse_native("C2").unwrap(), 36.0);
+        assert_eq!(NodeParam::RangeHigh.parse_native("72").unwrap(), 72.0);
+        assert_eq!(
+            NodeParam::DegreeOffset.parse_native("-3 deg").unwrap(),
+            -3.0
+        );
+        assert_eq!(NodeParam::NotesVel.parse_native("80%").unwrap(), 0.8);
+        assert_eq!(NodeParam::NotesGate.parse_native("1.5 steps").unwrap(), 1.5);
+        assert!(NodeParam::SwingAmount.parse_native("60%").is_err());
+        assert!(NodeParam::ArpRate.parse_native("5").is_err());
+
+        assert_eq!(
+            VoiceSlotParam::Transpose.parse_native("-5 st").unwrap(),
+            -5.0
+        );
+        assert_eq!(VoiceSlotParam::Dynamics.parse_native("80%").unwrap(), 0.8);
+        assert_eq!(VoiceSlotParam::Feel.parse_native("18%").unwrap(), 0.18);
+        assert_eq!(
+            ConductorSlotParam::Tempo.parse_native("128 bpm").unwrap(),
+            128.0
+        );
+        assert_eq!(ConductorSlotParam::Tempo.format_native(128.0), "128 BPM");
+        assert_eq!(ConductorSlotParam::Tempo.format_native(124.5), "124.5 BPM");
+        assert_eq!(ConductorSlotParam::Feel.parse_native("0%").unwrap(), 0.0);
+        assert!(ConductorSlotParam::Tempo.parse_native("350").is_err());
+
+        // ParamAddress classification & multiplicative channel gain helper.
+        assert_eq!(
+            ParamAddress::Node {
+                node: 1,
+                param: NodeParam::ArpRate,
+            }
+            .static_class(),
+            AddressClass::Score
+        );
+        assert_eq!(
+            ParamAddress::Lane {
+                lane: 2,
+                slot: VoiceSlotParam::Dynamics,
+            }
+            .static_class(),
+            AddressClass::Score
+        );
+        assert_eq!(
+            ParamAddress::Song {
+                slot: ConductorSlotParam::Tempo,
+            }
+            .static_class(),
+            AddressClass::Score
+        );
+        assert_eq!(
+            ParamAddress::Section {
+                section: 3,
+                slot: ConductorSlotParam::Feel,
+            }
+            .static_class(),
+            AddressClass::Score
+        );
+        assert_eq!(
+            ParamAddress::Macro { index: 0 }.static_class(),
+            AddressClass::Sound
+        );
+        assert_eq!(
+            ParamAddress::Zone {
+                instrument: 1,
+                zone: 1,
+                param: ZoneParam::VoiceMode,
+            }
+            .static_class(),
+            AddressClass::Structural
+        );
+        let ch_gain = ParamAddress::Channel {
+            channel: ChannelRef::Master,
+            param: ChannelParam::Gain,
+        };
+        assert!(ch_gain.is_channel_gain());
+        assert!(!ParamAddress::Channel {
+            channel: ChannelRef::Master,
+            param: ChannelParam::Pan,
+        }
+        .is_channel_gain());
+    }
+
+    #[test]
+    fn resolve_control_for_rack_enforces_four_tier_precedence_and_ambiguity() {
+        let synth = RackPatch::default_synth();
+        let kit = RackPatch::default_kit();
+
+        // Tier 1: matching panel_pins label (case/separator-insensitive).
+        assert_eq!(
+            resolve_control_for_rack("cutoff", &synth),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 2,
+                param: ModuleParam::Cutoff,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("env_mod", &synth),
+            Ok(InstrumentParam::Cable { zone: 1, cable: 5 })
+        );
+
+        // Tier 2: RackParam when no panel_pin shadows it.
+        assert_eq!(
+            resolve_control_for_rack("cutoff", &kit),
+            Ok(InstrumentParam::Rack {
+                param: RackParam::Cutoff,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("tune", &synth),
+            Ok(InstrumentParam::Rack {
+                param: RackParam::Tune,
+            })
+        );
+
+        // Tier 3: unique automatable ModuleParam across all zones; >1 returns Ambiguous.
+        assert_eq!(
+            resolve_control_for_rack("pulse_width", &synth),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 1,
+                param: ModuleParam::PulseWidth,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("hold", &synth),
+            Err(ControlResolveError::Ambiguous(vec![
+                "Amp Env.hold".into(),
+                "Filter Env.hold".into(),
+            ]))
+        );
+
+        // Tier 4: qualified "ModuleName.param" and "zN.ModuleName.param".
+        assert_eq!(
+            resolve_control_for_rack("Filter Env.hold", &synth),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 5,
+                param: ModuleParam::Hold,
+            })
+        );
+        assert_eq!(
+            resolve_control_for_rack("z1.filter_env.decay", &synth),
+            Ok(InstrumentParam::Module {
+                zone: 1,
+                module: 5,
+                param: ModuleParam::Decay,
+            })
+        );
+
+        // Multi-zone ambiguity resolved with zN prefix.
+        let mut two_zone = RackPatch::default_kit();
+        two_zone
+            .zones
+            .push(crate::rack::RackZone::blank_sample(2, "Zone 2"));
+        assert!(matches!(
+            resolve_control_for_rack("Sampler.coarse", &two_zone),
+            Err(ControlResolveError::Ambiguous(ref m)) if m.len() == 2
+        ));
+        assert_eq!(
+            resolve_control_for_rack("z2.Sampler.coarse", &two_zone),
+            Ok(InstrumentParam::Module {
+                zone: 2,
+                module: 1,
+                param: ModuleParam::CoarseTune,
+            })
+        );
+
+        // Structural (non-automatable) and unknown targets return NotFound.
+        assert_eq!(
+            resolve_control_for_rack("loop_mode", &kit),
+            Err(ControlResolveError::NotFound)
+        );
+        assert_eq!(
+            resolve_control_for_rack("nonexistent", &synth),
+            Err(ControlResolveError::NotFound)
+        );
     }
 }

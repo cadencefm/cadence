@@ -1,6 +1,6 @@
-//! Integration tests for the interactive Signal Graph (`gG`), including
-//! Effect/Channel node selection, direct cable authoring/unlinking, and
-//! Filter envelope trigger routing.
+//! Integration tests for the interactive Signal Graph and Composition Graph (`gG` / `v`),
+//! including Effect/Channel/Lane/Node selection, direct cable authoring/unlinking,
+//! Filter envelope trigger routing, and live sounding path projection.
 use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::workflow::SoundChoice;
@@ -8,24 +8,18 @@ use cadence_app::{
     Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, KeyCode, KeyEvent,
     KeyModifiers, PlacedSound,
 };
-use cadence_core::material::{ModulationTarget, PatternKind, ValuePoint, ValueUnit};
+use cadence_core::material::{NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots};
 use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, FilterPatch};
-use cadence_core::music::{Pitch, Step};
+use cadence_core::music::NoteEvent;
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 
-fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
     degrees
         .iter()
-        .map(|deg| match deg {
-            Some(d) => Step {
-                active: true,
-                pitch: Pitch::degree(*d),
-                ..Step::default()
-            },
-            None => Step::default(),
-        })
+        .enumerate()
+        .filter_map(|(step, deg)| deg.map(|d| NoteEvent::degree(step as u32, d)))
         .collect()
 }
 
@@ -199,7 +193,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
     app.press_keys(["m"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    // 4 fields: ModPattern -> ModTarget (prefilled Effect) -> ModParam -> Name -> commit
+    // 4 fields: ModNode -> ModTarget (prefilled Effect) -> ModParam -> Name -> commit
     app.press_keys(["Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
@@ -211,7 +205,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     let new_mod = app.project().modulations.last().unwrap();
     assert!(matches!(
         new_mod.target,
-        ModulationTarget::Effect { device, .. } if device == fx_id
+        ParamAddress::Effect { device, .. } if device == fx_id
     ));
     let mod_id = new_mod.id;
 
@@ -260,7 +254,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert_eq!(app.project().ducks.len(), ducks_before + 1);
     let duck_id = app.project().ducks.last().unwrap().id;
 
-    // Lead channel has both Return send (VerbRet) and Duck cable.
+    // Lead channel has BusRoute, Return send (VerbRet), and Duck cable.
     // Pressing `X` (unlink all) removes all removable cables on Lead channel in one atomic Undo step.
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     let g_ch = graph_view(&app);
@@ -292,16 +286,17 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
 #[test]
 fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Melody".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), Some(3), Some(5), Some(8)]),
+    app.apply(Action::CreateNode {
+        name: Some("Melody".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: degree_events(&[Some(1), Some(3), Some(5), Some(8)]),
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Harmony".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -318,15 +313,15 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         },
     })
     .unwrap();
-    let harmony_id = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Pulse".into(),
-        kind: PatternKind::Rhythm {
+    let harmony_id = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Pulse".into()),
+        body: NodeBody::Rhythm {
             steps: (0..16).map(|i| i % 4 == 0).collect(),
         },
     })
     .unwrap();
-    let pulse_id = app.selected_pattern.unwrap();
+    let pulse_id = app.selected_node.unwrap();
 
     // Add a Filter insert on Master and open its Effect deck.
     app.apply(Action::AddEffect {
@@ -366,7 +361,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         assert_ne!(
             env_pattern_id,
             Some(harmony_id),
-            "FilterEnvSource cycler must skip Values(Degrees) patterns"
+            "FilterEnvSource cycler must skip Values(Degrees) nodes"
         );
         seen.push(env_pattern_id);
     }
@@ -376,7 +371,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     // Set Filter env source to Pulse and verify Signal Graph renders a Modulation cable directly to the Filter FX node.
     app.apply(Action::SetFilterEnvSource {
         device: fx_id,
-        pattern: Some(pulse_id),
+        node: Some(pulse_id),
     })
     .unwrap();
     app.open_deck(DeckKind::Graph).unwrap();
@@ -384,7 +379,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     assert!(
         g.edges.iter().any(|e| {
             e.kind == GraphEdgeKind::Modulation
-                && g.columns[e.from_col].nodes[e.from_row].target == GraphTarget::Pattern(pulse_id)
+                && g.columns[e.from_col].nodes[e.from_row].target == GraphTarget::Node(pulse_id)
                 && g.columns[e.to_col].nodes[e.to_row].target == GraphTarget::Effect(fx_id)
         }),
         "Signal Graph must render FilterPatch.env_pattern_id trigger cable to Effect node"
@@ -403,7 +398,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
 }
 
 #[test]
-fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
+fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     use cadence_core::material::Edit;
 
     let mut app = demo_app();
@@ -416,6 +411,7 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
         .expect("Saw filter module")
         .id;
     let lead_ch = app.project().mixer.channels[0].id;
+    let lead_lane = app.project().lanes[0].id;
     let echo_ret = app
         .project()
         .mixer
@@ -424,13 +420,22 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
         .find(|c| c.kind == ChannelKind::Return)
         .unwrap()
         .id;
-    let part_with_link = app
+    let control_stage = app
         .project()
-        .parts
+        .nodes
         .iter()
-        .find(|p| !p.parameter_links.is_empty())
-        .expect("demo part with parameter_link")
-        .id;
+        .find(|n| {
+            matches!(
+                n.body,
+                NodeBody::Apply {
+                    op: TransformOp::Control { .. },
+                    ..
+                }
+            )
+        })
+        .expect("demo Control transform node");
+    let control_stage_id = control_stage.id;
+    let control_curve_id = control_stage.body.side_sources()[0];
 
     // 1. Bind M1 to Saw Filter Cutoff and Lead Pan; verify Macro cables in `e`/`x`/`X`.
     app.apply(Action::RenameMacro {
@@ -500,16 +505,22 @@ fn signal_graph_macro_cables_param_link_bus_route_and_zeroed_sends() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().macro_control(0).unwrap().bindings.len(), 2);
 
-    // 2. Part `ParamLink` is editable via `e` in Signal Graph -> jumps directly to Detail::Part link row.
-    select_graph_target(&mut app, GraphTarget::Part(part_with_link));
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.detail, Detail::Part(part_with_link));
-    assert!(matches!(
-        app.control_descriptors()
-            .get(app.control_cursor)
-            .map(|c| c.target.clone()),
-        Some(ControlTarget::PartParamLink { part, index: 0, .. }) if part == part_with_link
-    ));
+    // 2. Per-note `TransformOp::Control` curve renders a Modulation edge into the Control stage,
+    //    and pressing `Enter` on a Lane node opens `Detail::Lane`.
+    let g_ctrl = graph_view(&app);
+    assert!(
+        g_ctrl.edges.iter().any(|e| {
+            e.kind == GraphEdgeKind::Modulation
+                && g_ctrl.columns[e.from_col].nodes[e.from_row].target
+                    == GraphTarget::Node(control_curve_id)
+                && g_ctrl.columns[e.to_col].nodes[e.to_row].target
+                    == GraphTarget::Node(control_stage_id)
+        }),
+        "Signal Graph must render TransformOp::Control side curve as a Modulation edge"
+    );
+    select_graph_target(&mut app, GraphTarget::Lane(lead_lane));
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(app.detail, Detail::Lane(lead_lane));
 
     // 3. Non-Master `BusRoute` on Lead (-> Music) is editable via `e` -> opens bus route picker!
     app.open_deck(DeckKind::Graph).unwrap();
@@ -603,9 +614,9 @@ fn select_composition_node(app: &mut App, name: &str) {
 
 fn composition_song() -> App {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Harmony".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 32,
             mode: ValueMode::Hold,
@@ -622,72 +633,85 @@ fn composition_song() -> App {
         },
     })
     .unwrap();
-    let harmony = app.selected_pattern.unwrap();
-    app.apply(Action::PlacedPart {
+    let harmony = app.selected_node.unwrap();
+    app.apply(Action::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&[Some(1), None, Some(3), None, Some(5), None, Some(3), None]),
+        length_steps: 8,
+        events: degree_events(&[Some(1), None, Some(3), None, Some(5), None, Some(3), None]),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let lead_part = app
+    let lead_pl = app
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "Lead")
+        .find(|l| l.name == "Lead")
         .unwrap()
+        .placements[0]
         .id;
-    app.apply(Action::PlacedPart {
+    let lead_motif = app.placement(lead_pl).unwrap().1.node;
+    app.apply(Action::RenameNode {
+        node: lead_motif,
+        name: Some("Lead motif".into()),
+    })
+    .unwrap();
+
+    app.apply(Action::PlacedLane {
         name: "Bass".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&[Some(1), None, None, None, Some(1), None, None, None]),
+        length_steps: 8,
+        events: degree_events(&[Some(1), None, None, None, Some(1), None, None, None]),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let bass_part = app
+    let bass_pl = app
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "Bass")
+        .find(|l| l.name == "Bass")
         .unwrap()
+        .placements[0]
         .id;
+    let bass_motif = app.placement(bass_pl).unwrap().1.node;
+    app.apply(Action::RenameNode {
+        node: bass_motif,
+        name: Some("Bass motif".into()),
+    })
+    .unwrap();
+
     app.apply(Action::Wrap {
-        site: ChainSite::Part(lead_part),
-        kind: PatternKind::AddDegrees {
-            notes: 0,
-            values: harmony,
-        },
-        name: None,
+        site: ChainSite::Placement(lead_pl),
+        transform: TransformOp::Follow,
+        side: vec![harmony],
+        name: Some("Lead motif follow".into()),
     })
     .unwrap();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(lead_part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.18,
-        },
-        name: None,
+        site: ChainSite::Placement(lead_pl),
+        transform: TransformOp::Swing { amount: 0.18 },
+        side: Vec::new(),
+        name: Some("Lead motif swing".into()),
     })
     .unwrap();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(bass_part),
-        kind: PatternKind::AddDegrees {
-            notes: 0,
-            values: harmony,
-        },
-        name: None,
+        site: ChainSite::Placement(bass_pl),
+        transform: TransformOp::Follow,
+        side: vec![harmony],
+        name: Some("Bass motif follow".into()),
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Spare".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, None, None]),
+    app.apply(Action::CreateNode {
+        name: Some("Spare".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: degree_events(&[Some(1), None, None, None]),
         },
     })
     .unwrap();
@@ -708,14 +732,7 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
     let titles: Vec<_> = view.columns.iter().map(|c| c.title.as_str()).collect();
     assert_eq!(
         titles,
-        [
-            "SOURCES",
-            "STAGE 1",
-            "STAGE 2",
-            "PARTS",
-            "LANES",
-            "INSTRUMENTS"
-        ]
+        ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "INSTRUMENTS"]
     );
     let names = |col: usize| -> Vec<&str> {
         view.columns[col]
@@ -726,10 +743,9 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
     };
     // Rows follow lane order, each chain main input first; unused material comes last.
     assert_eq!(names(0), ["Lead motif", "Harmony", "Bass motif", "Spare"]);
-    assert_eq!(names(1), ["Lead motif degree add", "Bass motif degree add"]);
+    assert_eq!(names(1), ["Lead motif follow", "Bass motif follow"]);
     assert_eq!(names(2), ["Lead motif swing"]);
     assert_eq!(names(3), ["Lead", "Bass"]);
-    assert_eq!(names(4), ["Lead", "Bass"]);
 
     let node = |name: &str| {
         view.columns
@@ -738,7 +754,7 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
             .find(|n| n.name == name)
             .unwrap()
     };
-    assert_eq!(node("Harmony").detail, "32 steps · 2 readers");
+    assert_eq!(node("Harmony").detail, "32 steps · 2 pointers");
     assert_eq!(node("Lead motif swing").badge, "SWING");
     assert_eq!(node("Lead motif swing").detail, "18%");
     assert!(node("Spare").unused && node("Spare").detail.ends_with("unused"));
@@ -761,20 +777,20 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
             .map(|e| e.kind)
     };
     assert_eq!(
-        edge_kind("Harmony", "Lead motif degree add"),
+        edge_kind("Harmony", "Lead motif follow"),
         Some(CompositionEdgeKind::Side)
     );
     assert_eq!(
-        edge_kind("Harmony", "Bass motif degree add"),
+        edge_kind("Harmony", "Bass motif follow"),
         Some(CompositionEdgeKind::Side)
     );
     assert_eq!(
-        edge_kind("Lead motif", "Lead motif degree add"),
+        edge_kind("Lead motif", "Lead motif follow"),
         Some(CompositionEdgeKind::Main)
     );
     assert_eq!(
         edge_kind("Lead motif swing", "Lead"),
-        Some(CompositionEdgeKind::Main)
+        Some(CompositionEdgeKind::Placed)
     );
 }
 
@@ -791,7 +807,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
             .unwrap()
             .in_path
     };
-    assert!(in_path("Lead motif swing") && in_path("Bass motif degree add"));
+    assert!(in_path("Lead motif swing") && in_path("Bass motif follow"));
     assert!(!in_path("Lead motif") && !in_path("Spare"));
     assert!(view.edges.iter().any(|e| e.highlighted));
 
@@ -800,13 +816,14 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     app.press_keys(["e", "l", "l", "Esc"]).unwrap();
     let swing = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Lead motif swing")
+        .find(|n| n.name_str() == Some("Lead motif swing"))
         .unwrap();
-    assert_eq!(swing.kind.summary(), "Swing 20%");
+    assert_eq!(swing.body.summary(), "Swing 20%");
 
-    // `d` on a part adds a transform on top of its chain; `x` on that transform removes it.
+    // `d` on a lane adds an inline unnamed transform on top of its chain; naming it promotes it
+    // to a STAGE 2 card, and `x` on a transform card unwraps it from its chain.
     select_composition_node(&mut app, "Bass");
     app.press_keys(["d"]).unwrap();
     assert!(app
@@ -818,21 +835,46 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app
-        .project()
-        .patterns
-        .iter()
-        .any(|p| p.name == "Bass motif chance"));
+    let bass_pl = app.project().lanes[1].placements[0].id;
+    let chance_id = app.placement(bass_pl).unwrap().1.node;
+    assert_eq!(app.node(chance_id).unwrap().body.summary(), "Chance 40%");
+    assert!(
+        composition_view(&mut app)
+            .columns
+            .iter()
+            .find(|c| c.title == "LANES")
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.name == "Bass")
+            .unwrap()
+            .inline_chain
+            .iter()
+            .any(|s| s.contains("Chance 40%")),
+        "unnamed 1-pointer wrap must collapse inline onto Bass lane"
+    );
+    // Naming the wrap promotes it to a visible STAGE 2 card; `x` unwraps it cleanly.
+    app.apply(Action::RenameNode {
+        node: chance_id,
+        name: Some("Bass motif chance".into()),
+    })
+    .unwrap();
     assert_eq!(composition_view(&mut app).columns[2].nodes.len(), 2);
     select_composition_node(&mut app, "Bass motif chance");
     app.press_keys(["x"]).unwrap();
-    assert!(!app
-        .project()
-        .patterns
-        .iter()
-        .any(|p| p.name == "Bass motif chance"));
+    assert_ne!(app.placement(bass_pl).unwrap().1.node, chance_id);
+    assert!(
+        composition_view(&mut app)
+            .columns
+            .iter()
+            .flat_map(|c| &c.nodes)
+            .find(|n| n.name == "Bass motif chance")
+            .unwrap()
+            .unused,
+        "unwrapped named transform stays visible as unused in Bank"
+    );
 
-    // A pattern read by two things has no single place to add a transform.
+    // A node read only as a side input has no single main chain site to add a transform.
     select_composition_node(&mut app, "Harmony");
     let before = app.project().clone();
     app.press_keys(["d"]).unwrap();
@@ -844,8 +886,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     );
     assert_eq!(app.project(), &before);
 
-    // `Enter` opens what the node is, and `v` returns to the Signal Graph.
-    select_composition_node(&mut app, "Lead");
+    // `Enter` opens the focused Lane deck, and `v` returns to the Signal Graph.
     let lane_col = composition_view(&mut app)
         .columns
         .iter()
@@ -854,8 +895,8 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     app.view_state.composition_col = lane_col;
     app.view_state.composition_row = 1;
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.workspace(), cadence_app::Workspace::Arrange);
     let bass_lane = app.project().lanes[1].id;
+    assert_eq!(app.detail, Detail::Lane(bass_lane));
     assert_eq!(app.selected_lane, Some(bass_lane));
     app.press_keys(["g", "G", "v"]).unwrap();
     assert_eq!(app.view_state.graph_mode, cadence_app::GraphMode::Signal);

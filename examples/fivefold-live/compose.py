@@ -31,27 +31,27 @@ STEP_MS = 60_000 / BPM / 4
 BAR_MS = STEP_MS * 16
 KEY_DELAY = 0.012  # seconds per key in real-time replay
 
-# Parts configured on their lanes, (lane_id, part_id, phase):
-# Hands already holds [Backbeat, Build Eighths, Build Sixteenths, Crest Throw]
+# Launchable slots configured on their lanes, (lane_id, node_id, phase):
+# Hands already holds [Clap Backbeat, Clap Build Eighths, Clap Build Sixteenths]
 # in song order from its placements, so u2 / u3 launch the two builds.
-# Lift (lane 8) holds [Lift / Noise (part 16)]; set its phase to restart so i1 restarts the riser.
-PARTS = [
-    (8, 16, "restart"),
+# Lift (lane 8) holds [Two-bar Lift (node 19)]; set its phase to restart so i1 restarts the riser.
+LAUNCHABLES = [
+    (8, 19, "restart"),
 ]
-HARMONIC_CURRENT_PATTERN_ID = 2
+HARMONIC_CURRENT_NODE_ID = 2
 
 
 def setup_steps():
     steps = [
         {
-            "label": "Set the lift part to restart on launch",
+            "label": "Set the lift node to restart on launch",
             "action": {
-                "op": "add_lane_part",
+                "op": "add_launchable",
                 "lane": lane_id,
-                "entry": {"part": part_id, "phase": phase},
+                "entry": {"node": node_id, "phase": phase},
             },
         }
-        for lane_id, part_id, phase in PARTS
+        for lane_id, node_id, phase in LAUNCHABLES
     ]
     steps.append(
         {
@@ -78,13 +78,10 @@ PERFORMANCE = [
         "Live edit: lift Harmonic Current's third quarter",
         {
             "action": {
-                "op": "edit",
-                "edit": {
-                    "op": "set_value",
-                    "pattern": HARMONIC_CURRENT_PATTERN_ID,
-                    "step": 32,
-                    "value": 4.0,
-                },
+                "op": "set_value",
+                "node": HARMONIC_CURRENT_NODE_ID,
+                "step": 32,
+                "value": 4.0,
             }
         },
     ),

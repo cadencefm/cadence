@@ -8,12 +8,13 @@ use cadence_core::{
     playback::PlaybackClock,
 };
 
-fn app(pattern: u64) -> App {
+fn app(node: u64) -> App {
     let mut app = demo_app();
-    app.apply(Action::SelectPattern { pattern }).unwrap();
+    app.apply(Action::SelectNode { node }).unwrap();
     app.selected_placement = Some(2);
     app
 }
+
 fn follow(app: &mut App) {
     app.apply(Action::SetFollow { enabled: true }).unwrap();
 }
@@ -25,7 +26,7 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
     a.arrange_ui.step = 16;
     let project = a.project().clone();
     let selected = (
-        a.selected_pattern,
+        a.selected_node,
         a.selected_lane,
         a.selected_placement,
         a.scope,
@@ -38,7 +39,7 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
     assert_eq!(
         selected,
         (
-            a.selected_pattern,
+            a.selected_node,
             a.selected_lane,
             a.selected_placement,
             a.scope
@@ -99,7 +100,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
     // Playhead-seeded handoff: pressing `l` in Arrange Placements seeds from bar 13 (step 192)
-    // and advances 1 bar to bar 14 (step 208) instead of snapping back to parked step 16!
+    // and advances 1 bar to bar 14 (step 208) instead of snapping back to parked step 16.
     a.press_keys(["l"]).unwrap();
     assert_eq!(a.arrange_ui.step, 208);
     assert_eq!(a.arrange_view_page(200, 4).start, 192);
@@ -165,7 +166,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         a.arrange_ui.step
     );
 
-    // 3. Pattern canvas: seeds `cursor` to active playback step inside pattern's period!
+    // 3. Pattern canvas: seeds `cursor` to active playback step inside node's period.
     let mut p = app(4);
     p.cursor = 2;
     p.press_keys(["t", "f"]).unwrap();
@@ -184,7 +185,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         "pattern `h` stepped from playhead step 83 -> 82"
     );
 
-    // 4. Jam mode MUST NOT suspend follow or overwrite parked arrange_step.
+    // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
     j.open_deck(DeckKind::Arrange).unwrap();
     j.arrange_ui.step = 16;
@@ -213,7 +214,7 @@ fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
     assert!(a
         .apply(Action::Edit {
             edit: Edit::SetValue {
-                pattern: 2,
+                node: 2,
                 step: 99,
                 value: Some(4.0)
             }
@@ -222,7 +223,7 @@ fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Edit {
         edit: Edit::SetValue {
-            pattern: 2,
+            node: 2,
             step: 32,
             value: Some(3.0),
         },
@@ -239,7 +240,7 @@ fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
     // Even a valid no-op point command explicitly targets the editing material.
     a.apply(Action::Edit {
         edit: Edit::SetValue {
-            pattern: 2,
+            node: 2,
             step: 32,
             value: Some(2.0),
         },
@@ -311,7 +312,7 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     assert_eq!(a.scope, EditScope::Placement(2));
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.apply(Action::SetFollow { enabled: true }).unwrap();
-    a.apply(Action::SelectPattern { pattern: 2 }).unwrap();
+    a.apply(Action::SelectNode { node: 2 }).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.open_deck(DeckKind::Bank).unwrap();
@@ -331,7 +332,7 @@ fn cached_song_gaps_and_preview_clocks_remain_separate() {
     let held = a.pattern_view_page(20).unwrap();
     assert_eq!((held.start, held.origin), (80, PageOrigin::Held));
     a.apply(Action::Audition {
-        pattern: 4,
+        node: 4,
         length: Some(320),
     })
     .unwrap();
@@ -390,7 +391,7 @@ fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.selected_pattern = Some(4);
+    a.selected_node = Some(4);
     a.scope = EditScope::Definition;
     a.cursor = 3;
     assert_eq!(a.pattern_view_page(20).unwrap().origin, PageOrigin::Editing);

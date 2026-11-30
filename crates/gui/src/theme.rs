@@ -143,6 +143,28 @@ pub struct AccentTokens {
 }
 
 #[derive(Clone, Debug)]
+pub struct BadgeTokens {
+    /// Bypassed transform, node, or FX pill (`BYP`).
+    pub bypass: Color,
+    /// Shared incoming-pointer badge (`×2`, `×3`, …).
+    pub pointer: Color,
+    /// Folded unnamed single-consumer inline chain pill in Composition Graph.
+    pub inline_chain: Color,
+    /// Non-fatal control/validation warning banner and `⚠ CTRL` pill.
+    pub warning: Color,
+    /// Section conductor context pill (`key`/`scale`) and voice hint tint.
+    pub conductor: Color,
+    /// Sparse step event badge (`×N`, `?P%`, `rK`) and `Variation` override highlight.
+    pub variation: Color,
+    /// Macro target category accents for `Macro`, `Node`, `Lane`, `Song`, and `Section`.
+    pub target_macro: Color,
+    pub target_node: Color,
+    pub target_lane: Color,
+    pub target_song: Color,
+    pub target_section: Color,
+}
+
+#[derive(Clone, Debug)]
 pub struct MeterTokens {
     pub low: Color,
     pub mid: Color,
@@ -198,6 +220,7 @@ pub struct Theme {
     pub border: BorderTokens,
     pub text: TextTokens,
     pub accent: AccentTokens,
+    pub badges: BadgeTokens,
     pub meter: MeterTokens,
     pub tracks: [Color; 8],
     pub radii: RadiusTokens,
@@ -256,6 +279,19 @@ impl Theme {
                 alert: Color::hex(0xF78D89),
                 override_bar: Color::hex(0x68DBCD),
                 audition: Color::hex(0xF3C068),
+            },
+            badges: BadgeTokens {
+                bypass: Color::hex(0x8596AB),
+                pointer: Color::hex(0x7FA8F7),
+                inline_chain: Color::hex(0x5CC9C0),
+                warning: Color::hex(0xF5A642),
+                conductor: Color::hex(0xA7C7F9),
+                variation: Color::hex(0xE6A3D7),
+                target_macro: Color::hex(0xE6A3D7),
+                target_node: Color::hex(0x7FA8F7),
+                target_lane: Color::hex(0x58D6A4),
+                target_song: Color::hex(0xF5A642),
+                target_section: Color::hex(0xE8927C),
             },
             meter: MeterTokens {
                 low: Color::hex(0x56B6E2),
@@ -359,6 +395,19 @@ impl Theme {
             override_bar: Color::hex(0x3DF5E6),
             audition: Color::hex(0xFFD154),
         };
+        t.badges = BadgeTokens {
+            bypass: Color::hex(0x8A90BC),
+            pointer: Color::hex(0x79B8FF),
+            inline_chain: Color::hex(0x3DE0D4),
+            warning: Color::hex(0xFF9F43),
+            conductor: Color::hex(0x9CC2FF),
+            variation: Color::hex(0xFF7BE5),
+            target_macro: Color::hex(0xFF7BE5),
+            target_node: Color::hex(0x79B8FF),
+            target_lane: Color::hex(0x4FFFB0),
+            target_song: Color::hex(0xFF934F),
+            target_section: Color::hex(0xFF7A90),
+        };
         t.meter = MeterTokens {
             low: Color::hex(0x47A8FF),
             mid: Color::hex(0x5CFFA0),
@@ -433,6 +482,19 @@ impl Theme {
             override_bar: Color::hex(0x0E8B7E),
             audition: Color::hex(0xB86A08),
         };
+        t.badges = BadgeTokens {
+            bypass: Color::hex(0x5A687A),
+            pointer: Color::hex(0x2B54B8),
+            inline_chain: Color::hex(0x0E7C73),
+            warning: Color::hex(0xC2590A),
+            conductor: Color::hex(0x265C9E),
+            variation: Color::hex(0xA0327D),
+            target_macro: Color::hex(0xA63D85),
+            target_node: Color::hex(0x3B5EC4),
+            target_lane: Color::hex(0x137A5B),
+            target_song: Color::hex(0xC2590A),
+            target_section: Color::hex(0xB5453C),
+        };
         t.meter = MeterTokens {
             low: Color::hex(0x1D6FB8),
             mid: Color::hex(0x1F8A4C),
@@ -471,6 +533,24 @@ impl Theme {
 
     pub fn track_color(&self, index: usize) -> Color {
         self.tracks[index % self.tracks.len()]
+    }
+
+    /// Semantic accent color for any [`cadence_app::view::MacroTargetKind`] badge (SPOT).
+    pub fn macro_target_color(&self, kind: cadence_app::view::MacroTargetKind) -> Color {
+        use cadence_app::view::MacroTargetKind;
+        match kind {
+            MacroTargetKind::Rack | MacroTargetKind::Module => self.accent.routing,
+            MacroTargetKind::Cable => self.accent.jam,
+            MacroTargetKind::Zone => self.accent.focus,
+            MacroTargetKind::Effect => self.accent.modulation,
+            MacroTargetKind::Channel => self.accent.playhead,
+            MacroTargetKind::Send => self.accent.warning_key,
+            MacroTargetKind::Macro => self.badges.target_macro,
+            MacroTargetKind::Node => self.badges.target_node,
+            MacroTargetKind::Lane => self.badges.target_lane,
+            MacroTargetKind::Song => self.badges.target_song,
+            MacroTargetKind::Section => self.badges.target_section,
+        }
     }
 
     /// Map a 7-bit hardware MIDI RGB LED triplet (`0..=127`) into a sRGB `Color`.
@@ -526,6 +606,24 @@ mod tests {
             assert!(
                 d_cp > 0.30,
                 "{name}: edit_cursor vs playhead accent too close ({d_cp:.3})"
+            );
+            for kind in cadence_app::view::MacroTargetKind::ALL {
+                let col = theme.macro_target_color(kind);
+                let d_bg = color_distance(col, theme.surface.recessed);
+                assert!(
+                    d_bg > 0.25,
+                    "{name}: MacroTargetKind::{kind:?} color too close to recessed surface ({d_bg:.3})"
+                );
+            }
+            let d_warn_bg = color_distance(theme.badges.warning, theme.surface.recessed);
+            assert!(
+                d_warn_bg > 0.30,
+                "{name}: warning badge too close to recessed surface ({d_warn_bg:.3})"
+            );
+            let d_byp_bg = color_distance(theme.badges.bypass, theme.surface.recessed);
+            assert!(
+                d_byp_bg > 0.25,
+                "{name}: bypass badge too close to recessed surface ({d_byp_bg:.3})"
             );
         }
     }

@@ -15,10 +15,9 @@ impl App {
             },
             selection: SelectionNav {
                 scope: self.scope,
-                pattern: self.selected_pattern,
+                node: self.selected_node,
                 lane: self.selected_lane,
                 placement: self.selected_placement,
-                part: self.selected_part,
                 instrument: self.selected_instrument,
                 channel: self.selected_channel,
             },
@@ -35,7 +34,7 @@ impl App {
         }
     }
     pub(super) fn restore_navigation(&mut self, n: Navigation) {
-        if self.selected_pattern != n.selection.pattern
+        if self.selected_node != n.selection.node
             || self.scope != n.selection.scope
             || self.cursor != n.cursors.step
             || self.arrange_ui.step != n.arrange.step
@@ -54,10 +53,9 @@ impl App {
             self.input.mode = Mode::ArrangementInspect;
         }
         self.scope = n.selection.scope;
-        self.selected_pattern = n.selection.pattern;
+        self.selected_node = n.selection.node;
         self.selected_lane = n.selection.lane;
         self.selected_placement = n.selection.placement;
-        self.selected_part = n.selection.part;
         self.selected_instrument = n.selection.instrument;
         self.selected_channel = n.selection.channel;
         self.cursor = n.cursors.step;
@@ -85,26 +83,26 @@ impl App {
             self.show_deck(deck);
         }
     }
-    pub(super) fn select_library_pattern(&mut self, pattern: Option<Id>) {
-        if self.selected_pattern == pattern {
+    pub(super) fn select_library_node(&mut self, node: Option<Id>) {
+        if self.selected_node == node {
             return;
         }
         self.suspend_follow();
         if matches!(self.scope, EditScope::Placement(_)) && !self.modal.has_search_origin() {
             self.push_back();
         }
-        self.selected_pattern = pattern;
+        self.selected_node = node;
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.source_cursor = 0;
-        if let Some(id) = pattern {
-            self.sync_kit_octave_for_pattern(id, EditScope::Definition, true);
+        if let Some(id) = node {
+            self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         }
     }
     pub(super) fn follow_deck(&mut self) {
         self.sync_view();
     }
-    /// Open the selection's sound, part or channel in a deck, or close the
+    /// Open the selection's sound, lane or channel in a deck, or close the
     /// object deck that has focus.
     pub(super) fn set_deck_visible(&mut self, visible: bool) -> Result<()> {
         if visible {
@@ -124,10 +122,10 @@ impl App {
                 Detail::Channel(self.selected_channel)
             } else if let Some(id) = self.selected_instrument {
                 Detail::Instrument(id)
-            } else if let Some(id) = self.selected_part {
-                Detail::Part(id)
+            } else if let Some(id) = self.selected_lane {
+                Detail::Lane(id)
             } else {
-                bail!("Select a sound, part or channel before opening a deck");
+                bail!("Select a sound, lane or channel before opening a deck");
             };
             self.push_back();
             self.show_detail(target);
@@ -153,8 +151,8 @@ impl App {
 
     pub(crate) fn step_pattern_source(&mut self, delta: isize) {
         let sources = self
-            .selected_pattern_object()
-            .map(|p| p.kind.sources())
+            .selected_node_object()
+            .map(|n| n.body.sources())
             .unwrap_or_default();
         if sources.is_empty() {
             return;
@@ -162,13 +160,13 @@ impl App {
         let next =
             (self.source_cursor as isize + delta).clamp(0, sources.len() as isize - 1) as usize;
         self.source_cursor = next;
-        if let Some(src) = self.pattern(sources[next]) {
+        if let Some(src) = self.node(sources[next]) {
             self.status = format!(
                 "Source {}/{}: {} ({}) · Enter/gs opens",
                 next + 1,
                 sources.len(),
-                src.name,
-                kind_label(&src.kind),
+                src.display_name(),
+                kind_label(&src.body),
             );
         }
     }
@@ -188,14 +186,9 @@ impl App {
                         self.sync_bank_part_selection();
                     }
                 } else {
-                    let patterns = self.visible_patterns();
-                    let pattern = if end {
-                        patterns.last()
-                    } else {
-                        patterns.first()
-                    }
-                    .map(|p| p.id);
-                    self.select_library_pattern(pattern);
+                    let nodes = self.visible_nodes();
+                    let node = if end { nodes.last() } else { nodes.first() }.map(|n| n.id);
+                    self.select_library_node(node);
                 }
             }
             Some(kind) if kind.is_object() => {
@@ -427,17 +420,17 @@ impl App {
         Ok(Outcome::default())
     }
     pub(super) fn normalize_focus(&mut self) {
-        if self
-            .selected_pattern
-            .is_none_or(|id| self.pattern(id).is_none())
-        {
-            self.selected_pattern = self.doc.project().patterns.first().map(|p| p.id);
+        if self.selected_node.is_none_or(|id| self.node(id).is_none()) {
+            let project = self.doc.project();
+            self.selected_node = project
+                .nodes
+                .iter()
+                .find(|n| n.is_named())
+                .or_else(|| project.nodes.first())
+                .map(|n| n.id);
         }
         if self.selected_lane.is_none_or(|id| self.lane(id).is_none()) {
             self.selected_lane = self.doc.project().lanes.first().map(|p| p.id);
-        }
-        if self.selected_part.is_some_and(|id| self.part(id).is_none()) {
-            self.selected_part = None;
         }
         if self
             .selected_placement
@@ -456,22 +449,23 @@ impl App {
         if matches!(self.selected_channel, ChannelRef::Channel(id) if self.channel(id).is_none()) {
             self.selected_channel = ChannelRef::Master;
         }
-        let part_context = match self.scope {
-            EditScope::Placement(id) => self.placement(id).map(|(_, p)| p.part),
+        let placement_context = match self.scope {
+            EditScope::Placement(id) => self.placement(id).map(|(l, p)| (p.node, l.instrument)),
             EditScope::Definition if self.arrange_canvas_focused() => self
                 .selected_placement
-                .and_then(|id| self.placement(id).map(|(_, p)| p.part)),
+                .and_then(|id| self.placement(id).map(|(l, p)| (p.node, l.instrument))),
             _ => None,
         };
-        if let Some((id, pattern, instrument)) =
-            part_context.and_then(|id| self.part(id).map(|b| (id, b.pattern, b.instrument)))
-        {
-            self.selected_part = Some(id);
-            self.selected_pattern = Some(pattern);
+        if let Some((node, instrument)) = placement_context {
+            self.selected_node = Some(node);
             self.selected_instrument = Some(instrument);
+        } else if self.arrange_canvas_focused() {
+            if let Some(inst) = self.selected_lane_object().map(|l| l.instrument) {
+                self.selected_instrument = Some(inst);
+            }
         }
         self.sync_view();
-        if matches!(self.scope,EditScope::Placement(id) if self.placement(id).is_none()) {
+        if matches!(self.scope, EditScope::Placement(id) if self.placement(id).is_none()) {
             self.scope = EditScope::Definition;
         }
         self.cursor = self.cursor.min(self.current_length().saturating_sub(1));
@@ -494,16 +488,16 @@ impl App {
         let count = self.control_descriptors().len();
         self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
     }
-    pub(super) fn select_pattern(&mut self, id: Id) -> Result<()> {
-        ensure!(self.pattern(id).is_some(), "Pattern missing");
+    pub(super) fn select_node(&mut self, id: Id) -> Result<()> {
+        ensure!(self.node(id).is_some(), "Node missing");
         self.suspend_follow();
         self.push_back();
-        self.selected_pattern = Some(id);
+        self.selected_node = Some(id);
         self.show_workspace(Workspace::Pattern);
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.query.clear();
-        self.sync_kit_octave_for_pattern(id, EditScope::Definition, true);
+        self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         Ok(())
     }
     pub(super) fn select_placement(&mut self, id: Id) -> Result<()> {
@@ -519,16 +513,11 @@ impl App {
         self.selected_lane = Some(block.lane);
         self.selected_placement = Some(id);
         self.arrange_ui.step = block.start_step().max(0) as u32;
+        if let Some(lane) = self.lane(block.lane) {
+            self.selected_instrument = Some(lane.instrument);
+        }
         if let Some(p) = block.as_play() {
-            let (pattern, instrument) = {
-                let b = self.part(p.part).context("Part missing")?;
-                (b.pattern, b.instrument)
-            };
-            self.selected_part = Some(p.part);
-            self.selected_pattern = Some(pattern);
-            self.selected_instrument = Some(instrument);
-        } else {
-            self.selected_part = None;
+            self.selected_node = Some(p.node);
         }
         Ok(())
     }
@@ -563,16 +552,25 @@ impl App {
         self.control_cursor = 0;
         Ok(())
     }
-    pub fn open_part(&mut self, id: Id) -> Result<()> {
-        let (pattern, instrument) = {
-            let part = self.part(id).context("Part missing")?;
-            (part.pattern, part.instrument)
+    pub fn open_lane(&mut self, id: Id) -> Result<()> {
+        let (instrument, first_node) = {
+            let lane = self.lane(id).context("Lane missing")?;
+            let node = lane
+                .launch
+                .first()
+                .map(|l| l.node)
+                .or_else(|| lane.placements.first().map(|p| p.node));
+            (lane.instrument, node)
         };
+        self.suspend_follow();
         self.push_back();
-        self.selected_part = Some(id);
-        self.selected_pattern = Some(pattern);
+        self.selected_lane = Some(id);
         self.selected_instrument = Some(instrument);
-        self.show_detail(Detail::Part(id));
+        if let Some(node) = first_node {
+            self.selected_node = Some(node);
+        }
+        self.normalize_arrangement_event();
+        self.show_detail(Detail::Lane(id));
         self.control_cursor = 0;
         Ok(())
     }
@@ -585,8 +583,8 @@ impl App {
     pub fn open_deck(&mut self, deck: DeckKind) -> Result<Outcome> {
         let out = self.focus_docked_deck(deck)?;
         if deck == DeckKind::Pattern {
-            if let Some(id) = self.selected_pattern {
-                self.sync_kit_octave_for_pattern(id, self.scope, true);
+            if let Some(id) = self.selected_node {
+                self.sync_kit_octave_for_node(id, self.scope, true);
             }
         }
         Ok(out)
@@ -636,7 +634,7 @@ impl App {
             self.sync_bank_part_selection();
         }
         self.status = match mode {
-            BankMode::Parts => "Bank · Parts".into(),
+            BankMode::Parts => "Bank · Launch".into(),
             BankMode::Material => "Bank · Material".into(),
         };
     }
@@ -675,10 +673,6 @@ impl App {
 
     pub fn open_groove_browser_view(&mut self, device: Id) -> Result<Outcome> {
         self.open_groove_browser_for(device)
-    }
-
-    pub fn open_mini_editor_view(&mut self) -> Result<Outcome> {
-        self.open_active_mini_editor()
     }
 
     pub fn open_palette_view(&mut self, query: impl Into<String>) {
@@ -783,9 +777,9 @@ impl App {
     pub(super) fn move_selection(&mut self, delta: isize) {
         match self.focused_deck_kind() {
             Some(layout::DeckKind::Bank) => {
-                let ids: Vec<_> = self.visible_patterns().iter().map(|p| p.id).collect();
-                if let Some(id) = move_id(self.selected_pattern, &ids, delta) {
-                    self.select_library_pattern(Some(id));
+                let ids: Vec<_> = self.visible_nodes().iter().map(|n| n.id).collect();
+                if let Some(id) = move_id(self.selected_node, &ids, delta) {
+                    self.select_library_node(Some(id));
                 }
                 return;
             }
@@ -846,23 +840,15 @@ impl App {
                 .map(cadence_core::material::Played::id)
         });
         self.selected_placement = selected;
-        match selected.and_then(|id| self.block(id)) {
-            Some(Block {
-                kind: BlockKind::Play { placement, .. },
-                ..
-            }) => {
-                let part_id = placement.part;
-                let (pattern, instrument) = self
-                    .part(part_id)
-                    .map(|b| (Some(b.pattern), Some(b.instrument)))
-                    .unwrap_or((None, None));
-                self.selected_part = Some(part_id);
-                self.selected_pattern = pattern;
-                self.selected_instrument = instrument;
-            }
-            _ => {
-                self.selected_part = None;
-            }
+        if let Some(inst_id) = self.selected_lane_object().map(|l| l.instrument) {
+            self.selected_instrument = Some(inst_id);
+        }
+        if let Some(Block {
+            kind: BlockKind::Play { placement, .. },
+            ..
+        }) = selected.and_then(|id| self.block(id))
+        {
+            self.selected_node = Some(placement.node);
         }
         self.normalize_arrangement_event();
         if !self.follow.active() {
@@ -899,7 +885,7 @@ impl App {
 
     pub(super) fn open_current(&mut self) -> Result<Outcome> {
         if self.bank_focused() {
-            self.select_pattern(self.selected_pattern.context("Create a pattern first")?)?;
+            self.select_node(self.selected_node.context("Create a node first")?)?;
             return Ok(Outcome::default());
         }
         if self.deck_focused() {
@@ -907,11 +893,11 @@ impl App {
                 return Ok(Outcome::default());
             };
             match control.target {
-                ControlTarget::Pattern(id)
+                ControlTarget::Node(id)
                 | ControlTarget::SongHarmony(id)
-                | ControlTarget::Chain { pattern: id, .. }
-                | ControlTarget::ModulationLink { pattern: id, .. }
-                | ControlTarget::PartParamLink { pattern: id, .. } => self.select_pattern(id)?,
+                | ControlTarget::Chain { node: id, .. }
+                | ControlTarget::ModulationLink { node: id, .. }
+                | ControlTarget::ControlStage { curve: id, .. } => self.select_node(id)?,
                 ControlTarget::Macro(index) => {
                     self.push_back();
                     self.view_state.macro_cursor =
@@ -932,7 +918,7 @@ impl App {
                 ControlTarget::EffectChannel(id) => {
                     return self.begin_workflow(WorkflowKind::MoveEffect(id));
                 }
-                ControlTarget::Part(id) => self.open_part(id)?,
+                ControlTarget::Lane(id) => self.open_lane(id)?,
                 ControlTarget::Placement(id) => {
                     self.push_back();
                     self.set_placement_context(id)?;
@@ -940,9 +926,21 @@ impl App {
                     self.scope = EditScope::Placement(id);
                     self.cursor = 0;
                     self.clamp_note_voice();
-                    if let Some(pat_id) = self.selected_pattern {
-                        self.sync_kit_octave_for_pattern(pat_id, EditScope::Placement(id), true);
+                    if let Some(node_id) = self.selected_node {
+                        self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
                     }
+                }
+                ControlTarget::PlacementContext(id) => {
+                    return self.open_placement_context_picker(id);
+                }
+                ControlTarget::PlacementVoice { placement, slot } => {
+                    return self.begin_placement_voice_value_input(placement, slot, String::new());
+                }
+                ControlTarget::SectionValue { section, address } => {
+                    return self.begin_section_value_input(section, address, String::new());
+                }
+                ControlTarget::InstanceValue { instance, address } => {
+                    return self.begin_instance_value_input(instance, address, String::new());
                 }
                 ControlTarget::Duck(id) => {
                     return self.begin_workflow(WorkflowKind::EditDuck(id));
@@ -990,12 +988,6 @@ impl App {
                 ControlTarget::PlacementOffset(id) => {
                     return self.begin_placement_offset_value_input(id, String::new());
                 }
-                ControlTarget::PartTranspose(id) => {
-                    return self.begin_part_transpose_value_input(id, String::new());
-                }
-                ControlTarget::PartVelocity(id) => {
-                    return self.begin_part_velocity_value_input(id, String::new());
-                }
                 ControlTarget::ChannelOutput(id) => {
                     return self.open_graph_route_channel_picker(id);
                 }
@@ -1030,26 +1022,23 @@ impl App {
             }
             Some(layout::DeckKind::Pattern) => {
                 if self.scope == EditScope::Definition {
-                    let sources = self
-                        .selected_pattern_object()
-                        .map(|p| p.kind.sources())
-                        .unwrap_or_default();
-                    if !sources.is_empty() {
-                        let idx = self.source_cursor.min(sources.len() - 1);
-                        self.source_cursor = idx;
-                        self.select_pattern(sources[idx])?;
-                        return Ok(Outcome::default());
+                    if let Some(node) = self.selected_node_object() {
+                        if matches!(node.body, NodeBody::Apply { .. }) {
+                            let sources = node.body.sources();
+                            if !sources.is_empty() {
+                                let idx = self.source_cursor.min(sources.len() - 1);
+                                self.source_cursor = idx;
+                                self.select_node(sources[idx])?;
+                                return Ok(Outcome::default());
+                            }
+                        }
                     }
                 }
                 if self.value_canvas() {
                     return self.begin_value_input();
                 }
-                if let Some(pat) = self.selected_pattern_object() {
-                    if matches!(pat.kind, PatternKind::Mini { .. }) {
-                        let id = pat.id;
-                        return self.open_mini_editor(id);
-                    }
-                    if matches!(pat.kind, PatternKind::Rhythm { .. }) {
+                if let Some(node) = self.selected_node_object() {
+                    if matches!(node.body, NodeBody::Rhythm { .. }) {
                         return self.toggle_material();
                     }
                 }
@@ -1111,7 +1100,7 @@ impl App {
         }
     }
 
-    /// Channel associated with the currently focused deck's active lane, part, pattern,
+    /// Channel associated with the currently focused deck's active lane, node,
     /// instrument, effect, or channel.
     pub(crate) fn active_track_channel(&self) -> Option<ChannelRef> {
         let instrument = match self.focused_deck_kind() {
@@ -1124,16 +1113,15 @@ impl App {
                 _ => return None,
             },
             Some(layout::DeckKind::Instrument) => self.detail_instrument(),
-            Some(layout::DeckKind::Part) => match self.detail {
-                Detail::Part(id) => self.part(id).map(|p| p.instrument),
+            Some(layout::DeckKind::Lane) => match self.detail {
+                Detail::Lane(id) => self.lane(id).map(|l| l.instrument),
                 _ => None,
             },
             Some(layout::DeckKind::Placement) => match self.detail {
                 Detail::Placement(id) => self
                     .block(id)
-                    .and_then(|b| b.as_play().map(|p| p.part))
-                    .and_then(|part_id| self.part(part_id))
-                    .map(|p| p.instrument),
+                    .and_then(|b| self.lane(b.lane))
+                    .map(|l| l.instrument),
                 _ => None,
             },
             Some(layout::DeckKind::Sample) => self
@@ -1141,91 +1129,104 @@ impl App {
                 .map(|(inst, _, _)| inst)
                 .or_else(|| self.active_instrument()),
             Some(layout::DeckKind::Pattern) => self
-                .selected_pattern
-                .and_then(|pat| self.pattern_instrument_id(pat, self.scope))
+                .selected_node
+                .and_then(|node| self.node_instrument_id(node, self.scope))
                 .or_else(|| self.active_instrument()),
             Some(layout::DeckKind::Arrange) => self
-                .selected_part
-                .and_then(|id| self.part(id))
-                .map(|p| p.instrument)
-                .or_else(|| {
-                    self.selected_lane
-                        .and_then(|id| self.lane(id))
-                        .and_then(|lane| self.lane_instruments(lane).into_iter().next())
-                })
-                .or_else(|| {
-                    self.selected_lane
-                        .is_none()
-                        .then(|| self.active_instrument())
-                        .flatten()
-                }),
-            Some(layout::DeckKind::Bank) => self
-                .selected_part
-                .and_then(|id| self.part(id))
-                .map(|p| p.instrument)
-                .or_else(|| {
-                    self.selected_pattern
-                        .and_then(|pat| self.pattern_instrument_id(pat, EditScope::Definition))
-                })
+                .selected_lane_object()
+                .map(|l| l.instrument)
                 .or_else(|| self.active_instrument()),
+            Some(layout::DeckKind::Bank) => {
+                if self.view_state.bank_mode == BankMode::Parts {
+                    self.doc
+                        .project()
+                        .lanes
+                        .get(self.view_state.bank_lane_idx)
+                        .map(|l| l.instrument)
+                        .or_else(|| self.active_instrument())
+                } else {
+                    self.selected_node
+                        .and_then(|node| self.node_instrument_id(node, EditScope::Definition))
+                        .or_else(|| self.active_instrument())
+                }
+            }
             Some(layout::DeckKind::Graph) => match self.selected_graph_target() {
                 Some(crate::view::GraphTarget::Channel(ch)) => return Some(ch),
                 Some(crate::view::GraphTarget::Effect(dev)) => {
                     return self.effect(dev).map(|(ch, _)| ch);
                 }
                 Some(crate::view::GraphTarget::Instrument(id)) => Some(id),
-                Some(crate::view::GraphTarget::Part(id)) => self.part(id).map(|p| p.instrument),
+                Some(crate::view::GraphTarget::Lane(id)) => self.lane(id).map(|l| l.instrument),
+                Some(crate::view::GraphTarget::Node(id)) => {
+                    self.node_instrument_id(id, EditScope::Definition)
+                }
                 _ => self.active_instrument(),
             },
             _ => self
-                .selected_part
-                .and_then(|id| self.part(id))
-                .map(|p| p.instrument)
+                .selected_lane_object()
+                .map(|l| l.instrument)
                 .or_else(|| self.active_instrument()),
         };
         let inst = instrument.and_then(|id| self.instrument(id))?;
         Some(ChannelRef::Channel(inst.channel))
     }
 
-    /// Resolve the instrument associated with `pattern_id` in `scope`:
-    /// 1. Placement scope -> that placement's part's instrument.
-    /// 2. Currently selected part if it reads `pattern_id` (directly or via derivation).
-    /// 3. Any part reading `pattern_id` (preferring `selected_instrument` and direct readers).
-    /// 4. Unattached pattern (no consuming parts yet) -> active/selected instrument.
-    pub(crate) fn pattern_instrument_id(&self, pattern_id: Id, scope: EditScope) -> Option<Id> {
+    /// Resolve the instrument associated with `node_id` in `scope`:
+    /// 1. Placement scope -> that placement's lane's instrument.
+    /// 2. Currently selected lane if any of its placements/launch slots/section items read `node_id`.
+    /// 3. Any lane reading `node_id` (preferring `selected_instrument` and direct readers).
+    /// 4. Unattached node -> active/selected instrument.
+    pub(crate) fn node_instrument_id(&self, node_id: Id, scope: EditScope) -> Option<Id> {
         if let EditScope::Placement(pid) = scope {
-            if let Some((_, pl)) = self.placement(pid) {
-                if let Some(part) = self.part(pl.part) {
-                    return Some(part.instrument);
-                }
+            if let Some((lane, _)) = self.placement(pid) {
+                return Some(lane.instrument);
             }
         }
         let project = self.doc.project();
-        let reads = |part: &Part| {
-            part.pattern == pattern_id || project.derives_from(part.pattern, pattern_id)
+        let lane_reads_direct = |lane: &Lane| -> bool {
+            lane.placements.iter().any(|p| p.node == node_id)
+                || lane.launch.iter().any(|l| l.node == node_id)
+                || project.sheet_items().any(|item| {
+                    item.lane() == lane.id && item.as_play().is_some_and(|p| p.node == node_id)
+                })
         };
-        if let Some(part) = self.selected_part.and_then(|id| self.part(id)) {
-            if reads(part) {
-                return Some(part.instrument);
+        let lane_reads_derived = |lane: &Lane| -> bool {
+            lane.placements
+                .iter()
+                .any(|p| project.derives_from(p.node, node_id))
+                || lane
+                    .launch
+                    .iter()
+                    .any(|l| project.derives_from(l.node, node_id))
+                || project.sheet_items().any(|item| {
+                    item.lane() == lane.id
+                        && item
+                            .as_play()
+                            .is_some_and(|p| project.derives_from(p.node, node_id))
+                })
+        };
+        if let Some(lane) = self.selected_lane_object() {
+            if lane_reads_direct(lane) || lane_reads_derived(lane) {
+                return Some(lane.instrument);
             }
         }
         let mut direct_first: Option<Id> = None;
         let mut derived_first: Option<Id> = None;
         let mut selected_matches_direct = false;
         let mut selected_matches_derived = false;
-        for part in &project.parts {
-            if part.pattern == pattern_id {
+        for lane in &project.lanes {
+            if lane_reads_direct(lane) {
                 if direct_first.is_none() {
-                    direct_first = Some(part.instrument);
+                    direct_first = Some(lane.instrument);
                 }
-                if self.selected_instrument == Some(part.instrument) {
+                if self.selected_instrument == Some(lane.instrument) {
                     selected_matches_direct = true;
                 }
-            } else if project.derives_from(part.pattern, pattern_id) {
+            } else if lane_reads_derived(lane) {
                 if derived_first.is_none() {
-                    derived_first = Some(part.instrument);
+                    derived_first = Some(lane.instrument);
                 }
-                if self.selected_instrument == Some(part.instrument) {
+                if self.selected_instrument == Some(lane.instrument) {
                     selected_matches_derived = true;
                 }
             }
@@ -1246,22 +1247,19 @@ impl App {
     }
 
     /// Snap the keyboard note octave onto a multi-zone Kit's lowest zone octave when opening
-    /// an empty Notes pattern (`require_empty = true`) or entering Step Insert from an octave
+    /// an empty Notes node (`require_empty = true`) or entering Step Insert from an octave
     /// outside the Kit's `[min_zone..=max_zone]` span (`require_empty = false`).
-    pub(crate) fn sync_kit_octave_for_pattern(
+    pub(crate) fn sync_kit_octave_for_node(
         &mut self,
-        pattern_id: Id,
+        node_id: Id,
         scope: EditScope,
         require_empty: bool,
     ) {
         let project = self.doc.project();
-        if !matches!(
-            project.pattern_type(pattern_id),
-            Ok(cadence_core::material::PatternType::Notes)
-        ) {
+        if !matches!(project.node_type(node_id), Ok(NodeType::Notes)) {
             return;
         }
-        let Some(inst_id) = self.pattern_instrument_id(pattern_id, scope) else {
+        let Some(inst_id) = self.node_instrument_id(node_id, scope) else {
             return;
         };
         let Some(layout) = kit_zone_layout(project, inst_id) else {
@@ -1275,7 +1273,7 @@ impl App {
             EditScope::Placement(pid) => self.placement(pid).map(|(_, pl)| pl),
             EditScope::Definition => None,
         };
-        if require_empty && !pattern_notes_empty(project, pattern_id, placement.as_ref()) {
+        if require_empty && !node_notes_empty(project, node_id, placement.as_ref()) {
             return;
         }
         if require_empty
@@ -1422,21 +1420,21 @@ pub(crate) fn octave_overlaps_range(octave: i8, min_midi: u8, max_midi: u8) -> b
     oct_lo <= max_midi && oct_hi >= min_midi
 }
 
-fn pattern_notes_empty(project: &Project, pattern_id: Id, placement: Option<&Placement>) -> bool {
-    if placement.is_some_and(|pl| pl.exceptions.iter().any(|e| e.value.active)) {
+fn node_notes_empty(project: &Project, node_id: Id, placement: Option<&Placement>) -> bool {
+    if placement.is_some_and(|pl| pl.exceptions.iter().any(|e| !e.events.is_empty())) {
         return false;
     }
-    let Some(pat) = project.pattern(pattern_id) else {
+    let Some(node) = project.node(node_id) else {
         return true;
     };
-    match &pat.kind {
-        PatternKind::Notes { steps } => steps.iter().all(|s| !s.active),
+    match &node.body {
+        NodeBody::Notes { events, .. } => events.is_empty(),
         _ => {
-            let len = project.pattern_period(pattern_id).unwrap_or(16).min(64) as i64;
+            let len = project.node_period(node_id).unwrap_or(16).min(64) as i64;
             (0..len).all(|t| {
                 !matches!(
-                    project.evaluate_pattern(pattern_id, t),
-                    Ok(PatternValue::Notes(s)) if s.active
+                    project.evaluate_node(node_id, t),
+                    Ok(NodeValue::Notes(events)) if !events.is_empty()
                 )
             })
         }
@@ -1446,8 +1444,8 @@ fn pattern_notes_empty(project: &Project, pattern_id: Id, placement: Option<&Pla
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Part, Pattern, PatternKind, Project};
-    use cadence_core::music::{Pitch, Step};
+    use cadence_core::material::{InstrumentInstance, Lane, Launchable, Node, NodeBody, Project};
+    use cadence_core::music::{NoteEvent, Pitch};
     use cadence_core::rack::{RackPatch, RackZone};
 
     fn make_drum_kit_rack(kit_name: &str, pads: &[(u8, &str)]) -> RackPatch {
@@ -1533,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_kit_pattern_auto_sets_octave_and_step_insert_snaps_only_when_out_of_range() {
+    fn empty_kit_node_auto_sets_octave_and_step_insert_snaps_only_when_out_of_range() {
         let mut project = Project::empty();
         let ch_id = 1;
         project
@@ -1568,71 +1566,49 @@ mod tests {
             channel: ch_id,
             rack: make_drum_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
         });
-        let empty_pat_id = 20;
-        let nonempty_pat_id = 21;
-        let wide_pat_id = 22;
-        project.patterns.push(Pattern {
-            id: empty_pat_id,
-            name: "Empty Drums".into(),
-            kind: PatternKind::Notes {
-                steps: vec![Step::default(); 16],
+        let empty_node_id = 20;
+        let nonempty_node_id = 21;
+        let wide_node_id = 22;
+        project.nodes.push(Node::named(
+            empty_node_id,
+            "Empty Drums",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: Vec::new(),
             },
-        });
-        let mut filled = vec![Step::default(); 16];
-        filled[0] = Step {
-            active: true,
-            pitch: Pitch::Midi(36),
-            velocity: 0.9,
-            gate: 0.5,
-            ..Step::default()
-        };
-        project.patterns.push(Pattern {
-            id: nonempty_pat_id,
-            name: "Kick Groove".into(),
-            kind: PatternKind::Notes {
-                steps: filled.clone(),
+        ));
+        let filled = vec![NoteEvent::midi(0, 36).with_velocity(0.9).with_gate(0.5)];
+        project.nodes.push(Node::named(
+            nonempty_node_id,
+            "Kick Groove",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: filled.clone(),
             },
-        });
-        project.patterns.push(Pattern {
-            id: wide_pat_id,
-            name: "808 Groove".into(),
-            kind: PatternKind::Notes { steps: filled },
-        });
-        project.parts.push(Part {
-            id: 30,
-            name: "Drums Empty".into(),
-            pattern: empty_pat_id,
-            instrument: kit_id,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        });
-        project.parts.push(Part {
-            id: 31,
-            name: "Drums Filled".into(),
-            pattern: nonempty_pat_id,
-            instrument: kit_id,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        });
-        project.parts.push(Part {
-            id: 32,
-            name: "808 Part".into(),
-            pattern: wide_pat_id,
-            instrument: wide_kit_id,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        });
+        ));
+        project.nodes.push(Node::named(
+            wide_node_id,
+            "808 Groove",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: filled,
+            },
+        ));
+        let mut kit_lane = Lane::new(30, "Drums", kit_id);
+        kit_lane.launch.push(Launchable::new(empty_node_id));
+        kit_lane.launch.push(Launchable::new(nonempty_node_id));
+        project.lanes.push(kit_lane);
+        let mut wide_lane = Lane::new(31, "808", wide_kit_id);
+        wide_lane.launch.push(Launchable::new(wide_node_id));
+        project.lanes.push(wide_lane);
 
         let mut app = App::new_in_memory(project, "kit-octave.json".into()).unwrap();
         app.selected_instrument = Some(kit_id);
         assert_eq!(app.note_octave(), 4);
 
-        // Selecting an empty Kit pattern immediately snaps keyboard octave to 2 (C2 Kick).
-        app.apply(Action::SelectPattern {
-            pattern: empty_pat_id,
+        // Selecting an empty Kit node immediately snaps keyboard octave to 2 (C2 Kick).
+        app.apply(Action::SelectNode {
+            node: empty_node_id,
         })
         .unwrap();
         assert_eq!(app.note_octave(), 2);
@@ -1640,18 +1616,19 @@ mod tests {
         // Entering Step Insert and pressing `z` writes MIDI 36 (C2 Kick) immediately.
         app.set_step_insert_mode().unwrap();
         app.press_keys(["z"]).unwrap();
-        let PatternKind::Notes { steps } = &app.pattern(empty_pat_id).unwrap().kind else {
+        let NodeBody::Notes { events, .. } = &app.node(empty_node_id).unwrap().body else {
             panic!("expected Notes");
         };
-        assert!(steps[0].active);
-        assert_eq!(steps[0].pitch, Pitch::Midi(36));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].step, 0);
+        assert_eq!(events[0].pitch, Pitch::Midi(36));
         app.press_keys(["Esc"]).unwrap();
 
-        // Opening a non-empty Kit pattern while octave is 4 (outside 36..=46), then entering
+        // Opening a non-empty Kit node while octave is 4 (outside 36..=46), then entering
         // Step Insert snaps octave to 2.
         app.input.octave = 4;
-        app.apply(Action::SelectPattern {
-            pattern: nonempty_pat_id,
+        app.apply(Action::SelectNode {
+            node: nonempty_node_id,
         })
         .unwrap();
         assert_eq!(app.note_octave(), 4);
@@ -1661,10 +1638,8 @@ mod tests {
 
         // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved on Step Insert.
         app.selected_instrument = Some(wide_kit_id);
-        app.apply(Action::SelectPattern {
-            pattern: wide_pat_id,
-        })
-        .unwrap();
+        app.apply(Action::SelectNode { node: wide_node_id })
+            .unwrap();
         app.input.octave = 3;
         app.set_step_insert_mode().unwrap();
         assert_eq!(app.note_octave(), 3);

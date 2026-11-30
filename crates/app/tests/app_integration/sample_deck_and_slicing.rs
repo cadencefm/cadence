@@ -254,21 +254,21 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
 }
 
 #[test]
-fn slice_to_rack_kit_creates_chromatic_kit_pattern_and_undoes_atomically() {
+fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
     let (_dir, mut app) = app_with_temp_sampler("kit_break.wav", true);
     let inst_count_before = app.project().instruments.len();
-    let pat_count_before = app.project().patterns.len();
+    let node_count_before = app.project().nodes.len();
     let lane_count_before = app.project().lanes.len();
     let snapshot_before = app.project().clone();
 
-    // Open Sample Deck -> `K` opens Slice-to-Kit picker -> `1` creates New Kit + Slice Pattern!
+    // Open Sample Deck -> `K` opens Slice-to-Kit picker -> `1` creates New Kit + Slice Node!
     app.press_keys([cadence_app::KeyStep::text("gwK1")])
         .unwrap();
 
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
     assert_eq!(app.rack_ui.tab, RackTab::Zones);
     assert_eq!(app.project().instruments.len(), inst_count_before + 1);
-    assert_eq!(app.project().patterns.len(), pat_count_before + 1);
+    assert_eq!(app.project().nodes.len(), node_count_before + 1);
     assert_eq!(app.project().lanes.len(), lane_count_before + 1);
 
     let kit = app.project().instruments.last().unwrap();
@@ -289,21 +289,20 @@ fn slice_to_rack_kit_creates_chromatic_kit_pattern_and_undoes_atomically() {
     // Verify all 4 kit zones have their samples loaded and ready!
     assert!(app.ready());
 
-    // Verify the generated sequential slice pattern has 4 active notes!
-    let pat = app.project().patterns.last().unwrap();
-    match &pat.kind {
-        cadence_core::material::PatternKind::Notes { steps } => {
-            let active_count = steps.iter().filter(|s| s.active).count();
-            assert_eq!(active_count, 4);
+    // Verify the generated sequential slice node has 4 active notes!
+    let node = app.project().nodes.last().unwrap();
+    match &node.body {
+        cadence_core::material::NodeBody::Notes { events, .. } => {
+            assert_eq!(events.len(), 4);
         }
-        other => panic!("expected Notes pattern, got {other:?}"),
+        other => panic!("expected Notes node, got {other:?}"),
     }
 
-    // Single `u` (Undo) cleanly reverts the ENTIRE Slice-to-Kit + Pattern + Lane + Placement transaction!
+    // Single `u` (Undo) cleanly reverts the ENTIRE Slice-to-Kit + Node + Lane + Placement transaction!
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project(), &snapshot_before);
 
-    // Typed SliceToRackKit replacing the existing Sampler instrument without creating a pattern.
+    // Typed SliceToRackKit replacing the existing Sampler instrument without creating a node.
     let target_inst = app.project().instruments.last().unwrap().id;
     let zone_id = app.instrument(target_inst).unwrap().rack.zones[0].id;
     let mod_id = app.instrument(target_inst).unwrap().rack.zones[0].modules[0].id;
@@ -326,7 +325,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_pattern_and_undoes_atomically() {
         zone: zone_id,
         module: mod_id,
         replace_existing: true,
-        create_pattern: false,
+        create_node: false,
         choke_group: Some(1),
         kit_name: None,
     })

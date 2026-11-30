@@ -4,38 +4,41 @@ use cadence_core::{
         ArrangementRequest, EventCursor, EventKey, MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS,
     },
     material::{
-        Exception, InstrumentInstance, Lane, LanePart, LiveFlags, ParameterLink, Part, Pattern,
-        PatternKind, PatternValue, PhaseMode, Placement, Project, ValuePoint, ValueUnit,
+        InstrumentInstance, Lane, Launchable, LiveFlags, Node, NodeBody, NodeValue, PhaseMode,
+        Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
     mixer::{Channel, ChannelKind, ChannelRef},
-    music::{ChordTone, Step, StepCondition},
-    params::{InstrumentParam, RackParam, ValueMode},
+    music::{ChordTone, NoteEvent, Pitch, StepChange, StepCondition},
+    params::ValueMode,
     rack::RackPatch,
 };
-fn note(degree: i16, gate: f32) -> Step {
-    Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(degree + 1),
-        velocity: 0.8,
-        gate,
-        ..Step::default()
-    }
+
+fn note(step: u32, degree: i16, gate: f32) -> NoteEvent {
+    NoteEvent::degree(step, degree + 1)
+        .with_velocity(0.8)
+        .with_gate(gate)
 }
+
 fn fixture() -> Project {
     let mut project = Project::empty();
     project.bars = 8;
-    project.patterns = vec![
-        Pattern {
-            id: 1,
-            name: "Motif".into(),
-            kind: PatternKind::Notes {
-                steps: [0, 2, 4, 7, 6].into_iter().map(|d| note(d, 3.5)).collect(),
+    project.nodes = vec![
+        Node::named(
+            1,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 5,
+                events: [0, 2, 4, 7, 6]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(step, d)| note(step as u32, d, 3.5))
+                    .collect(),
             },
-        },
-        Pattern {
-            id: 2,
-            name: "Harmony".into(),
-            kind: PatternKind::Values {
+        ),
+        Node::named(
+            2,
+            "Harmony",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 64,
                 mode: ValueMode::Hold,
@@ -44,26 +47,30 @@ fn fixture() -> Project {
                     .map(|(step, value)| ValuePoint { step, value })
                     .collect(),
             },
-        },
-        Pattern {
-            id: 3,
-            name: "Moving".into(),
-            kind: PatternKind::AddDegrees {
-                notes: 1,
-                values: 2,
+        ),
+        Node::named(
+            3,
+            "Moving",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: 1,
+                side: vec![2],
             },
-        },
-        Pattern {
-            id: 4,
-            name: "Higher".into(),
-            kind: PatternKind::Transpose {
-                source: 3,
-                semitones: 12,
+        ),
+        Node::named(
+            4,
+            "Higher",
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 12 },
+                bypassed: false,
+                main: 3,
+                side: Vec::new(),
             },
-        },
+        ),
     ];
-    for (channel, instrument, part, lane, placement, pattern) in
-        [(20, 21, 22, 23, 24, 4), (30, 31, 32, 33, 34, 1)]
+    for (channel, instrument, lane_id, placement_id, node_id) in
+        [(20, 21, 23, 24, 4), (30, 31, 33, 34, 1)]
     {
         project.mixer.channels.push(Channel::new(
             channel,
@@ -76,18 +83,17 @@ fn fixture() -> Project {
             rack: RackPatch::default_synth(),
             channel,
         });
-        project
-            .parts
-            .push(Part::new(part, format!("Part{part}"), pattern, instrument));
-        project.lanes.push(Lane {
-            id: lane,
-            name: format!("Lane{lane}"),
-            parts: vec![LanePart::new(part)],
-            placements: vec![Placement::new(placement, part, 0, 128)],
-        });
+        let mut lane = Lane::new(lane_id, format!("Lane{lane_id}"), instrument);
+        lane.launch.push(Launchable::new(node_id));
+        lane.placements
+            .push(Placement::new(placement_id, node_id, 0, 128));
+        project.lanes.push(lane);
     }
-    project.parts[0].transpose = -3;
-    project.parts[0].velocity_scale = 0.5;
+    project.lanes[0].voice = VoiceSlots {
+        transpose: Some(-3),
+        dynamics: Some(0.5),
+        feel: None,
+    };
     let placement = &mut project.lanes[0].placements[0];
     placement.start_step = 16;
     placement.length_steps = 48;
@@ -95,6 +101,7 @@ fn fixture() -> Project {
     placement.offset_steps = -3;
     project
 }
+
 fn request(start_step: u32, step_count: usize, lane: Option<u64>) -> ArrangementRequest {
     ArrangementRequest {
         start_step,
@@ -104,7 +111,7 @@ fn request(start_step: u32, step_count: usize, lane: Option<u64>) -> Arrangement
 }
 
 #[test]
-fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms() {
+fn viewport_notes_match_compiler_with_independent_clocks_and_voice_transforms() {
     let project = fixture();
     let flags = LiveFlags::default();
     let before = project.clone();
@@ -119,8 +126,8 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
         .iter()
         .find(|n| n.lane == 23 && n.key.song_step == 43)
         .unwrap();
-    // Restart local27 - offset3 =24; Motif[4]=6; Harmony[24]=-2;
-    // scale degree4 at D4 is A4, then source+12 and part-3 give F#5.
+    // Restart local 27 - offset 3 = 24; Motif[4]=6; Harmony[24]=-2;
+    // scale degree 4 at D4 is A4, then source +12 and lane voice -3 give F#5.
     assert_eq!(
         (
             event.pattern_time,
@@ -136,9 +143,10 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
             .resolve_placement(event.key.placement, event.local_step)
             .unwrap();
         assert!(sample.eligible);
-        assert_eq!(event.midi, project.midi_of(sample.value.pitch));
-        assert_eq!(event.velocity, sample.value.velocity);
-        assert_eq!(event.gate, sample.value.gate);
+        let ev = &sample.events[usize::from(event.key.sub_step)];
+        assert_eq!(event.midi, project.midi_of(ev.pitch));
+        assert_eq!(event.velocity, ev.velocity);
+        assert_eq!(event.gate, ev.gate);
     }
     let source_event = event_by_key(
         &project,
@@ -160,7 +168,7 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
         inspection
             .sources
             .iter()
-            .find(|s| s.pattern == 1)
+            .find(|s| s.node == 1)
             .unwrap()
             .step,
         2
@@ -169,7 +177,7 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
         inspection
             .sources
             .iter()
-            .find(|s| s.pattern == 2)
+            .find(|s| s.node == 2)
             .unwrap()
             .step,
         61
@@ -180,31 +188,21 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_binding_transforms(
 fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    let PatternKind::Notes { steps } = &mut project.patterns[0].kind else {
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    for s in steps.iter_mut() {
-        s.active = false;
-    }
-    steps[0] = note(0, 1.0);
-    steps[0].chord = vec![
+    *events = vec![note(0, 0, 1.0).with_chord(vec![
         ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 3,
-                accidental: 0,
-            },
+            pitch: Pitch::degree(3),
             velocity: 0.6,
             gate: 7.5,
         },
         ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 5,
-                accidental: 0,
-            },
+            pitch: Pitch::degree(5),
             velocity: 0.3,
             gate: 16.0,
         },
-    ];
+    ])];
     project.lanes[1].placements[0].length_steps = 16;
     let compiled = project.compile().unwrap();
     let page = arrangement_notes(&project, &compiled, &flags, request(16, 16, Some(33))).unwrap();
@@ -222,7 +220,7 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
         .any(|n| n.key.song_step == 5 && n.key.tone == 2));
     assert!(
         !page.notes.iter().any(|n| n.key.song_step == 0),
-        "gate ending at16 does not overlap page16"
+        "gate ending at 16 does not overlap page 16"
     );
     let at = event_at(&project, &compiled, &flags, 33, 17, Some(incoming.midi))
         .unwrap()
@@ -242,37 +240,40 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
 fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    project.patterns.push(Pattern {
-        id: 5,
-        name: "Pan".into(),
-        kind: PatternKind::SeededValues {
+    project.nodes.push(Node::named(
+        5,
+        "Pan",
+        NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 16,
             seed: 17,
             min: 0.2,
             max: 0.8,
         },
-    });
-    project.parts[0].parameter_links.push(ParameterLink {
-        target: InstrumentParam::Rack {
-            param: RackParam::Pan,
+    ));
+    project.nodes.push(Node::named(
+        6,
+        "Panned Higher",
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "pan".into(),
+            },
+            bypassed: false,
+            main: 4,
+            side: vec![5],
         },
-        pattern: 5,
-    });
-    project.lanes[0].placements[0].exceptions.push(Exception {
-        step: 27,
-        value: Step {
-            chord: vec![ChordTone {
-                pitch: cadence_core::music::Pitch::Degree {
-                    degree: 8,
-                    accidental: 0,
-                },
+    ));
+    project.lanes[0].placements[0].node = 6;
+    project.lanes[0].placements[0]
+        .exceptions
+        .push(StepChange::events(
+            27,
+            vec![note(27, 0, 12.0).with_chord(vec![ChordTone {
+                pitch: Pitch::degree(8),
                 velocity: 0.9,
                 gate: 9.0,
-            }],
-            ..note(0, 12.0)
-        },
-    });
+            }])],
+        ));
     let compiled = project.compile().unwrap();
     let key = EventKey {
         placement: 24,
@@ -290,58 +291,60 @@ fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources
         ),
         (71, 0.45, 9.0)
     );
-    assert!(inspection
-        .sources
-        .iter()
-        .filter(|s| s.pattern != 5)
-        .all(|s| s.displaced));
-    let pan = inspection.sources.iter().find(|s| s.pattern == 5).unwrap();
-    assert!(!pan.displaced);
-    assert!(pan.role.starts_with("Per-note"));
+    // Placement exceptions replace the entire node chain at that step, so every traced
+    // upstream node (including the Control stage and its side curve) is marked displaced.
+    assert!(inspection.sources.iter().all(|s| s.displaced));
+    let pan = inspection.sources.iter().find(|s| s.node == 5).unwrap();
+    assert_eq!(pan.role, "Control pan");
     assert_eq!((pan.time, pan.step), (24, 8));
-    assert_eq!(pan.value, project.evaluate_pattern(5, 24).unwrap());
-    assert!(
-        !event_by_key(
-            &project,
-            &compiled,
-            &flags,
-            EventKey {
-                placement: 24,
-                song_step: 42,
-                sub_step: 0,
-                tone: 0
-            }
-        )
-        .unwrap()
-        .unwrap()
-        .local_exception
-    );
+    assert_eq!(pan.value, project.evaluate_node(5, 24).unwrap());
+
+    // An adjacent non-exception step is not displaced and traces the active Control curve.
+    let regular = inspect_event(
+        &project,
+        &compiled,
+        &flags,
+        EventKey {
+            placement: 24,
+            song_step: 42,
+            sub_step: 0,
+            tone: 0,
+        },
+    )
+    .unwrap();
+    assert!(!regular.note.local_exception);
+    assert!(regular.sources.iter().all(|s| !s.displaced));
+    let regular_pan = regular.sources.iter().find(|s| s.node == 5).unwrap();
+    assert_eq!(regular_pan.role, "Control pan");
+    assert_eq!((regular_pan.time, regular_pan.step), (23, 7));
 }
 
 #[test]
 fn conditions_masks_and_lane_activation_match_the_finite_scheduled_song() {
     let mut project = fixture();
     let mut flags = LiveFlags::default();
-    let PatternKind::Notes { steps } = &mut project.patterns[0].kind else {
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    steps[0].condition = StepCondition { turn: 2, every: 2 };
-    project.patterns.push(Pattern {
-        id: 5,
-        name: "Mask".into(),
-        kind: PatternKind::Rhythm {
+    events[0].condition = StepCondition { turn: 2, every: 2 };
+    project.nodes.push(Node::named(
+        5,
+        "Mask",
+        NodeBody::Rhythm {
             steps: vec![true, false],
         },
-    });
-    project.patterns.push(Pattern {
-        id: 6,
-        name: "Gated".into(),
-        kind: PatternKind::Mask {
-            notes: 1,
-            rhythm: 5,
+    ));
+    project.nodes.push(Node::named(
+        6,
+        "Gated",
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            bypassed: false,
+            main: 1,
+            side: vec![5],
         },
-    });
-    project.parts[1].pattern = 6;
+    ));
+    project.lanes[1].placements[0].node = 6;
     let compiled = project.compile().unwrap();
     let events = arrangement_notes(&project, &compiled, &flags, request(0, 16, Some(33))).unwrap();
     assert!(!events.notes.iter().any(|n| n.key.song_step == 0));
@@ -393,21 +396,14 @@ fn conditions_masks_and_lane_activation_match_the_finite_scheduled_song() {
 fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    let PatternKind::Notes { steps } = &mut project.patterns[0].kind else {
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    for s in steps.iter_mut() {
-        s.active = false;
-    }
-    steps[0] = note(0, 1.0);
-    steps[0].chord.push(ChordTone {
-        pitch: cadence_core::music::Pitch::Degree {
-            degree: 5,
-            accidental: 0,
-        },
+    *events = vec![note(0, 0, 1.0).with_chord(vec![ChordTone {
+        pitch: Pitch::degree(5),
         velocity: 0.7,
         gate: 1.0,
-    });
+    }])];
     let compiled = project.compile().unwrap();
     let cursor = |song_step, tone| EventCursor {
         lane: 33,
@@ -460,15 +456,17 @@ fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
 fn shared_source_dags_are_traced_as_bounded_references() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    project.patterns.push(Pattern {
-        id: 5,
-        name: "Shared mask".into(),
-        kind: PatternKind::Mask {
-            notes: 1,
-            rhythm: 1,
+    project.nodes.push(Node::named(
+        5,
+        "Shared mask",
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            bypassed: false,
+            main: 1,
+            side: vec![1],
         },
-    });
-    project.parts[1].pattern = 5;
+    ));
+    project.lanes[1].placements[0].node = 5;
     let compiled = project.compile().unwrap();
     let inspection = inspect_event(
         &project,
@@ -494,10 +492,7 @@ fn shared_source_dags_are_traced_as_bounded_references() {
     assert_eq!(inspection.sources[1].role, "Notes");
     assert_eq!(inspection.sources[2].role, "Mask");
     assert_eq!(inspection.sources[1].value, inspection.sources[2].value);
-    assert!(matches!(
-        inspection.sources[0].value,
-        PatternValue::Notes(_)
-    ));
+    assert!(matches!(inspection.sources[0].value, NodeValue::Notes(_)));
 }
 
 #[test]
@@ -507,24 +502,24 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     project.bars = 32;
     project.lanes.clear();
     project.instruments.clear();
-    project.parts.clear();
     project.mixer.channels.clear();
-    let mut dense = note(0, 16.0);
-    dense.chord = (1..=5)
-        .map(|i| ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: i + 1,
-                accidental: 0,
-            },
-            velocity: 0.5,
-            gate: 16.0,
-        })
-        .collect();
-    project.patterns = vec![Pattern {
-        id: 1,
-        name: "Dense".into(),
-        kind: PatternKind::Notes { steps: vec![dense] },
-    }];
+    let dense = note(0, 0, 16.0).with_chord(
+        (1..=5)
+            .map(|i| ChordTone {
+                pitch: Pitch::degree(i + 1),
+                velocity: 0.5,
+                gate: 16.0,
+            })
+            .collect(),
+    );
+    project.nodes = vec![Node::named(
+        1,
+        "Dense",
+        NodeBody::Notes {
+            length_steps: 1,
+            events: vec![dense],
+        },
+    )];
     for i in 0..16 {
         let id = 10 + i * 5;
         project
@@ -537,15 +532,10 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
             rack: RackPatch::default_synth(),
             channel: id,
         });
-        project
-            .parts
-            .push(Part::new(id + 2, format!("Part{i}"), 1, id + 1));
-        project.lanes.push(Lane {
-            id: id + 3,
-            name: format!("Lane{i}"),
-            parts: vec![LanePart::new(id + 2)],
-            placements: vec![Placement::new(id + 4, id + 2, 0, 512)],
-        });
+        let mut lane = Lane::new(id + 3, format!("Lane{i}"), id + 1);
+        lane.launch.push(Launchable::new(1));
+        lane.placements.push(Placement::new(id + 4, 1, 0, 512));
+        project.lanes.push(lane);
     }
     let compiled = project.compile().unwrap();
     let projection = arrangement_notes(
@@ -599,37 +589,45 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
 #[test]
 fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
     let mut project = fixture();
-    project.bars = 64; // 1024 steps (full Afterglow horizon)
-    project.patterns.push(Pattern {
-        id: 10,
-        name: "Mini Triplets".into(),
-        kind: PatternKind::Mini {
-            code: "[c4 e4 g4] d4 [f4 a4] ~".into(),
-            steps: 4,
+    project.bars = 64; // 1024 steps
+    project.nodes.push(Node::named(
+        10,
+        "Substep Triplets",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                NoteEvent::midi(0, 60).with_offset(0.0),
+                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0),
+                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0),
+                NoteEvent::midi(1, 62),
+                NoteEvent::midi(2, 65).with_offset(0.0),
+                NoteEvent::midi(2, 69).with_offset(0.5),
+            ],
         },
-    });
-    project.patterns.push(Pattern {
-        id: 11,
-        name: "Ratchet 3x".into(),
-        kind: PatternKind::Ratchet {
-            source: 1,
-            count: 3,
+    ));
+    project.nodes.push(Node::named(
+        11,
+        "Ratchet 3x",
+        NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 3 },
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
         },
-    });
-    project.patterns.push(Pattern {
-        id: 12,
-        name: "Swung Motif".into(),
-        kind: PatternKind::Swing {
-            source: 1,
-            amount: 0.35,
+    ));
+    project.nodes.push(Node::named(
+        12,
+        "Swung Motif",
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.35 },
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
         },
-    });
-    project.parts[0].pattern = 10;
-    project.parts[0].transpose = 0;
-    project.parts[0].velocity_scale = 1.0;
-    project.lanes[0].placements = vec![Placement::new(24, 22, 0, 1024)];
-    project.parts[1].pattern = 11;
-    project.lanes[1].placements = vec![Placement::new(34, 32, 0, 1024)];
+    ));
+    project.lanes[0].voice = VoiceSlots::default();
+    project.lanes[0].placements = vec![Placement::new(24, 10, 0, 1024)];
+    project.lanes[1].placements = vec![Placement::new(34, 11, 0, 1024)];
 
     let flags = LiveFlags::default();
     let compiled = project.compile().unwrap();
@@ -637,24 +635,24 @@ fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
     let wide = arrangement_notes(&project, &compiled, &flags, request(0, 1024, None)).unwrap();
     assert_eq!(wide.step_count, 1024);
 
-    // Step 0 of Mini `[c4 e4 g4]` must produce 3 distinct pitches at 3 distinct offsets!
-    let step0_mini: Vec<_> = wide
+    // Step 0 triplets produce 3 distinct pitches at 3 distinct sub-step offsets.
+    let step0_triplets: Vec<_> = wide
         .notes
         .iter()
         .filter(|n| n.lane == 23 && n.key.song_step == 0)
         .collect();
-    assert_eq!(step0_mini.len(), 3, "expected 3 sub-step mini notes");
+    assert_eq!(step0_triplets.len(), 3, "expected 3 sub-step notes");
     assert_eq!(
-        step0_mini.iter().map(|n| n.midi).collect::<Vec<_>>(),
+        step0_triplets.iter().map(|n| n.midi).collect::<Vec<_>>(),
         vec![60, 64, 67]
     );
-    assert!(step0_mini[0].offset < 0.01);
-    assert!((step0_mini[1].offset - 1.0 / 3.0).abs() < 0.02);
-    assert!((step0_mini[2].offset - 2.0 / 3.0).abs() < 0.02);
-    assert!(step0_mini[2].start_step() > step0_mini[1].start_step());
-    assert!(step0_mini[1].start_step() > step0_mini[0].start_step());
+    assert!(step0_triplets[0].offset < 0.01);
+    assert!((step0_triplets[1].offset - 1.0 / 3.0).abs() < 0.02);
+    assert!((step0_triplets[2].offset - 2.0 / 3.0).abs() < 0.02);
+    assert!(step0_triplets[2].start_step() > step0_triplets[1].start_step());
+    assert!(step0_triplets[1].start_step() > step0_triplets[0].start_step());
 
-    // Step 0 of Ratchet 3x must produce 3 distinct offsets on lane 33!
+    // Step 0 of Ratchet 3x produces 3 distinct offsets on lane 33.
     let step0_ratchet: Vec<_> = wide
         .notes
         .iter()
@@ -666,7 +664,7 @@ fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
     assert!((step0_ratchet[2].offset - 2.0 / 3.0).abs() < 0.02);
 
     // Verify Swing preserves fractional offset on odd 16th steps.
-    project.parts[1].pattern = 12;
+    project.lanes[1].placements[0].node = 12;
     let swung_compiled = project.compile().unwrap();
     let swung =
         arrangement_notes(&project, &swung_compiled, &flags, request(0, 8, Some(33))).unwrap();
@@ -682,33 +680,42 @@ fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
 fn substep_event_keys_navigation_and_temporal_source_inspection() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    project.patterns.push(Pattern {
-        id: 10,
-        name: "Mini Triplets".into(),
-        kind: PatternKind::Mini {
-            code: "[c4 e4 g4] d4 ~ ~".into(),
-            steps: 4,
+    project.nodes.push(Node::named(
+        10,
+        "Substep Triplets",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                NoteEvent::midi(0, 60).with_offset(0.0),
+                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0),
+                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0),
+                NoteEvent::midi(1, 62),
+            ],
         },
-    });
-    project.patterns.push(Pattern {
-        id: 11,
-        name: "Shifted Motif".into(),
-        kind: PatternKind::Shift {
-            source: 1,
-            steps: 2,
+    ));
+    project.nodes.push(Node::named(
+        11,
+        "Shifted Motif",
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 2 },
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
         },
-    });
-    project.patterns.push(Pattern {
-        id: 12,
-        name: "Reversed Motif".into(),
-        kind: PatternKind::Reverse { source: 1 },
-    });
-    project.parts[0].pattern = 10;
-    project.parts[0].transpose = 0;
-    project.parts[0].velocity_scale = 1.0;
-    project.lanes[0].placements = vec![Placement::new(24, 22, 0, 16)];
-    project.parts[1].pattern = 11;
-    project.lanes[1].placements = vec![Placement::new(34, 32, 0, 16)];
+    ));
+    project.nodes.push(Node::named(
+        12,
+        "Reversed Motif",
+        NodeBody::Apply {
+            op: TransformOp::Reverse,
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
+        },
+    ));
+    project.lanes[0].voice = VoiceSlots::default();
+    project.lanes[0].placements = vec![Placement::new(24, 10, 0, 16)];
+    project.lanes[1].placements = vec![Placement::new(34, 11, 0, 16)];
 
     let compiled = project.compile().unwrap();
     let page = arrangement_notes(&project, &compiled, &flags, request(0, 4, Some(23))).unwrap();
@@ -801,7 +808,7 @@ fn substep_event_keys_navigation_and_temporal_source_inspection() {
         },
     )
     .unwrap();
-    let shift_src = shift_insp.sources.iter().find(|s| s.pattern == 1).unwrap();
+    let shift_src = shift_insp.sources.iter().find(|s| s.node == 1).unwrap();
     assert_eq!(
         (shift_src.time, shift_src.step),
         (-1, 4),
@@ -809,7 +816,7 @@ fn substep_event_keys_navigation_and_temporal_source_inspection() {
     );
 
     // inspect_event traces exact transformed child time and step through Reverse (period 5).
-    project.parts[1].pattern = 12;
+    project.lanes[1].placements[0].node = 12;
     let rev_compiled = project.compile().unwrap();
     let rev_insp = inspect_event(
         &project,
@@ -823,7 +830,7 @@ fn substep_event_keys_navigation_and_temporal_source_inspection() {
         },
     )
     .unwrap();
-    let rev_src = rev_insp.sources.iter().find(|s| s.pattern == 1).unwrap();
+    let rev_src = rev_insp.sources.iter().find(|s| s.node == 1).unwrap();
     assert_eq!(
         (rev_src.time, rev_src.step),
         (3, 3),

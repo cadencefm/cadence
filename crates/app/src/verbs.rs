@@ -1,52 +1,22 @@
-//! Verbs on object decks. A placement's deck is a verb sheet: its properties
-//! open with Enter, and single keys act on the placement. Every verb is one
-//! undoable edit that changes only this placement; other uses of its pattern,
-//! part and sound stay as they are.
+//! Verbs on object decks. A placement or lane deck is a verb sheet: its properties
+//! open with Enter, and single keys act on the placement, lane, or chain. Every verb is one
+//! undoable edit with explicit scope.
 use super::*;
 
-/// What the replace picker swaps on a placement.
+/// What the replace picker swaps on a placement or lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Replace {
-    Pattern,
+    Node,
     Instrument,
 }
 
 impl App {
     pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
-        let what = if matches!(
-            self.selected_control().map(|c| c.target),
-            Some(ControlTarget::Instrument(_))
-        ) {
-            Replace::Instrument
-        } else {
-            Replace::Pattern
-        };
-        self.open_replace(id, what)
-    }
-
-    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((_, placement)) = self.placement(id) else {
-            return Ok(Outcome::default());
-        };
-        let Some(part) = self.part(placement.part) else {
-            return Ok(Outcome::default());
-        };
-        let pattern = part.pattern;
-        if self.audition_pattern() == Some(pattern) {
-            self.stop_audition()
-        } else {
-            self.start_audition(pattern, None)
-        }
-    }
-
-    pub(super) fn part_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
         match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Pattern(_)) => self.open_replace_part(id, Replace::Pattern),
-            Some(ControlTarget::Instrument(_)) => self.open_replace_part(id, Replace::Instrument),
-            Some(ControlTarget::Chain { pattern, .. }) => {
-                Draft::edit(self.doc.project(), pattern).and_then(|d| self.begin_authoring(d))
+            Some(ControlTarget::Instrument(_)) => self.open_replace(id, Replace::Instrument),
+            Some(ControlTarget::Chain { node, .. }) => {
+                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
             }
-            // What the song sets is changed on the song.
             Some(ControlTarget::SongHarmony(_)) => {
                 self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
                 Ok(Outcome::default())
@@ -55,40 +25,149 @@ impl App {
                 self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
                 Ok(Outcome::default())
             }
-            _ => self.begin_workflow(WorkflowKind::RenamePart(id)),
+            _ => self.open_replace(id, Replace::Node),
         }
     }
 
-    pub(super) fn part_add_transform(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
+        let Some((_, placement)) = self.placement(id) else {
+            return Ok(Outcome::default());
+        };
+        let node = placement.node;
+        if self.audition_node() == Some(node) {
+            self.stop_audition()
+        } else {
+            self.start_audition(node, None)
+        }
+    }
+
+    pub(super) fn lane_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
+        match self.selected_control().map(|c| c.target) {
+            Some(ControlTarget::Instrument(_)) => self.open_replace_lane_instrument(id),
+            Some(ControlTarget::Chain { node, .. }) => {
+                Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
+            }
+            Some(ControlTarget::SongHarmony(_)) => {
+                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
+                Ok(Outcome::default())
+            }
+            Some(ControlTarget::SongFeel) => {
+                self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
+                Ok(Outcome::default())
+            }
+            _ => self.begin_workflow(WorkflowKind::RenameLane(id)),
+        }
+    }
+
+    pub(super) fn placement_add_transform(&mut self, id: Id) -> Result<Outcome> {
         let site = match self.selected_control().map(|c| c.target) {
             Some(ControlTarget::Chain { site, .. }) => site,
-            _ => ChainSite::Part(id),
+            _ => ChainSite::Placement(id),
         };
         self.begin_wrap(site)
     }
 
-    pub(super) fn part_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
+    pub(super) fn lane_add_transform(&mut self, id: Id) -> Result<Outcome> {
+        if let Some(ControlTarget::Chain { site, .. }) = self.selected_control().map(|c| c.target) {
+            return self.begin_wrap(site);
+        }
+        if let Some(pid) = self
+            .selected_placement
+            .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == id))
+        {
+            return self.begin_wrap(ChainSite::Placement(pid));
+        }
+        if self.lane(id).is_some_and(|l| !l.launch.is_empty()) {
+            return self.begin_wrap(ChainSite::Launch { lane: id, slot: 0 });
+        }
+        if let Some(pl) = self.lane(id).and_then(|l| l.placements.first()) {
+            return self.begin_wrap(ChainSite::Placement(pl.id));
+        }
+        bail!("Place or add a launchable node on this lane before wrapping a transform")
+    }
+
+    pub(super) fn detail_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
         match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { site, .. }) => Some(self.apply(Action::Unwrap { site })),
+            Some(ControlTarget::Chain { node, site }) => {
+                Some(self.apply(Action::Unwrap { site, stage: node }))
+            }
             _ => None,
+        }
+    }
+
+    pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
+        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
+        else {
+            return None;
+        };
+        let node_obj = self.node(node)?;
+        if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
+            if !op.can_bypass() {
+                self.status = format!("{} cannot be bypassed", op.label());
+                return Some(Ok(Outcome::default()));
+            }
+            return Some(self.apply(Action::SetNodeBypass {
+                node,
+                bypassed: !bypassed,
+            }));
+        }
+        None
+    }
+
+    /// Resolve `(input_node_id, reader_display_label)` for `site`.
+    pub(super) fn chain_site_input_and_reader(&self, site: ChainSite) -> Result<(Id, String)> {
+        match site {
+            ChainSite::Placement(id) => {
+                let (lane, pl) = self.placement(id).context("Placement missing")?;
+                Ok((pl.node, lane.name.clone()))
+            }
+            ChainSite::Node(id) => {
+                let node = self.node(id).context("Node missing")?;
+                let input = node
+                    .body
+                    .main_source()
+                    .context("Node has no main input to wrap")?;
+                Ok((input, node.display_name()))
+            }
+            ChainSite::Launch { lane, slot } => {
+                let lane_obj = self.lane(lane).context("Lane missing")?;
+                let entry = lane_obj.launch.get(slot).context("Launch slot missing")?;
+                Ok((entry.node, lane_obj.name.clone()))
+            }
         }
     }
 
     /// Open the transform form for `site`: choose what to add between it and what it reads.
     pub(super) fn begin_wrap(&mut self, site: ChainSite) -> Result<Outcome> {
-        let input = match site {
-            ChainSite::Part(id) => self.part(id).context("Part missing")?.pattern,
-            ChainSite::Pattern(id) => self
-                .pattern(id)
-                .and_then(|p| p.kind.main_source())
-                .context("Pattern has no input")?,
-        };
-        let reader = match site {
-            ChainSite::Part(id) => self.part(id).map(|p| p.name.clone()),
-            ChainSite::Pattern(id) => self.pattern(id).map(|p| p.name.clone()),
-        }
-        .unwrap_or_default();
+        let (input, reader) = self.chain_site_input_and_reader(site)?;
         self.begin_authoring(Draft::wrap(self.doc.project(), site, input, reader))
+    }
+
+    /// Open the transform wrap form pre-selected to `TransformOp::Velocity`.
+    pub(super) fn begin_wrap_velocity(&mut self, site: ChainSite) -> Result<Outcome> {
+        let (input, reader) = self.chain_site_input_and_reader(site)?;
+        self.begin_authoring(Draft::wrap_velocity(
+            self.doc.project(),
+            site,
+            input,
+            reader,
+        ))
+    }
+
+    /// Open the transform wrap form pre-selected to `TransformOp::Control`.
+    pub(super) fn begin_wrap_control(
+        &mut self,
+        site: ChainSite,
+        target: Option<String>,
+    ) -> Result<Outcome> {
+        let (input, reader) = self.chain_site_input_and_reader(site)?;
+        self.begin_authoring(Draft::wrap_control(
+            self.doc.project(),
+            site,
+            input,
+            reader,
+            target,
+        ))
     }
 
     pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
@@ -110,43 +189,23 @@ impl App {
         )
     }
 
-    /// Rebind an existing `Part`'s pattern or instrument in-place.
-    pub(super) fn replace_on_part(
+    /// Rebind an existing `Lane`'s instrument in-place.
+    pub(super) fn replace_lane_instrument(
         &mut self,
-        part_id: Id,
-        what: Replace,
-        with: Id,
+        lane_id: Id,
+        instrument_id: Id,
     ) -> Result<Outcome> {
-        let mut updated = self.part(part_id).context("Part missing")?.clone();
-        let unchanged = match what {
-            Replace::Pattern => updated.pattern == with,
-            Replace::Instrument => updated.instrument == with,
-        };
-        if unchanged {
-            self.status = "Part is already bound to that".into();
+        let lane = self.lane(lane_id).context("Lane missing")?;
+        if lane.instrument == instrument_id {
+            self.status = "Lane already uses that instrument".into();
             return Ok(Outcome::default());
         }
-        let label = match what {
-            Replace::Pattern => {
-                let pat_name = self.pattern(with).context("Pattern missing")?.name.clone();
-                updated.pattern = with;
-                format!("Rebound '{}' pattern → '{pat_name}'", updated.name)
-            }
-            Replace::Instrument => {
-                let inst_name = self
-                    .instrument(with)
-                    .context("Instrument missing")?
-                    .name
-                    .clone();
-                updated.instrument = with;
-                format!("Rebound '{}' sound → '{inst_name}'", updated.name)
-            }
-        };
-        let pat = updated.pattern;
-        let inst = updated.instrument;
-        let out = self.commit(vec![Edit::PutPart { part: updated }], label)?;
-        self.selected_pattern = Some(pat);
-        self.selected_instrument = Some(inst);
+        let out = self.apply(Action::UpdateLane {
+            lane: lane_id,
+            instrument: Some(instrument_id),
+            voice: None,
+        })?;
+        self.selected_instrument = Some(instrument_id);
         self.sync_view();
         Ok(out)
     }
@@ -165,21 +224,20 @@ impl App {
         self.apply(Action::ReorderLane { lane, target_index })
     }
 
-    /// Move a placement (or explicit silence block) or change its length, in steps
-    /// (coalesced on repeat). Section and instance blocks may slide or resize into pickup
-    /// or tail territory across `(0, song_steps)` (lifted from section-boundary clamping).
-    pub(super) fn reshape_placement(
+    /// Move or resize a placement (or explicit silence block) to absolute song coordinates
+    /// `(start, length)`, preserving pickup/tail bounds and song expansion cleanly.
+    pub(super) fn set_placement_span(
         &mut self,
         id: Id,
-        shift: i64,
-        resize: i64,
+        start: i64,
+        length: i64,
+        moved_start: bool,
+        allow_negative_pickup: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let lane = block.lane;
         let home = block.home;
-        let start = i64::from(block.start_step()) + shift;
-        let length = i64::from(block.length_steps()) + resize;
         ensure!(
             length >= 4,
             "A placement is at least one beat (4 steps) long"
@@ -193,7 +251,9 @@ impl App {
         let end_step = start
             .checked_add(length)
             .context("Placement extends past arrangement bounds")?;
-        if home == Home::Song || shift < 0 {
+        if home == Home::Song {
+            ensure!(start >= 0, "Song placements cannot start before bar 1");
+        } else if !allow_negative_pickup && moved_start && start < i64::from(block.start_step()) {
             ensure!(start >= 0, "The placement already starts at bar 1");
         }
         ensure!(end_step > 0, "Placement must end after bar 1");
@@ -218,7 +278,7 @@ impl App {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let what = self.block_label(&block);
-        let label = match (&within, shift != 0) {
+        let label = match (&within, moved_start) {
             (None, true) => format!(
                 "Moved {what} → bar {} · step {}",
                 start / 16 + 1,
@@ -259,13 +319,29 @@ impl App {
         )?;
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
-        if shift != 0 {
+        if moved_start {
             self.arrange_ui.step = audible_start;
         } else {
             self.arrange_ui.step = self.arrange_ui.step.clamp(audible_start, audible_last);
         }
         self.selected_placement = Some(id);
         Ok(out)
+    }
+
+    /// Move a placement (or explicit silence block) or change its length, in steps
+    /// (coalesced on repeat). Section and instance blocks may slide or resize into pickup
+    /// or tail territory across `(0, song_steps)`.
+    pub(super) fn reshape_placement(
+        &mut self,
+        id: Id,
+        shift: i64,
+        resize: i64,
+        coalesce: bool,
+    ) -> Result<Outcome> {
+        let block = self.block(id).context("Placement missing")?;
+        let start = i64::from(block.start_step()) + shift;
+        let length = i64::from(block.length_steps()) + resize;
+        self.set_placement_span(id, start, length, shift != 0, false, coalesce)
     }
 
     /// Move a placement vertically across arrangement lanes (`j`/`k` in `Mode::Edit`).
@@ -315,7 +391,7 @@ impl App {
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let subject = match &block.kind {
-            BlockKind::Play { placement, .. } => self.part_name(placement.part),
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let status = match (block.home, self.placed_section_of(block.home)) {
@@ -340,7 +416,7 @@ impl App {
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
     pub(super) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
         let Some(id) = self.selected_placement else {
-            self.status = "No placement under cursor · Enter places a part".into();
+            self.status = "No placement under cursor · Enter places material".into();
             return Ok(Outcome::default());
         };
         let block = self.block(id).context("Placement missing")?;
@@ -365,17 +441,14 @@ impl App {
         );
         duplicated.id = self.doc.fresh_ids(1)?[0];
         duplicated.start_step = start_step as i32;
-        let part_name = self
-            .part(duplicated.part)
-            .map_or("part", |p| p.name.as_str())
-            .to_string();
+        let node_name = self.node_name(duplicated.node);
         let mut edits = Vec::new();
         if end_bar > self.doc.project().bars {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {
-            None => format!("Duplicated '{part_name}' at bar {}", start_step / 16 + 1),
-            Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.part)),
+            None => format!("Duplicated '{node_name}' at bar {}", start_step / 16 + 1),
+            Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
@@ -385,8 +458,7 @@ impl App {
         Ok(out)
     }
 
-    /// Point a placement at a part with a different pattern or sound,
-    /// reusing a matching part or creating one.
+    /// Point a placement at a different node, or switch its lane's instrument.
     pub(super) fn replace_on_placement(
         &mut self,
         id: Id,
@@ -394,86 +466,89 @@ impl App {
         with: Id,
     ) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
-        let lane = lane.id;
-        let mut placement = placement.clone();
-        let current = self.part(placement.part).context("Part missing")?.clone();
-        let mut wanted = current.clone();
+        let lane_id = lane.id;
         match what {
-            Replace::Pattern => wanted.pattern = with,
-            Replace::Instrument => wanted.instrument = with,
-        }
-        let existing = self.doc.project().parts.iter().find(|b| {
-            b.pattern == wanted.pattern
-                && b.instrument == wanted.instrument
-                && b.transpose == wanted.transpose
-                && b.velocity_scale == wanted.velocity_scale
-                && b.parameter_links == wanted.parameter_links
-        });
-        let mut edits = Vec::new();
-        placement.part = match existing {
-            Some(part) => part.id,
-            None => {
-                wanted.id = self.doc.fresh_ids(1)?[0];
-                let pattern = self
-                    .pattern(wanted.pattern)
-                    .map_or("Part", |p| p.name.as_str());
-                let instrument = self
-                    .instrument(wanted.instrument)
-                    .map_or("sound", |i| i.name.as_str());
-                wanted.name = crate::unique_name(
-                    &format!("{pattern} · {instrument}"),
-                    self.doc.project().parts.iter().map(|b| b.name.as_str()),
-                    None,
-                );
-                let id = wanted.id;
-                edits.push(Edit::PutPart { part: wanted });
-                id
+            Replace::Node => {
+                if placement.node == with {
+                    self.status = "Already playing that".into();
+                    return Ok(Outcome::default());
+                }
+                let node_name = self.node_name(with);
+                let mut updated = placement.clone();
+                updated.node = with;
+                let out = self.commit(
+                    vec![self.put_placement(lane_id, updated)?],
+                    format!("Placement → {node_name}"),
+                )?;
+                self.selected_node = Some(with);
+                self.sync_view();
+                Ok(out)
             }
-        };
-        if placement.part == current.id {
-            self.status = "Already playing that".into();
-            return Ok(Outcome::default());
+            Replace::Instrument => self.replace_lane_instrument(lane_id, with),
         }
-        edits.push(self.put_placement(lane, placement)?);
-        self.apply(Action::Transaction { edits })
     }
 
-    /// Give one placement its own fork of its pattern. The fork keeps its
-    /// inputs, so edits to them still reach it.
+    /// Give one placement its own Variation node following its current node (unnamed inline
+    /// 1-pointer node; later edits to the base still reach untouched steps).
+    pub(super) fn vary_for_placement(&mut self, id: Id) -> Result<Outcome> {
+        let (lane, placement) = self.placement(id).context("Placement missing")?;
+        let lane_id = lane.id;
+        let base = placement.node;
+        let base_name = self.node_name(base);
+        let var_id = self.doc.fresh_ids(1)?[0];
+        let mut updated = placement.clone();
+        updated.node = var_id;
+        let var_node = Node::new(
+            var_id,
+            NodeBody::Variation {
+                base,
+                changes: Vec::new(),
+            },
+        );
+        let out = self.commit(
+            vec![
+                Edit::PutNode { node: var_node },
+                self.put_placement(lane_id, updated)?,
+            ],
+            format!("Varied '{base_name}' for this placement"),
+        )?;
+        self.selected_node = Some(var_id);
+        self.sync_view();
+        Ok(out)
+    }
+
+    /// Give one placement its own fork of its node. The fork keeps its upstream inputs,
+    /// so edits to them still reach it.
     pub(super) fn fork_for_placement(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
-        let lane = lane.id;
+        let lane_id = lane.id;
         let mut placement = placement.clone();
-        let part = self.part(placement.part).context("Part missing")?.clone();
-        let source = self.pattern(part.pattern).context("Pattern missing")?;
-        let name = crate::unique_name(
-            &format!("{} fork", source.name),
-            self.doc.project().patterns.iter().map(|p| p.name.as_str()),
-            None,
-        );
-        let ids = self.doc.fresh_ids(2)?;
-        let (fork, bound) = (ids[0], ids[1]);
-        let mut forked = part.clone();
-        forked.id = bound;
-        forked.pattern = fork;
-        forked.name = crate::unique_name(
-            &format!("{} fork", part.name),
-            self.doc.project().parts.iter().map(|b| b.name.as_str()),
-            None,
-        );
-        placement.part = bound;
-        let out = self.apply(Action::Transaction {
-            edits: vec![
-                Edit::ForkPattern {
-                    source: part.pattern,
+        let source = self.node(placement.node).context("Node missing")?;
+        let name = source.name_str().map(|orig| {
+            crate::unique_name_in(
+                &format!("{orig} fork"),
+                self.doc.project().nodes.iter().filter_map(Node::name_str),
+            )
+        });
+        let fork = self.doc.fresh_ids(1)?[0];
+        placement.node = fork;
+        let label = match &name {
+            Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
+            None => "Forked this placement's node · keeps its inputs".into(),
+        };
+        let out = self.commit(
+            vec![
+                Edit::ForkNode {
+                    source: source.id,
                     id: fork,
-                    name: name.clone(),
+                    name,
                 },
-                Edit::PutPart { part: forked },
-                self.put_placement(lane, placement)?,
+                self.put_placement(lane_id, placement)?,
             ],
-        })?;
-        self.status = format!("This placement now plays {name}, a fork that keeps its inputs");
+            label,
+        )?;
+        self.selected_node = Some(fork);
+        self.sync_view();
         Ok(out)
     }
 }

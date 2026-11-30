@@ -265,6 +265,98 @@ pub(super) fn draw_shared_instrument_bracket(
     }
 }
 
+/// Draw a lane's name and optional non-default `VoiceSlots` hint (`+12st · 80% · swing 18%`)
+/// cleanly inside the gutter column without colliding with M/S, meter, or fold badges (SPOT).
+pub(super) fn draw_lane_name_and_voice_hint(
+    dl: &mut DisplayList,
+    rect: Rect,
+    name: &str,
+    voice_hint: Option<&str>,
+    selected: bool,
+    name_color: Color,
+    theme: &Theme,
+) {
+    if rect.w < 12.0 || rect.h < 10.0 {
+        return;
+    }
+    if let Some(hint) = voice_hint.filter(|h| !h.is_empty()) {
+        if rect.h >= 30.0 {
+            let top_h = (rect.h * 0.54).floor();
+            let bot_h = (rect.h - top_h).max(10.0);
+            let max_c = (rect.w / theme.char_width(theme.font.small)) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y + 1.0, rect.w, top_h),
+                trim_label(name, max_c),
+                theme.font.small,
+                selected,
+                name_color,
+                TextAlign::Left,
+            );
+            let hint_font = (theme.font.small - 2.0).max(8.5);
+            let max_h = (rect.w / theme.char_width(hint_font)) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y + top_h - 1.0, rect.w, bot_h),
+                trim_label(hint, max_h),
+                hint_font,
+                false,
+                theme.badges.conductor,
+                TextAlign::Left,
+            );
+            return;
+        }
+        // Single-line compact row: fit name + muted voice hint inline if space allows.
+        let name_cw = theme.char_width(theme.font.small);
+        let hint_font = (theme.font.small - 2.0).max(8.5);
+        let hint_cw = theme.char_width(hint_font);
+        let raw_name_w = (name.chars().count() as f32 * name_cw + 4.0).min(rect.w * 0.62);
+        let avail_hint_w = rect.w - raw_name_w - 4.0;
+        if avail_hint_w >= 34.0 {
+            let max_c = (raw_name_w / name_cw).floor().max(2.0) as usize;
+            dl.text(
+                Rect::new(rect.x, rect.y, raw_name_w, rect.h),
+                trim_label(name, max_c),
+                theme.font.small,
+                selected,
+                name_color,
+                TextAlign::Left,
+            );
+            let max_h = ((avail_hint_w - 6.0) / hint_cw).floor().max(3.0) as usize;
+            let trimmed_h = trim_label(hint, max_h);
+            let pw = (trimmed_h.chars().count() as f32 * hint_cw + 6.0).min(avail_hint_w);
+            let ph = 13.0_f32.min((rect.h - 4.0).max(10.0));
+            let pr = Rect::new(
+                rect.x + raw_name_w + 3.0,
+                rect.y + (rect.h - ph) * 0.5,
+                pw,
+                ph,
+            );
+            dl.rounded(
+                pr,
+                theme.badges.conductor.with_alpha(0.16),
+                theme.radii.badge,
+            );
+            dl.text(
+                pr.inset(3.0, 0.0),
+                trimmed_h,
+                hint_font,
+                false,
+                theme.badges.conductor,
+                TextAlign::Left,
+            );
+            return;
+        }
+    }
+    let max_c = (rect.w / theme.char_width(theme.font.small)) as usize;
+    dl.text(
+        rect,
+        trim_label(name, max_c),
+        theme.font.small,
+        selected,
+        name_color,
+        TextAlign::Left,
+    );
+}
+
 /// Draw a compact `×N` badge pill on a folded shared-instrument Arrange row.
 pub(super) fn draw_folded_badge(
     dl: &mut DisplayList,
@@ -397,7 +489,14 @@ pub fn draw_arrange(
         (inner.w * 0.18).clamp(124.0, 184.0)
     };
     let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
-    let sec_h = if has_sections { 20.0 } else { 0.0 };
+    let any_section_context = view.sections.iter().any(|s| s.context.is_some());
+    let sec_h = if !has_sections {
+        0.0
+    } else if any_section_context && inner.h >= 120.0 {
+        22.0
+    } else {
+        20.0
+    };
     let ruler_h = 22.0;
 
     let (sec_row, rest) = inner.split_top(sec_h);
@@ -647,27 +746,119 @@ fn draw_section_strip(
         }
         if let Some(lbl_rect) = geom.visible_label_rect(r, 4.0) {
             let prefix = if sec.staged { "◇ " } else { "" };
-            let lbl = match sec.key_char {
+            let name_lbl = match sec.key_char {
                 Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
                 Some(k) => format!("{prefix}⌥{k} {}", sec.name),
                 None => format!("{prefix}{}", sec.name),
             };
-            let lbl = match &sec.context {
-                Some(context) => format!("{lbl} · {context}"),
-                None => lbl,
-            };
-            let max_c = (lbl_rect.w / theme.char_width(theme.font.small)) as usize;
-            dl.text(
-                lbl_rect,
-                trim_label(&lbl, max_c),
-                theme.font.small - 0.5,
-                sec.active || sec.queued || sec.staged,
-                fg,
-                TextAlign::Left,
-            );
+            let title_font = theme.font.small - 0.5;
+            let title_cw = theme.char_width(title_font);
+            if let Some(context) = sec.context.as_deref().filter(|c| !c.is_empty()) {
+                let name_needed = name_lbl.chars().count() as f32 * title_cw + 6.0;
+                let max_name_w = if lbl_rect.w >= name_needed + 44.0 {
+                    name_needed
+                } else {
+                    lbl_rect.w
+                };
+                let max_name_c = (max_name_w / title_cw).floor().max(1.0) as usize;
+                dl.text(
+                    Rect::new(lbl_rect.x, lbl_rect.y, max_name_w, lbl_rect.h),
+                    trim_label(&name_lbl, max_name_c),
+                    title_font,
+                    sec.active || sec.queued || sec.staged,
+                    fg,
+                    TextAlign::Left,
+                );
+                let mut px = lbl_rect.x + max_name_w + 4.0;
+                if px + 36.0 <= lbl_rect.right() {
+                    let pill_font = (theme.font.small - 2.0).max(8.5);
+                    let pill_cw = theme.char_width(pill_font);
+                    let pill_h = (lbl_rect.h - 3.0).clamp(11.0, 15.0);
+                    let pill_y = lbl_rect.y + (lbl_rect.h - pill_h) * 0.5;
+                    let parts: Vec<&str> = context
+                        .split(" · ")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    for (idx, seg) in parts.iter().enumerate() {
+                        let rem_after = parts.len().saturating_sub(idx + 1);
+                        let reserve = if rem_after > 0 { 22.0 } else { 0.0 };
+                        let avail = lbl_rect.right() - px - reserve;
+                        if avail < 28.0 {
+                            let rem = parts.len() - idx;
+                            let more = format!("+{rem}");
+                            let mw = (more.len() as f32 * pill_cw + 8.0)
+                                .min((lbl_rect.right() - px).max(0.0));
+                            if mw >= 18.0 {
+                                let mr = Rect::new(px, pill_y, mw, pill_h);
+                                dl.rounded(
+                                    mr,
+                                    theme.badges.conductor.with_alpha(0.18),
+                                    theme.radii.badge,
+                                );
+                                dl.text(
+                                    mr,
+                                    more,
+                                    pill_font,
+                                    true,
+                                    theme.badges.conductor,
+                                    TextAlign::Center,
+                                );
+                            }
+                            break;
+                        }
+                        let pcol = conductor_badge_color(seg, theme);
+                        let max_c = ((avail - 8.0) / pill_cw).floor().max(3.0) as usize;
+                        let trimmed = trim_label(seg, max_c);
+                        let pw = (trimmed.chars().count() as f32 * pill_cw + 8.0).min(avail);
+                        let pr = Rect::new(px, pill_y, pw, pill_h);
+                        dl.panel(
+                            pr,
+                            pcol.with_alpha(0.18),
+                            pcol.with_alpha(0.72),
+                            theme.radii.badge,
+                            0.8,
+                            0.0,
+                        );
+                        dl.text(
+                            pr.inset(4.0, 0.0),
+                            trimmed,
+                            pill_font,
+                            true,
+                            pcol,
+                            TextAlign::Left,
+                        );
+                        px += pw + 4.0;
+                    }
+                }
+            } else {
+                let max_c = (lbl_rect.w / title_cw) as usize;
+                dl.text(
+                    lbl_rect,
+                    trim_label(&name_lbl, max_c),
+                    title_font,
+                    sec.active || sec.queued || sec.staged,
+                    fg,
+                    TextAlign::Left,
+                );
+            }
         }
     }
     dl.pop_clip();
+}
+
+fn conductor_badge_color(segment: &str, theme: &Theme) -> Color {
+    if segment.starts_with("follows ") {
+        theme.accent.audition
+    } else if segment.ends_with(" BPM") {
+        theme.badges.target_song
+    } else if segment == "straight" || segment.starts_with("swing ") {
+        theme.accent.routing
+    } else if segment.ends_with(" value") || segment.ends_with(" values") {
+        theme.accent.modulation
+    } else {
+        theme.badges.conductor
+    }
 }
 
 /// Draw vertical bar, beat, and (when zoomed in) 16th-step grid lines across `area`.

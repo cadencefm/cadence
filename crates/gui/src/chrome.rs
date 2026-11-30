@@ -719,9 +719,7 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         UiModeKind::Edit => (theme.accent.edit, 1.5, theme.glow.edit_border * 0.75),
         UiModeKind::Normal | UiModeKind::Overlay => match chrome.mode_name {
             "STEP INSERT" => (theme.accent.playhead, 1.4, 0.26),
-            "VALUE ENTRY" | "MINI EDITOR" => {
-                (theme.accent.edit, 1.4, theme.glow.edit_border * 0.65)
-            }
+            "VALUE ENTRY" => (theme.accent.edit, 1.4, theme.glow.edit_border * 0.65),
             "STAGE" => (theme.accent.jam, 1.2, 0.22),
             "PALETTE" | "PRESETS" | "SONG PROPS" | "SEARCH" => {
                 (theme.accent.warning_key, 1.2, 0.18)

@@ -1,8 +1,8 @@
 //! Step Insert mode (`i` on editable Pattern Notes): piano-keyboard and scale-degree step entry.
 use super::keyboard::{midi_note, note_key, octave_step, shift_octave, ACCENT_VELOCITY};
 use super::*;
-use crate::editing::{step_voices_sorted, StepVoiceSlot};
-use cadence_core::music::Pitch;
+use crate::editing::{step_voices_sorted_in_key, StepVoiceSlot};
+use cadence_core::music::{Pitch, DEFAULT_VELOCITY};
 
 impl App {
     pub(crate) fn handle_insert(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -16,77 +16,92 @@ impl App {
                 return Ok(Outcome::default());
             }
         }
-        let mut value = self.current_note()?;
-        let (mut audition, mut audition_vel) = (false, value.velocity);
+        let mut events = self.current_notes()?;
+        let (root, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root, scale, &events);
+        let multi_voice = voices.len() > 1;
+        let selected_slot = voices
+            .get(self.note_voice.min(voices.len().saturating_sub(1)))
+            .map_or(StepVoiceSlot::Event(0), |v| v.slot);
+        let (mut audition, mut audition_vel) = (
+            false,
+            events.first().map_or(DEFAULT_VELOCITY, |ev| ev.velocity),
+        );
         let midi = match key.code {
             KeyCode::Char('.') => {
-                value = Step::default();
+                events.clear();
                 0
             }
             KeyCode::Char(c @ '1'..='8') => {
                 let pitch = Pitch::degree(i16::from(c as u8 - b'0'));
-                if value.active && !value.chord.is_empty() {
-                    let voices = step_voices_sorted(self.doc.project(), &value);
-                    let slot = voices
-                        .get(self.note_voice.min(voices.len().saturating_sub(1)))
-                        .map_or(StepVoiceSlot::Root, |v| v.slot);
-                    match slot {
-                        StepVoiceSlot::Root => {
-                            value.pitch = pitch;
-                            audition_vel = value.velocity;
+                if multi_voice {
+                    match selected_slot {
+                        StepVoiceSlot::Event(ev_idx) if ev_idx < events.len() => {
+                            events[ev_idx].pitch = pitch;
+                            audition_vel = events[ev_idx].velocity;
                         }
-                        StepVoiceSlot::Chord(idx) if idx < value.chord.len() => {
-                            value.chord[idx].pitch = pitch;
-                            audition_vel = value.chord[idx].velocity;
+                        StepVoiceSlot::Chord { event, tone }
+                            if event < events.len() && tone < events[event].chord.len() =>
+                        {
+                            events[event].chord[tone].pitch = pitch;
+                            audition_vel = events[event].chord[tone].velocity;
                         }
                         _ => {}
                     }
+                } else if let Some(ev) = events.first_mut() {
+                    ev.pitch = pitch;
+                    ev.chord.clear();
+                    audition_vel = ev.velocity;
                 } else {
-                    value.active = true;
-                    value.pitch = pitch;
-                    value.chord.clear();
-                    audition_vel = value.velocity;
+                    let ev = NoteEvent::note(self.cursor as u32, pitch);
+                    audition_vel = ev.velocity;
+                    events.push(ev);
                 }
                 audition = true;
-                self.doc.project().midi_of(pitch)
+                self.editing_midi_of(pitch)
             }
             KeyCode::Char(c) => {
                 let Some((semitone, accent)) = note_key(c) else {
                     return Ok(Outcome::default());
                 };
                 let midi = midi_note(self.input.octave, semitone);
-                // A piano key writes the note it sounds: fixed for a kit, a degree otherwise.
+                // A piano key writes the note it sounds: fixed for a kit, a degree in the active
+                // placement/section/song key otherwise.
                 let pitch = self.pitch_for_midi(midi);
-                if value.active && !value.chord.is_empty() {
-                    let voices = step_voices_sorted(self.doc.project(), &value);
-                    let slot = voices
-                        .get(self.note_voice.min(voices.len().saturating_sub(1)))
-                        .map_or(StepVoiceSlot::Root, |v| v.slot);
-                    match slot {
-                        StepVoiceSlot::Root => {
-                            value.pitch = pitch;
+                if multi_voice {
+                    match selected_slot {
+                        StepVoiceSlot::Event(ev_idx) if ev_idx < events.len() => {
+                            events[ev_idx].pitch = pitch;
                             if accent {
-                                value.velocity = ACCENT_VELOCITY;
+                                events[ev_idx].velocity = ACCENT_VELOCITY;
                             }
-                            audition_vel = value.velocity;
+                            audition_vel = events[ev_idx].velocity;
                         }
-                        StepVoiceSlot::Chord(idx) if idx < value.chord.len() => {
-                            value.chord[idx].pitch = pitch;
+                        StepVoiceSlot::Chord { event, tone }
+                            if event < events.len() && tone < events[event].chord.len() =>
+                        {
+                            events[event].chord[tone].pitch = pitch;
                             if accent {
-                                value.chord[idx].velocity = ACCENT_VELOCITY;
+                                events[event].chord[tone].velocity = ACCENT_VELOCITY;
                             }
-                            audition_vel = value.chord[idx].velocity;
+                            audition_vel = events[event].chord[tone].velocity;
                         }
                         _ => {}
                     }
-                } else {
+                } else if let Some(ev) = events.first_mut() {
+                    ev.pitch = pitch;
                     if accent {
-                        value.velocity = ACCENT_VELOCITY;
+                        ev.velocity = ACCENT_VELOCITY;
                     }
-                    value.active = true;
-                    value.pitch = pitch;
-                    value.chord.clear();
-                    audition_vel = value.velocity;
+                    ev.chord.clear();
+                    audition_vel = ev.velocity;
+                } else {
+                    let mut ev = NoteEvent::note(self.cursor as u32, pitch);
+                    if accent {
+                        ev.velocity = ACCENT_VELOCITY;
+                    }
+                    audition_vel = ev.velocity;
+                    events.push(ev);
                 }
                 audition = true;
                 midi
@@ -103,7 +118,7 @@ impl App {
             }
             _ => return Ok(Outcome::default()),
         };
-        let edit = self.edits_for_current_note(value)?;
+        let edit = self.edits_for_current_notes(events)?;
         let mut out = self.apply(Action::Edit { edit })?;
         if audition {
             self.attach_note_audition(&mut out, midi, audition_vel);

@@ -1,14 +1,15 @@
 //! Project and `TAKE_VERSION` format closure tests: strict schema validation,
-//! `LiveFlags` outside undo, `LanePart` invariants, single-newline save hygiene,
+//! `LiveFlags` outside undo, `Launchable` invariants, single-newline save hygiene,
 //! and strict rejection of mismatched versions, missing required fields, and unknown fields.
 use crate::common::{demo_app, hermetic_app};
 use cadence_app::{load_document, Action};
 use cadence_core::{
     material::{
-        parse_document_json, write_document_json, Edit, LanePart, LiveFlags, PhaseMode, Placement,
+        parse_document_json, write_document_json, Edit, Launchable, LiveFlags, NodeBody, PhaseMode,
         Project, VERSION,
     },
     mixer::ChannelRef,
+    music::NoteEvent,
     take::{Take, TAKE_VERSION},
 };
 use serde_json::{json, Value};
@@ -83,15 +84,15 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
 }
 
 #[test]
-fn launching_parts_never_bumps_revision_and_lane_part_lifecycle_holds() {
+fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
     let mut app = demo_app();
     let lead = app.project().lanes[0].id;
-    let part = app.project().lanes[0].parts[0];
+    let entry = app.project().lanes[0].launch[0];
     let rev = app.revision();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Launch {
         lane: lead,
-        part,
+        entry,
         at: None,
     })
     .unwrap();
@@ -101,69 +102,46 @@ fn launching_parts_never_bumps_revision_and_lane_part_lifecycle_holds() {
         "launching creates no undo entry"
     );
 
-    // Placing a part onto a lane adds it to lane.parts if absent;
-    // removing the placement keeps it in lane.parts;
-    // deleting the part removes it from every lane.parts in the same transaction.
-    let mut project = Project::demo();
-    let bass_lane = project.lanes[1].id;
-    assert!(!project
-        .lane(bass_lane)
-        .unwrap()
-        .parts
+    // Adding a launchable registers it on `lane.launch`, updating preserves uniqueness,
+    // and deleting the node removes it from every `lane.launch` in the same transaction.
+    let bass_lane = app.project().lanes[1].id;
+    app.apply(Action::CreateNode {
+        name: Some("Spare".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 1)],
+        },
+    })
+    .unwrap();
+    let spare_id = app
+        .project()
+        .nodes
         .iter()
-        .any(|p| p.part == 4));
-    let new_place = Placement::new(900, 4, 0, 16);
-    project
-        .apply(Edit::PutPlacement {
-            lane: bass_lane,
-            placement: new_place,
-        })
-        .unwrap();
-    assert!(
-        project
-            .lane(bass_lane)
-            .unwrap()
-            .parts
-            .iter()
-            .any(|p| p.part == 4),
-        "placing a part adds it to lane.parts"
-    );
-    project.apply(Edit::RemovePlacement { id: 900 }).unwrap();
-    assert!(
-        project
-            .lane(bass_lane)
-            .unwrap()
-            .parts
-            .iter()
-            .any(|p| p.part == 4),
-        "removing a placement keeps the part in lane.parts"
-    );
-
-    // Deleting a part (not referenced by any placement or duck) drops it from every lane.parts.
-    let mut p2 = Project::demo();
-    let extra = cadence_core::material::Part::new(901, "Spare", 1, 1);
-    p2.apply(Edit::PutPart { part: extra }).unwrap();
-    p2.apply(Edit::AddLanePart {
+        .find(|n| n.name_str() == Some("Spare"))
+        .unwrap()
+        .id;
+    app.apply(Action::AddLaunchable {
         lane: bass_lane,
-        entry: LanePart {
-            part: 901,
+        entry: Launchable {
+            node: spare_id,
             phase: PhaseMode::Restart,
             offset_steps: 0,
         },
     })
     .unwrap();
-    assert!(p2
+    assert!(app
         .lane(bass_lane)
         .unwrap()
-        .parts
+        .launch
         .iter()
-        .any(|p| p.part == 901));
-    p2.apply(Edit::RemovePart { id: 901 }).unwrap();
+        .any(|e| e.node == spare_id && e.phase == PhaseMode::Restart));
+    app.apply(Action::DeleteNode { node: spare_id }).unwrap();
     assert!(
-        p2.lanes
+        app.project()
+            .lanes
             .iter()
-            .all(|l| !l.parts.iter().any(|p| p.part == 901)),
-        "deleting a part drops it from every lane.parts"
+            .all(|l| !l.launch.iter().any(|e| e.node == spare_id)),
+        "deleting a node drops it from every lane.launch"
     );
 }
 

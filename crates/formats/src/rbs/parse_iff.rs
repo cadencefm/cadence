@@ -9,7 +9,8 @@ use super::model::{
     TrackEvent,
 };
 use super::{
-    decode_zstring, read_u32_be, sanitize_title, sanitize_title_opt, MAX_RBS_POS, TICKS_PER_BAR,
+    clamp_bpm, decode_zstring, read_u32_be, sanitize_title, sanitize_title_opt, MAX_RBS_POS,
+    TICKS_PER_BAR,
 };
 use anyhow::{ensure, Result};
 use cadence_core::material::MAX_BARS;
@@ -109,7 +110,7 @@ pub(super) fn peek_rbs_iff_header(bytes: &[u8], fallback: &str) -> Result<RbsHea
     Ok(RbsHeaderPreview {
         title,
         version,
-        bpm: (f64::from(bpm_millis) / 1000.0).clamp(20.0, 300.0),
+        bpm: clamp_bpm(f64::from(bpm_millis) / 1000.0),
         bars,
         song_mode,
     })

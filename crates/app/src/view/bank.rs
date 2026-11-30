@@ -1,7 +1,7 @@
-//! Semantic Bank deck view: sections strip (1..0), lane part launchers (q..p × 1..9), and material library.
+//! Semantic Bank deck view: sections strip (1..0), lane launchpad (q..p × 1..9), and material library.
 use crate::{App, BankMode, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
-use cadence_core::material::{Id, PhaseMode};
+use cadence_core::material::{Id, Node, PhaseMode};
 
 #[derive(Clone, Debug)]
 pub struct BankDeckView {
@@ -32,14 +32,16 @@ pub struct BankSectionItem {
     pub staged: bool,
 }
 
-/// Number of part slots displayed per lane window in the Bank deck (scrolling across up to
-/// `MAX_LANE_PARTS = 32` slots as `bank_part_idx` moves).
+/// Number of launch slots displayed per lane window in the Bank deck (scrolling across up to
+/// `MAX_LANE_LAUNCHABLES = 32` slots as `bank_part_idx` moves).
 pub const BANK_VISIBLE_PART_SLOTS: usize = 9;
 
 #[derive(Clone, Debug)]
 pub struct BankLaneGroup {
     pub lane_id: Id,
     pub lane_name: String,
+    pub instrument_id: Id,
+    pub instrument_name: String,
     pub key_char: Option<char>,
     pub muted: bool,
     pub solo: bool,
@@ -54,8 +56,8 @@ pub struct BankLaneGroup {
 #[derive(Clone, Debug)]
 pub struct BankPartEntry {
     pub slot_num: usize,
-    pub part_id: Id,
-    pub part_name: String,
+    pub node_id: Id,
+    pub node_name: String,
     pub phase: PhaseMode,
     pub offset_steps: i32,
     pub status: BankPartStatus,
@@ -75,11 +77,18 @@ pub enum BankPartStatus {
 pub struct BankPatternItem {
     pub id: Id,
     pub name: String,
-    /// Kind and scalar parameters, such as `Swing 18%`.
+    /// True when the node carries an explicit author-assigned name.
+    pub named: bool,
+    /// Kind and scalar parameters, such as `Swing 18%` (with bypass indicator when bypassed).
     pub kind_label: String,
     pub period: usize,
+    /// Live incoming pointer count across placements, launch slots, nodes, harmony, modulations,
+    /// filter envelopes, and launch cycle boundaries.
+    pub pointer_count: usize,
+    /// Compact shared-pointer badge (`Some("×2")` when `pointer_count >= 2`).
+    pub pointer_badge: Option<String>,
     pub selected: bool,
-    /// True when no pattern, part, modulation, filter groove or cycle boundary points at it.
+    /// True for a named node with zero incoming pointers.
     pub unused: bool,
 }
 
@@ -130,15 +139,18 @@ impl App {
                 .iter()
                 .position(|&id| id == lane_id)
                 .and_then(|pos| LANE_KEYS.get(pos).copied());
-            let overriding = self.live.lane_state(lane_id).map(|s| s.part);
-            let staged_launch_part = self.staged_launch_on_lane(lane_id);
+            let instrument_name = self
+                .instrument(lane.instrument)
+                .map_or_else(|| "?".into(), |inst| inst.name.clone());
+            let overriding = self.live.lane_state(lane_id).map(|s| s.entry);
+            let staged_launch_entry = self.staged_launch_on_lane(lane_id);
             let staged_release = self.staged_release_on_lane(lane_id);
             let arranged = sheets
                 .at(lane_id, heard)
-                .and_then(|played| played.as_play().map(|p| p.part))
+                .and_then(|played| played.as_play().map(|p| p.node))
                 .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
-            let all_parts = self.lane_parts(lane_id);
-            let total_parts = all_parts.len();
+            let all_launch = &lane.launch;
+            let total_parts = all_launch.len();
             let part_window_start = if total_parts <= BANK_VISIBLE_PART_SLOTS {
                 0
             } else if index == selected_lane_idx {
@@ -149,61 +161,63 @@ impl App {
                 sel.saturating_sub(BANK_VISIBLE_PART_SLOTS / 2)
                     .min(total_parts - BANK_VISIBLE_PART_SLOTS)
             } else {
-                let pending_idx = all_parts.iter().position(|entry| {
+                let pending_idx = all_launch.iter().position(|slot| {
                     self.live.pending.iter().any(|p| {
-                        matches!(p.change, Change::Launch { lane, part } if lane == lane_id && part == *entry)
+                        matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
                 let focus_idx = pending_idx
-                    .or_else(|| overriding.and_then(|ov| all_parts.iter().position(|e| *e == ov)))
+                    .or_else(|| overriding.and_then(|ov| all_launch.iter().position(|e| *e == ov)))
                     .or_else(|| {
-                        staged_launch_part.and_then(|st| all_parts.iter().position(|e| *e == st))
+                        staged_launch_entry.and_then(|st| all_launch.iter().position(|e| *e == st))
                     })
                     .or_else(|| {
-                        arranged.and_then(|arr| all_parts.iter().position(|e| e.part == arr))
+                        arranged.and_then(|arr| all_launch.iter().position(|e| e.node == arr))
                     });
                 focus_idx.map_or(0, |idx| {
                     idx.saturating_sub(BANK_VISIBLE_PART_SLOTS / 2)
                         .min(total_parts - BANK_VISIBLE_PART_SLOTS)
                 })
             };
-            let parts = all_parts
+            let parts = all_launch
                 .iter()
                 .enumerate()
                 .skip(part_window_start)
                 .take(BANK_VISIBLE_PART_SLOTS)
-                .map(|(n, entry)| {
+                .map(|(n, slot)| {
                     let pending = self.live.pending.iter().find(|p| {
-                        matches!(p.change, Change::Launch { lane, part } if lane == lane_id && part == *entry)
+                        matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
                         BankPartStatus::PendingLaunch {
                             bar: self.song_position(p.at) / 16 + 1,
                         }
-                    } else if overriding == Some(*entry) {
+                    } else if overriding == Some(*slot) {
                         BankPartStatus::Overriding
-                    } else if arranged == Some(entry.part) {
+                    } else if arranged == Some(slot.node) {
                         BankPartStatus::Arranged
                     } else {
                         BankPartStatus::Idle
                     };
                     BankPartEntry {
                         slot_num: n + 1,
-                        part_id: entry.part,
-                        part_name: self
-                            .part(entry.part)
-                            .map_or_else(|| "?".into(), |p| p.name.clone()),
-                        phase: entry.phase,
-                        offset_steps: entry.offset_steps,
+                        node_id: slot.node,
+                        node_name: self
+                            .node(slot.node)
+                            .map_or_else(|| "?".into(), Node::display_name),
+                        phase: slot.phase,
+                        offset_steps: slot.offset_steps,
                         status,
-                        staged_launch: staged_launch_part == Some(*entry),
-                        staged_release: staged_release && overriding == Some(*entry),
+                        staged_launch: staged_launch_entry == Some(*slot),
+                        staged_release: staged_release && overriding == Some(*slot),
                     }
                 })
                 .collect();
             lanes.push(BankLaneGroup {
                 lane_id,
                 lane_name: lane.name.clone(),
+                instrument_id: lane.instrument,
+                instrument_name,
                 key_char,
                 muted: self.flags().lane_muted(lane_id),
                 solo: self.flags().lane_solo(lane_id),
@@ -216,17 +230,32 @@ impl App {
             });
         }
 
-        let readers = self.doc.project().reader_counts();
+        let pointers = project.pointer_counts();
+        let total_patterns = project
+            .nodes
+            .iter()
+            .filter(|n| n.is_named() || pointers.get(&n.id).copied().unwrap_or(0) >= 2)
+            .count();
         let patterns = self
-            .visible_patterns()
+            .visible_nodes()
             .into_iter()
-            .map(|p| BankPatternItem {
-                id: p.id,
-                name: p.name.clone(),
-                kind_label: p.kind.summary(),
-                period: self.pattern_period(p.id),
-                selected: Some(p.id) == self.selected_pattern,
-                unused: !readers.contains_key(&p.id),
+            .map(|n| {
+                let pointer_count = pointers.get(&n.id).copied().unwrap_or(0);
+                let mut kind_label = n.body.summary();
+                if n.body.is_bypassed() {
+                    kind_label.push_str(" (bypassed)");
+                }
+                BankPatternItem {
+                    id: n.id,
+                    name: n.display_name(),
+                    named: n.is_named(),
+                    kind_label,
+                    period: self.node_period(n.id),
+                    pointer_count,
+                    pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),
+                    selected: Some(n.id) == self.selected_node,
+                    unused: pointer_count == 0,
+                }
             })
             .collect();
 
@@ -241,7 +270,7 @@ impl App {
             sections,
             lanes,
             patterns,
-            total_patterns: project.patterns.len(),
+            total_patterns,
         }
     }
 }

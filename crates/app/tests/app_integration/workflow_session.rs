@@ -2,8 +2,8 @@ use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_syntheti
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{authoring::DraftField, Action, App, PlacedSound};
 use cadence_core::{
-    material::{PatternKind, PhaseMode, Project},
-    music::{Pitch, Step},
+    material::{ContextMode, NodeBody, PhaseMode, Project, VoiceSlots},
+    music::NoteEvent,
     rack::RackTemplate,
 };
 use std::{
@@ -96,13 +96,13 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("dMoving"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("l"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let moving = a.selected_pattern.unwrap();
-    let sources = a.project().patterns.clone();
+    let moving = a.selected_node.unwrap();
+    let sources = a.project().nodes.clone();
     let revision = a.revision();
     a.press_keys([
         cadence_app::KeyStep::text("niLead"),
@@ -118,32 +118,27 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
     assert_eq!(a.project().mixer.channels.len(), 1);
     assert_eq!(a.revision(), revision + 1);
     a.press_keys([
-        cadence_app::KeyStep::text("nbLeadPart"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
-    let part = a.project().parts[0].id;
-    assert_eq!(a.project().parts[0].pattern, moving);
-    a.press_keys([
         cadence_app::KeyStep::text("nlMain"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
+    finish(&mut a);
+    assert_eq!(a.project().lanes.len(), 1);
+    assert_eq!(
+        a.project().lanes[0].instrument,
+        a.project().instruments[0].id
+    );
     a.press_keys([
         "n", "o", "Enter", "Enter", "2", "Enter", "2", "Enter", "r", "-", "3", "Enter",
     ])
     .unwrap();
     let placement = &a.project().lanes[0].placements[0];
-    assert_eq!(placement.part, part);
+    assert_eq!(placement.node, moving);
     assert_eq!(placement.start_step, 16);
     assert_eq!(placement.length_steps, 32);
     assert_eq!(placement.phase, PhaseMode::Restart);
     assert_eq!(placement.offset_steps, -3);
-    assert_eq!(a.project().patterns, sources);
+    assert_eq!(a.project().nodes, sources);
     assert!(a.project().compile().is_ok());
 }
 
@@ -164,20 +159,23 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     finish(&mut a);
     assert_eq!(
         (
-            a.project().patterns.len(),
+            a.project().nodes.len(),
             a.project().instruments.len(),
             a.project().mixer.channels.len(),
-            a.project().parts.len(),
             a.project().lanes.len()
         ),
-        (1, 1, 1, 1, 1)
+        (1, 1, 1, 1)
     );
     assert_eq!(a.project().lanes[0].placements.len(), 1);
     assert_eq!(a.revision(), 1);
     assert_eq!(a.mode_name(), "STEP INSERT");
-    assert!(
-        matches!(&a.project().patterns[0].kind,PatternKind::Notes{steps} if steps.len()==16&&steps.iter().all(|s|!s.active))
-    );
+    assert!(matches!(
+        &a.project().nodes[0].body,
+        NodeBody::Notes {
+            length_steps: 16,
+            events
+        } if events.is_empty()
+    ));
     a.press_keys(["Esc", "u"]).unwrap();
     assert_eq!(a.project(), &original);
     a.press_keys(["U"]).unwrap();
@@ -187,45 +185,25 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
 #[test]
 fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     let mut a = app();
-    let notes = [
-        Some(1),
-        Some(3),
-        Some(5),
-        Some(7),
-        Some(8),
-        None,
-        None,
-        None,
-    ]
-    .into_iter()
-    .map(|d| match d {
-        Some(deg) => Step {
-            active: true,
-            pitch: Pitch::degree(deg),
-            ..Step::default()
-        },
-        None => Step::default(),
-    })
-    .collect();
-    a.apply(Action::PlacedPart {
+    let events: Vec<NoteEvent> = [1, 3, 5, 7, 8]
+        .into_iter()
+        .enumerate()
+        .map(|(step, deg)| NoteEvent::degree(step as u32, deg))
+        .collect();
+    a.apply(Action::PlacedLane {
         name: "Existing".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes,
+        length_steps: 8,
+        events,
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let existing_motif = a
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Existing motif")
-        .unwrap()
-        .id;
-    a.apply(Action::SelectPattern {
-        pattern: existing_motif,
+    let existing_node = a.project().lanes[0].placements[0].node;
+    a.apply(Action::SelectNode {
+        node: existing_node,
     })
     .unwrap();
     a.cursor = 7;
@@ -233,6 +211,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     let revision = a.revision();
     a.press_keys([
         cadence_app::KeyStep::text("npOther"),
+        cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("n"),
@@ -279,9 +258,9 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    let cell = a.selected_pattern.unwrap();
+    let cell = a.selected_node.unwrap();
     a.apply(Action::Audition {
-        pattern: cell,
+        node: cell,
         length: Some(5),
     })
     .unwrap();
@@ -331,39 +310,30 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     })
     .unwrap();
     let id = a.project().instruments[0].id;
-    a.apply(Action::CreatePattern {
-        name: "Trigger".into(),
-        kind: PatternKind::Notes {
-            steps: vec![Step {
-                active: true,
-                pitch: Pitch::degree(1),
-                ..Step::default()
-            }],
+    a.apply(Action::CreateNode {
+        name: Some("Trigger".into()),
+        body: NodeBody::Notes {
+            length_steps: 1,
+            events: vec![NoteEvent::degree(0, 1)],
         },
     })
     .unwrap();
-    let trigger = a.selected_pattern.unwrap();
-    a.apply(Action::CreatePart {
-        name: "VoicePart".into(),
-        pattern: trigger,
-        instrument: id,
-        transpose: None,
-        velocity_scale: None,
-    })
-    .unwrap();
-    let part = a.project().parts[0].id;
+    let trigger = a.selected_node.unwrap();
     a.apply(Action::CreateLane {
         name: "Main".into(),
+        instrument: id,
     })
     .unwrap();
     let lane = a.project().lanes[0].id;
-    a.apply(Action::Place {
-        part,
+    a.apply(Action::PlaceNode {
         lane,
+        node: trigger,
         start_step: 0,
         length_steps: 16,
         phase: PhaseMode::Song,
         offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     a.open_instrument(id).unwrap();
@@ -553,13 +523,11 @@ fn rescan_discovers_new_assets_without_mutating_the_project() {
 }
 
 #[test]
-fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_placed_part() {
+fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_placed_lane() {
     use cadence_app::view::OverlayView;
     use cadence_app::workflow::SoundChoice;
     use cadence_app::FileHubTab;
-    use cadence_core::{
-        config::UserConfig, music::Step, rack::RackTemplate, runtime::AudioSnapshot,
-    };
+    use cadence_core::{config::UserConfig, rack::RackTemplate, runtime::AudioSnapshot};
 
     // 1. `Action::New` clears open FileHub overlay and applies `config.default_bpm` / `default_root_midi`.
     let mut a = demo_app();
@@ -586,117 +554,117 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert_eq!(a.project().bpm, 127.0);
     assert_eq!(a.project().root_midi, 62);
 
-    // 2. `Action::PlacedPart` supports Rack kit presets ("tr-808").
-    a.apply(Action::PlacedPart {
+    // 2. `Action::PlacedLane` supports Rack kit presets ("tr-808").
+    a.apply(Action::PlacedLane {
         name: "EightOhEight".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Preset("tr-808".into())),
-        notes: vec![Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(0),
-            velocity: 0.9,
-            gate: 1.0,
-            ..Step::default()
-        }],
+        length_steps: 1,
+        events: vec![NoteEvent::degree(0, 0).with_velocity(0.9).with_gate(1.0)],
         start_step: 0,
-        length_steps: Some(16),
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: Some(16),
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     assert!(a.project().instruments.iter().any(|i| {
         i.name == "EightOhEight sound" && i.rack.zones.len() == 16 && i.rack.has_samplers()
     }));
 
-    // 3. `Action::CreatePart` and `Action::PlacedPart` support optional `transpose` & `velocity_scale`.
-    let pat_id = a.project().patterns[0].id;
+    // 3. `Action::CreateLane` + `Action::UpdateLane` and `Action::PlacedLane` support voice slots.
     let inst_id = a.project().instruments[0].id;
-    a.apply(Action::CreatePart {
-        name: "TransposedPart".into(),
-        pattern: pat_id,
+    a.apply(Action::CreateLane {
+        name: "TransposedLane".into(),
         instrument: inst_id,
-        transpose: Some(-12),
-        velocity_scale: Some(0.65),
     })
     .unwrap();
-    let tp = a
+    let tl_id = a
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "TransposedPart")
-        .unwrap();
-    assert_eq!(tp.transpose, -12);
-    assert!((tp.velocity_scale - 0.65).abs() < 1e-4);
+        .find(|l| l.name == "TransposedLane")
+        .unwrap()
+        .id;
+    a.apply(Action::UpdateLane {
+        lane: tl_id,
+        instrument: None,
+        voice: Some(VoiceSlots {
+            transpose: Some(-12),
+            dynamics: Some(0.65),
+            feel: None,
+        }),
+    })
+    .unwrap();
+    let tl = a.project().lane(tl_id).unwrap();
+    assert_eq!(tl.voice.transpose, Some(-12));
+    assert!((tl.voice.dynamics.unwrap() - 0.65).abs() < 1e-4);
 
-    // Serde roundtrip with omitted optional fields defaults to 0 / 1.0.
+    // Serde roundtrip with omitted optional fields defaults to empty VoiceSlots.
     let json_omitted = serde_json::json!({
-        "op": "placed_part",
+        "op": "placed_lane",
         "name": "DefaultPlaced",
         "sound": { "template": "synth" },
-        "notes": [{
-            "active": true,
+        "length_steps": 1,
+        "events": [{
+            "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 1.0,
             "condition": { "turn": 1, "every": 1 }
         }],
         "start_step": 0,
-        "length_steps": 16
+        "duration_steps": 16
     });
     let action_omitted: Action = serde_json::from_value(json_omitted).unwrap();
     a.apply(action_omitted).unwrap();
-    let dp = a
+    let dl = a
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "DefaultPlaced")
+        .find(|l| l.name == "DefaultPlaced")
         .unwrap();
-    assert_eq!(dp.transpose, 0);
-    assert!((dp.velocity_scale - 1.0).abs() < 1e-4);
+    assert_eq!(dl.voice, VoiceSlots::default());
 
-    // Out-of-range velocity_scale is strictly rejected.
+    // Out-of-range voice dynamics (> 2.0) is strictly rejected.
     assert!(a
-        .apply(Action::PlacedPart {
+        .apply(Action::PlacedLane {
             name: "BadScale".into(),
             sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-            notes: vec![Step {
-                active: true,
-                pitch: cadence_core::music::Pitch::degree(1),
-                velocity: 0.9,
-                gate: 1.0,
-                ..Step::default()
-            }],
+            length_steps: 1,
+            events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.0)],
             start_step: 0,
-            length_steps: Some(16),
-            transpose: Some(7),
-            velocity_scale: Some(1.4),
+            duration_steps: Some(16),
+            phase: PhaseMode::Song,
+            voice: VoiceSlots {
+                transpose: Some(7),
+                dynamics: Some(2.5),
+                feel: None,
+            },
         })
         .is_err());
 
-    a.apply(Action::PlacedPart {
+    a.apply(Action::PlacedLane {
         name: "ScaledPlaced".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 0.9,
-            gate: 1.0,
-            ..Step::default()
-        }],
+        length_steps: 1,
+        events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.0)],
         start_step: 0,
-        length_steps: Some(16),
-        transpose: Some(7),
-        velocity_scale: Some(0.85),
+        duration_steps: Some(16),
+        phase: PhaseMode::Song,
+        voice: VoiceSlots {
+            transpose: Some(7),
+            dynamics: Some(0.85),
+            feel: None,
+        },
     })
     .unwrap();
-    let sp = a
+    let sl = a
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "ScaledPlaced")
+        .find(|l| l.name == "ScaledPlaced")
         .unwrap();
-    assert_eq!(sp.transpose, 7);
-    assert!((sp.velocity_scale - 0.85).abs() < 1e-4);
+    assert_eq!(sl.voice.transpose, Some(7));
+    assert!((sl.voice.dynamics.unwrap() - 0.85).abs() < 1e-4);
 
     // 4. Picker `A` auditions candidate sounds on `Replace::Instrument` (via `r` on Instrument row).
     let mut demo = demo_app();

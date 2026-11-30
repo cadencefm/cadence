@@ -25,25 +25,23 @@ use types::MAX_DERIVED_OFFSET;
 
 pub use crate::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 pub use crate::mixer::LiveFlags;
-pub use crate::music::STEPS_PER_BAR;
+pub use crate::music::{NoteEvent, StepChange, STEPS_PER_BAR};
 pub use codec::{parse_document_json, write_document_json};
 pub use live::{
     Audition, LiveSegment, Override, AUDITION_INSTRUMENT_ID, LIVE_RING_BARS, LIVE_RING_STEPS,
 };
-pub use set::{
-    edit_label, Boundary, EditTiming, LanePart, LiveTiming, MAX_LANE_PARTS, MAX_LATE_TOLERANCE,
-    MAX_PARTS_ON_LANES,
-};
+pub use set::{edit_label, Boundary, EditTiming, LiveTiming, MAX_LATE_TOLERANCE};
 pub use sheets::{Block, BlockKind, Home, InstanceAt, Played, PlayedKind, Sheet, Sheets};
 pub use types::{
-    ArpMode, Consumer, Edit, EventOrigin, Exception, Id, InstrumentInstance, Item, Key, Lane,
-    MixerGraph, Modulation, ModulationTarget, ParameterLink, Part, Pattern, PatternKind,
-    PatternType, PatternValue, PhaseMode, Placement, PlacementSample, PreviewStep, Project,
-    Section, SectionInstance, ValuePoint, ValueUnit, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS,
-    MAX_INSTRUMENTS, MAX_LANES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS,
-    MAX_PLACEMENTS, MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_TRANSACTION_EDITS, VERSION,
+    ArpMode, ConductorSlots, Consumer, ContextMode, Edit, EventOrigin, Id, InstrumentInstance,
+    Item, Key, Lane, Launchable, MixerGraph, Modulation, Node, NodeBody, NodeType, NodeValue,
+    PhaseMode, Placement, PlacementSample, PreviewStep, Project, Section, SectionInstance,
+    TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS,
+    MAX_INSTRUMENTS, MAX_LANES, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES, MAX_LINKS,
+    MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS, MAX_SECTION_INSTANCES,
+    MAX_TRANSACTION_EDITS, VERSION,
 };
 pub use types::{
-    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SWING_AMOUNT,
-    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES,
+    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TEMPO_BPM, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };

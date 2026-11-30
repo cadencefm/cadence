@@ -2,9 +2,9 @@ use crate::common;
 
 use cadence_app::{load_project, workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
-    material::Project,
+    material::{PhaseMode, Project, VoiceSlots},
     mixer::{ChannelParam, ChannelRef},
-    music::{Pitch, Step},
+    music::{NoteEvent, Pitch},
     params::{ParamAddress, RackParam},
     rack::{module_sample_key, RackTemplate},
     sampler::SampleLibrary,
@@ -18,19 +18,15 @@ fn sampled_project(path: &str) -> Project {
         SampleLibrary::from_roots_only(&[], None),
     )
     .unwrap();
-    let hit = Step {
-        active: true,
-        pitch: Pitch::degree(1),
-        ..Step::default()
-    };
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Tone".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
-        notes: vec![hit, Step::default(), Step::default(), Step::default()],
+        length_steps: 4,
+        events: vec![NoteEvent::note(0, Pitch::degree(1))],
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     let id = app.project().instruments[0].id;
@@ -66,15 +62,20 @@ fn check(path: &Path, cwd: &Path) -> std::process::Output {
 fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("project.json");
-    save(&sampled_project("./samples/cyber-hat.wav"), &path);
+    save(&sampled_project("./assets/missing-tone.wav"), &path);
     let checked = check(&path, folder.path());
     assert!(!checked.status.success());
     let summary: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(summary["valid"], true);
     assert_eq!(summary["ready"], false);
+    assert_eq!(summary["nodes"], 1);
+    assert_eq!(summary["instruments"], 1);
+    assert_eq!(summary["lanes"], 1);
+    assert!(summary.get("patterns").is_none());
+    assert!(summary.get("parts").is_none());
     assert_eq!(
         summary["sample_issues"][0]["path"],
-        "./samples/cyber-hat.wav"
+        "./assets/missing-tone.wav"
     );
     let output = folder.path().join("take.wav");
     fs::write(&output, b"keep this existing take").unwrap();
@@ -88,7 +89,7 @@ fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
         .output()
         .unwrap();
     assert!(!rendered.status.success());
-    assert!(String::from_utf8_lossy(&rendered.stderr).contains("cyber-hat.wav"));
+    assert!(String::from_utf8_lossy(&rendered.stderr).contains("missing-tone.wav"));
     assert_eq!(fs::read(output).unwrap(), b"keep this existing take");
 }
 
@@ -177,6 +178,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
 fn unused_missing_instruments_do_not_block_render_but_scheduling_them_does() {
     let folder = tempfile::tempdir().unwrap();
     let mut project = sampled_project("./absent.wav");
+    project.nodes[0].name = Some("Tone".into());
     let placement = project.lanes[0].placements.remove(0);
     let proj_path = folder.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));

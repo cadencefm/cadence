@@ -1,22 +1,21 @@
 # Shared Ground
 
-**32 bars · 122 BPM · D minor verse, F major chorus · ~1:03**
+**32 bars · 122 BPM Verse / 126 BPM Chorus · D minor verse, F major chorus · ~1:02**
 
-A short song in which almost nothing is wired by hand or written twice. One progression is set on the song and every lane follows it. Swing is set once. The kit is one instrument played by three lanes. The chorus changes key and brings a progression of its own, and every lane hears both without being told. The verse and the chorus are each defined once and placed twice.
+A flagship arrangement-space song in which shared harmony, reusable sections, context inheritance, inline transform chains, variations, and a multi-lane kit work together without manual rewiring or duplication. One progression (`Progression`) lives on the song and every melodic lane follows it. The `Chorus` switches key, harmony, tempo, and feel at once while pinning `Arp` to double-time and opening `Warm Pad`. `Pad` and `Arp` live on the Song sheet and cross straight through section boundaries, while `Kick` keeps its swung 909 pocket through the straight Chorus via a lane-level voice override and drives the sidechain duck on the `Music` bus alone.
 
-[Project](project.json) · [Build script](build.jsonl) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [Quick Tour](../../docs/guide/01-quick-tour.md)
+[Project](project.json) · [Build script](build.jsonl) · [Arrangement Space Spec](../../docs/spec/arrangement-space.md) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [Quick Tour](../../docs/guide/01-quick-tour.md)
 
 ## What to look at
 
 | In the song | Where to see it |
 |---|---|
-| **One harmony for every lane.** `Progression` is the song's harmony. Bass, pad and lead are each written once on the tonic and move with it. | The chrome line reads `follows Progression · swing 16%`. Open a part (`ga`, `Enter`, `Enter`) and it is listed under `FROM THE SONG`. |
-| **Swing set once.** Song Feel (`16%`) swings every lane. | **`gP`** → *Feel*. Nudge it with `,`/`.` while the song plays. |
-| **A kit over three lanes.** `Kick`, `Hats` and `Clap` each have a lane on the same 909. Each can be muted, launched and edited alone. | Arrange joins the three lanes with a bracket. Their notes are fixed notes (`=C2`), so they stay on their pads when the key changes. |
-| **Transforms added in place.** `Hats` plays through a `chance`, and `Lead` answers itself every fourth bar. | The Part deck's `CHAIN` rows: `d` adds a transform, `x` removes one, `,`/`.` move its setting. |
-| **A chorus with its own key and harmony.** In the Chorus the song is in F major and follows `Lift`. No part was changed for it. | Each Chorus band in Arrange reads `F4 Major · follows Lift`, and the chrome key changes at bars 9 and 25. |
-| **Sections that own their music.** Eight bars were written once for the Verse and eight for the Chorus. `capture_section` handed them to the sections and `place_section` put each section on the song again. The lanes hold nothing of their own. | Every block in Arrange carries the section sign `§`, and the Bank reads `Verse ×2` and `Chorus ×2`. To reshape both choruses, move the Arrange cursor to bar 9, open the Action Palette (`:`) → *Detach Section: Chorus*, edit bars 9–16, then *Capture Into Section: Chorus*. |
-| **The whole network.** | **`gG`** then **`v`** for the Composition Graph: the progression fans out to the parts that follow it, and three lanes meet at one kit. |
+| **Shared named material vs unnamed inline nodes.** Eight named shared nodes (`Progression`, `Lift`, `Motif`, `Answer`, `ChorusHook`, `ChordCell`, `FilterContour`, `PanScatter`) populate the Bank and Graph; eleven unnamed single-consumer `Notes` and transform stages (`Chance`, `Every`, `Velocity`, `Arp`, `Control`) render inline inside their consumers. | Open Bank (`gb`) to see the curated shared material, or inspect any placement's `CHAIN` rows in the Detail deck (`Enter`). |
+| **Conductor context & reusable sections.** `Verse` (bars 1–8, 17–24) inherits the Song's D minor key, `Progression`, 122 BPM, and 16% swing. `Chorus` (bars 9–16, 25–32) overrides `ConductorSlots` to F major, `Lift`, 126 BPM, and straight feel (`0%`), and pins `Section.values` (`ArpRate ×2`, `Warm Pad Cutoff 3.2 kHz`); the second Chorus instance additionally raises `Arp` dynamics (`78%`). | Each Chorus band in Arrange reads `F4 Major · follows Lift · 126 BPM · straight`, and every section block carries `§`. |
+| **All three `ContextMode`s.** `Pad` and `Arp` live on the Song sheet in `Follow` mode, shifting key, harmony, feel, and pinned values automatically at section boundaries. `Chorus` `Lead` enters half a bar early (`start_step: -8`) in `Own` mode so its pickup already sings in F major and straight feel. `Arp`'s bar-24 transition sits on the Song sheet anchored with `Instance(Chorus 2)` to foreshadow the final Chorus one bar ahead. | Inspect placements on `Pad`, `Arp` (bars 5–16, bar 24, bars 25–32), and `Lead` (Chorus pickup) in Arrange (`ga`, `Enter`). |
+| **`VoiceSlots` across lanes & placements.** `Kick` carries a local voice `feel: 16%` override so its 909 pocket stays swung through the straight Chorus; `Bass` (`-24 st`, `95%`), `Lead` (`+12 st`, `72%`), and `Arp` (`+12 st`, `66%`; `80%` on the bar-24 pickup) compose transpose and dynamics after their chains. | Select any lane header or placement in Arrange (`ga`) to inspect its `VoiceSlots`. |
+| **`Velocity`, `Control`, `Variation`, & `Placement.exceptions`.** `Pad` wraps `ChordCell` in inline `Velocity (54%)`. `Lead` shapes per-note filter `Cutoff` via `Control` (`FilterContour`) and `Arp` scatters per-note `Pan` via `Control` (`PanScatter`). `ChorusHook` is a live `Variation` over `Motif` (edits to untouched steps of `Motif` propagate into both Choruses), and `Arp`'s final bar carries a one-off `Placement.exceptions` turnaround chord. | Open `ChorusHook` or `Arp` bar 32 in the Pattern deck (`gp`) and inspect `CHAIN` rows or local exceptions. |
+| **Multi-lane Kit + lane-triggered Duck.** `Kick`, `Hats`, and `Clap` share one `TR-909 Kit` instrument on three lanes (`Hats` wraps an inline `Chance 85%` transform). `Kick Pump` sidechains the `Music` bus strictly from `source_lane: Kick` so hats and claps never falsely pump the mix. | Arrange brackets the three kit lanes (`f` toggles fold); **`gG`** then **`v`** shows the Composition Graph where three lanes converge on one kit and harmonies fan out. |
 
 ## Open, rebuild & render
 
@@ -24,7 +23,7 @@ A short song in which almost nothing is wired by hand or written twice. One prog
 # Open Shared Ground in Cadence
 cargo run --release -- --project examples/shared-ground/project.json
 
-# Rebuild project.json from the 30 typed actions in build.jsonl
+# Rebuild project.json from the typed JSONL actions in build.jsonl
 cargo run --release -- --empty --preset-dir presets \
   --script examples/shared-ground/build.jsonl \
   --output /tmp/shared-ground.json --check
@@ -36,10 +35,10 @@ cargo run --release -- --project examples/shared-ground/project.json \
 
 ## The build, step by step
 
-[build.jsonl](build.jsonl) is a 30-line JSONL `--script` of typed `Action`s:
+[build.jsonl](build.jsonl) is a 94-line JSONL `--script` of typed `Action`s:
 
-1. **Song context (`step-01`–`step-07`):** `set_title` (*Shared Ground*), `set_tempo` (`122`), `set_key` (`D4 minor`), `set_bars` (`16`), `create_pattern` (`Progression`, 128-step degree curve), `set_song_harmony`, and `set_song_feel` (`0.16`).
-2. **Shared kit & pitched parts (`step-08`–`step-17`):** `placed_part` creates `Kick` (`tr-909-synth`), then shares that same instrument (`{"instrument": 4}`) across `Hats` and `Clap`; `Bass` (`sub-bass`, `-24 st`), `Pad` (`warm-pad`, `55%` velocity), and `Lead` (`pulse-lead`, `+12 st`, `70%` velocity) each get their own instruments and `update_part` settings.
-3. **In-place transforms (`step-18`–`step-20`):** `wrap` inserts `chance` (`85%`) on `Hats`, `create_pattern` defines `Answer`, and `wrap` inserts `every` (`4`, `Answer`) on `Lead`.
-4. **Sections & form (`step-21`–`step-29`):** `create_section` defines `Verse` (bars 1–8) and `Chorus` (bars 9–16); `set_section_key` (`F4 major`), `create_pattern` (`Lift`), and `set_section_harmony` configure the Chorus; `capture_section` captures bars 1–8 and 9–16 into their sections; `place_section` places the second `Verse` at bar 17 and `Chorus` at bar 25.
-5. **Master (`step-30`):** `add_effect` puts a native `limiter` on the Master bus.
+1. **Song context & shared material (`step-01`–`step-18`):** sets title, 122 BPM, D4 minor, `loop`, Song Harmony (`Progression`), and Song Feel (`16%`), then defines shared named nodes `Lift`, `Motif`, `Answer`, `ChorusHook` (`Variation` over `Motif`), `ChordCell`, `FilterContour`, and `PanScatter`.
+2. **Shared 909 Kit & section voices (`step-19`–`step-36`):** `placed_lane` creates `Kick` (`tr-909-synth`, local voice `feel: 16%`), shares that kit across `Hats` (wrapped in inline `Chance 85%`) and `Clap`, adds `Bass` (`sub-bass`, `-24 st`) and `Lead` (`pulse-lead`, `+12 st`, `Every 4` + `Control("Cutoff")` chains + Jam launchables).
+3. **Reusable sections & pickup (`step-37`–`step-47`):** defines `Verse` (bars 1–8) and `Chorus` (bars 9–16, F4 major, `Lift`, 126 BPM, straight `0%`), captures both sections, places `Verse 2` (bar 17) and `Chorus 2` (bar 25), and pulls `Chorus` `Lead` half a bar early (`-8` steps, `ContextMode::Own`).
+4. **Song-sheet layers, pinned values & exception (`step-48`–`step-63`):** places `Pad` (`ChordCell |> Velocity 54%`, `Follow`) and `Arp` (`ChordCell |> Arp |> Control("Pan")`, `Follow` + bar-24 `ContextMode::Instance(Chorus 2)` pickup + final-bar `set_exception`) directly on the Song sheet, then pins `Section.values` (`ArpRate ×2`, `Warm Pad Cutoff`) on `Chorus` and `SectionInstance.values` (`Arp dynamics 78%`) on `Chorus 2`.
+5. **Mixer, returns, lane duck & mastering (`step-64`–`step-94`):** routes `Bass`, `Lead`, `Pad`, and `Arp` into the `Music` group, adds `Echo` (Delay) and `Space` (Reverb) returns, attaches the `Kick`-lane-triggered `Kick Pump` sidechain duck on `Music`, trims channel levels, and inserts a Master `Limiter` (`-1.0 dBFS` ceiling).

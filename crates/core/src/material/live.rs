@@ -1,15 +1,16 @@
 //! Live timeline compilation: a sliding ring of steps compiled from the same
-//! retained patterns, parts and lanes as an arrangement.
+//! retained nodes, lanes, and sections as an arrangement.
 //!
 //! Each live step evaluates either the lane's active override or, when a timeline
 //! segment is present, the arrangement underneath. An optional [`Audition`]
 //! either plays alone (when transport is parked) or layers cleanly into the live
 //! mix on the launch boundary.
 use super::{
-    EventOrigin, Id, InstrumentInstance, LanePart, LiveFlags, Part, PhaseMode, Project,
-    STEPS_PER_BAR,
+    ContextMode, EventOrigin, Id, InstrumentInstance, Launchable, LiveFlags, MacroControl,
+    Modulation, PhaseMode, Project, VoiceSlots, STEPS_PER_BAR,
 };
 use crate::mixer::{Channel, ChannelKind};
+use crate::params::{AddressClass, ConductorSlotParam, ParamAddress};
 use crate::rack::RackPatch;
 use crate::score::{LiveWindow, ScoreWindow};
 use crate::timeline::Segment;
@@ -22,20 +23,20 @@ pub const LIVE_RING_STEPS: u64 = (LIVE_RING_BARS * STEPS_PER_BAR) as u64;
 /// Synthetic instrument id used when auditioning in a project with no instruments.
 pub const AUDITION_INSTRUMENT_ID: Id = u64::MAX - 1;
 
-/// A lane playing a part by value since `anchor` (the transport step it landed on).
+/// A lane playing a node by value since `anchor` (the transport step it landed on).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Override {
     pub lane: Id,
-    pub part: LanePart,
+    pub entry: Launchable,
     pub anchor: u64,
 }
 
-/// An in-context pattern audition on the live ring.
+/// An in-context node audition on the live ring.
 /// Never authored, never recorded in takes, never kept by Keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Audition {
-    pub pattern: Id,
+    pub node: Id,
     pub instrument: Id,
     pub anchor: u64,
     pub length: usize,
@@ -54,11 +55,10 @@ pub struct LiveSegment<'a> {
     pub active: &'a [Override],
     /// Arrangement timeline segment playing under lanes with no override, if any.
     pub timeline: Option<Segment>,
-    /// Transient pattern audition active during this segment, if any.
+    /// Transient node audition active during this segment, if any.
     pub audition: Option<Audition>,
-    /// Live values of driven parameters during this segment, each heard in place of
-    /// its curve.
-    pub live_values: &'a [(super::ModulationTarget, f32)],
+    /// Live values overriding any valid address during this segment.
+    pub live_values: &'a [(ParamAddress, f32)],
 }
 
 impl Override {
@@ -77,7 +77,7 @@ impl Override {
         if step < self.anchor {
             return None;
         }
-        let base = match self.part.phase {
+        let base = match self.entry.phase {
             PhaseMode::Song | PhaseMode::Section => {
                 let song = match timeline {
                     Some(seg) => seg
@@ -89,7 +89,7 @@ impl Override {
             }
             PhaseMode::Restart => i64::try_from(step.checked_sub(self.anchor)?).ok()?,
         };
-        Some(base + i64::from(self.part.offset_steps))
+        Some(base + i64::from(self.entry.offset_steps))
     }
 
     /// Source time for a transport step resolved against `project`, honoring
@@ -102,7 +102,7 @@ impl Override {
         timeline: Option<Segment>,
     ) -> Option<i64> {
         let song_length = project.arrangement_steps() as u64;
-        if self.part.phase != PhaseMode::Section {
+        if self.entry.phase != PhaseMode::Section {
             return self.pattern_time(step, timeline, song_length);
         }
         if step < self.anchor {
@@ -117,7 +117,7 @@ impl Override {
         let origin = project
             .instance_at(song)
             .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
-        Some(i64::try_from(song).ok()? - origin + i64::from(self.part.offset_steps))
+        Some(i64::try_from(song).ok()? - origin + i64::from(self.entry.offset_steps))
     }
 }
 
@@ -153,14 +153,48 @@ fn window_stop_at(segments: &[LiveSegment<'_>], base: u64, end: u64) -> Option<u
     None
 }
 
-struct ArrangementStepCtx<'a> {
-    out: &'a mut super::ScoreBuilder,
+struct ArrangementStepCtx<'a, 'b> {
+    out: &'b mut super::ScoreBuilder,
     /// What each lane of the segment's song plays.
     sheets: &'a super::Sheets<'a>,
     segment: Segment,
     step: u64,
     at: usize,
     skip_instrument: Option<Id>,
+    live_values: &'a [(ParamAddress, f32)],
+}
+
+fn macro_has_sound_binding(mac: &MacroControl) -> bool {
+    mac.bindings
+        .iter()
+        .any(|b| b.target.static_class() != AddressClass::Score)
+}
+
+fn macro_has_score_binding(mac: &MacroControl) -> bool {
+    mac.bindings
+        .iter()
+        .any(|b| b.target.static_class() == AddressClass::Score)
+}
+
+fn is_tempo_address(addr: ParamAddress) -> bool {
+    matches!(
+        addr,
+        ParamAddress::Song {
+            slot: ConductorSlotParam::Tempo,
+        } | ParamAddress::Section {
+            slot: ConductorSlotParam::Tempo,
+            ..
+        }
+    )
+}
+
+fn is_sound_modulation(project: &Project, modulation: &Modulation) -> bool {
+    match modulation.target {
+        ParamAddress::Macro { index } => project
+            .macro_control(index)
+            .is_some_and(macro_has_sound_binding),
+        other => other.static_class() != AddressClass::Score,
+    }
 }
 
 impl Project {
@@ -194,10 +228,10 @@ impl Project {
     }
 
     /// The arrangement under a lane with no override, at one transport step.
-    fn write_arrangement_step(
-        &self,
+    fn write_arrangement_step<'a>(
+        &'a self,
         lane: &super::Lane,
-        ctx: &mut ArrangementStepCtx<'_>,
+        ctx: &mut ArrangementStepCtx<'a, '_>,
     ) -> Result<()> {
         let Some(song_step) = ctx
             .segment
@@ -211,11 +245,9 @@ impl Project {
         let Some(place) = played.as_play() else {
             return Ok(());
         };
-        let Some(part) = self.part(place.part) else {
-            return Ok(());
-        };
-        if ctx.skip_instrument == Some(part.instrument)
-            || ctx.out.instrument_index(part.instrument).is_none()
+        if self.node(place.node).is_none()
+            || ctx.skip_instrument == Some(lane.instrument)
+            || ctx.out.instrument_index(lane.instrument).is_none()
         {
             return Ok(());
         }
@@ -231,16 +263,20 @@ impl Project {
                     .exceptions
                     .iter()
                     .find(|o| o.step == local_step)
-                    .map(|o| &o.value),
+                    .map(|o| o.events.as_slice()),
             }
         };
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
-            part,
-            self.inheritance(part.pattern),
+            lane,
+            place.node,
+            place.context,
+            &place.voice,
+            self.inheritance(place.node),
             song_step % 2 == 1,
             source(local),
             (song_step > u64::from(played.from)).then(|| source(local - 1)),
+            ctx.live_values,
             &mut sounding,
         )?;
         for event in sounding {
@@ -250,15 +286,15 @@ impl Project {
                     at: ctx.at,
                     offset: event.offset,
                     ctx: event.ctx,
-                    part,
-                    step: event.step,
+                    instrument: lane.instrument,
+                    event: event.event,
+                    controls: event.controls,
                     origin: EventOrigin {
                         song_step: u32::try_from(ctx.step).unwrap_or(u32::MAX),
                         lane: lane.id,
                         placement: place.id,
-                        part: part.id,
-                        pattern: part.pattern,
-                        instrument: part.instrument,
+                        node: place.node,
+                        instrument: lane.instrument,
                         pattern_time: event.pattern_time,
                         local_exception: event.local_exception,
                     },
@@ -358,6 +394,7 @@ impl Project {
             .iter()
             .map(|segment| segment.song.sheets())
             .collect();
+        let default_voice = VoiceSlots::default();
         for step in base..end {
             let segment_index = segments
                 .partition_point(|s| s.from <= step)
@@ -370,6 +407,20 @@ impl Project {
             let solo_audition = segment.audition.is_some_and(|aud| aud.solo);
             let skip_instrument = active_audition.map(|aud| aud.instrument);
 
+            let song_length = song.arrangement_steps() as u64;
+            let tempo_step = match segment.timeline {
+                Some(tl) => tl
+                    .song_step(step, song_length)
+                    .or_else(|| tl.song_step_unbounded(step))
+                    .unwrap_or(step),
+                None => step,
+            };
+            out.step_bpm[at] = if solo_audition {
+                statics.tempo_at(tempo_step, segment.live_values)
+            } else {
+                song.tempo_at(tempo_step, segment.live_values)
+            };
+
             if !solo_audition {
                 // A live Override replaces what its own lane plays. Other lanes keep playing,
                 // including lanes that play the same instrument.
@@ -380,17 +431,14 @@ impl Project {
                     let Some(active) = segment.active.iter().find(|a| a.lane == lane.id) else {
                         continue;
                     };
-                    let Some(part) = song.part(active.part.part) else {
-                        continue;
-                    };
-                    if skip_instrument == Some(part.instrument)
-                        || statics.instrument(part.instrument).is_none()
+                    if song.node(active.entry.node).is_none()
+                        || skip_instrument == Some(lane.instrument)
+                        || statics.instrument(lane.instrument).is_none()
                     {
                         continue;
                     }
-                    // A launched part reads its context by time: the key, harmony and
-                    // swing grid of the song step it sounds over.
-                    let song_length = song.arrangement_steps() as u64;
+                    // A launched item reads Conductor context by time (`ContextMode::Follow`)
+                    // and Voice context from its own lane (`lane.instrument`, `lane.voice`).
                     let source = |at_step: u64| {
                         let time = active.pattern_time_in(song, at_step, segment.timeline)?;
                         Some(super::compile::StepSource {
@@ -407,11 +455,15 @@ impl Project {
                     };
                     let mut sounding = Vec::with_capacity(4);
                     song.sounding_events(
-                        part,
-                        song.inheritance(part.pattern),
+                        lane,
+                        active.entry.node,
+                        ContextMode::Follow,
+                        &default_voice,
+                        song.inheritance(active.entry.node),
                         now.song_step.unwrap_or(step) % 2 == 1,
                         now,
                         step.checked_sub(1).and_then(source),
+                        segment.live_values,
                         &mut sounding,
                     )?;
                     for event in sounding {
@@ -421,15 +473,15 @@ impl Project {
                                 at,
                                 offset: event.offset,
                                 ctx: event.ctx,
-                                part,
-                                step: event.step,
+                                instrument: lane.instrument,
+                                event: event.event,
+                                controls: event.controls,
                                 origin: EventOrigin {
                                     song_step: u32::try_from(step).unwrap_or(u32::MAX),
                                     lane: lane.id,
                                     placement: 0,
-                                    part: part.id,
-                                    pattern: part.pattern,
-                                    instrument: part.instrument,
+                                    node: active.entry.node,
+                                    instrument: lane.instrument,
                                     pattern_time: event.pattern_time,
                                     local_exception: false,
                                 },
@@ -446,6 +498,7 @@ impl Project {
                         step,
                         at,
                         skip_instrument,
+                        live_values: segment.live_values,
                     };
                     for lane in &song.lanes {
                         if !seg_flags.lane_enabled(lane.id)
@@ -459,112 +512,373 @@ impl Project {
             }
 
             if let Some(aud) = active_audition {
-                let source = if song.pattern(aud.pattern).is_some() {
+                let source = if song.node(aud.node).is_some() {
                     song
                 } else {
                     statics.as_ref()
                 };
-                if source.pattern(aud.pattern).is_some()
-                    && statics.instrument(aud.instrument).is_some()
-                {
+                if source.node(aud.node).is_some() && statics.instrument(aud.instrument).is_some() {
                     let len = aud.length.max(1) as u64;
                     let pattern_time = ((step - aud.anchor) % len) as i64;
                     eval_buf.clear();
                     if crate::evaluate::evaluate_notes_into(
                         source,
-                        aud.pattern,
+                        aud.node,
                         pattern_time,
                         &mut eval_buf,
                     )
                     .is_ok()
                     {
-                        let part = Part::new(0, "Audition", aud.pattern, aud.instrument);
                         for ev in eval_buf.drain(..) {
-                            if ev.step.active {
-                                out.write_event(
-                                    source,
-                                    super::compile::EventWrite {
-                                        at,
-                                        offset: ev.offset,
-                                        ctx: source.definition_context(),
-                                        part: &part,
-                                        step: ev.step,
-                                        origin: EventOrigin {
-                                            song_step: u32::try_from(step).unwrap_or(u32::MAX),
-                                            lane: 0,
-                                            placement: 0,
-                                            part: 0,
-                                            pattern: aud.pattern,
-                                            instrument: aud.instrument,
-                                            pattern_time,
-                                            local_exception: false,
-                                        },
+                            out.write_event(
+                                source,
+                                super::compile::EventWrite {
+                                    at,
+                                    offset: ev.offset,
+                                    ctx: source.definition_context(),
+                                    instrument: aud.instrument,
+                                    event: ev.event,
+                                    controls: ev.controls,
+                                    origin: EventOrigin {
+                                        song_step: u32::try_from(step).unwrap_or(u32::MAX),
+                                        lane: 0,
+                                        placement: 0,
+                                        node: aud.node,
+                                        instrument: aud.instrument,
+                                        pattern_time,
+                                        local_exception: false,
                                     },
-                                )?;
-                            }
+                                },
+                            )?;
                         }
                     }
                 }
             }
         }
         if !solo_audition_any {
-            out.write_modulations(&statics, |modulation, at| {
-                let pattern = modulation.pattern;
+            let mut live_addresses: Vec<ParamAddress> = Vec::new();
+            let mut push_unique = |addr: ParamAddress| {
+                if !live_addresses.contains(&addr) {
+                    live_addresses.push(addr);
+                }
+            };
+            for seg in segments {
+                for &(addr, _) in seg.live_values {
+                    push_unique(addr);
+                }
+                for sec in &seg.song.sections {
+                    for &(addr, _) in &sec.values {
+                        push_unique(addr);
+                    }
+                }
+                for inst in &seg.song.instances {
+                    for &(addr, _) in &inst.values {
+                        push_unique(addr);
+                    }
+                }
+            }
+            out.write_sound_automation(statics.as_ref(), &live_addresses, |at| {
                 let step = ring_step_at(base, ring, at);
                 let segment = segment_at(segments, step);
-                // A live value is heard in place of the curve.
-                if let Some((_, value)) = segment
-                    .live_values
-                    .iter()
-                    .find(|(target, _)| *target == modulation.target)
-                {
-                    return Ok(*value);
-                }
                 let song = segment.song;
-                let source = if song.pattern(pattern).is_some() {
-                    song
-                } else {
-                    statics.as_ref()
-                };
-                let song_len = source.arrangement_steps() as u64;
+                let song_len = song.arrangement_steps() as u64;
                 let mod_step = match segment.timeline {
                     Some(tl) => tl
                         .song_step(step, song_len)
                         .unwrap_or_else(|| song_len.saturating_sub(1)),
                     None => step,
                 };
-                source.value_inner(pattern, mod_step as f64)
+                (song, Some(mod_step), segment.live_values)
             })?;
         }
         out.finish()
     }
 
-    /// Whether `next` differs from `self` only in what the timeline encodes:
-    /// patterns, parts, lanes, sections and live timing. Instruments, mixer,
-    /// tempo and key are heard immediately.
+    /// Whether `next` differs from `self` only in per-step timeline/score state (`nodes`,
+    /// `lanes`, `sections`, `instances`, `harmony`, `feel`, `bars`, `end`, `timing`,
+    /// score-only `macros`, and score `modulations`) that can land on an edit boundary inside
+    /// a live ring window.
+    ///
+    /// Returns `false` when static/immediate sound or global state changed (`instruments`,
+    /// `mixer`, `ducks`, `bpm`, `root_midi`, `scale`, sound-bound `macros`, or sound
+    /// `modulations`), so live playback hears those changes immediately and `Take::compile`
+    /// swaps the static `ScoreWindow` at that step.
     pub fn timeline_compatible(&self, next: &Project) -> bool {
+        let sound_macros_equal = self
+            .macros
+            .iter()
+            .filter(|m| macro_has_sound_binding(m))
+            .eq(next.macros.iter().filter(|m| macro_has_sound_binding(m)));
+        let sound_mods_self: Vec<(Id, ParamAddress)> = self
+            .modulations
+            .iter()
+            .filter(|m| is_sound_modulation(self, m))
+            .map(|m| (m.id, m.target))
+            .collect();
+        let sound_mods_next: Vec<(Id, ParamAddress)> = next
+            .modulations
+            .iter()
+            .filter(|m| is_sound_modulation(next, m))
+            .map(|m| (m.id, m.target))
+            .collect();
+
         self.instruments == next.instruments
             && self.mixer == next.mixer
             && self.ducks == next.ducks
-            && self.macros == next.macros
             && self.bpm == next.bpm
             && self.root_midi == next.root_midi
             && self.scale == next.scale
-            && self.modulations.len() == next.modulations.len()
-            && self
-                .modulations
+            && sound_macros_equal
+            && sound_mods_self == sound_mods_next
+    }
+
+    /// True when any section, instance, modulation, or macro drives or overrides tempo
+    /// separately from the top-level song `bpm`.
+    fn has_dynamic_tempo(&self) -> bool {
+        self.sections.iter().any(|s| {
+            s.conductor.tempo.is_some() || s.values.iter().any(|(a, _)| is_tempo_address(*a))
+        }) || self.instances.iter().any(|i| {
+            i.conductor.tempo.is_some() || i.values.iter().any(|(a, _)| is_tempo_address(*a))
+        }) || self.modulations.iter().any(|m| is_tempo_address(m.target))
+            || self
+                .macros
                 .iter()
-                .zip(&next.modulations)
-                .all(|(a, b)| a.id == b.id && a.target == b.target)
+                .any(|m| m.bindings.iter().any(|b| is_tempo_address(b.target)))
     }
 
-    /// Whether a lane override's lane and part still exist in this song.
+    /// Whether `next` can reuse `self`'s compiled events via `patch_score_sound` without
+    /// recompiling the score.
+    ///
+    /// Returns `true` only when sound-only state changed (rack/mixer/effect parameters,
+    /// sound-only macros, or uniform song `bpm` when no section/modulation tempo overrides
+    /// exist) and all score-level state (`nodes`, `lanes`, `sections`, `instances`, `bars`,
+    /// `root_midi`, `scale`, `harmony`, `feel`, `end`, `ducks`, `modulations`, and
+    /// score-bound `macros`) is unchanged.
+    pub fn sound_patch_compatible(&self, next: &Project) -> bool {
+        let macros_compatible = self.macros.len() == next.macros.len()
+            && self.macros.iter().zip(&next.macros).all(|(a, b)| {
+                a.index == b.index
+                    && a.bindings == b.bindings
+                    && (!macro_has_score_binding(a) || (a.value - b.value).abs() <= f32::EPSILON)
+            });
+        let instruments_structural_equal = self.instruments.len() == next.instruments.len()
+            && self
+                .instruments
+                .iter()
+                .zip(&next.instruments)
+                .all(|(a, b)| {
+                    a.id == b.id
+                        && a.rack.panel_pins == b.rack.panel_pins
+                        && a.rack.zones.len() == b.rack.zones.len()
+                        && a.rack.zones.iter().zip(&b.rack.zones).all(|(za, zb)| {
+                            za.id == zb.id
+                                && za.modules.len() == zb.modules.len()
+                                && za.modules.iter().zip(&zb.modules).all(|(ma, mb)| {
+                                    ma.id == mb.id
+                                        && ma.name == mb.name
+                                        && ma.kind.tag() == mb.kind.tag()
+                                })
+                        })
+                });
+        let mixer_structural_equal = self.mixer.channels.iter().map(|c| c.id).eq(next
+            .mixer
+            .channels
+            .iter()
+            .map(|c| c.id))
+            && self
+                .all_inserts()
+                .map(|d| d.id)
+                .eq(next.all_inserts().map(|d| d.id));
+        let bpm_compatible = (self.bpm - next.bpm).abs() <= f64::EPSILON
+            || (!self.has_dynamic_tempo() && !next.has_dynamic_tempo());
+
+        self.title == next.title
+            && self.nodes == next.nodes
+            && self.lanes == next.lanes
+            && self.sections == next.sections
+            && self.instances == next.instances
+            && self.bars == next.bars
+            && self.root_midi == next.root_midi
+            && self.scale == next.scale
+            && self.harmony == next.harmony
+            && self.feel == next.feel
+            && self.end == next.end
+            && self.ducks == next.ducks
+            && self.modulations == next.modulations
+            && macros_compatible
+            && instruments_structural_equal
+            && mixer_structural_equal
+            && bpm_compatible
+    }
+
+    /// Whether a lane override's lane and node still exist in this song.
     pub fn override_valid(&self, state: &Override) -> bool {
-        self.lane(state.lane).is_some() && self.part(state.part.part).is_some()
+        self.lane(state.lane).is_some() && self.node(state.entry.node).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::macros::{MacroBinding, MacroControl};
+    use crate::material::{Key, Node, NodeBody, TransformOp};
+    use crate::params::{ConductorSlotParam, NodeParam, RackParam, VoiceSlotParam};
+
+    #[test]
+    fn timeline_compatible_and_sound_patch_compatible_classify_sound_vs_score_edits() {
+        let base = Project::demo();
+
+        // 1. Node/lane/section/harmony/feel edits: timeline-compatible (land on boundary),
+        //    NOT sound-patch-compatible (must recompile score).
+        let mut node_edit = base.clone();
+        node_edit.nodes[0].name = Some("Renamed Motif".into());
+        assert!(base.timeline_compatible(&node_edit));
+        assert!(!base.sound_patch_compatible(&node_edit));
+
+        let mut feel_edit = base.clone();
+        feel_edit.feel = Some(0.18);
+        assert!(base.timeline_compatible(&feel_edit));
+        assert!(!base.sound_patch_compatible(&feel_edit));
+
+        // 2. Rack/mixer/uniform-BPM edits: immediate (not timeline-compatible),
+        //    AND fast-path sound-patch-compatible!
+        let mut rack_edit = base.clone();
+        rack_edit.instruments[0].rack.gain_db = -3.0;
+        assert!(!base.timeline_compatible(&rack_edit));
+        assert!(base.sound_patch_compatible(&rack_edit));
+
+        let mut bpm_edit = base.clone();
+        bpm_edit.bpm = 140.0;
+        assert!(!base.timeline_compatible(&bpm_edit));
+        assert!(base.sound_patch_compatible(&bpm_edit));
+
+        // 3. BPM edit when a section sets its own tempo is NOT sound-patch-compatible!
+        let mut with_sec_tempo = base.clone();
+        with_sec_tempo.sections[1].conductor.tempo = Some(144.0);
+        let mut with_sec_tempo_bpm = with_sec_tempo.clone();
+        with_sec_tempo_bpm.bpm = 130.0;
+        assert!(!with_sec_tempo.sound_patch_compatible(&with_sec_tempo_bpm));
+
+        // 4. Sound-bound macro vs Score-bound macro!
+        let mut with_sound_macro = base.clone();
+        let mut m0 = MacroControl::new(0, "Tone");
+        m0.bindings.push(MacroBinding::new(
+            ParamAddress::Rack {
+                instrument: 1,
+                param: RackParam::Cutoff,
+            },
+            0.2,
+            0.9,
+        ));
+        with_sound_macro.macros.push(m0);
+        let mut moved_sound_macro = with_sound_macro.clone();
+        moved_sound_macro.macros[0].value = 0.7;
+        assert!(!with_sound_macro.timeline_compatible(&moved_sound_macro));
+        assert!(with_sound_macro.sound_patch_compatible(&moved_sound_macro));
+
+        let mut with_score_macro = base.clone();
+        let swing_id = with_score_macro.max_id() + 1;
+        with_score_macro.nodes.push(Node::named(
+            swing_id,
+            "Swung",
+            NodeBody::Apply {
+                op: TransformOp::Swing { amount: 0.1 },
+                bypassed: false,
+                main: 1,
+                side: Vec::new(),
+            },
+        ));
+        let mut m1 = MacroControl::new(1, "Groove");
+        m1.bindings.push(MacroBinding::new(
+            ParamAddress::Node {
+                node: swing_id,
+                param: NodeParam::SwingAmount,
+            },
+            0.0,
+            1.0,
+        ));
+        with_score_macro.macros.push(m1);
+        let mut moved_score_macro = with_score_macro.clone();
+        moved_score_macro.macros[0].value = 0.5;
+        assert!(with_score_macro.timeline_compatible(&moved_score_macro));
+        assert!(!with_score_macro.sound_patch_compatible(&moved_score_macro));
+
+        // 5. Score modulation vs Sound modulation!
+        let mut with_score_mod = base.clone();
+        with_score_mod.modulations.push(Modulation {
+            id: with_score_mod.max_id() + 1,
+            name: "Dyn Mod".into(),
+            target: ParamAddress::Lane {
+                lane: 1,
+                slot: VoiceSlotParam::Dynamics,
+            },
+            node: 7,
+        });
+        assert!(base.timeline_compatible(&with_score_mod));
+        assert!(!base.sound_patch_compatible(&with_score_mod));
     }
 
-    /// The instrument a part plays, if it resolves.
-    pub fn part_instrument(&self, part: Id) -> Option<Id> {
-        Some(self.part(part)?.instrument)
+    #[test]
+    fn compile_live_window_applies_conductor_by_time_lane_voice_and_step_bpm() {
+        let mut project = Project::demo();
+        // Section 1 (steps 0..64): song defaults (136 BPM, D minor root 62).
+        // Section 2 (steps 64..256): F major (root 65), 148 BPM.
+        project.sections[1].conductor.key = Some(Key {
+            root_midi: 65,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        });
+        project.sections[1].conductor.tempo = Some(148.0);
+        // Lane 1 has Voice transpose +12 and dynamics 50%.
+        project.lanes[0].voice.transpose = Some(12);
+        project.lanes[0].voice.dynamics = Some(0.5);
+
+        let flags = LiveFlags::default();
+        let active = [Override {
+            lane: 1,
+            entry: Launchable::new(1), // Motif: step 0 = degree 1 (vel 0.78)
+            anchor: 0,
+        }];
+        let seg = Segment::new(0, 0, None, project.end);
+        let segments = [LiveSegment {
+            from: 0,
+            song: &project,
+            flags: &flags,
+            active: &active,
+            timeline: Some(seg),
+            audition: None,
+            live_values: &[],
+        }];
+        let win = project
+            .compile_live_window(&flags, 0, 8, &segments)
+            .unwrap();
+        assert!((win.bpm_at(0) - 136.0).abs() < 1e-6);
+        assert!((win.bpm_at(64) - 148.0).abs() < 1e-6);
+
+        // At step 0 (Section 1, root 62) + lane transpose +12 => MIDI 74, vel = 0.78 * 0.5 = 0.39.
+        let ev0 = win.event_for(0, 0).expect("launched hit at step 0");
+        assert_eq!(ev0.midi, 74);
+        assert!((ev0.velocity - 0.39).abs() < 1e-4);
+
+        // At step 65 (Section 2, root 65; Motif period 5 => step 65 % 5 == 0 => degree 1)
+        // + lane transpose +12 => MIDI 77 (Conductor key by time + Lane voice!).
+        let ev65 = win.event_for(0, 65).expect("launched hit at step 65");
+        assert_eq!(ev65.midi, 77);
+        assert!((ev65.velocity - 0.39).abs() < 1e-4);
+
+        // Live value on Song Tempo overrides step_bpm per step!
+        let tempo_addr = ParamAddress::Song {
+            slot: ConductorSlotParam::Tempo,
+        };
+        let norm_120 = ConductorSlotParam::Tempo.normalize(120.0);
+        let live_vals = [(tempo_addr, norm_120)];
+        let segments_live = [LiveSegment {
+            live_values: &live_vals,
+            ..segments[0]
+        }];
+        let win_live = project
+            .compile_live_window(&flags, 0, 8, &segments_live)
+            .unwrap();
+        assert!((win_live.bpm_at(0) - 120.0).abs() < 0.05);
+        assert!((win_live.bpm_at(64) - 120.0).abs() < 0.05);
     }
 }

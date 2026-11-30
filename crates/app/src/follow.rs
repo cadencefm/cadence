@@ -21,7 +21,7 @@ impl App {
     fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
         if let Some(aud) = self.live.audition.filter(|a| a.solo) {
             return PlaybackClock::Audition {
-                pattern: aud.pattern,
+                node: aud.node,
                 step: observed_step.saturating_sub(aud.anchor) as f64,
                 length: aud.length,
             };
@@ -36,18 +36,18 @@ impl App {
 
     /// The frontend supplies the engine's observed clock, including while paused.
     pub fn playback_request(&self, observed_step: u64) -> Option<PlaybackRequest> {
-        self.playback_request_of(self.selected_pattern, self.scope, observed_step)
+        self.playback_request_of(self.selected_node, self.scope, observed_step)
     }
 
-    /// Where playback is in one Pattern deck's pattern and scope.
+    /// Where playback is in one Pattern deck's node and scope.
     pub fn playback_request_of(
         &self,
-        pattern: Option<Id>,
+        node: Option<Id>,
         scope: EditScope,
         observed_step: u64,
     ) -> Option<PlaybackRequest> {
         Some(PlaybackRequest {
-            pattern: pattern?,
+            node: node?,
             scope: match scope {
                 EditScope::Definition => PlaybackScope::Definition,
                 EditScope::Placement(id) => PlaybackScope::Placement(id),
@@ -58,30 +58,25 @@ impl App {
     }
 
     pub fn pattern_view_page(&self, observed_step: u64) -> Option<FollowPage> {
-        self.pattern_page_of(
-            self.selected_pattern,
-            self.scope,
-            self.cursor,
-            observed_step,
-        )
+        self.pattern_page_of(self.selected_node, self.scope, self.cursor, observed_step)
     }
 
     /// The page one Pattern deck shows, following playback when it may.
     pub fn pattern_page_of(
         &self,
-        pattern: Option<Id>,
+        node: Option<Id>,
         scope: EditScope,
         cursor: usize,
         observed_step: u64,
     ) -> Option<FollowPage> {
-        let length = self.length_of(pattern, scope).max(1);
+        let length = self.length_of(node, scope).max(1);
         let page_steps = self.pattern_visible_steps(length);
         self.follow
             .pattern_page_live_sized(
                 self.doc.project(),
                 self.doc.flags(),
                 self.live_projection(observed_step),
-                self.playback_request_of(pattern, scope, observed_step)?,
+                self.playback_request_of(node, scope, observed_step)?,
                 cursor,
                 page_steps,
             )
@@ -240,24 +235,21 @@ impl App {
 /// Sound and mixer parameter edits remain playable while following. Material,
 /// timing, and source association edits return the viewport to its editing page.
 pub(super) fn material_changed(before: &Project, after: &Project) -> bool {
-    before.patterns != after.patterns
+    before.nodes != after.nodes
         || before.bars != after.bars
         || before.root_midi != after.root_midi
         || before.scale != after.scale
+        || before.harmony != after.harmony
+        || before.feel != after.feel
         || before.lanes.len() != after.lanes.len()
-        || before
-            .lanes
-            .iter()
-            .zip(&after.lanes)
-            .any(|(a, b)| a.id != b.id || a.placements != b.placements)
+        || before.lanes.iter().zip(&after.lanes).any(|(a, b)| {
+            a.id != b.id
+                || a.instrument != b.instrument
+                || a.voice != b.voice
+                || a.placements != b.placements
+        })
         || before.sections != after.sections
         || before.instances != after.instances
-        || before.parts.len() != after.parts.len()
-        || before
-            .parts
-            .iter()
-            .zip(&after.parts)
-            .any(|(a, b)| a.id != b.id || a.pattern != b.pattern)
 }
 
 pub(super) fn points_edited(edits: &[Edit]) -> bool {
@@ -268,7 +260,9 @@ pub(super) fn points_edited(edits: &[Edit]) -> bool {
                 | Edit::SetRhythm { .. }
                 | Edit::SetValue { .. }
                 | Edit::SetException { .. }
-                | Edit::ResizePattern { .. }
+                | Edit::SetVariationStep { .. }
+                | Edit::SetNodeBypass { .. }
+                | Edit::ResizeNode { .. }
         )
     })
 }

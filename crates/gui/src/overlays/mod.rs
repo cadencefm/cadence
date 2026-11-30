@@ -7,7 +7,6 @@ mod file_hub;
 mod groove_browser;
 mod help;
 mod hud;
-mod mini_editor;
 mod palette;
 mod preset_browser;
 mod settings;
@@ -39,10 +38,6 @@ pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView,
         OverlayView::SongProperties(sp) => {
             draw_scrim(dl, viewport, theme);
             song_props::draw_song_properties(dl, centered(viewport, 840.0, 624.0), sp, theme);
-        }
-        OverlayView::MiniEditor(me) => {
-            draw_scrim(dl, viewport, theme);
-            mini_editor::draw_mini_editor(dl, centered(viewport, 780.0, 310.0), me, theme);
         }
         OverlayView::Palette(pal) => {
             draw_scrim(dl, viewport, theme);
@@ -197,7 +192,7 @@ mod tests {
             })
             .collect();
         let draft = DraftView {
-            title: "PLACED PART".into(),
+            title: "PLACED LANE".into(),
             field: DraftField::Start,
             field_label: "Start bar".into(),
             input: DraftInput::Number,

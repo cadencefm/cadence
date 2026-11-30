@@ -174,7 +174,7 @@ pub fn draw_take(
         // Active live overrides inside this bar.
         let mut cy = rest.y + 2.0;
         let max_c = (rest.w / theme.char_width(theme.font.small - 1.0)) as usize;
-        for (lane_idx, part_name) in bar.overrides.iter().take(2) {
+        for (lane_idx, node_name) in bar.overrides.iter().take(2) {
             if cy + 14.0 > r.bottom() - 2.0 {
                 break;
             }
@@ -190,7 +190,7 @@ pub fn draw_take(
             );
             dl.text(
                 chip.inset(3.0, 0.0),
-                trim_label(part_name, max_c),
+                trim_label(node_name, max_c),
                 theme.font.small - 1.0,
                 true,
                 theme.text.primary,

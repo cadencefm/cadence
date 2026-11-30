@@ -1113,7 +1113,7 @@ impl AudioRuntime {
         midi: u8,
         velocity: f32,
         sustain: bool,
-        source_part: Option<u64>,
+        source_lane: Option<u64>,
     ) -> bool {
         let Some(index) = self.instrument_index(id) else {
             return false;
@@ -1135,7 +1135,7 @@ impl AudioRuntime {
                 return false;
             }
         }
-        let accepted = self.shared.push_bound_event(packed, id, source_part);
+        let accepted = self.shared.push_bound_event(packed, id, source_lane);
         if accepted && sustain {
             self.shared.note_owners[index][usize::from(midi)].store(id, Ordering::Relaxed);
             self.shared.note_owned[index][usize::from(midi)].store(true, Ordering::Release);
@@ -1331,6 +1331,16 @@ impl AudioRuntime {
             .sample_rate
             .load(Ordering::Acquire)
             .max(MIN_AUDIO_SAMPLE_RATE)
+    }
+
+    /// Current effective step tempo in BPM published atomically by the audio engine.
+    pub fn active_bpm(&self) -> f64 {
+        let bpm = f64::from_bits(self.shared.active_bpm_bits.load(Ordering::Acquire));
+        if bpm.is_finite() && bpm >= 1.0 {
+            bpm
+        } else {
+            120.0
+        }
     }
 
     /// Configure the optional CPAL audio input device, channel mode, and software
@@ -2060,11 +2070,9 @@ where
 #[cfg(test)]
 mod effect_meter_tests {
     use super::*;
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-    };
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{Channel, ChannelKind, CompressorPatch, EffectDevice, EffectKind};
-    use cadence_core::music::{EndRule, Step};
+    use cadence_core::music::{EndRule, NoteEvent};
     use cadence_core::rack::{ModuleKind, RackPatch};
 
     #[test]
@@ -2091,20 +2099,17 @@ mod effect_meter_tests {
         p.mixer
             .channels
             .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        let hit = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 1.0,
-            gate: 0.9,
-            ..Step::default()
-        };
-        p.patterns.push(Pattern {
-            id: 1,
-            name: "Sustained".into(),
-            kind: PatternKind::Notes {
-                steps: vec![hit; 16],
+        let events: Vec<NoteEvent> = (0..16u32)
+            .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
+            .collect();
+        p.nodes.push(Node::named(
+            1,
+            "Sustained",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
             },
-        });
+        ));
         let mut rack = RackPatch::default_synth();
         if let Some(m) = rack.zones[0].module_mut(4) {
             if let ModuleKind::Env(ref mut env) = m.kind {
@@ -2118,8 +2123,7 @@ mod effect_meter_tests {
             rack,
             channel: 1,
         });
-        p.parts.push(Part::new(1, "LeadPart", 1, 1));
-        let mut lane = Lane::new(1, "Lead");
+        let mut lane = Lane::new(1, "Lead", 1);
         lane.placements.push(Placement::new(1, 1, 0, 32));
         p.lanes.push(lane);
 

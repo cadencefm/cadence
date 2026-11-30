@@ -5,17 +5,11 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::follow::FollowState;
-use cadence_core::material::{
-    self, Audition, Block, BlockKind, Consumer, Edit, Home, Id, InstrumentInstance, Lane, LanePart,
-    Modulation, ModulationTarget, Part, Pattern, PatternKind, PatternType, PatternValue, PhaseMode,
-    Placement, Project, Section, SectionInstance, ValuePoint, ValueUnit, AUDITION_INSTRUMENT_ID,
-};
+use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_INSTRUMENT_ID};
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, Duck, EffectDevice, EffectParam,
     LiveFlags,
 };
-use cadence_core::music::{ChordTone, Step};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{
     module_sample_key, InPort, ModuleKind, ModuleKindTag, ModuleParam, PanelPin, PatchCable,
@@ -32,6 +26,18 @@ use std::{
 };
 const HISTORY_LIMIT: usize = 128;
 const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+
+pub use cadence_core::material::{
+    ArpMode, Boundary, ConductorSlots, Consumer, ContextMode, Edit, EditTiming, EventOrigin, Id,
+    InstrumentInstance, Item, Key, Lane, Launchable, LiveTiming, Modulation, Node, NodeBody,
+    NodeType, NodeValue, PhaseMode, Placement, Project, Section, SectionInstance, TransformOp,
+    ValuePoint, ValueUnit, VoiceSlots,
+};
+pub use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch, StepChange, StepCondition};
+pub use cadence_core::params::{
+    AddressClass, ConductorSlotParam, InstrumentParam, NodeParam, ParamAddress, ValueMode,
+    VoiceSlotParam,
+};
 
 mod action;
 mod apply;
@@ -57,7 +63,6 @@ pub mod layout;
 mod links_ui;
 mod macros;
 mod midi;
-mod mini_editor;
 mod navigation;
 mod overrides;
 mod palette;
@@ -99,7 +104,6 @@ pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use layout::DeckKind;
 pub use midi::{MidiConnectRequest, MidiLogEntry};
-pub use mini_editor::MiniEditorView;
 pub use palette::{PaletteItemView, PaletteView};
 pub use perform::{parse_duration, StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
@@ -124,7 +128,6 @@ use cadence_core::arrangement_view::EventKey;
 pub use document::Document;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
-use param_ops::{parse_amount, parse_instrument_param as instrument_parameter};
 use state::ActiveModal;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,7 +176,7 @@ pub enum EditScope {
 pub enum Detail {
     #[default]
     None,
-    Part(Id),
+    Lane(Id),
     Placement(Id),
     Instrument(Id),
     Channel(ChannelRef),
@@ -201,8 +204,7 @@ enum ConfirmAction {
     ImportRbs(PathBuf),
     DeleteChannel(Id),
     DeleteEffect(Id),
-    DeletePattern(Id),
-    DeletePart(Id),
+    DeleteNode(Id),
     DeleteLane(Id),
     DeleteSection(Id),
     DeleteInstrument(Id),
@@ -225,7 +227,6 @@ enum Mode {
     PresetBrowser,
     GrooveBrowser,
     SongProperties,
-    MiniEditor,
     ValueInput,
     Interpolation,
     Palette,
@@ -262,10 +263,9 @@ struct ArrangeNav {
 #[derive(Clone, Copy, Debug)]
 struct SelectionNav {
     scope: EditScope,
-    pattern: Option<Id>,
+    node: Option<Id>,
     lane: Option<Id>,
     placement: Option<Id>,
-    part: Option<Id>,
     instrument: Option<Id>,
     channel: ChannelRef,
 }
@@ -297,7 +297,7 @@ pub struct InstrumentNoteOn {
     pub midi: u8,
     pub velocity: f32,
     pub sustain: bool,
-    pub part_id: Option<Id>,
+    pub lane_id: Option<Id>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -575,10 +575,9 @@ pub struct App {
     // ── Primary Musical Selection & Editing Cursors ──
     pub detail: Detail,
     pub scope: EditScope,
-    pub selected_pattern: Option<Id>,
+    pub selected_node: Option<Id>,
     pub selected_lane: Option<Id>,
     pub selected_placement: Option<Id>,
-    pub selected_part: Option<Id>,
     pub selected_instrument: Option<Id>,
     pub selected_channel: ChannelRef,
     pub cursor: usize,
@@ -650,7 +649,12 @@ impl App {
             Some(dir) => PathBuf::from(dir),
             None => io.current_dir()?,
         };
-        let selected_pattern = project.patterns.first().map(|p| p.id);
+        let selected_node = project
+            .nodes
+            .iter()
+            .find(|n| n.is_named())
+            .or_else(|| project.nodes.first())
+            .map(|n| n.id);
         let selected_lane = project.lanes.first().map(|l| l.id);
         let selected_instrument = project.instruments.first().map(|i| i.id);
         let default_config = cadence_core::config::UserConfig::default();
@@ -701,10 +705,9 @@ impl App {
             view_state: ViewState::default(),
             detail: Detail::None,
             scope: EditScope::Definition,
-            selected_pattern,
+            selected_node,
             selected_lane,
             selected_placement: None,
-            selected_part: None,
             selected_instrument,
             selected_channel: ChannelRef::Master,
             cursor: 0,
@@ -800,8 +803,8 @@ impl App {
     pub fn is_solo_auditioning(&self) -> bool {
         self.live.audition.is_some_and(|a| a.solo)
     }
-    pub fn audition_pattern(&self) -> Option<Id> {
-        self.live.audition.map(|a| a.pattern)
+    pub fn audition_node(&self) -> Option<Id> {
+        self.live.audition.map(|a| a.node)
     }
     pub fn scope_instrument(&self) -> Option<Id> {
         self.detail_instrument()
@@ -1009,15 +1012,10 @@ impl App {
                 self.effect_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete effect?".into()),
             ),
-            ConfirmAction::DeletePattern(id) => (
-                "DELETE PATTERN",
-                self.pattern_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete pattern?".into()),
-            ),
-            ConfirmAction::DeletePart(id) => (
-                "DELETE PART",
-                self.part_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete part?".into()),
+            ConfirmAction::DeleteNode(id) => (
+                "DELETE NODE",
+                self.node_delete_summary(*id)
+                    .unwrap_or_else(|_| "Delete node?".into()),
             ),
             ConfirmAction::DeleteLane(id) => (
                 "DELETE LANE",
@@ -1031,7 +1029,7 @@ impl App {
             ),
             ConfirmAction::DeleteInstrument(_) => (
                 "DELETE INSTRUMENT",
-                "y / Enter delete instrument and dependent parts/modulations · Esc cancel".into(),
+                "y / Enter delete instrument and dependent lanes/modulations · Esc cancel".into(),
             ),
             ConfirmAction::DiscardTake => (
                 "DISCARD TAKE",
@@ -1139,27 +1137,31 @@ impl App {
             self.selected_instrument
         }
     }
-    pub fn visible_patterns(&self) -> Vec<&Pattern> {
+    pub fn visible_nodes(&self) -> Vec<&Node> {
         let query = if let Mode::Search(s) = &self.input.mode {
             s
         } else {
             &self.query
         };
-        self.doc
-            .project()
-            .patterns
+        let project = self.doc.project();
+        let counts = project.pointer_counts();
+        project
+            .nodes
             .iter()
-            .filter(|p| matches_query(query, &format!("{} {}", p.name, kind_label(&p.kind))))
+            .filter(|n| n.is_named() || counts.get(&n.id).copied().unwrap_or(0) >= 2)
+            .filter(|n| {
+                matches_query(
+                    query,
+                    &format!("{} {}", n.display_name(), kind_label(&n.body)),
+                )
+            })
             .collect()
     }
-    pub fn pattern(&self, id: Id) -> Option<&Pattern> {
-        self.doc.project().patterns.iter().find(|p| p.id == id)
+    pub fn node(&self, id: Id) -> Option<&Node> {
+        self.doc.project().nodes.iter().find(|n| n.id == id)
     }
     pub fn instrument(&self, id: Id) -> Option<&InstrumentInstance> {
         self.doc.project().instruments.iter().find(|p| p.id == id)
-    }
-    pub fn part(&self, id: Id) -> Option<&Part> {
-        self.doc.project().parts.iter().find(|p| p.id == id)
     }
     pub fn lane(&self, id: Id) -> Option<&Lane> {
         self.doc.project().lanes.iter().find(|p| p.id == id)
@@ -1201,7 +1203,7 @@ impl App {
             .map_or(Home::Song, |block| block.home);
         self.put_placement_in(home, lane, placement)
     }
-    /// The edit that sets the clock the placement with `id` reads its pattern on, and its
+    /// The edit that sets the clock the placement with `id` reads its node on, and its
     /// offset on that clock.
     pub(crate) fn put_placement_clock(
         &self,
@@ -1227,62 +1229,56 @@ impl App {
             .put_block(home, lane, placement)
             .context("The section this block belongs to is gone")
     }
-    pub fn selected_pattern_object(&self) -> Option<&Pattern> {
-        self.selected_pattern.and_then(|id| self.pattern(id))
+    pub fn selected_node_object(&self) -> Option<&Node> {
+        self.selected_node.and_then(|id| self.node(id))
+    }
+    pub fn selected_lane_object(&self) -> Option<&Lane> {
+        self.selected_lane.and_then(|id| self.lane(id))
     }
     pub fn selected_instrument_object(&self) -> Option<&InstrumentInstance> {
         self.selected_instrument.and_then(|id| self.instrument(id))
     }
-    pub fn selected_part_object(&self) -> Option<&Part> {
-        self.selected_part.and_then(|id| self.part(id))
+    pub fn resolve_node(&self, id: Id, time: i64) -> Result<NodeValue> {
+        self.doc.project().evaluate_node(id, time)
     }
-    pub fn resolve_pattern(&self, id: Id, time: i64) -> Result<PatternValue> {
-        self.doc.project().evaluate_pattern(id, time)
-    }
-    pub fn pattern_period(&self, id: Id) -> usize {
-        self.doc.project().pattern_period(id).unwrap_or(1) as usize
+    pub fn node_period(&self, id: Id) -> usize {
+        self.doc.project().node_period(id).unwrap_or(1) as usize
     }
     pub fn consumers(&self, id: Id) -> Vec<Consumer> {
         self.doc.project().consumers(id)
     }
     pub fn current_length(&self) -> usize {
-        self.length_of(self.selected_pattern, self.scope)
+        self.length_of(self.selected_node, self.scope)
     }
-    /// The number of steps a Pattern deck shows for a pattern and scope.
-    pub fn length_of(&self, pattern: Option<Id>, scope: EditScope) -> usize {
+    /// The number of steps a Pattern deck shows for a node and scope.
+    pub fn length_of(&self, node: Option<Id>, scope: EditScope) -> usize {
         match scope {
             EditScope::Placement(id) => self
                 .placement(id)
                 .map_or(1, |(_, p)| p.length_steps as usize),
-            EditScope::Definition => match pattern.and_then(|id| self.pattern(id)).map(|p| &p.kind)
-            {
-                Some(PatternKind::Notes { steps }) => steps.len(),
-                Some(PatternKind::Rhythm { steps }) => steps.len(),
-                _ => pattern.map_or(1, |id| self.pattern_period(id)),
+            EditScope::Definition => match node.and_then(|id| self.node(id)).map(|n| &n.body) {
+                Some(NodeBody::Notes { length_steps, .. }) => (*length_steps as usize).max(1),
+                Some(NodeBody::Rhythm { steps }) => steps.len().max(1),
+                _ => node.map_or(1, |id| self.node_period(id)),
             },
         }
     }
-    pub fn current_value(&self, step: usize) -> Result<PatternValue> {
-        self.value_of(self.selected_pattern, self.scope, step)
+    pub fn current_value(&self, step: usize) -> Result<NodeValue> {
+        self.value_of(self.selected_node, self.scope, step)
     }
-    /// A step's value as a Pattern deck shows it for a pattern and scope.
-    pub fn value_of(
-        &self,
-        pattern: Option<Id>,
-        scope: EditScope,
-        step: usize,
-    ) -> Result<PatternValue> {
+    /// A step's value as a Pattern deck shows it for a node and scope.
+    pub fn value_of(&self, node: Option<Id>, scope: EditScope, step: usize) -> Result<NodeValue> {
         match scope {
             EditScope::Definition => {
-                let id = pattern.context("Select a pattern")?;
-                if let Some(Pattern {
-                    kind: PatternKind::Notes { steps },
-                    ..
-                }) = self.pattern(id)
-                {
-                    return Ok(PatternValue::Notes(steps[step % steps.len()].clone()));
+                let id = node.context("Select a node")?;
+                if matches!(
+                    self.node(id).map(|n| &n.body),
+                    Some(NodeBody::Notes { .. } | NodeBody::Variation { .. })
+                ) {
+                    let step_u32 = u32::try_from(step).context("Step is out of range")?;
+                    return Ok(NodeValue::Notes(self.authored_notes_at(id, step_u32)?));
                 }
-                self.resolve_pattern(id, step as i64)
+                self.resolve_node(id, step as i64)
             }
             EditScope::Placement(id) => {
                 let (_, place) = self.placement(id).context("Placement missing")?;
@@ -1291,11 +1287,10 @@ impl App {
                     "Step is outside this placement"
                 );
                 if let Some(local) = place.exceptions.iter().find(|o| o.step as usize == step) {
-                    Ok(PatternValue::Notes(local.value.clone()))
+                    Ok(NodeValue::Notes(local.events.clone()))
                 } else {
-                    let part = self.part(place.part).context("Part missing")?;
-                    self.resolve_pattern(
-                        part.pattern,
+                    self.resolve_node(
+                        place.node,
                         place.pattern_time(i64::from(place.start_step) + step as i64),
                     )
                 }
@@ -1320,18 +1315,19 @@ impl App {
             ),
             Detail::Effect(id) => format!("Device {id}"),
             Detail::Channel(c) => format!("{}", c),
-            Detail::Part(id) => format!(
-                "Part · {}",
-                self.part(id).map_or("missing", |x| x.name.as_str())
+            Detail::Lane(id) => format!(
+                "Lane · {}",
+                self.lane(id).map_or("missing", |x| x.name.as_str())
             ),
             Detail::Placement(id) => match self.block(id) {
                 Some(block) => {
                     let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
                     match &block.kind {
                         BlockKind::Play { placement, .. } => {
-                            let part_name =
-                                self.part(placement.part).map_or("?", |p| p.name.as_str());
-                            format!("Placement · {part_name} ({lane_name})")
+                            let node_name = self
+                                .node(placement.node)
+                                .map_or_else(|| "?".to_string(), |n| n.display_name());
+                            format!("Placement · {node_name} ({lane_name})")
                         }
                         BlockKind::Silence { .. } => format!("Silence · {lane_name}"),
                     }
@@ -1339,14 +1335,11 @@ impl App {
                 None => format!("Placement {id}"),
             },
             Detail::None => match current_ws {
-                Workspace::Pattern => self
-                    .selected_pattern_object()
-                    .map_or("No pattern".into(), |p| {
-                        format!("{} · {}", p.name, kind_label(&p.kind))
-                    }),
+                Workspace::Pattern => self.selected_node_object().map_or("No node".into(), |n| {
+                    format!("{} · {}", n.display_name(), kind_label(&n.body))
+                }),
                 Workspace::Arrange => self
-                    .selected_lane
-                    .and_then(|id| self.lane(id))
+                    .selected_lane_object()
                     .map_or("No lane".into(), |l| l.name.clone()),
                 Workspace::Mixer => format!("{}", self.selected_channel),
             },
@@ -1938,37 +1931,58 @@ fn matches_query(query: &str, text: &str) -> bool {
         .split_whitespace()
         .all(|q| text.contains(&q.to_ascii_lowercase()))
 }
-pub fn kind_label(kind: &PatternKind) -> &'static str {
-    kind.label()
+pub fn kind_label(body: &NodeBody) -> &'static str {
+    body.label()
 }
 
-/// A name for a new derived pattern, made from the source of its chain and what it does, such
+/// A name for a new derived node, made from the source of its chain and what it does, such
 /// as `Hats chance`. Stacked transforms share the source's name, so names stay short.
-pub(crate) fn derivation_name(project: &Project, kind: &PatternKind) -> String {
-    let source = kind
-        .main_source()
-        .and_then(|id| project.chain(id).first().copied())
-        .and_then(|id| project.pattern(id))
-        .map_or("Pattern", |pattern| pattern.name.as_str());
+pub(crate) fn derivation_name(project: &Project, op: &TransformOp, main: Id) -> String {
+    let source = project
+        .chain(main)
+        .first()
+        .copied()
+        .and_then(|id| project.node(id))
+        .map_or_else(|| "Node".to_string(), |node| node.display_name());
     unique_name(
-        &format!("{source} {}", kind.label().to_lowercase()),
-        project.patterns.iter().map(|p| p.name.as_str()),
+        &format!("{source} {}", op.label().to_lowercase()),
+        project.nodes.iter().filter_map(|n| n.name_str()),
         Some(120),
     )
 }
 
-pub(crate) fn pattern_type_label(kind: PatternType) -> &'static str {
+pub(crate) fn node_type_label(kind: NodeType) -> &'static str {
     match kind {
-        PatternType::Notes => "Notes",
-        PatternType::Rhythm => "Rhythm",
-        PatternType::Values(ValueUnit::Degrees) => "Degree values",
-        PatternType::Values(ValueUnit::Normalized) => "Normalized values",
+        NodeType::Notes => "Notes",
+        NodeType::Rhythm => "Rhythm",
+        NodeType::Values(ValueUnit::Degrees) => "Degree values",
+        NodeType::Values(ValueUnit::Normalized) => "Normalized values",
     }
+}
+
+/// Choose a unique name derived from `base` (case-insensitive against `existing`),
+/// stripping control chars and defaulting blank inputs to `"Untitled"`.
+pub(crate) fn unique_name_in<'a>(
+    base: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> String {
+    unique_name_bounded(base, existing, None)
 }
 
 /// Choose a unique name derived from `base` (case-insensitive against `taken`),
 /// stripping control chars and optionally clamping character length to `limit`.
 pub(crate) fn unique_name<'a>(
+    base: &str,
+    taken: impl IntoIterator<Item = &'a str>,
+    limit: Option<usize>,
+) -> String {
+    match limit {
+        None => unique_name_in(base, taken),
+        Some(lim) => unique_name_bounded(base, taken, Some(lim)),
+    }
+}
+
+fn unique_name_bounded<'a>(
     base: &str,
     taken: impl IntoIterator<Item = &'a str>,
     limit: Option<usize>,
@@ -1983,6 +1997,11 @@ pub(crate) fn unique_name<'a>(
     let clean: String = match limit {
         Some(lim) => base.chars().filter(|c| !c.is_control()).take(lim).collect(),
         None => base.chars().filter(|c| !c.is_control()).collect(),
+    };
+    let clean = if clean.trim().is_empty() {
+        "Untitled".to_string()
+    } else {
+        clean
     };
     if !taken.iter().any(|t| t.eq_ignore_ascii_case(&clean)) {
         return clean;
@@ -2006,25 +2025,6 @@ pub(crate) fn unique_name<'a>(
     format!("{clean} {}", taken.len() + 3)
 }
 
-fn lookup<'a>(text: &str, items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<Id> {
-    let pairs: Vec<_> = items.collect();
-    if let Ok(id) = text.trim_start_matches('#').parse::<Id>() {
-        if pairs.iter().any(|&(candidate, _)| candidate == id) {
-            return Ok(id);
-        }
-    }
-    let matches: Vec<_> = pairs
-        .iter()
-        .filter(|(_, name)| name.eq_ignore_ascii_case(text))
-        .collect();
-    ensure!(
-        matches.len() == 1,
-        "{} '{}' is missing or ambiguous; use its stable ID",
-        kind,
-        text
-    );
-    Ok(matches[0].0)
-}
 fn move_id(current: Option<Id>, ids: &[Id], delta: isize) -> Option<Id> {
     if ids.is_empty() {
         None

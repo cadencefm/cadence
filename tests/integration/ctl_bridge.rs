@@ -13,14 +13,12 @@ use cadence_app::{
     ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
     Outcome,
 };
-use cadence_core::material::{
-    InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-};
+use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
 use cadence_core::midi_map::{MidiFeedback, MidiProfile};
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind,
 };
-use cadence_core::music::{EndRule, Step};
+use cadence_core::music::{EndRule, NoteEvent, Pitch};
 use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_engine::audio::AudioRuntime;
@@ -76,34 +74,36 @@ fn build_loud_synth_project() -> (Project, u64) {
         .channels
         .push(Channel::new(2, ChannelKind::Audio, "Lead"));
 
-    let bass_step = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 1.0,
-        gate: 0.9,
-        ..Step::default()
-    };
-    let lead_step = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(8),
-        velocity: 0.9,
-        gate: 0.8,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "BassPat".into(),
-        kind: PatternKind::Notes {
-            steps: vec![bass_step; 16],
+    let bass_events: Vec<NoteEvent> = (0..16u32)
+        .map(|step| {
+            NoteEvent::note(step, Pitch::degree(1))
+                .with_velocity(1.0)
+                .with_gate(0.9)
+        })
+        .collect();
+    let lead_events: Vec<NoteEvent> = (0..16u32)
+        .map(|step| {
+            NoteEvent::note(step, Pitch::degree(8))
+                .with_velocity(0.9)
+                .with_gate(0.8)
+        })
+        .collect();
+    p.nodes.push(Node::named(
+        1,
+        "BassNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: bass_events,
         },
-    });
-    p.patterns.push(Pattern {
-        id: 2,
-        name: "LeadPat".into(),
-        kind: PatternKind::Notes {
-            steps: vec![lead_step; 16],
+    ));
+    p.nodes.push(Node::named(
+        2,
+        "LeadNotes",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: lead_events,
         },
-    });
+    ));
     let make_loud_rack = |cutoff_hz: f32| {
         let mut rack = RackPatch::default_synth();
         for m in &mut rack.zones[0].modules {
@@ -132,11 +132,9 @@ fn build_loud_synth_project() -> (Project, u64) {
         rack: make_loud_rack(4_000.0),
         channel: 2,
     });
-    p.parts.push(Part::new(1, "BassPart", 1, 1));
-    p.parts.push(Part::new(2, "LeadPart", 2, 2));
-    let mut l1 = Lane::new(1, "Bass");
+    let mut l1 = Lane::new(1, "Bass", 1);
     l1.placements.push(Placement::new(1, 1, 0, 64));
-    let mut l2 = Lane::new(2, "Lead");
+    let mut l2 = Lane::new(2, "Lead", 2);
     l2.placements.push(Placement::new(2, 2, 0, 64));
     p.lanes = vec![l1, l2];
     (p, comp_id)
@@ -384,7 +382,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         .apply(Action::Bounce {
             scope: None,
             name: Some("MergeTest".into()),
-            create_part: false,
+            create_lane: false,
             target: None,
         })
         .unwrap();
@@ -461,7 +459,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let mut script = fs::File::create(&script_path).unwrap();
     for req in [
         json!({"id":"exp","action":{"op":"export","path":export_wav,"bars":1}}),
-        json!({"id":"bnc","action":{"op":"bounce","name":"ResampledBass","create_part":true}}),
+        json!({"id":"bnc","action":{"op":"bounce","name":"ResampledBass","create_lane":true}}),
         json!({"id":"tempo","action":{"op":"set_tempo","bpm":134.0},"compact":true}),
     ] {
         serde_json::to_writer(&mut script, &req).unwrap();
@@ -494,6 +492,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     assert_eq!(lines[1]["ok"], true);
     assert_eq!(lines[2]["ok"], true);
     assert_eq!(lines[2]["bpm"], 134.0);
+    assert_eq!(lines[2]["active_bpm"], 134.0);
     assert!(
         lines[2].get("project").is_none(),
         "compact response must omit full project JSON"
@@ -714,6 +713,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(state["ok"], true);
     assert_eq!(state["revision"], 0);
     assert_eq!(state["bpm"], 128.0);
+    assert_eq!(state["active_bpm"], 128.0);
+    assert_eq!(state["transport"]["active_bpm"], 128.0);
     assert!(
         state.get("project").is_none(),
         "state --compact must omit full project JSON"
@@ -755,6 +756,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(action_ok["ok"], true);
     assert_eq!(action_ok["revision"], 1);
     assert_eq!(action_ok["bpm"], 142.0);
+    assert_eq!(action_ok["active_bpm"], 142.0);
     assert_eq!(action_ok["dirty"], true);
 
     let send_direct = |req: HostRequest| -> Value {
@@ -867,6 +869,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             ..HostRequest::default()
         });
         assert_eq!(meters["ok"], true, "meters failed: {meters}");
+        assert_eq!(meters["bpm"], 128.0);
+        assert_eq!(meters["active_bpm"], 128.0);
         let has_comp_gr = meters["effect_meters"].as_array().is_some_and(|arr| {
             arr.iter().any(|e| {
                 e["device_id"] == comp_id && e["gain_reduction_db"].as_f64().unwrap_or(0.0) > 0.5
@@ -980,6 +984,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let (ok, text_keys_resp) = run_ctl(&["keys", "--text", "130", "Enter", "Esc"]);
     assert!(ok, "ctl keys --text failed: {text_keys_resp}");
     assert_eq!(text_keys_resp["bpm"], 130.0);
+    assert_eq!(text_keys_resp["active_bpm"], 130.0);
     assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
     assert_eq!(text_keys_resp["mode"], "NORMAL");
 

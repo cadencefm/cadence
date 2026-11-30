@@ -24,7 +24,7 @@ Once open:
 - Press **`Space`** to play from Bar 1, or jump on bar boundaries with **`⌥1`** (`Boot`) through **`⌥6`** (`Surge & Out`).
 - Press **`gG`** then **`zz`** to inspect the nested `Group → Group` Signal Graph (`808 Kit` + `909 Kit` → `Percussion` → `Rhythm` ← `Fold Bass`, `Synths` sidechained off `808 Kick`, and 3 dub/room returns).
 - Press **`gb`** then **`zz`** for the 7-lane **Launchpad Matrix**, or **`gk`** to perform with all 8 **Project Macros (`M1..M8`)**!
-- Select the `TR-808` (16 zones) or `TR-909` (11 zones) lane and press **`gi`** to open the **Instrument Deck** (`Rack` Panel, Patchbay & Zones Inspector with P-locks and modulation curves), or press **`gm`** for the Mixer Console & `Pad Gate` rhythmic `Filter`.
+- Select the `TR-808` (16 zones) or `TR-909` (11 zones) lane and press **`gi`** to open the **Instrument Deck** (`Rack` Panel, Patchbay & Zones Inspector with curated `panel_pins`, `Control` locks, and modulation curves), or press **`gm`** for the Mixer Console & `Pad Gate` rhythmic `Filter`.
 
 ## Musical Structure (6 Sections × 8 Bars)
 
@@ -40,24 +40,24 @@ Once open:
 ## Modern Cadence Capabilities Showcased
 
 - **Unified Modular `Rack` Architecture Across All Roles (7 instruments, 29 MIT repo-relative samples):**
-  - **Dual Multi-Zone Kit `Rack`s:** `TR-808` (16 zones, `../../factory-samples/tr-808/`) and `TR-909` (11 zones, `../../factory-samples/tr-909/`) with choke groups, equal-power zone panning, per-zone `ZoneParam` P-locks (conga pan & clap filter), and continuous `909 OH` cutoff modulation.
-  - **Standalone `Sampler` `Rack`s:** `Electro Stab` (`../../examples/demo/samples/brass-pad.wav`, filtered/chorused Detroit chord stab) plus dedicated `808 Kick` sampler driving sidechain `Duck` cleanly without false triggers from percussion.
+  - **Dual Multi-Zone Kit `Rack`s:** `TR-808` (16 zones, `../../factory-samples/tr-808/`) and `TR-909` (11 zones, `../../factory-samples/tr-909/`) with choke groups, equal-power zone panning, curated `panel_pins` powering per-note `TransformOp::Control` locks (`LC Pan`, `HC Pan`, `CP Cutoff`, `OH Pan`), and continuous `909 OH` cutoff modulation.
+  - **Standalone `Sampler` `Rack`s:** `Electro Stab` (`../../examples/demo/samples/brass-pad.wav`, filtered/chorused Detroit chord stab) plus dedicated `808 Kick` sampler driving sidechain `Duck` off the `808 Kick` lane cleanly without false triggers from percussion.
   - **Sculpted Synth `Rack`s:** `Acid 303` (saw into 4-pole nonlinear `AcidLowPass` with mono legato glide & velocity accents), `Fold Bass` (West-Coast triangle+sine mono bass), and `Gate Pad` (wide 2-voice unison saw/pulse Am9 pad).
 - **Nested `Group → Group` DAG Routing (12 channels + Master):**
   - `808 Kit` + `909 Kit` → **`Percussion` Group** (`Compressor` + `Drive(Tape)`) → **`Rhythm` Group** (joined by `Fold Bass`, `Eq` + `Compressor`) → `Master`.
-  - `Acid 303` + `Electro Stab` + `Gate Pad` → **`Synths` Group** (`Eq`, sidechain `Duck` off `808 Kick`) → `Master`.
-  - **3 Parallel Returns:** `Dub Tape` (`Delay(Stereo)` 3/16 + `Eq`), `PingPong` (`Delay(PingPong)` 6/16), and `Room` (`Reverb`), driven by automated `ModulationTarget::Send` turnaround throws.
+  - `Acid 303` + `Electro Stab` + `Gate Pad` → **`Synths` Group** (`Eq`, sidechain `Duck` off the `808 Kick` lane) → `Master`.
+  - **3 Parallel Returns:** `Dub Tape` (`Delay(Stereo)` 3/16 + `Eq`), `PingPong` (`Delay(PingPong)` 6/16), and `Room` (`Reverb`), driven by automated `ParamAddress::Send` turnaround throws.
 - **All 8 Native Effects & Modes (22 devices total):** `Drive(HardClip)` (`303 Diode`), `Drive(Fold)` (`West Fold`), `Drive(Tape)` (`Perc Tape` & `Master Tape`), rhythmic `Filter` (`Pad Gate` triggered by custom `env_pattern_id` `"Pad Gate Groove"`), `Chorus`, `Delay(Stereo)` + `Delay(PingPong)`, `Reverb`, `Compressor`, `Eq`, and unity-gain `Master` `Limiter` (`-0.8 dBFS` ceiling).
 - **All 8 Assignable Project Macros (`M1..M8`):**
   - `M1 Acid Squelch` *(automated)* — 303 cutoff, resonance, filter env & `HardClip` drive
   - `M2 Fold Grit` *(automated)* — Fold Bass wavefolder drive, tone & synth cutoff
   - `M3 Dub Throw` *(automated)* — `Send` spikes into `PingPong` & `Dub Tape` + dub delay feedback
-  - `M4 808 Pitch` *(automated)* — Per-zone `ParamAddress::Zone` cowbell tune/cutoff & conga tuning/filter
+  - `M4 808 Pitch` *(automated)* — Per-zone cowbell tune/cutoff & conga tuning/filter
   - `M5 909 Air` — 909 `Rack` cutoff/resonance, crisp high EQ & closed hat filter
   - `M6 Pad Gate` *(automated)* — `FilterEnv` cutoff, env amount, env decay & **inverted** resonance
   - `M7 Wide Field` — Chorus width/mix, counter-balanced equal-power channel pan (`Electro Stab` / `Gate Pad`) & room width
   - `M8 Bus Glue` — Percussion comp mix, tape drive, **inverted** Rhythm comp threshold & makeup gain
-- **Retained Pattern Algebra:** Single 4-bar `Circuit Harmony` (`Am → F → G → E`) drives `Fold Bass` (`AddDegrees` + `RangeFold(33..45)` + `Mask`), `Electro Stab` (`AddDegrees` + `Mask`), and `Gate Pad` (`AddDegrees`), alongside `Mini` swung congas, `Euclidean(5, 16)` cowbell, `Euclidean(7, 16)` ride, `Ratchet` snare fills/risers, `Swing`, `Every`, `Stack`, `Shape`, `SeededValues`, and `Ramp` automation curves.
+- **Retained Node Algebra:** Single 4-bar `Circuit Harmony` (`Am → F → G → E`) drives `Fold Bass` (`Follow` + `RangeFold(33..45)` + `Mask`), `Electro Stab` (`Follow` + `Mask`), and `Gate Pad` (`Follow`), alongside swung 808 congas, `Euclidean(5, 16)` cowbell, `Euclidean(7, 16)` ride, `Ratchet` snare fills/risers, `Swing`, `Every`, `Stack`, `Shape`, `Velocity`, `Control`, `SeededValues`, and `Ramp` automation curves.
 
 ## Explore Further
 

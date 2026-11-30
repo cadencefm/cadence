@@ -187,8 +187,8 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     app.press_keys(["t", "Q"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert!(!app.picker_searching());
-    let first_pat_name = app.project().patterns[0].name.clone();
-    let needle: String = first_pat_name.chars().take(3).collect();
+    let first_node_name = app.project().nodes[0].display_name();
+    let needle: String = first_node_name.chars().take(3).collect();
     app.type_text(&format!("/{needle}")).unwrap();
     assert!(app.picker_searching());
     assert_eq!(app.picker_query(), needle.as_str());

@@ -1,7 +1,10 @@
 //! Unit tests covering typed `Action` JSON serialization, domain execution, undo/redo,
 //! and public `App` deck/overlay/focus controller helpers.
 use crate::*;
-use cadence_core::material::{Boundary, EditTiming, LanePart, PatternKind, PhaseMode, Project};
+use cadence_core::material::{
+    Boundary, ConductorSlots, EditTiming, Launchable, NodeBody, PhaseMode, Project, TransformOp,
+    VoiceSlots,
+};
 use cadence_core::midi_map::MidiPadMode;
 use cadence_core::mixer::{ChannelRef, EffectKind};
 use cadence_core::params::ValueMode;
@@ -25,9 +28,22 @@ fn demo_memory_app() -> (App, Arc<MemoryHostIo>) {
 fn typed_actions_round_trip_through_json_without_loss() {
     let actions: Vec<Action> = vec![
         Action::SelectEffect { device: 42 },
-        Action::SelectPart { part: 7 },
+        Action::SelectLane { lane: 7 },
+        Action::SelectNode { node: 3 },
         Action::KeepOverride { lane: None },
         Action::KeepOverride { lane: Some(3) },
+        Action::KeepLiveValue {
+            target: ParamAddress::Macro { index: 0 },
+            flatten: false,
+        },
+        Action::KeepLiveValue {
+            target: ParamAddress::Song {
+                slot: ConductorSlotParam::Tempo,
+            },
+            flatten: true,
+        },
+        Action::KeepAllLiveValues { flatten: false },
+        Action::KeepAllLiveValues { flatten: true },
         Action::JumpSection {
             section: 11,
             at: None,
@@ -38,39 +54,31 @@ fn typed_actions_round_trip_through_json_without_loss() {
         },
         Action::SetFilterEnvSource {
             device: 9,
-            pattern: Some(3),
+            node: Some(3),
         },
         Action::SetFilterEnvSource {
             device: 9,
-            pattern: None,
+            node: None,
         },
-        Action::AddPartParamLink {
-            part: 1,
-            param: "cutoff".into(),
-            source: 7,
-        },
-        Action::RemovePartParamLink {
-            part: 1,
-            param: "cutoff".into(),
-        },
-        Action::DeletePattern { pattern: 2 },
-        Action::DeletePart { part: 3 },
+        Action::DeleteNode { node: 2 },
         Action::DeleteLane { lane: 4 },
         Action::DeletePlacement { placement: 5 },
         Action::DeleteSection { section: 6 },
         Action::DeleteModulation { modulation: 7 },
         Action::DeleteDuck { duck: 8 },
-        Action::UpdatePart {
-            part: 1,
-            pattern: Some(2),
+        Action::UpdateLane {
+            lane: 1,
             instrument: Some(3),
-            transpose: Some(-12),
-            velocity_scale: Some(0.85),
+            voice: Some(VoiceSlots {
+                transpose: Some(-12),
+                dynamics: Some(0.85),
+                feel: Some(0.15),
+            }),
         },
         Action::UpdateDuck {
             duck: 4,
             name: Some("Pump".into()),
-            source_part: Some(2),
+            source_lane: Some(2),
             target: Some(ChannelRef::Channel(1)),
             depth: Some(0.7),
             recovery_ms: Some(180.0),
@@ -90,12 +98,55 @@ fn typed_actions_round_trip_through_json_without_loss() {
             late_tolerance_steps: Some(3),
         },
         Action::SetValueMode {
-            pattern: 7,
+            node: 7,
             mode: ValueMode::Hold,
         },
-        Action::ResizePattern {
-            pattern: 1,
-            length: 8,
+        Action::ResizeNode { node: 1, length: 8 },
+        Action::SetNodeBypass {
+            node: 5,
+            bypassed: true,
+        },
+        Action::Wrap {
+            site: ChainSite::Placement(10),
+            transform: TransformOp::Transpose { semitones: 5 },
+            side: Vec::new(),
+            name: None,
+        },
+        Action::Unwrap {
+            site: ChainSite::Placement(10),
+            stage: 12,
+        },
+        Action::ReorderChain {
+            site: ChainSite::Placement(10),
+            stage: 12,
+            direction: -1,
+        },
+        Action::SetSectionTempo {
+            section: 11,
+            bpm: Some(132.0),
+        },
+        Action::SetSectionFeel {
+            section: 11,
+            amount: Some(0.0),
+        },
+        Action::SetSectionValue {
+            section: 11,
+            address: ParamAddress::Macro { index: 1 },
+            value: Some(0.75),
+        },
+        Action::SetInstanceConductor {
+            instance: 20,
+            conductor: ConductorSlots {
+                tempo: Some(128.0),
+                key: None,
+                harmony: None,
+                feel: Some(0.25),
+            },
+        },
+        Action::SetInstanceValue {
+            instance: 20,
+            address: ParamAddress::Macro { index: 2 },
+            value: None,
         },
         Action::SetMidiProfile {
             profile: "minilab3_daw".into(),
@@ -173,7 +224,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
 }
 
 #[test]
-fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
+fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     let (mut app, _) = demo_memory_app();
     let orig_bpm = app.project().bpm;
     let orig_bars = app.project().bars;
@@ -221,15 +272,15 @@ fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().timing.edits, EditTiming::Now);
 
-    // ValueMode & ResizePattern.
+    // SetValueMode & ResizeNode.
     let val_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| {
+        .find(|n| {
             matches!(
-                p.kind,
-                PatternKind::Values {
+                n.body,
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     ..
                 }
@@ -237,81 +288,176 @@ fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
         })
         .unwrap()
         .id;
+    let orig_mode = match &app.node(val_id).unwrap().body {
+        NodeBody::Values { mode, .. } => *mode,
+        _ => unreachable!(),
+    };
+    let next_mode = if orig_mode == ValueMode::Hold {
+        ValueMode::Ramp
+    } else {
+        ValueMode::Hold
+    };
     app.apply(Action::SetValueMode {
-        pattern: val_id,
-        mode: ValueMode::Hold,
+        node: val_id,
+        mode: next_mode,
     })
     .unwrap();
     assert!(matches!(
-        app.pattern(val_id).unwrap().kind,
-        PatternKind::Values {
-            mode: ValueMode::Hold,
-            ..
-        }
+        app.node(val_id).unwrap().body,
+        NodeBody::Values { mode, .. } if mode == next_mode
     ));
     app.apply(Action::Undo).unwrap();
     assert!(matches!(
-        app.pattern(val_id).unwrap().kind,
-        PatternKind::Values {
-            mode: ValueMode::Ramp,
-            ..
-        }
+        app.node(val_id).unwrap().body,
+        NodeBody::Values { mode, .. } if mode == orig_mode
     ));
 
-    let notes_id = app.project().patterns[0].id;
-    let orig_len = match &app.pattern(notes_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps.len(),
-        _ => panic!("expected literal Notes pattern"),
+    let notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    let orig_len = match &app.node(notes_id).unwrap().body {
+        NodeBody::Notes { length_steps, .. } => *length_steps,
+        _ => unreachable!(),
     };
-    app.apply(Action::ResizePattern {
-        pattern: notes_id,
+    app.apply(Action::ResizeNode {
+        node: notes_id,
         length: 8,
     })
     .unwrap();
     assert!(matches!(
-        &app.pattern(notes_id).unwrap().kind,
-        PatternKind::Notes { steps } if steps.len() == 8
+        &app.node(notes_id).unwrap().body,
+        NodeBody::Notes {
+            length_steps: 8,
+            ..
+        }
     ));
     app.apply(Action::Undo).unwrap();
     assert!(matches!(
-        &app.pattern(notes_id).unwrap().kind,
-        PatternKind::Notes { steps } if steps.len() == orig_len
+        &app.node(notes_id).unwrap().body,
+        NodeBody::Notes { length_steps, .. } if *length_steps == orig_len
     ));
 
-    // AddPartParamLink & RemovePartParamLink.
-    let part_id = app.project().parts[0].id;
-    app.apply(Action::AddPartParamLink {
-        part: part_id,
-        param: "cutoff".into(),
-        source: val_id,
-    })
-    .unwrap();
-    assert!(app
-        .part(part_id)
-        .unwrap()
-        .parameter_links
-        .iter()
-        .any(|l| l.pattern == val_id));
-    app.apply(Action::RemovePartParamLink {
-        part: part_id,
-        param: "cutoff".into(),
-    })
-    .unwrap();
-    assert!(app
-        .part(part_id)
-        .unwrap()
-        .parameter_links
-        .iter()
-        .all(|l| l.pattern != val_id));
-    app.apply(Action::Undo).unwrap();
-    assert!(app
-        .part(part_id)
-        .unwrap()
-        .parameter_links
-        .iter()
-        .any(|l| l.pattern == val_id));
+    // Wrap (unnamed inline stage), SetNodeBypass, ReorderChain, and Unwrap (auto-GC unnamed stage).
+    let placement_id = app.project().lanes[0].placements[0].id;
+    let orig_placed_node = app.placement(placement_id).unwrap().1.node;
+    let site = ChainSite::Placement(placement_id);
 
-    // SetFilterEnvSource & SelectEffect.
+    app.apply(Action::Wrap {
+        site,
+        transform: TransformOp::Transpose { semitones: 5 },
+        side: Vec::new(),
+        name: None,
+    })
+    .unwrap();
+    let stage1 = app.placement(placement_id).unwrap().1.node;
+    assert_ne!(stage1, orig_placed_node);
+    assert_eq!(app.node(stage1).unwrap().name, None);
+
+    app.apply(Action::SetNodeBypass {
+        node: stage1,
+        bypassed: true,
+    })
+    .unwrap();
+    assert!(matches!(
+        app.node(stage1).unwrap().body,
+        NodeBody::Apply { bypassed: true, .. }
+    ));
+
+    app.apply(Action::Wrap {
+        site,
+        transform: TransformOp::Velocity { scale: 0.7 },
+        side: Vec::new(),
+        name: None,
+    })
+    .unwrap();
+    let stage2 = app.placement(placement_id).unwrap().1.node;
+    assert_ne!(stage2, stage1);
+
+    // Move stage2 earlier (toward source), swapping stage1 and stage2.
+    app.apply(Action::ReorderChain {
+        site,
+        stage: stage2,
+        direction: -1,
+    })
+    .unwrap();
+    assert_eq!(app.placement(placement_id).unwrap().1.node, stage1);
+
+    // Unwrap both unnamed stages: both are garbage-collected automatically.
+    app.apply(Action::Unwrap {
+        site,
+        stage: stage1,
+    })
+    .unwrap();
+    assert!(app.node(stage1).is_none());
+    assert_eq!(app.placement(placement_id).unwrap().1.node, stage2);
+
+    app.apply(Action::Unwrap {
+        site,
+        stage: stage2,
+    })
+    .unwrap();
+    assert!(app.node(stage2).is_none());
+    assert_eq!(
+        app.placement(placement_id).unwrap().1.node,
+        orig_placed_node
+    );
+
+    // VaryNode, SetVariationStep, and DetachNode.
+    app.apply(Action::VaryNode {
+        base: notes_id,
+        name: Some("Lead Var".into()),
+    })
+    .unwrap();
+    let var_id = app.selected_node.unwrap();
+    assert!(matches!(
+        app.node(var_id).unwrap().body,
+        NodeBody::Variation { base, .. } if base == notes_id
+    ));
+    app.apply(Action::SetVariationStep {
+        node: var_id,
+        step: 0,
+        events: Some(vec![NoteEvent::degree(0, 5)]),
+    })
+    .unwrap();
+    assert!(matches!(
+        &app.node(var_id).unwrap().body,
+        NodeBody::Variation { changes, .. } if changes.len() == 1
+    ));
+    app.apply(Action::DetachNode {
+        node: var_id,
+        name: Some("Lead Detached".into()),
+    })
+    .unwrap();
+    let detached_id = app.selected_node.unwrap();
+    assert_ne!(detached_id, var_id);
+    assert!(matches!(
+        app.node(detached_id).unwrap().body,
+        NodeBody::Notes { .. }
+    ));
+
+    // SetSectionFeel preserves explicit Some(0.0) straight override (distinct from None inherit).
+    let sec_id = app.project().sections[0].id;
+    app.apply(Action::SetSectionFeel {
+        section: sec_id,
+        amount: Some(0.0),
+    })
+    .unwrap();
+    assert_eq!(
+        app.project().section(sec_id).unwrap().conductor.feel,
+        Some(0.0)
+    );
+    app.apply(Action::SetSectionFeel {
+        section: sec_id,
+        amount: None,
+    })
+    .unwrap();
+    assert_eq!(app.project().section(sec_id).unwrap().conductor.feel, None);
+
+    // SetFilterEnvSource, SelectEffect, and SelectLane.
     let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
     app.apply(Action::AddEffect {
         channel: ch0,
@@ -321,14 +467,14 @@ fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
     let fx_id = app.project().mixer.channels[0].inserts.last().unwrap().id;
     let rhythm_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Rhythm { .. }))
+        .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
         .unwrap()
         .id;
     app.apply(Action::SetFilterEnvSource {
         device: fx_id,
-        pattern: Some(rhythm_id),
+        node: Some(rhythm_id),
     })
     .unwrap();
     assert!(matches!(
@@ -337,7 +483,7 @@ fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
     ));
     app.apply(Action::SetFilterEnvSource {
         device: fx_id,
-        pattern: None,
+        node: None,
     })
     .unwrap();
     assert!(matches!(
@@ -346,30 +492,35 @@ fn song_pattern_link_and_filter_env_actions_apply_and_undo_cleanly() {
     ));
     app.apply(Action::SelectEffect { device: fx_id }).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
-    app.apply(Action::SelectPart { part: part_id }).unwrap();
-    assert_eq!(app.detail, Detail::Part(part_id));
+
+    let lane0 = app.project().lanes[0].id;
+    app.apply(Action::SelectLane { lane: lane0 }).unwrap();
+    assert_eq!(app.detail, Detail::Lane(lane0));
 }
 
 #[test]
 fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     let (mut app, _) = demo_memory_app();
 
-    // UpdatePart + undo.
-    let part_id = app.project().parts[0].id;
-    let orig_part = app.part(part_id).unwrap().clone();
-    app.apply(Action::UpdatePart {
-        part: part_id,
-        pattern: None,
+    // UpdateLane + undo.
+    let lane_id = app.project().lanes[0].id;
+    let orig_lane = app.lane(lane_id).unwrap().clone();
+    app.apply(Action::UpdateLane {
+        lane: lane_id,
         instrument: None,
-        transpose: Some(7),
-        velocity_scale: Some(0.65),
+        voice: Some(VoiceSlots {
+            transpose: Some(7),
+            dynamics: Some(0.65),
+            feel: Some(0.1),
+        }),
     })
     .unwrap();
-    let updated = app.part(part_id).unwrap();
-    assert_eq!(updated.transpose, 7);
-    assert!((updated.velocity_scale - 0.65).abs() < 1e-6);
+    let updated = app.lane(lane_id).unwrap();
+    assert_eq!(updated.voice.transpose, Some(7));
+    assert!((updated.voice.dynamics.unwrap() - 0.65).abs() < 1e-6);
+    assert_eq!(updated.voice.feel, Some(0.1));
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.part(part_id).unwrap(), &orig_part);
+    assert_eq!(app.lane(lane_id).unwrap(), &orig_lane);
 
     // UpdateDuck + DeleteDuck + undo.
     let duck_id = app.project().ducks[0].id;
@@ -377,7 +528,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     app.apply(Action::UpdateDuck {
         duck: duck_id,
         name: Some("TightPump".into()),
-        source_part: None,
+        source_lane: None,
         target: None,
         depth: Some(0.8),
         recovery_ms: Some(120.0),
@@ -431,25 +582,17 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     assert!(app.project().section(section_id).is_some());
 
     // DeleteLane + undo.
-    let lane_id = app.project().lanes[0].id;
     app.apply(Action::DeleteLane { lane: lane_id }).unwrap();
     assert!(app.lane(lane_id).is_none());
     app.apply(Action::Undo).unwrap();
     assert!(app.lane(lane_id).is_some());
 
-    // DeletePart + undo.
-    app.apply(Action::DeletePart { part: part_id }).unwrap();
-    assert!(app.part(part_id).is_none());
+    // DeleteNode (cascading safe delete) + undo.
+    let node_id = app.project().nodes[0].id;
+    app.apply(Action::DeleteNode { node: node_id }).unwrap();
+    assert!(app.node(node_id).is_none());
     app.apply(Action::Undo).unwrap();
-    assert!(app.part(part_id).is_some());
-
-    // DeletePattern (cascading safe delete) + undo.
-    let pat_id = app.project().patterns[0].id;
-    app.apply(Action::DeletePattern { pattern: pat_id })
-        .unwrap();
-    assert!(app.pattern(pat_id).is_none());
-    app.apply(Action::Undo).unwrap();
-    assert!(app.pattern(pat_id).is_some());
+    assert!(app.node(node_id).is_some());
 }
 
 #[test]
@@ -478,11 +621,11 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
 
     // KeepOverride (single lane & all lanes) + undo.
     let lane0 = app.project().lanes[0].id;
-    let part0 = app.project().parts[0].id;
+    let node0 = app.project().lanes[0].launch[0].node;
     app.apply(Action::Launch {
         lane: lane0,
-        part: LanePart {
-            part: part0,
+        entry: Launchable {
+            node: node0,
             phase: PhaseMode::Song,
             offset_steps: 0,
         },
@@ -631,9 +774,8 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.select_control(1);
     assert!(app.control_cursor <= 1);
 
-    let part0 = app.project().parts[0].id;
-    app.open_part(part0).unwrap();
-    assert_eq!(app.detail, Detail::Part(part0));
+    app.open_lane(lane0).unwrap();
+    assert_eq!(app.detail, Detail::Lane(lane0));
 
     let placement0 = app.project().lanes[0].placements[0].id;
     app.open_placement(placement0).unwrap();
@@ -663,13 +805,18 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.set_jam_mode(false);
     assert!(!app.is_jam());
 
-    let notes_id = app.project().patterns[0].id;
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    let notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.set_step_insert_mode().unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
 
-    // Overlays: Settings, Help, SongProperties, PresetBrowser, GrooveBrowser, MiniEditor, Palette.
+    // Overlays: Settings, Help, SongProperties, PresetBrowser, GrooveBrowser, Palette.
     app.open_settings_view();
     assert!(app.show_settings());
 
@@ -698,17 +845,6 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_groove_browser_view(fx_id).unwrap();
     assert!(app.groove_browser_view().is_some());
     app.cancel_active_preview_browser().unwrap();
-
-    app.apply(Action::CreatePattern {
-        name: "MiniLead".into(),
-        kind: PatternKind::Mini {
-            code: "c4 e4 g4 ~".into(),
-            steps: 16,
-        },
-    })
-    .unwrap();
-    app.open_mini_editor_view().unwrap();
-    assert!(app.mini_editor_view().is_some());
 
     // Sample deck view & Sample edit picker (requires a Sampler instrument).
     app.apply(Action::CreateInstrument {

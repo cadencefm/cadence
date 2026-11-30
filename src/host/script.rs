@@ -3,6 +3,7 @@
 use super::{apply_outcome, replay_view_keys, settle_browser};
 use anyhow::{ensure, Context, Result};
 use cadence_app::{Action, App, KeySequence};
+use cadence_core::runtime::AudioSnapshot;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -93,18 +94,51 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             app.advance(steps);
         }
         let live = app.live_state_json();
+        let active_bpm = app.frame_view(&AudioSnapshot::default(), "").chrome.bpm;
+        let placements = app
+            .project()
+            .lanes
+            .iter()
+            .map(|l| l.placements.len())
+            .sum::<usize>()
+            + app
+                .project()
+                .sections
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .filter(|item| !item.is_silence())
+                .count()
+            + app
+                .project()
+                .instances
+                .iter()
+                .flat_map(|i| i.overrides.iter())
+                .filter(|item| !item.is_silence())
+                .count();
         let state = serde_json::json!({
-            "title":app.project().title,"patterns":app.project().patterns.len(),
-            "instruments":app.project().instruments.len(),"parts":app.project().parts.len(),
-            "lanes":app.project().lanes.len(),"placements":app.project().lanes.iter().map(|l|l.placements.len()).sum::<usize>(),
-            "channels":app.project().mixer.channels.len(),"sections":app.project().sections.len(),
-            "ducks":app.project().ducks.len(),"revision":app.revision(),"dirty":app.dirty(),"ready":app.ready(),
-            "mode":app.mode_name(),"draft_open":app.is_authoring(),"value_entry_open":app.is_value_input(),
-            "step":live["next_step"],"playing":live["playing"],
-            "active":live["active"].as_array().map_or(0, Vec::len),
-            "pending":live["pending"].as_array().map_or(0, Vec::len),
-            "lane_parts":app.project().lanes.iter().map(|l|l.parts.len()).sum::<usize>(),
-            "workspace":app.workspace(),
+            "title": app.project().title,
+            "nodes": app.project().nodes.len(),
+            "instruments": app.project().instruments.len(),
+            "lanes": app.project().lanes.len(),
+            "placements": placements,
+            "channels": app.project().mixer.channels.len(),
+            "sections": app.project().sections.len(),
+            "instances": app.project().instances.len(),
+            "ducks": app.project().ducks.len(),
+            "bpm": app.project().bpm,
+            "active_bpm": active_bpm,
+            "revision": app.revision(),
+            "dirty": app.dirty(),
+            "ready": app.ready(),
+            "mode": app.mode_name(),
+            "draft_open": app.is_authoring(),
+            "value_entry_open": app.is_value_input(),
+            "step": live["next_step"],
+            "playing": live["playing"],
+            "active": live["active"].as_array().map_or(0, Vec::len),
+            "pending": live["pending"].as_array().map_or(0, Vec::len),
+            "launchables": app.project().lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
+            "workspace": app.workspace(),
         });
         let project = serde_json::to_value(app.project())?;
         for (key, value) in step.expect {

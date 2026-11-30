@@ -1,4 +1,4 @@
-//! End-to-end integration tests for Bank row-oriented Launchpad CRUD, Pattern/Part/Arrange
+//! End-to-end integration tests for Bank row-oriented Launchpad CRUD, Node/Lane/Arrange
 //! editing & deletion workflows, Follow suspension on Edit-mode sculpting, Live transport controls,
 //! Take deck file flows, and File Hub project/import/export semantics.
 use super::common::{hermetic_app, snap_view};
@@ -7,7 +7,7 @@ use cadence_app::{
     Action, Detail, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
 };
 use cadence_core::follow::FollowMode;
-use cadence_core::material::{PatternKind, PhaseMode, Project};
+use cadence_core::material::{NodeBody, PhaseMode, Project};
 use cadence_core::music::StepCondition;
 use cadence_core::params::ValueMode;
 
@@ -16,45 +16,45 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("bank_crud.json"));
 
-    // Focus Bank Parts (`gb`).
+    // Focus Bank Launchpad (`gb`).
     app.press_keys(["g", "b"]).unwrap();
     let lane0_id = app.project().lanes[0].id;
-    let initial_parts = app.project().lanes[0].parts.len();
-    assert!(initial_parts >= 1);
+    let initial_launch = app.project().lanes[0].launch.len();
+    assert!(initial_launch >= 1);
 
-    // `a` opens the Bank Add-Part Picker listing existing Parts not yet on lane 0 + `[+] Create new Part…`.
+    // `a` opens the Bank Add-Launchable Picker listing existing Notes nodes not yet on lane 0 + `[+] Configure Launch Slot…`.
     app.press_keys(["a"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match snap_view(&app).overlay {
         Some(OverlayView::Picker(p)) => p,
-        other => panic!("expected Picker overlay on Bank Parts `a`, got {other:?}"),
+        other => panic!("expected Picker overlay on Bank Launchpad `a`, got {other:?}"),
     };
     assert!(
         picker
             .items
             .iter()
-            .any(|(name, _, _)| name.contains("Create new Part")),
-        "picker must offer a Create new Part entry"
+            .any(|(name, _, _)| name.contains("Configure Launch Slot")),
+        "picker must offer a Configure Launch Slot entry"
     );
-    // Select first existing Part (e.g., Bass) with Enter -> added to lane 0!
+    // Select first existing Notes node with Enter -> added to lane 0!
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(
-        app.project().lanes[0].parts.len(),
-        initial_parts + 1,
-        "selecting an existing Part in Bank picker appends it to lane.parts"
+        app.project().lanes[0].launch.len(),
+        initial_launch + 1,
+        "selecting an existing node in Bank picker appends it to lane.launch"
     );
 
-    // `r` edits the focused LanePart's `phase` and `offset_steps` via modal workflow.
+    // `r` edits the focused Launchable's `phase` and `offset_steps` via modal workflow.
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     // Toggle Phase from Song -> Restart (`j<Enter>`), then enter offset `4<Enter>`.
     app.press_keys(["j", "Enter", "4", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     let edited_slot = app.view_state.bank_part_idx;
-    let lp = app.project().lanes[0].parts[edited_slot];
-    assert_eq!(lp.phase, PhaseMode::Restart);
-    assert_eq!(lp.offset_steps, 4);
+    let entry = app.project().lanes[0].launch[edited_slot];
+    assert_eq!(entry.phase, PhaseMode::Restart);
+    assert_eq!(entry.offset_steps, 4);
 
     // BankDeckView exposes `phase` & `offset_steps` on `BankPartEntry` for GPU card badges.
     let fv = snap_view(&app);
@@ -69,12 +69,12 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     let rendered_entry = bank_view.lanes[0]
         .parts
         .iter()
-        .find(|p| p.part_id == lp.part)
-        .expect("added part rendered on lane 0");
+        .find(|p| p.node_id == entry.node)
+        .expect("added launchable rendered on lane 0");
     assert_eq!(rendered_entry.phase, PhaseMode::Restart);
     assert_eq!(rendered_entry.offset_steps, 4);
 
-    // `Shift+Enter` while playing launches the focused Part immediately (`Boundary::Now`, at current step 0).
+    // `Shift+Enter` while playing launches the focused slot immediately (`Boundary::Now`, at current step 0).
     app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
     assert!(app.playing());
     app.press_keys(["Shift+Enter"]).unwrap();
@@ -90,22 +90,22 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     assert!(
         live_state["active"].as_array().is_some_and(|arr| arr
             .iter()
-            .any(|o| o["lane"] == lane0_id && o["part"]["part"] == lp.part)),
+            .any(|o| o["lane"] == lane0_id && o["entry"]["node"] == entry.node)),
         "Shift+Enter must land an immediate live override: {live_state}"
     );
     app.press_keys(["Home"]).unwrap();
 
-    // `X` drops the focused Part from `lane.parts` while keeping the `Part` definition intact.
-    let part_count_before = app.project().parts.len();
+    // `X` drops the focused slot from `lane.launch` while keeping the `Node` definition intact.
+    let node_count_before = app.project().nodes.len();
     app.press_keys(["X"]).unwrap();
-    assert_eq!(app.project().lanes[0].parts.len(), initial_parts);
+    assert_eq!(app.project().lanes[0].launch.len(), initial_launch);
     assert_eq!(
-        app.project().parts.len(),
-        part_count_before,
-        "Bank X drops from lane.parts without deleting the underlying Part"
+        app.project().nodes.len(),
+        node_count_before,
+        "Bank X drops from lane.launch without deleting the underlying Node"
     );
 
-    // Empty project guard: with 0 lanes in Bank Parts, navigation/drop keys do not leak to Material.
+    // Empty project guard: with 0 lanes in Bank Launchpad, navigation/drop keys do not leak to Material.
     let mut empty = hermetic_app(Project::empty(), dir.path().join("empty_bank.json"));
     empty.press_keys(["g", "b"]).unwrap();
     empty
@@ -117,38 +117,36 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
 }
 
 #[test]
-fn pattern_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
+fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = hermetic_app(Project::demo(), dir.path().join("pat_cond_exc.json"));
+    let mut app = hermetic_app(Project::demo(), dir.path().join("node_cond_exc.json"));
 
     // 1. `c` / `C` on literal Notes steps cycle `StepCondition` forward & backward.
     let motif_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Notes { .. }))
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "p", "0"]).unwrap();
-    let step0_before = match &app.pattern(motif_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].clone(),
+    let step0_before = match &app.node(motif_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).cloned().unwrap(),
         _ => unreachable!(),
     };
-    assert!(step0_before.active);
     assert_eq!(step0_before.condition, StepCondition::ALWAYS);
 
     app.press_keys(["e", "c"]).unwrap();
-    let step0_fwd = match &app.pattern(motif_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].condition,
+    let step0_fwd = match &app.node(motif_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_fwd, StepCondition::ALWAYS.cycle(1));
 
     app.press_keys(["C", "Esc"]).unwrap();
-    let step0_back = match &app.pattern(motif_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].condition,
+    let step0_back = match &app.node(motif_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_back, StepCondition::ALWAYS);
@@ -189,24 +187,23 @@ fn pattern_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
 }
 
 #[test]
-fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
+fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = hermetic_app(Project::demo(), dir.path().join("pat_meta.json"));
+    let mut app = hermetic_app(Project::demo(), dir.path().join("node_meta.json"));
 
     // 1. `r` on literal Notes edits Name & Length while preserving active note steps.
     let motif_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
+        .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    let first_degree = match &app.pattern(motif_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].pitch,
+    let first_degree = match &app.node(motif_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().pitch,
         _ => unreachable!(),
     };
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "p", "r"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys([
@@ -217,12 +214,18 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
     ])
     .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    let updated = app.pattern(motif_id).unwrap();
-    assert_eq!(updated.name, "LeadMotif");
-    match &updated.kind {
-        PatternKind::Notes { steps } => {
-            assert_eq!(steps.len(), 8);
-            assert_eq!(steps[0].pitch, first_degree);
+    let updated = app.node(motif_id).unwrap();
+    assert_eq!(updated.name_str(), Some("LeadMotif"));
+    match &updated.body {
+        NodeBody::Notes {
+            length_steps,
+            events,
+        } => {
+            assert_eq!(*length_steps, 8);
+            assert_eq!(
+                events.iter().find(|e| e.step == 0).unwrap().pitch,
+                first_degree
+            );
         }
         other => panic!("expected literal Notes, got {other:?}"),
     }
@@ -230,20 +233,19 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
     // 2. `r` on normalized Values edits Name, Period, and ValueMode (`Hold`/`Ramp`) while preserving points.
     let energy_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Energy")
+        .find(|n| n.name_str() == Some("Energy"))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: energy_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: energy_id }).unwrap();
     app.press_keys(["g", "p", "r"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
     // Keep name (`<Enter>`), set period 32 (`32<Enter>`), switch ValueMode to Hold (`h`).
     app.press_keys(["Enter", "3", "2", "Enter", "h"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    match &app.pattern(energy_id).unwrap().kind {
-        PatternKind::Values {
+    match &app.node(energy_id).unwrap().body {
+        NodeBody::Values {
             period,
             mode,
             points,
@@ -256,21 +258,14 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
         other => panic!("expected literal Values, got {other:?}"),
     }
 
-    // 3. Typed rename Actions update pattern, part, and lane names cleanly.
-    let part0_id = app.project().parts[0].id;
+    // 3. Typed rename Actions update node and lane names cleanly.
     let lane0_id = app.project().lanes[0].id;
-    app.apply(Action::RenamePattern {
-        pattern: motif_id,
-        name: "RenamedMotif".into(),
+    app.apply(Action::RenameNode {
+        node: motif_id,
+        name: Some("RenamedMotif".into()),
     })
     .unwrap();
-    assert_eq!(app.pattern(motif_id).unwrap().name, "RenamedMotif");
-    app.apply(Action::RenamePart {
-        part: part0_id,
-        name: "MainIntro".into(),
-    })
-    .unwrap();
-    assert_eq!(app.part(part0_id).unwrap().name, "MainIntro");
+    assert_eq!(app.node(motif_id).unwrap().name_str(), Some("RenamedMotif"));
     app.apply(Action::RenameLane {
         lane: lane0_id,
         name: "LeadRow".into(),
@@ -279,11 +274,10 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
     assert_eq!(app.lane(lane0_id).unwrap().name, "LeadRow");
 
     // 4. `f` standalone Fork and `I` Mode::Inspect from `gp`.
-    let pat_count = app.project().patterns.len();
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    let node_count = app.project().nodes.len();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "p", "f"]).unwrap();
-    assert_eq!(app.project().patterns.len(), pat_count + 1);
+    assert_eq!(app.project().nodes.len(), node_count + 1);
     app.press_keys(["I"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     assert!(matches!(
@@ -293,54 +287,56 @@ fn literal_pattern_metadata_form_rename_commands_freeze_fork_and_inspect() {
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 
-    // 5. `F` freezes a derived pattern via modal workflow into literal steps.
+    // 5. `F` freezes a derived node via modal workflow into literal steps.
     let derived_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| !p.kind.sources().is_empty())
+        .find(|n| !n.body.sources().is_empty())
         .unwrap()
         .id;
-    let count_before_freeze = app.project().patterns.len();
-    app.apply(Action::SelectPattern {
-        pattern: derived_id,
-    })
-    .unwrap();
+    let count_before_freeze = app.project().nodes.len();
+    app.apply(Action::SelectNode { node: derived_id }).unwrap();
     app.press_keys(["g", "p", "F"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     // Accept prefilled Name, Start (`0`), Length (`16<Enter>`).
     app.press_keys(["Enter", "Enter", "1", "6", "Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert_eq!(app.project().patterns.len(), count_before_freeze + 1);
-    let frozen_id = app.selected_pattern.unwrap();
+    assert_eq!(app.project().nodes.len(), count_before_freeze + 1);
+    let frozen_id = app.selected_node.unwrap();
     assert!(
-        matches!(app.pattern(frozen_id).unwrap().kind, PatternKind::Notes { ref steps } if steps.len() == 16),
-        "frozen derived Notes pattern must become a 16-step literal Notes pattern"
+        matches!(
+            app.node(frozen_id).unwrap().body,
+            NodeBody::Notes {
+                length_steps: 16,
+                ..
+            }
+        ),
+        "frozen derived Notes node must become a 16-step literal Notes node"
     );
 }
 
 #[test]
-fn confirm_delete_for_pattern_part_and_lane_cascades_and_undoes_atomically() {
+fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("confirm_delete.json"));
 
-    // 1. Delete Pattern with dependencies from Bank Material (`gb` -> `v` -> `X` -> `y`), undo restores all.
+    // 1. Delete Node with dependencies from Bank Material (`gb` -> `v` -> `X` -> `y`), undo restores all.
     let before_proj = app.project().clone();
     let motif_id = before_proj
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
+        .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "b", "v"]).unwrap(); // Bank Material mode
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
         Some(OverlayView::Confirm { title, message }) => {
-            assert_eq!(title, "DELETE PATTERN");
+            assert_eq!(title, "DELETE NODE");
             message
         }
         other => panic!("expected Confirm overlay on Material X, got {other:?}"),
@@ -348,29 +344,36 @@ fn confirm_delete_for_pattern_part_and_lane_cascades_and_undoes_atomically() {
     assert!(confirm_msg.contains("Motif"));
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.pattern(motif_id).is_none());
+    assert!(app.node(motif_id).is_none());
     app.press_keys(["u"]).unwrap();
-    assert_eq!(app.project().patterns.len(), before_proj.patterns.len());
-    assert_eq!(app.project().parts.len(), before_proj.parts.len());
+    assert_eq!(app.project().nodes.len(), before_proj.nodes.len());
+    assert_eq!(
+        app.project().lanes[0].placements.len(),
+        before_proj.lanes[0].placements.len()
+    );
 
-    // 2. Delete Part from `Detail::Part` (`X` -> `y`) removes dependent placements & lane.parts, undo restores.
-    let part_id = app.project().parts[0].id;
+    // 2. Delete Lane from `Detail::Lane` (`X` -> `y`) removes its placements & launch slots, undo restores.
+    let lane0_id = app.project().lanes[0].id;
     let placements_before: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     app.press_keys(["g", "a"]).unwrap();
     let pl0 = app.project().lanes[0].placements[0].id;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
-    // Row 0 on Detail::Placement is Part -> press Enter to open Detail::Part.
+    // Row 0 on Detail::Placement is Lane -> press Enter to open Detail::Lane.
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Part(part_id));
+    assert_eq!(app.detail, Detail::Lane(lane0_id));
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
+    match snap_view(&app).overlay {
+        Some(OverlayView::Confirm { title, .. }) => assert_eq!(title, "DELETE LANE"),
+        other => panic!("expected DELETE LANE Confirm overlay, got {other:?}"),
+    }
     app.press_keys(["y"]).unwrap();
-    assert!(app.part(part_id).is_none());
+    assert!(app.lane(lane0_id).is_none());
     let placements_after: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     assert!(placements_after < placements_before);
     app.press_keys(["u"]).unwrap();
-    assert!(app.part(part_id).is_some());
+    assert!(app.lane(lane0_id).is_some());
 
     // 3. Delete Lane from Arrange (`ga`) when NO section is under cursor (`X` -> `y`).
     app.apply(Action::SetBars { bars: 24 }).unwrap();
@@ -387,47 +390,56 @@ fn confirm_delete_for_pattern_part_and_lane_cascades_and_undoes_atomically() {
 }
 
 #[test]
-fn detail_part_rebind_rename_exact_values_and_lane_rename_reorder() {
+fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = hermetic_app(Project::demo(), dir.path().join("part_and_lane.json"));
+    let mut app = hermetic_app(Project::demo(), dir.path().join("lane_and_placement.json"));
 
-    // 1. Open Detail::Part for part 0.
+    // 1. Open Detail::Placement for placement 0, rebind its Node, then open Detail::Lane for lane 0.
+    let lane0 = app.project().lanes[0].id;
     let pl0 = app.project().lanes[0].placements[0].id;
-    let part0 = app.project().lanes[0].placements[0].part;
-    let orig_pat = app.part(part0).unwrap().pattern;
-    let orig_inst = app.part(part0).unwrap().instrument;
+    let orig_node = app.project().lanes[0].placements[0].node;
+    let orig_inst = app.lane(lane0).unwrap().instrument;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail, Detail::Part(part0));
+    assert_eq!(app.detail, Detail::Placement(pl0));
 
-    // Row 0 = Pattern -> `r` opens Rebind Pattern picker, `j<Enter>` rebinds to another Notes pattern.
-    app.press_keys(["r"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    app.press_keys(["j", "Enter"]).unwrap();
-    assert_ne!(app.part(part0).unwrap().pattern, orig_pat);
-
-    // Row 1 = Instrument -> `r` opens Rebind Instrument picker, `j<Enter>` rebinds instrument.
+    // Row 1 = Node -> `r` opens Replace Node picker, `j<Enter>` rebinds to another Notes node.
     app.press_keys(["j", "r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["j", "Enter"]).unwrap();
-    assert_ne!(app.part(part0).unwrap().instrument, orig_inst);
+    assert_ne!(app.placement(pl0).unwrap().1.node, orig_node);
 
-    // Row 2 = Transpose -> `Enter` exact ValueInput (`+12<Enter>`), `r` renames Part.
+    // Row 0 = Lane -> `k<Enter>` opens Detail::Lane(lane0).
+    app.press_keys(["k", "Enter"]).unwrap();
+    assert_eq!(app.detail, Detail::Lane(lane0));
+
+    // Row 0 = Instrument -> `r` opens Replace Instrument picker, `j<Enter>` rebinds instrument.
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    app.press_keys(["j", "Enter"]).unwrap();
+    assert_ne!(app.lane(lane0).unwrap().instrument, orig_inst);
+
+    // Row 1 = Transpose -> `Enter` exact ValueInput (`+12<Enter>`), `r` renames Lane.
     app.press_keys(["j", "Enter", "+", "1", "2", "Enter"])
         .unwrap();
-    assert_eq!(app.part(part0).unwrap().transpose, 12);
+    assert_eq!(app.lane(lane0).unwrap().voice.transpose, Some(12));
     app.press_keys([
-        cadence_app::KeyStep::text("rLeadPartRenamed"),
+        cadence_app::KeyStep::text("rLeadLaneRenamed"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.part(part0).unwrap().name, "LeadPartRenamed");
+    assert_eq!(app.lane(lane0).unwrap().name, "LeadLaneRenamed");
 
-    // Row 3 = Velocity -> `Enter` exact ValueInput (`75%<Enter>`).
+    // Row 2 = Dynamics -> `Enter` exact ValueInput (`75%<Enter>`).
     app.press_keys(["j", "Enter", "7", "5", "%", "Enter"])
         .unwrap();
-    assert!((app.part(part0).unwrap().velocity_scale - 0.75).abs() < 1e-4);
+    let dyn_val = app
+        .lane(lane0)
+        .unwrap()
+        .voice
+        .dynamics
+        .expect("lane dynamics set");
+    assert!((dyn_val - 0.75).abs() < 1e-4);
 
     // 2. Arrange `r` when no section is under cursor renames focused Lane; `j` in Edit mode reorders Lane!
     app.apply(Action::SetBars { bars: 24 }).unwrap();
@@ -447,7 +459,7 @@ fn detail_part_rebind_rename_exact_values_and_lane_rename_reorder() {
     assert_eq!(app.project().lanes[0].id, lane1_id);
     assert_eq!(app.project().lanes[1].id, lane0_id);
 
-    // On Bank Parts, `k` in Edit mode moves focused lane back up to row 0!
+    // On Bank Launchpad, `k` in Edit mode moves focused lane back up to row 0!
     app.press_keys(["g", "b", "e", "k", "Esc"]).unwrap();
     assert_eq!(app.project().lanes[0].id, lane0_id);
 }
@@ -460,13 +472,12 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     // 1. Follow suspends cleanly on Edit-mode velocity (`.`) and pitch (`k`) sculpting on Pattern canvas.
     let motif_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Notes { .. }))
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys([cadence_app::KeyStep::text("gp e")])
         .unwrap();
     assert_eq!(app.mode_name(), "EDIT");
@@ -494,11 +505,11 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     let pending_base = app.live_state_json()["pending"].as_array().unwrap().len();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
-    let lp0 = app.project().lanes[0].parts[0];
-    let lp1 = app.project().lanes[1].parts[0];
+    let entry0 = app.project().lanes[0].launch[0];
+    let entry1 = app.project().lanes[1].launch[0];
     app.apply(Action::Launch {
         lane: lane0_id,
-        part: lp0,
+        entry: entry0,
         at: None,
     })
     .unwrap();
@@ -516,13 +527,13 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     // Queue two lane launches, then cancel all at once via `tX`.
     app.apply(Action::Launch {
         lane: lane0_id,
-        part: lp0,
+        entry: entry0,
         at: None,
     })
     .unwrap();
     app.apply(Action::Launch {
         lane: lane1_id,
-        part: lp1,
+        entry: entry1,
         at: None,
     })
     .unwrap();
@@ -644,7 +655,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     );
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.project().patterns.is_empty());
+    assert!(app.project().nodes.is_empty());
 
     // File Hub Import tab `F` always emits unified `FileDialogRequest::ImportAsset`.
     app.open_file_hub(FileHubTab::Import);

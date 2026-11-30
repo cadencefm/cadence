@@ -6,15 +6,17 @@
 //! and `App::complete_bounce` ingests the rendered file as a playable `Sampler`.
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
-use cadence_core::music::{note_name, parse_root_midi, EndRule};
+use cadence_core::material::{ContextMode, Launchable, Node, NodeBody, NodeType, VoiceSlots};
+use cadence_core::music::{note_name, parse_root_midi, EndRule, NoteEvent};
+use cadence_core::params::ParamAddress;
 use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackZone, MAX_ZONES};
 use cadence_core::sampler::SampleLoopMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BounceScope {
-    Part(Id),
-    Pattern(Id),
+    Lane(Id),
+    Node(Id),
     Range {
         /// 1-based inclusive start bar.
         start_bar: usize,
@@ -27,7 +29,7 @@ pub enum BounceScope {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BounceTarget {
-    /// Create a brand-new Sampler Rack instrument (plus optional Audio channel / trigger Part).
+    /// Create a brand-new Sampler Rack instrument (plus optional Audio channel / trigger Lane).
     #[default]
     NewSampler,
     /// Load the bounced WAV directly into an existing or newly created Rack zone's Sampler module.
@@ -56,12 +58,11 @@ pub struct BounceRequest {
     /// Absolute disk path where the host writes the stereo WAV.
     pub output_path: PathBuf,
     pub instrument_name: String,
-    pub create_part: bool,
-    pub source_lane: Option<Id>,
+    pub create_lane: bool,
 }
 
 /// Pure specification for landing a newly written stereo WAV (from bounce or live
-/// audio recording) into a `Sampler` Rack, optional trigger `Part`, optional arranged
+/// audio recording) into a `Sampler` Rack, optional trigger `Node`/`Lane`, optional arranged
 /// `Placement`, or target `RackZone` via ONE atomic `Document::commit`.
 #[derive(Clone, Debug)]
 pub(crate) struct SampleLandingSpec {
@@ -70,11 +71,10 @@ pub(crate) struct SampleLandingSpec {
     pub output_path: PathBuf,
     pub instrument_name: String,
     pub steps: u64,
-    pub create_part: bool,
-    /// When `Some(start_step)`, places the created trigger `Part` on `source_lane` (or a new
-    /// lane) at `start_step` with `length_steps = steps`, expanding `project.bars` if needed.
+    pub create_lane: bool,
+    /// When `Some(start_step)`, places the created trigger `Node` on the new lane at
+    /// `start_step` with `length_steps = steps`, expanding `project.bars` if needed.
     pub place_in_arrange_at: Option<u32>,
-    pub source_lane: Option<Id>,
     pub status_summary: String,
 }
 
@@ -185,29 +185,29 @@ impl App {
         Ok(self.release_held())
     }
 
-    /// Intelligently bounce the currently focused Part, Pattern, or Arrangement loop/bar range.
+    /// Intelligently bounce the currently focused Lane, Node, or Arrangement loop/bar range.
     /// When a multi-zone Rack or the Rack Zones tab has focus, targets its active zone directly.
     pub fn bounce_selection(&mut self) -> Result<Outcome> {
         let target = self.default_bounce_target();
         self.apply(Action::Bounce {
             scope: None,
             name: None,
-            create_part: false,
+            create_lane: false,
             target,
         })
     }
 
-    fn focused_part_id(&self) -> Option<Id> {
+    fn focused_lane_id(&self) -> Option<Id> {
         match self.detail {
-            Detail::Part(id) if self.part(id).is_some() => Some(id),
-            Detail::Placement(pid) => self.placement(pid).map(|(_, p)| p.part),
-            _ => self.selected_part.filter(|id| self.part(*id).is_some()),
+            Detail::Lane(id) if self.lane(id).is_some() => Some(id),
+            Detail::Placement(pid) => self.placement(pid).map(|(l, _)| l.id),
+            _ => self.selected_lane.filter(|id| self.lane(*id).is_some()),
         }
     }
 
     pub(crate) fn default_bounce_scope(&self) -> Result<BounceScope> {
         let project = self.doc.project();
-        // Always honor an active Arrange loop range before focused deck/part context so
+        // Always honor an active Arrange loop range before focused deck/lane context so
         // bouncing from `gi → Zones` (or any other deck) respects the user's loop selection.
         if let Some((start_step, end_step)) = self.playing_loop() {
             if end_step > start_step {
@@ -219,24 +219,24 @@ impl App {
             }
         }
         if self.deck_focused() {
-            if let Some(part_id) = self.focused_part_id() {
-                return Ok(BounceScope::Part(part_id));
+            if let Some(lane_id) = self.focused_lane_id() {
+                return Ok(BounceScope::Lane(lane_id));
             }
         }
         match self.workspace() {
             Workspace::Pattern => {
-                if let Some(pat_id) = self.selected_pattern {
+                if let Some(node_id) = self.selected_node {
                     if project
-                        .pattern_type(pat_id)
-                        .is_ok_and(|t| t == PatternType::Notes)
+                        .node_type(node_id)
+                        .is_ok_and(|t| t == NodeType::Notes)
                     {
-                        return Ok(BounceScope::Pattern(pat_id));
+                        return Ok(BounceScope::Node(node_id));
                     }
                 }
             }
             Workspace::Arrange => {
-                if let Some(part_id) = self.focused_part_id() {
-                    return Ok(BounceScope::Part(part_id));
+                if let Some(lane_id) = self.focused_lane_id() {
+                    return Ok(BounceScope::Lane(lane_id));
                 }
                 let bar = ((self.arrange_ui.step / 16) as usize + 1).clamp(1, project.bars.max(1));
                 return Ok(BounceScope::Range {
@@ -246,15 +246,15 @@ impl App {
             }
             Workspace::Mixer => {}
         }
-        if let Some(part_id) = self.focused_part_id() {
-            return Ok(BounceScope::Part(part_id));
+        if let Some(lane_id) = self.focused_lane_id() {
+            return Ok(BounceScope::Lane(lane_id));
         }
-        if let Some(pat_id) = self.selected_pattern {
+        if let Some(node_id) = self.selected_node {
             if project
-                .pattern_type(pat_id)
-                .is_ok_and(|t| t == PatternType::Notes)
+                .node_type(node_id)
+                .is_ok_and(|t| t == NodeType::Notes)
             {
-                return Ok(BounceScope::Pattern(pat_id));
+                return Ok(BounceScope::Node(node_id));
             }
         }
         Ok(BounceScope::Range {
@@ -263,13 +263,13 @@ impl App {
         })
     }
 
-    fn lane_for_part(&self, part_id: Id) -> Option<Id> {
+    fn lane_for_node(&self, node_id: Id) -> Option<Id> {
         let project = self.doc.project();
         if let Some(sel) = self.selected_lane {
             if project
                 .lanes
                 .iter()
-                .any(|l| l.id == sel && project.lane_parts(l).any(|part| part == part_id))
+                .any(|l| l.id == sel && project.lane_nodes(l).any(|n| n == node_id))
             {
                 return Some(sel);
             }
@@ -277,27 +277,23 @@ impl App {
         project
             .lanes
             .iter()
-            .find(|l| project.lane_parts(l).any(|part| part == part_id))
+            .find(|l| project.lane_nodes(l).any(|n| n == node_id))
             .map(|l| l.id)
             .or(self.selected_lane)
     }
 
-    pub(crate) fn unique_named_entity(&self, requested: &str, fallback: &str) -> String {
-        let base = requested.trim();
-        let base = if base.is_empty() { fallback } else { base };
+    /// Collect every existing top-level entity name in `project` so newly bounced/recorded
+    /// channels, instruments, nodes, and lanes get collision-free names via `crate::unique_name_in`.
+    pub(crate) fn existing_entity_names(&self) -> Vec<&str> {
         let project = self.doc.project();
-        crate::unique_name(
-            base,
-            project
-                .instruments
-                .iter()
-                .map(|i| i.name.as_str())
-                .chain(project.mixer.channels.iter().map(|c| c.name.as_str()))
-                .chain(project.parts.iter().map(|p| p.name.as_str()))
-                .chain(project.patterns.iter().map(|p| p.name.as_str()))
-                .chain(project.lanes.iter().map(|l| l.name.as_str())),
-            None,
-        )
+        project
+            .instruments
+            .iter()
+            .map(|i| i.name.as_str())
+            .chain(project.mixer.channels.iter().map(|c| c.name.as_str()))
+            .chain(project.nodes.iter().filter_map(|n| n.name_str()))
+            .chain(project.lanes.iter().map(|l| l.name.as_str()))
+            .collect()
     }
 
     pub(crate) fn unique_sample_paths(
@@ -367,7 +363,7 @@ impl App {
         &mut self,
         scope: Option<BounceScope>,
         name: Option<String>,
-        create_part: bool,
+        create_lane: bool,
         target: Option<BounceTarget>,
     ) -> Result<Outcome> {
         let project = self.doc.project();
@@ -377,73 +373,114 @@ impl App {
             Some(s) => s,
             None => self.default_bounce_scope()?,
         };
-        let (score, start_step, steps, default_name, source_lane) = match scope {
-            BounceScope::Part(part_id) => {
-                let part = project.part(part_id).context("Part missing")?;
-                ensure!(
-                    project.pattern_type(part.pattern)? == PatternType::Notes,
-                    "Part '{}' pattern does not produce notes",
-                    part.name
-                );
-                let period = project
-                    .pattern_period(part.pattern)?
-                    .clamp(1, material::MAX_LITERAL_STEPS as u64)
-                    as u32;
+        let (score, start_step, steps, default_name) = match scope {
+            BounceScope::Lane(lane_id) => {
+                let lane = project.lane(lane_id).context("Lane missing")?;
+                let sheets = project.sheets();
+                let plays: Vec<_> = sheets
+                    .lane(lane_id)
+                    .iter()
+                    .filter(|p| p.as_play().is_some())
+                    .collect();
                 let mut isolated = project.clone();
-                let next_id = isolated.max_id() + 1;
-                isolated.bars = (period as usize).div_ceil(16).max(1);
-                isolated.end = EndRule::Stop;
-                isolated.sections.clear();
-                isolated.instances.clear();
-                isolated.lanes = vec![Lane {
-                    id: next_id,
-                    name: "Bounce".into(),
-                    parts: Vec::new(),
-                    placements: vec![Placement {
-                        id: next_id + 1,
-                        part: part_id,
-                        start_step: 0,
-                        length_steps: period,
-                        phase: PhaseMode::Restart,
-                        offset_steps: 0,
-                        exceptions: Vec::new(),
-                    }],
-                }];
-                let score = isolated.compile_with_flags(&LiveFlags::default())?;
-                (
-                    score,
-                    0u64,
-                    u64::from(period),
-                    format!("{} Bounce", part.name),
-                    self.lane_for_part(part_id),
-                )
+                isolated.ducks.retain(|d| d.source_lane == lane_id);
+                isolated.modulations.retain(
+                    |m| !matches!(m.target, ParamAddress::Lane { lane: l, .. } if l != lane_id),
+                );
+                for sec in &mut isolated.sections {
+                    sec.items.retain(|item| item.lane() == lane_id);
+                    sec.values.retain(|(addr, _)| {
+                        !matches!(addr, ParamAddress::Lane { lane: l, .. } if *l != lane_id)
+                    });
+                }
+                for inst in &mut isolated.instances {
+                    inst.overrides.retain(|item| item.lane() == lane_id);
+                    inst.values.retain(|(addr, _)| {
+                        !matches!(addr, ParamAddress::Lane { lane: l, .. } if *l != lane_id)
+                    });
+                }
+                if !plays.is_empty() {
+                    let from = plays.iter().map(|p| p.from).min().unwrap_or(0);
+                    let until = plays
+                        .iter()
+                        .map(|p| p.until)
+                        .max()
+                        .unwrap_or(from + 16)
+                        .max(from + 1);
+                    let steps = u64::from(until - from).min(material::MAX_LITERAL_STEPS as u64);
+                    isolated.end = EndRule::Stop;
+                    isolated.lanes = vec![lane.clone()];
+                    let score = isolated.compile_with_flags(&LiveFlags::default())?;
+                    (
+                        score,
+                        u64::from(from),
+                        steps,
+                        format!("{} Bounce", lane.name),
+                    )
+                } else if let Some(entry) = lane.launch.first() {
+                    let period = project
+                        .node_period(entry.node)?
+                        .clamp(1, material::MAX_LITERAL_STEPS as u64)
+                        as u32;
+                    let next_id = isolated.max_id() + 1;
+                    isolated.bars = (period as usize).div_ceil(16).max(1);
+                    isolated.end = EndRule::Stop;
+                    isolated.sections.clear();
+                    isolated.instances.clear();
+                    isolated
+                        .modulations
+                        .retain(|m| !matches!(m.target, ParamAddress::Section { .. }));
+                    isolated.lanes = vec![Lane {
+                        id: lane.id,
+                        name: lane.name.clone(),
+                        instrument: lane.instrument,
+                        voice: lane.voice,
+                        launch: Vec::new(),
+                        placements: vec![Placement {
+                            id: next_id,
+                            node: entry.node,
+                            start_step: 0,
+                            length_steps: period,
+                            phase: PhaseMode::Restart,
+                            offset_steps: 0,
+                            context: ContextMode::Follow,
+                            voice: VoiceSlots::default(),
+                            exceptions: Vec::new(),
+                        }],
+                    }];
+                    let score = isolated.compile_with_flags(&LiveFlags::default())?;
+                    (
+                        score,
+                        0u64,
+                        u64::from(period),
+                        format!("{} Bounce", lane.name),
+                    )
+                } else {
+                    bail!(
+                        "Lane '{}' has no placements or launch slots to bounce",
+                        lane.name
+                    );
+                }
             }
-            BounceScope::Pattern(pattern_id) => {
-                let pat = project.pattern(pattern_id).context("Pattern missing")?;
+            BounceScope::Node(node_id) => {
+                let node = project.node(node_id).context("Node missing")?;
                 ensure!(
-                    project.pattern_type(pattern_id)? == PatternType::Notes,
-                    "Pattern '{}' does not produce notes to bounce",
-                    pat.name
+                    project.node_type(node_id)? == NodeType::Notes,
+                    "Node '{}' does not produce notes to bounce",
+                    node.display_name()
                 );
                 let period = project
-                    .pattern_period(pattern_id)?
+                    .node_period(node_id)?
                     .clamp(1, material::MAX_LITERAL_STEPS as u64)
                     as u32;
                 let mut isolated = project.clone();
                 let mut next_id = isolated.max_id() + 1;
-                let matching_part = self
-                    .selected_part
-                    .and_then(|id| project.part(id))
-                    .filter(|p| p.pattern == pattern_id)
-                    .or_else(|| {
-                        project.parts.iter().find(|p| {
-                            p.pattern == pattern_id
-                                && Some(p.instrument) == self.selected_instrument
-                        })
-                    })
-                    .or_else(|| project.parts.iter().find(|p| p.pattern == pattern_id));
-                let part_id = if let Some(existing) = matching_part {
-                    existing.id
+                let matching_lane = self
+                    .lane_for_node(node_id)
+                    .and_then(|id| project.lane(id))
+                    .filter(|l| project.lane_nodes(l).any(|n| n == node_id));
+                let (inst_id, voice) = if let Some(lane) = matching_lane {
+                    (lane.instrument, lane.voice)
                 } else {
                     let inst_id = self
                         .active_instrument()
@@ -469,18 +506,7 @@ impl App {
                         });
                         synth_id
                     };
-                    let tmp_part_id = next_id;
-                    next_id += 1;
-                    isolated.parts.push(Part {
-                        id: tmp_part_id,
-                        name: format!("{} Bounce", pat.name),
-                        pattern: pattern_id,
-                        instrument: inst_id,
-                        transpose: 0,
-                        velocity_scale: 1.0,
-                        parameter_links: Vec::new(),
-                    });
-                    tmp_part_id
+                    (inst_id, VoiceSlots::default())
                 };
                 let lane_id = next_id;
                 let placement_id = next_id + 1;
@@ -488,30 +514,37 @@ impl App {
                 isolated.end = EndRule::Stop;
                 isolated.sections.clear();
                 isolated.instances.clear();
+                isolated.ducks.clear();
+                isolated.modulations.retain(|m| {
+                    !matches!(
+                        m.target,
+                        ParamAddress::Lane { .. } | ParamAddress::Section { .. }
+                    )
+                });
                 isolated.lanes = vec![Lane {
                     id: lane_id,
                     name: "Bounce".into(),
-                    parts: Vec::new(),
+                    instrument: inst_id,
+                    voice,
+                    launch: Vec::new(),
                     placements: vec![Placement {
                         id: placement_id,
-                        part: part_id,
+                        node: node_id,
                         start_step: 0,
                         length_steps: period,
                         phase: PhaseMode::Restart,
                         offset_steps: 0,
+                        context: ContextMode::Follow,
+                        voice: VoiceSlots::default(),
                         exceptions: Vec::new(),
                     }],
                 }];
                 let score = isolated.compile_with_flags(&LiveFlags::default())?;
-                let lane = matching_part
-                    .and_then(|p| self.lane_for_part(p.id))
-                    .or(self.selected_lane);
                 (
                     score,
                     0u64,
                     u64::from(period),
-                    format!("{} Bounce", pat.name),
-                    lane,
+                    format!("{} Bounce", node.display_name()),
                 )
             }
             BounceScope::Range { start_bar, end_bar } => {
@@ -531,13 +564,7 @@ impl App {
                 } else {
                     format!("Bars {start_bar}-{end_bar} Bounce")
                 };
-                (
-                    self.doc.compiled().clone(),
-                    start_step,
-                    steps,
-                    default_name,
-                    self.selected_lane,
-                )
+                (self.doc.compiled().clone(), start_step, steps, default_name)
             }
         };
 
@@ -549,7 +576,12 @@ impl App {
             .unwrap_or(default_name);
         let (instrument_name, file_slug_base) = match &target {
             BounceTarget::NewSampler => {
-                let unique = self.unique_named_entity(&requested_name, "Bounce");
+                let base = if requested_name.trim().is_empty() {
+                    "Bounce"
+                } else {
+                    requested_name.as_str()
+                };
+                let unique = crate::unique_name_in(base, self.existing_entity_names());
                 (unique.clone(), unique)
             }
             BounceTarget::RackZone {
@@ -588,8 +620,7 @@ impl App {
             relative_path: relative_path.clone(),
             output_path,
             instrument_name: instrument_name.clone(),
-            create_part,
-            source_lane,
+            create_lane,
         };
         self.status = format!("Bouncing {instrument_name} → {relative_path}…");
         Ok(Outcome {
@@ -622,16 +653,15 @@ impl App {
             output_path: request.output_path.clone(),
             instrument_name: request.instrument_name.clone(),
             steps: request.steps,
-            create_part: request.create_part,
+            create_lane: request.create_lane,
             place_in_arrange_at: None,
-            source_lane: request.source_lane,
             status_summary,
         })
     }
 
     /// Single Point of Truth for landing a newly written stereo WAV (from bounce or live
     /// audio recording) into a target `RackZone` or a brand-new `Sampler` Rack + optional
-    /// trigger `Part` + optional arranged `Placement` in ONE atomic undoable commit.
+    /// trigger `Node`/`Lane` + optional arranged `Placement` in ONE atomic undoable commit.
     pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
         let stay_on_sample_deck = self.sample_deck_focused();
         self.assets
@@ -775,31 +805,11 @@ impl App {
             (1, 1)
         };
 
-        let want_part = spec.create_part || spec.place_in_arrange_at.is_some();
-        let want_placement = spec.place_in_arrange_at.is_some();
-        // When placing an arranged recording, prefer a dedicated lane so it never overlaps
-        // existing lane clips (falling back to an existing lane only if at MAX_LANES).
-        let target_existing_lane = if want_placement {
-            if self.doc.project().lanes.len() < material::MAX_LANES {
-                None
-            } else {
-                spec.source_lane
-                    .and_then(|id| self.lane(id))
-                    .filter(|l| l.parts.len() < material::MAX_LANE_PARTS)
-                    .map(|l| l.id)
-            }
-        } else {
-            spec.source_lane
-                .and_then(|id| self.lane(id))
-                .filter(|l| l.parts.len() < material::MAX_LANE_PARTS)
-                .map(|l| l.id)
-        };
-        let need_new_lane = want_part
-            && target_existing_lane.is_none()
+        let want_lane = (spec.create_lane || spec.place_in_arrange_at.is_some())
             && self.doc.project().lanes.len() < material::MAX_LANES;
+        let want_placement = want_lane && spec.place_in_arrange_at.is_some();
         let id_count = 2
-            + if want_part { 2 } else { 0 }
-            + usize::from(need_new_lane)
+            + if want_lane { 2 } else { 0 } // trigger node + dedicated lane
             + usize::from(want_placement);
         let ids = self.doc.fresh_ids(id_count)?;
         let ch_id = ids[0];
@@ -807,7 +817,7 @@ impl App {
 
         let mut edits = Vec::new();
         let length_steps = (spec.steps.max(1)).min(material::MAX_LITERAL_STEPS as u64) as u32;
-        if let Some(start_step) = spec.place_in_arrange_at {
+        if let Some(start_step) = spec.place_in_arrange_at.filter(|_| want_placement) {
             let needed_bars = ((u64::from(start_step) + u64::from(length_steps)).div_ceil(16)
                 as usize)
                 .min(material::MAX_BARS);
@@ -828,93 +838,69 @@ impl App {
             },
         });
 
-        let mut created_part: Option<(Id, Id)> = None;
+        let mut created_node: Option<Id> = None;
         let mut created_lane: Option<Id> = None;
         let mut created_placement: Option<Id> = None;
-        if want_part {
+        if want_lane {
             let mut cursor = 2usize;
-            let pat_id = ids[cursor];
+            let node_id = ids[cursor];
             cursor += 1;
-            let part_id = ids[cursor];
+            let lane_id = ids[cursor];
             cursor += 1;
-            let pat_len = (length_steps as usize).clamp(1, material::MAX_LITERAL_STEPS);
             // The bounce plays back at its recorded pitch whatever the key becomes.
-            let mut steps = vec![Step::default(); pat_len];
-            steps[0] = Step {
-                active: true,
-                pitch: cadence_core::music::Pitch::Midi(60),
-                velocity: 1.0,
-                gate: (length_steps as f32).clamp(1.0, 64.0),
-                ..Step::default()
-            };
-            edits.push(Edit::PutPattern {
-                pattern: Pattern {
-                    id: pat_id,
-                    name: format!("{} Trig", spec.instrument_name),
-                    kind: PatternKind::Notes { steps },
-                },
+            let mut trig = NoteEvent::midi(0, 60);
+            trig.velocity = 1.0;
+            trig.gate = (length_steps as f32).clamp(1.0, 64.0);
+            edits.push(Edit::PutNode {
+                node: Node::named(
+                    node_id,
+                    format!("{} Trig", spec.instrument_name),
+                    NodeBody::Notes {
+                        length_steps,
+                        events: vec![trig],
+                    },
+                ),
             });
-            edits.push(Edit::PutPart {
-                part: Part {
-                    id: part_id,
-                    name: spec.instrument_name.clone(),
-                    pattern: pat_id,
-                    instrument: inst_id,
-                    transpose: 0,
-                    velocity_scale: 1.0,
-                    parameter_links: Vec::new(),
-                },
-            });
-            let lane_entry = LanePart {
-                part: part_id,
+            let launch_entry = Launchable {
+                node: node_id,
                 phase: PhaseMode::Restart,
                 offset_steps: 0,
             };
             let placement = spec.place_in_arrange_at.map(|start_step| {
                 let placement_id = ids[cursor];
-                cursor += 1;
                 created_placement = Some(placement_id);
                 Placement {
                     id: placement_id,
-                    part: part_id,
+                    node: node_id,
                     start_step: start_step as i32,
                     length_steps,
                     phase: PhaseMode::Restart,
                     offset_steps: 0,
+                    context: ContextMode::Follow,
+                    voice: VoiceSlots::default(),
                     exceptions: Vec::new(),
                 }
             });
-            if let Some(existing_id) = target_existing_lane {
-                if let Some(mut lane) = self.lane(existing_id).cloned() {
-                    lane.parts.push(lane_entry);
-                    if let Some(p) = placement {
-                        lane.placements.push(p);
-                    }
-                    created_lane = Some(lane.id);
-                    edits.push(Edit::PutLane { lane });
-                }
-            } else if need_new_lane {
-                let lane_id = ids[cursor];
-                created_lane = Some(lane_id);
-                edits.push(Edit::PutLane {
-                    lane: Lane {
-                        id: lane_id,
-                        name: spec.instrument_name.clone(),
-                        parts: vec![lane_entry],
-                        placements: placement.into_iter().collect(),
-                    },
-                });
-            }
-            created_part = Some((pat_id, part_id));
+            edits.push(Edit::PutLane {
+                lane: Lane {
+                    id: lane_id,
+                    name: spec.instrument_name.clone(),
+                    instrument: inst_id,
+                    voice: VoiceSlots::default(),
+                    launch: vec![launch_entry],
+                    placements: placement.into_iter().collect(),
+                },
+            });
+            created_node = Some(node_id);
+            created_lane = Some(lane_id);
         }
 
         let mut out = self.commit(edits, spec.status_summary.clone())?;
         self.assets
             .samples
             .insert(module_sample_key(inst_id, z_id, mod_id), sample);
-        if let Some((pat_id, part_id)) = created_part {
-            self.selected_pattern = Some(pat_id);
-            self.selected_part = Some(part_id);
+        if let Some(node_id) = created_node {
+            self.selected_node = Some(node_id);
         }
         if let Some(lane_id) = created_lane {
             self.selected_lane = Some(lane_id);

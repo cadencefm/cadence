@@ -1,48 +1,45 @@
-//! Integration tests for a part's chain: the `CHAIN` rows on the Part deck, adding and removing
-//! transforms in place by key and by typed `Wrap` / `Unwrap` actions, and automatic derivation names.
+//! Integration tests for placement and lane transform chains: the `CHAIN` rows on the Lane deck,
+//! adding and removing transforms in place by key and by typed `Wrap` / `Unwrap` actions,
+//! inline unnamed node GC vs named Bank retention, and automatic derivation names.
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
 use cadence_app::{
     workflow::SoundChoice, Action, App, ChainSite, ControlTarget, Detail, PlacedSound, Request,
 };
-use cadence_core::material::{Id, PatternKind, ValuePoint, ValueUnit};
-use cadence_core::music::{Pitch, Step};
+use cadence_core::material::{
+    Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+};
+use cadence_core::music::NoteEvent;
 use cadence_core::params::ValueMode;
 use cadence_core::rack::RackTemplate;
 
-fn step_deg(degree: i16) -> Step {
-    Step {
-        active: true,
-        pitch: Pitch::degree(degree),
-        ..Step::default()
-    }
-}
-
-/// An empty project with one part, `Pad`, playing the literal pattern `Pad motif`.
-fn pad_app() -> (App, Id, Id) {
+/// An empty project with one lane, `Pad`, playing an inline 4-step `Notes` node on its placement.
+fn pad_app() -> (App, Id, Id, Id) {
     let mut app = empty_app();
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![step_deg(1), Step::default(), step_deg(3), Step::default()],
+        length_steps: 4,
+        events: vec![NoteEvent::degree(0, 1), NoteEvent::degree(2, 3)],
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let part = app.project().parts[0].id;
-    let motif = app.project().parts[0].pattern;
-    (app, part, motif)
+    let lane = app.project().lanes[0].id;
+    let placement = app.project().lanes[0].placements[0].id;
+    let motif = app.project().lanes[0].placements[0].node;
+    (app, lane, placement, motif)
 }
 
-fn chain_names(app: &App, part: Id) -> Vec<String> {
+fn chain_names(app: &App, placement: Id) -> Vec<String> {
     let project = app.project();
-    let pattern = project.parts.iter().find(|p| p.id == part).unwrap().pattern;
+    let (_, pl) = app.placement(placement).unwrap();
     project
-        .chain(pattern)
+        .chain(pl.node)
         .into_iter()
-        .map(|id| project.pattern(id).unwrap().name.clone())
+        .map(|id| project.node(id).unwrap().display_name())
         .collect()
 }
 
@@ -55,187 +52,205 @@ fn chain_rows(app: &App) -> Vec<(String, String)> {
 }
 
 #[test]
-fn wrap_adds_a_named_transform_and_rebinds_the_part_in_one_undo_step() {
-    let (mut app, part, motif) = pad_app();
+fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
+    let (mut app, _, placement, motif) = pad_app();
     let revision = app.revision();
 
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.3,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.3 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
     assert_eq!(app.revision(), revision + 1);
-    assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
-    let swing = app.project().parts[0].pattern;
+    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
+    let swing = app.placement(placement).unwrap().1.node;
+    assert!(
+        !app.project().node(swing).unwrap().is_named(),
+        "unnamed wrap creates an inline 1-pointer transform"
+    );
     assert_eq!(
-        app.project().pattern(swing).unwrap().kind,
-        PatternKind::Swing {
-            source: motif,
-            amount: 0.3
+        app.project().node(swing).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.3 },
+            bypassed: false,
+            main: motif,
+            side: Vec::new(),
         }
     );
 
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Chance {
-            source: 0,
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Chance {
             probability: 0.5,
             seed: 1,
         },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
     assert_eq!(
-        chain_names(&app, part),
-        ["Pad motif", "Pad motif swing", "Pad motif chance"]
+        chain_names(&app, placement),
+        ["Notes", "Swing 30%", "Chance 50%"]
     );
 
     app.apply(Action::Undo).unwrap();
-    assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
+    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
-        app.project().patterns.len(),
+        app.project().nodes.len(),
         2,
         "the transform went with the undo"
     );
     app.apply(Action::Undo).unwrap();
-    assert_eq!(chain_names(&app, part), ["Pad motif"]);
-    assert_eq!(app.project().patterns.len(), 1);
+    assert_eq!(chain_names(&app, placement), ["Notes"]);
+    assert_eq!(app.project().nodes.len(), 1);
 }
 
 #[test]
 fn wrap_replaces_main_input_for_mask_and_every() {
-    let (mut app, part, motif) = pad_app();
-    app.apply(Action::CreatePattern {
-        name: "Gate".into(),
-        kind: PatternKind::Rhythm {
+    let (mut app, _, placement, motif) = pad_app();
+    app.apply(Action::CreateNode {
+        name: Some("Gate".into()),
+        body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
         },
     })
     .unwrap();
-    let gate = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Answer".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                step_deg(5),
-                Step::default(),
-                Step::default(),
-                Step::default(),
-            ],
+    let gate = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Answer".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 5)],
         },
     })
     .unwrap();
-    let answer = app.selected_pattern.unwrap();
+    let answer = app.selected_node.unwrap();
 
-    // Typed Action::Wrap replaces the main input for multi-source transforms (`Mask`, `Every`).
+    // Typed Action::Wrap connects the site's current node as main input for multi-source transforms (`Mask`, `Every`).
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Mask {
-            notes: 0,
-            rhythm: gate,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Mask,
+        side: vec![gate],
         name: None,
     })
     .unwrap();
-    let mask = app.project().parts[0].pattern;
+    let mask = app.placement(placement).unwrap().1.node;
     assert_eq!(
-        app.project().pattern(mask).unwrap().kind,
-        PatternKind::Mask {
-            notes: motif,
-            rhythm: gate
+        app.project().node(mask).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            bypassed: false,
+            main: motif,
+            side: vec![gate],
         }
     );
 
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: 0,
-            alt: answer,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Every { interval: 4 },
+        side: vec![answer],
         name: None,
     })
     .unwrap();
-    let every = app.project().parts[0].pattern;
+    let every = app.placement(placement).unwrap().1.node;
     assert_eq!(
-        app.project().pattern(every).unwrap().kind,
-        PatternKind::Every {
-            interval: 4,
-            base: mask,
-            alt: answer
+        app.project().node(every).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Every { interval: 4 },
+            bypassed: false,
+            main: mask,
+            side: vec![answer],
         }
     );
-    assert_eq!(chain_names(&app, part).len(), 3);
+    assert_eq!(chain_names(&app, placement).len(), 3);
 }
 
 #[test]
-fn unwrap_removes_the_transform_and_deletes_it_only_when_nothing_else_reads_it() {
-    let (mut app, part, motif) = pad_app();
+fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_ones() {
+    let (mut app, _, placement, motif) = pad_app();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.3,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.3 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
-    let swing = app.project().parts[0].pattern;
+    let swing = app.placement(placement).unwrap().1.node;
 
-    // A second part plays the same transform.
-    app.apply(Action::PlacedPart {
+    // A second lane's placement plays the same transform.
+    app.apply(Action::PlacedLane {
         name: "Echo".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![
-            step_deg(1),
-            Step::default(),
-            Step::default(),
-            Step::default(),
-        ],
+        length_steps: 4,
+        events: vec![NoteEvent::degree(0, 1)],
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let echo = app.project().parts[1].id;
-    app.apply(Action::UpdatePart {
-        part: echo,
-        pattern: Some(swing),
-        instrument: None,
-        transpose: None,
-        velocity_scale: None,
+    let echo_pl = app.project().lanes[1].placements[0].id;
+    app.apply(Action::UpdatePlacement {
+        placement: echo_pl,
+        node: Some(swing),
+        start_step: None,
+        length_steps: None,
+        phase: None,
+        offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
 
     app.apply(Action::Unwrap {
-        site: ChainSite::Part(part),
+        site: ChainSite::Placement(placement),
+        stage: swing,
     })
     .unwrap();
-    assert_eq!(chain_names(&app, part), ["Pad motif"]);
+    assert_eq!(chain_names(&app, placement), ["Notes"]);
     assert!(
-        app.project().pattern(swing).is_some(),
+        app.project().node(swing).is_some(),
         "Echo still plays the transform"
     );
     assert!(app.status.contains("still used elsewhere"));
 
     app.apply(Action::Unwrap {
-        site: ChainSite::Part(echo),
+        site: ChainSite::Placement(echo_pl),
+        stage: swing,
     })
     .unwrap();
-    assert_eq!(chain_names(&app, echo), ["Pad motif"]);
+    assert_eq!(chain_names(&app, echo_pl), ["Notes"]);
     assert!(
-        app.project().pattern(swing).is_none(),
-        "nothing reads it any more"
+        app.project().node(swing).is_none(),
+        "unnamed transform with zero incoming pointers is collected automatically"
     );
+
+    // A named transform stays unused in the Bank when unwrapped from its sole reader.
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.25 },
+        side: Vec::new(),
+        name: Some("Saved swing".into()),
+    })
+    .unwrap();
+    let saved_swing = app.placement(placement).unwrap().1.node;
+    app.apply(Action::Unwrap {
+        site: ChainSite::Placement(placement),
+        stage: saved_swing,
+    })
+    .unwrap();
+    assert!(
+        app.project().node(saved_swing).is_some(),
+        "named transform remains unused in the Bank after unwrap"
+    );
+    assert!(app.status.contains("kept unused in Bank"));
 
     let source = app
         .apply(Action::Unwrap {
-            site: ChainSite::Part(part),
+            site: ChainSite::Placement(placement),
+            stage: motif,
         })
         .unwrap_err();
     assert!(
@@ -244,15 +259,15 @@ fn unwrap_removes_the_transform_and_deletes_it_only_when_nothing_else_reads_it()
             .contains("is the source, not a transform"),
         "{source}"
     );
-    assert_eq!(app.project().parts[0].pattern, motif);
+    assert_eq!(app.placement(placement).unwrap().1.node, motif);
 }
 
 #[test]
 fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
-    let (mut app, part, _) = pad_app();
-    app.apply(Action::CreatePattern {
-        name: "Line".into(),
-        kind: PatternKind::Values {
+    let (mut app, _, placement, _) = pad_app();
+    app.apply(Action::CreateNode {
+        name: Some("Line".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -269,40 +284,47 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let line = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Gate".into(),
-        kind: PatternKind::Rhythm {
+    let line = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Gate".into()),
+        body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
         },
     })
     .unwrap();
-    let gate = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Played".into(),
-        kind: PatternKind::NotesFromValues {
-            values: line,
-            rhythm: gate,
-            degree_offset: 0,
-            velocity: 0.8,
-            gate: 0.75,
+    let gate = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Played".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.8,
+                gate: 0.75,
+            },
+            bypassed: false,
+            main: line,
+            side: vec![gate],
         },
     })
     .unwrap();
-    let played = app.selected_pattern.unwrap();
-    app.apply(Action::UpdatePart {
-        part,
-        pattern: Some(played),
-        instrument: None,
-        transpose: None,
-        velocity_scale: None,
+    let played = app.selected_node.unwrap();
+    app.apply(Action::UpdatePlacement {
+        placement,
+        node: Some(played),
+        start_step: None,
+        length_steps: None,
+        phase: None,
+        offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
     let before = app.project().clone();
 
     let refused = app
         .apply(Action::Unwrap {
-            site: ChainSite::Part(part),
+            site: ChainSite::Placement(placement),
+            stage: played,
         })
         .unwrap_err();
     assert_eq!(
@@ -313,31 +335,29 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
 }
 
 #[test]
-fn the_part_deck_lists_the_chain_and_edits_it_in_place() {
-    let (mut app, part, _) = pad_app();
+fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
+    let (mut app, lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.3,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.3 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
-    app.open_part(part).unwrap();
-    assert_eq!(app.detail, Detail::Part(part));
+    app.open_lane(lane).unwrap();
+    assert_eq!(app.detail, Detail::Lane(lane));
     assert_eq!(
         chain_rows(&app),
         [
-            ("Pad motif".to_string(), "Notes".to_string()),
-            ("Pad motif swing".to_string(), "Swing 30%".to_string()),
+            ("Notes".to_string(), "Notes".to_string()),
+            ("Swing 30%".to_string(), "Swing 30%".to_string()),
         ]
     );
 
-    // `d` asks only for the transform: its input and its name are given.
+    // `d` asks only for the transform: its main input is given and the new stage is unnamed inline.
     app.press_keys(["d"]).unwrap();
     let form = app.authoring_view().unwrap();
-    assert_eq!(form.title, "ADD TRANSFORM · Pad ← Pad motif swing");
+    assert_eq!(form.title, "ADD TRANSFORM · Pad ← Swing 30%");
     assert_eq!(form.field, DraftField::Operation);
     assert!(
         form.fields
@@ -354,147 +374,149 @@ fn the_part_deck_lists_the_chain_and_edits_it_in_place() {
     .unwrap();
     assert!(app.authoring_view().is_none(), "{:?}", app.status);
     assert_eq!(
-        chain_names(&app, part),
-        ["Pad motif", "Pad motif swing", "Pad motif chance"]
+        chain_names(&app, placement),
+        ["Notes", "Swing 30%", "Chance 25%"]
     );
-    assert_eq!(app.detail, Detail::Part(part), "still on the Part deck");
+    assert_eq!(app.detail, Detail::Lane(lane), "still on the Lane deck");
 
     // The cursor is on the new row: nudge it, then remove it.
     let focused = app.control_descriptors()[app.control_cursor].clone();
-    assert_eq!(focused.label, "Pad motif chance");
+    assert_eq!(focused.label, "Chance 25%");
     assert_eq!(focused.display, "Chance 25%");
     app.press_keys(["e", "l", "Esc"]).unwrap();
     assert_eq!(chain_rows(&app)[2].1, "Chance 30%");
     assert!(app
         .hints()
         .iter()
-        .any(|(keys, label)| keys == "d/x" && label == "add/remove transform"));
+        .any(|(keys, label)| keys == "d/x/b" && label == "wrap/unwrap/byp"));
     app.press_keys(["x"]).unwrap();
-    assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
+    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
         app.control_descriptors()[app.control_cursor].label,
-        "Pad motif swing"
+        "Swing 30%"
     );
 
     // On a lower row `d` adds between that row and the one above it.
     app.press_keys(["k"]).unwrap();
-    assert_eq!(
-        app.control_descriptors()[app.control_cursor].label,
-        "Pad motif"
-    );
+    assert_eq!(app.control_descriptors()[app.control_cursor].label, "Notes");
     app.press_keys(["d", "r", "3", "Enter"]).unwrap();
     assert_eq!(
-        chain_names(&app, part),
-        ["Pad motif", "Pad motif ratchet", "Pad motif swing"]
+        chain_names(&app, placement),
+        ["Notes", "Ratchet ×3", "Swing 30%"]
     );
     assert_eq!(chain_rows(&app)[1].1, "Ratchet ×3");
 }
 
 #[test]
-fn a_shared_chain_row_says_how_many_things_read_it() {
-    let (mut app, part, _) = pad_app();
+fn a_shared_chain_row_says_how_many_pointers_read_it() {
+    let (mut app, lane, placement, _) = pad_app();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.3,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.3 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
-    let swing = app.project().parts[0].pattern;
-    app.apply(Action::PlacedPart {
+    let swing = app.placement(placement).unwrap().1.node;
+    app.apply(Action::PlacedLane {
         name: "Echo".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![
-            step_deg(1),
-            Step::default(),
-            Step::default(),
-            Step::default(),
-        ],
+        length_steps: 4,
+        events: vec![NoteEvent::degree(0, 1)],
         start_step: 0,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    let echo_pl = app.project().lanes[1].placements[0].id;
+    app.apply(Action::UpdatePlacement {
+        placement: echo_pl,
+        node: Some(swing),
+        start_step: None,
         length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        phase: None,
+        offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
-    let echo = app.project().parts[1].id;
-    app.apply(Action::UpdatePart {
-        part: echo,
-        pattern: Some(swing),
-        instrument: None,
-        transpose: None,
-        velocity_scale: None,
-    })
-    .unwrap();
-    app.open_part(part).unwrap();
+    app.open_lane(lane).unwrap();
     let rows = chain_rows(&app);
-    assert_eq!(rows[1].1, "Swing 30% · 2 readers");
+    assert_eq!(rows[1].1, "Swing 30% · 2 pointers");
     assert_eq!(rows[0].1, "Notes");
 }
 
 #[test]
 fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
-    let (mut app, part, motif) = pad_app();
+    let (mut app, _, placement, motif) = pad_app();
     app.apply(Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.3,
-        },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Swing { amount: 0.3 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
-    let swing = app.project().parts[0].pattern;
+    let swing = app.placement(placement).unwrap().1.node;
 
-    // Between the swing and the motif, written the way the control socket sends it. The
-    // `source` in the kind is replaced by what the site reads.
+    // Between the swing and the motif, written the way the control socket sends it.
     let request: Request = serde_json::from_str(&format!(
-        r#"{{"id":"w","action":{{"op":"wrap","site":{{"pattern":{swing}}},
-            "kind":{{"type":"chance","source":0,"probability":0.5,"seed":7}}}}}}"#
+        r#"{{"id":"w","action":{{"op":"wrap","site":{{"node":{swing}}},
+            "transform":{{"op":"chance","probability":0.5,"seed":7}}}}}}"#
     ))
     .unwrap();
     app.apply(request.action).unwrap();
     assert_eq!(
-        chain_names(&app, part),
-        ["Pad motif", "Pad motif chance", "Pad motif swing"]
+        chain_names(&app, placement),
+        ["Notes", "Chance 50%", "Swing 30%"]
     );
     let chance = app
         .project()
-        .pattern(swing)
+        .node(swing)
         .unwrap()
-        .kind
+        .body
         .main_source()
         .unwrap();
     assert_eq!(
-        app.project().pattern(chance).unwrap().kind,
-        PatternKind::Chance {
-            source: motif,
-            probability: 0.5,
-            seed: 7
+        app.project().node(chance).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Chance {
+                probability: 0.5,
+                seed: 7,
+            },
+            bypassed: false,
+            main: motif,
+            side: Vec::new(),
         }
     );
 
     app.apply(Action::Unwrap {
-        site: ChainSite::Pattern(swing),
+        site: ChainSite::Node(swing),
+        stage: chance,
     })
     .unwrap();
-    assert_eq!(chain_names(&app, part), ["Pad motif", "Pad motif swing"]);
-    assert!(app.project().pattern(chance).is_none());
+    assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
+    assert!(app.project().node(chance).is_none());
 
     let named = Action::Wrap {
-        site: ChainSite::Part(part),
-        kind: PatternKind::Reverse { source: 0 },
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Reverse,
+        side: Vec::new(),
         name: Some("Backwards".into()),
     };
     app.apply(named).unwrap();
-    assert_eq!(chain_names(&app, part).last().unwrap(), "Backwards");
+    assert_eq!(chain_names(&app, placement).last().unwrap(), "Backwards");
 }
 
 #[test]
 fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
-    let (mut app, _, motif) = pad_app();
-    app.apply(Action::SelectPattern { pattern: motif }).unwrap();
+    let (mut app, _, _, motif) = pad_app();
+    app.apply(Action::RenameNode {
+        node: motif,
+        name: Some("Pad motif".into()),
+    })
+    .unwrap();
+    app.apply(Action::SelectNode { node: motif }).unwrap();
     app.press_keys(["d"]).unwrap();
     let form = app.authoring_view().unwrap();
     assert_eq!(form.field, DraftField::Name);
@@ -502,29 +524,31 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     assert!(form
         .hints
         .iter()
-        .any(|(_, label)| *label == "name it automatically"));
-    // Empty name, Transpose, the selected pattern as its notes, +12.
+        .any(|(_, label)| *label == "name automatically"));
+    // Empty name, Transpose, the selected node as its notes, +12.
     app.press_keys(["Enter", "t", "Enter", "1", "2", "Enter"])
         .unwrap();
     assert!(app.authoring_view().is_none(), "{:?}", app.status);
-    let created = app.selected_pattern.unwrap();
-    let pattern = app.project().pattern(created).unwrap();
-    assert_eq!(pattern.name, "Pad motif transpose");
+    let created = app.selected_node.unwrap();
+    let node = app.project().node(created).unwrap();
+    assert_eq!(node.name_str(), Some("Pad motif transpose"));
     assert_eq!(
-        pattern.kind,
-        PatternKind::Transpose {
-            source: motif,
-            semitones: 12
+        node.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 12 },
+            bypassed: false,
+            main: motif,
+            side: Vec::new(),
         }
     );
 
     // A second one takes the next free name.
-    app.apply(Action::SelectPattern { pattern: motif }).unwrap();
+    app.apply(Action::SelectNode { node: motif }).unwrap();
     app.press_keys(["d", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
-    let second = app.selected_pattern.unwrap();
+    let second = app.selected_node.unwrap();
     assert_eq!(
-        app.project().pattern(second).unwrap().name,
-        "Pad motif transpose 2"
+        app.project().node(second).unwrap().name_str(),
+        Some("Pad motif transpose 2")
     );
 }

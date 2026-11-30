@@ -349,6 +349,30 @@ fn audio_input_json(snapshot: &AudioSnapshot) -> serde_json::Value {
     })
 }
 
+fn effective_bpm(
+    app: &App,
+    snapshot: Option<&AudioSnapshot>,
+    audio: Option<&AudioRuntime>,
+    prefer_model: bool,
+) -> f64 {
+    if !prefer_model {
+        if let Some(rt) = audio {
+            if snapshot.is_none_or(|s| !s.pending) {
+                return rt.active_bpm();
+            }
+        }
+    }
+    let fallback;
+    let snap = match snapshot {
+        Some(snap) => snap,
+        None => {
+            fallback = AudioSnapshot::default();
+            &fallback
+        }
+    };
+    app.frame_view(snap, "").chrome.bpm
+}
+
 fn transport_json(
     app: &App,
     snapshot: &AudioSnapshot,
@@ -363,6 +387,7 @@ fn transport_json(
         "absolute_step": snapshot.absolute_step,
         "pending": snapshot.pending,
         "next_step": snapshot.next_step,
+        "active_bpm": effective_bpm(app, Some(snapshot), audio, false),
     })
 }
 
@@ -777,6 +802,12 @@ pub fn execute_host_request(
         response["mode"] = serde_json::json!(app.mode_name());
         response["workspace"] = serde_json::json!(app.workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
+        response["active_bpm"] = serde_json::json!(effective_bpm(
+            app,
+            snapshot.as_ref(),
+            ctx.audio.as_deref(),
+            keys_sent > 0,
+        ));
 
         if let Some(snap) = snapshot.as_ref() {
             if request.compact {
@@ -819,12 +850,13 @@ pub fn execute_host_request(
     }
 
     if request.meters {
-        let (playing, step, channel_meters, effect_meters, health, audio_input) =
+        let (playing, step, active_bpm, channel_meters, effect_meters, health, audio_input) =
             if let Some(audio) = ctx.audio.as_deref() {
                 let snap = audio.snapshot();
                 (
                     snap.playing,
                     snap.absolute_step,
+                    effective_bpm(app, Some(&snap), Some(audio), false),
                     channel_meters_json(app, &snap),
                     effect_meters_json(&snap),
                     audio_health_json(&snap, Some(audio)),
@@ -835,6 +867,7 @@ pub fn execute_host_request(
                 (
                     app.transport.playing,
                     app.transport.step,
+                    effective_bpm(app, Some(&empty), None, false),
                     Vec::new(),
                     Vec::new(),
                     audio_health_json(&empty, None),
@@ -849,6 +882,7 @@ pub fn execute_host_request(
                 "playing": playing,
                 "step": step,
                 "bpm": app.project().bpm,
+                "active_bpm": active_bpm,
                 "status": app.status,
                 "dirty": app.dirty(),
                 "channel_meters": channel_meters,
@@ -1012,6 +1046,12 @@ pub fn execute_host_request(
             } else {
                 app.full_state_response_json(id.clone(), outcome.inspection.clone())
             };
+            response["active_bpm"] = serde_json::json!(effective_bpm(
+                app,
+                snapshot.as_ref(),
+                ctx.audio.as_deref(),
+                outcome.changed || !outcome.transport.is_empty(),
+            ));
 
             if let Some(snap) = snapshot.as_ref() {
                 if request.compact {
@@ -1417,6 +1457,8 @@ mod tests {
         };
         assert!(!failed);
         assert_eq!(response["ok"], true);
+        assert_eq!(response["bpm"], app.project().bpm);
+        assert_eq!(response["active_bpm"], app.project().bpm);
         assert_eq!(response["health"]["status"], "silent");
         assert_eq!(response["health"]["overloaded"], false);
         assert_eq!(response["health"]["failed"], false);
@@ -1446,6 +1488,8 @@ mod tests {
         };
         assert!(!rescan_failed);
         assert_eq!(rescan_resp["ok"], true);
+        assert_eq!(rescan_resp["active_bpm"], app.project().bpm);
+        assert_eq!(rescan_resp["transport"]["active_bpm"], app.project().bpm);
         assert_eq!(rescan_resp["transport"]["health"]["status"], "silent");
         assert!(app.devices.inventory.silent_mode);
         assert_eq!(app.devices.inventory.active_sample_rate, 48_000);

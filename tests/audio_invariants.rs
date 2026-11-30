@@ -145,26 +145,40 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
     }
 }
 
+const CANONICAL_EXAMPLES: &[&str] = &[
+    "demo",
+    "shared-ground",
+    "glass-cathedral",
+    "iron-circuit",
+    "fivefold-live",
+    "material-lab",
+];
+
 #[test]
 fn no_example_project_or_take_contains_absolute_sample_paths() {
     let examples = repo_root().join("examples");
     let mut checked = 0;
-    for entry in std::fs::read_dir(&examples).unwrap() {
-        let dir = entry.unwrap().path();
-        if !dir.is_dir() {
-            continue;
-        }
+    for name in CANONICAL_EXAMPLES {
+        let dir = examples.join(name);
+        assert!(
+            dir.is_dir(),
+            "canonical example directory {} missing",
+            dir.display()
+        );
         let proj = dir.join("project.json");
-        if proj.is_file() {
-            let text = std::fs::read_to_string(&proj).unwrap();
-            assert!(
-                !text.contains("/Users/") && !text.contains("/home/") && !text.contains("C:\\"),
-                "{} contains an absolute path",
-                proj.display()
-            );
-            load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
-            checked += 1;
-        }
+        assert!(
+            proj.is_file(),
+            "canonical example project {} missing",
+            proj.display()
+        );
+        let text = std::fs::read_to_string(&proj).unwrap();
+        assert!(
+            !text.contains("/Users/") && !text.contains("/home/") && !text.contains("C:\\"),
+            "{} contains an absolute path",
+            proj.display()
+        );
+        load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
+        checked += 1;
         let takes = dir.join("takes");
         if takes.is_dir() {
             for take_entry in std::fs::read_dir(takes).unwrap() {
@@ -185,7 +199,11 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
             }
         }
     }
-    assert!(checked >= 5, "expected at least 5 example projects/takes");
+    assert!(
+        checked >= CANONICAL_EXAMPLES.len(),
+        "expected at least {} canonical example projects/takes",
+        CANONICAL_EXAMPLES.len()
+    );
 }
 
 fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f64) {
@@ -205,15 +223,15 @@ fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f6
 
 fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::material::Project {
     use cadence_core::material::{
-        InstrumentInstance, Lane, Modulation, ModulationTarget, Part, Pattern, PatternKind,
-        Placement, Project, ValuePoint, ValueUnit,
+        InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint,
+        ValueUnit,
     };
     use cadence_core::mixer::{
-        Channel, ChannelKind, ChannelRef, ChannelSend, ChorusPatch, DelayMode, DelayPatch,
-        EffectDevice, EffectKind, EffectParam, LimiterPatch, ReverbPatch,
+        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, DelayMode,
+        DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch, ReverbPatch,
     };
-    use cadence_core::music::Step;
-    use cadence_core::params::ValueMode;
+    use cadence_core::music::NoteEvent;
+    use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
@@ -283,46 +301,48 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         }),
     });
 
-    let mut synth_steps = vec![Step::default(); 16];
-    for &(idx, deg, vel) in &[
-        (0usize, 1i16, 0.9_f32),
+    let synth_events: Vec<NoteEvent> = [
+        (0_u32, 1_i16, 0.9_f32),
         (4, 3, 0.8),
         (8, 5, 0.95),
         (12, 4, 0.75),
-    ] {
-        synth_steps[idx] = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(deg),
-            velocity: vel,
-            gate: 1.5,
-            ..Step::default()
-        };
-    }
-    let mut smp_steps = vec![Step::default(); 16];
-    for &idx in &[2usize, 6, 10, 14] {
-        smp_steps[idx] = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 0.85,
-            gate: 1.0,
-            ..Step::default()
-        };
-    }
-    p.patterns = vec![
-        Pattern {
-            id: 1,
-            name: "Lead".into(),
-            kind: PatternKind::Notes { steps: synth_steps },
-        },
-        Pattern {
-            id: 2,
-            name: "Hits".into(),
-            kind: PatternKind::Notes { steps: smp_steps },
-        },
-        Pattern {
-            id: 3,
-            name: "Mod".into(),
-            kind: PatternKind::Values {
+    ]
+    .into_iter()
+    .map(|(step, deg, vel)| {
+        NoteEvent::degree(step, deg)
+            .with_velocity(vel)
+            .with_gate(1.5)
+    })
+    .collect();
+    let smp_events: Vec<NoteEvent> = [2_u32, 6, 10, 14]
+        .into_iter()
+        .map(|step| {
+            NoteEvent::degree(step, 1)
+                .with_velocity(0.85)
+                .with_gate(1.0)
+        })
+        .collect();
+    p.nodes = vec![
+        Node::named(
+            1,
+            "Lead",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: synth_events,
+            },
+        ),
+        Node::named(
+            2,
+            "Hits",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: smp_events,
+            },
+        ),
+        Node::named(
+            3,
+            "Mod",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 32,
                 mode: ValueMode::Ramp,
@@ -337,7 +357,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
                     },
                 ],
             },
-        },
+        ),
     ];
 
     p.instruments.push(InstrumentInstance {
@@ -346,9 +366,8 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         rack: RackPatch::default_synth(),
         channel: 1,
     });
-    let mut lane1 = Lane::new(1, "Synth");
+    let mut lane1 = Lane::new(1, "Synth", 1);
     lane1.placements.push(Placement::new(1, 1, 0, 32));
-    p.parts.push(Part::new(1, "SynthPart", 1, 1));
     p.lanes.push(lane1);
 
     if let Some(rel) = sample_rel_path {
@@ -362,8 +381,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             rack: smp_rack,
             channel: 2,
         });
-        p.parts.push(Part::new(2, "SamplerPart", 2, 2));
-        let mut lane2 = Lane::new(2, "Sampler");
+        let mut lane2 = Lane::new(2, "Sampler", 2);
         lane2.placements.push(Placement::new(2, 2, 0, 32));
         p.lanes.push(lane2);
     }
@@ -371,19 +389,20 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 1,
         name: "ChorusRate".into(),
-        target: ModulationTarget::Effect {
+        target: ParamAddress::Effect {
             device: 10,
-            parameter: EffectParam::Rate,
+            param: EffectParam::Rate,
         },
-        pattern: 3,
+        node: 3,
     });
     p.modulations.push(Modulation {
         id: 2,
         name: "SynthGain".into(),
-        target: ModulationTarget::ChannelGain {
+        target: ParamAddress::Channel {
             channel: ChannelRef::Channel(1),
+            param: ChannelParam::Gain,
         },
-        pattern: 3,
+        node: 3,
     });
     p
 }
@@ -443,9 +462,9 @@ fn same_host_render_is_sample_deterministic() {
 
     // Sensitivity check: a small velocity change produces distinct PCM.
     let mut mutated = project.clone();
-    if let cadence_core::material::PatternKind::Notes { steps } = &mut mutated.patterns[0].kind {
-        if let Some(s) = steps.iter_mut().find(|s| s.active) {
-            s.velocity = (s.velocity - 0.05).max(0.05);
+    if let cadence_core::material::NodeBody::Notes { events, .. } = &mut mutated.nodes[0].body {
+        if let Some(ev) = events.first_mut() {
+            ev.velocity = (ev.velocity - 0.05).max(0.05);
         }
     }
     let compiled_mut = mutated.compile().unwrap();
@@ -592,11 +611,9 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
 
 #[test]
 fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-    };
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::Step;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         module_sample_key, EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
         RackPatch, RackZone, SamplerModule, VcaModule, VcoModule, VoiceSettings, Waveform,
@@ -613,28 +630,21 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
         p.mixer
             .channels
             .push(Channel::new(1, ChannelKind::Audio, "Pan"));
-        let hit = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 0.9,
-            gate: 4.0,
-            ..Step::default()
-        };
-        p.patterns.push(Pattern {
-            id: 1,
-            name: "Hold".into(),
-            kind: PatternKind::Notes {
-                steps: vec![hit, Step::default(), Step::default(), Step::default()],
+        p.nodes.push(Node::named(
+            1,
+            "Hold",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(4.0)],
             },
-        });
+        ));
         p.instruments.push(InstrumentInstance {
             id: 1,
             name: "Src".into(),
             rack,
             channel: 1,
         });
-        p.parts.push(Part::new(1, "Part", 1, 1));
-        let mut lane = Lane::new(1, "Pan");
+        let mut lane = Lane::new(1, "Pan", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
         let score = p.compile().unwrap();
@@ -816,11 +826,9 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
 
 #[test]
 fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-    };
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{Channel, ChannelKind, EffectDevice, EffectKind, LimiterPatch};
-    use cadence_core::music::Step;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
         VcaModule, VcoModule, VoiceSettings, Waveform,
@@ -835,20 +843,17 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Wall"));
-    let hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 1.0,
-        gate: 4.0,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Wall".into(),
-        kind: PatternKind::Notes {
-            steps: vec![hit; 16],
+    let events: Vec<NoteEvent> = (0..16)
+        .map(|s| NoteEvent::degree(s, 1).with_velocity(1.0).with_gate(4.0))
+        .collect();
+    p.nodes.push(Node::named(
+        1,
+        "Wall",
+        NodeBody::Notes {
+            length_steps: 16,
+            events,
         },
-    });
+    ));
     let wall_rack = RackPatch {
         kit_name: String::new(),
         zones: vec![RackZone {
@@ -904,8 +909,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
         rack: wall_rack,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "Part", 1, 1));
-    let mut lane = Lane::new(1, "Wall");
+    let mut lane = Lane::new(1, "Wall", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
 
@@ -935,11 +939,9 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
 
 #[test]
 fn rack_zone_velocity_split_gain_and_choke_invariants() {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
-    };
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::Step;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
         VcaModule, VcoModule, VoiceSettings, Waveform,
@@ -1024,28 +1026,21 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Kit"));
-    let hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 0.5,
-        gate: 2.0,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Split".into(),
-        kind: PatternKind::Notes {
-            steps: vec![hit, Step::default(), Step::default(), Step::default()],
+    p.nodes.push(Node::named(
+        1,
+        "Split",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1).with_velocity(0.5).with_gate(2.0)],
         },
-    });
+    ));
     p.instruments.push(InstrumentInstance {
         id: 1,
         name: "SplitKit".into(),
         rack: kit,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "Part", 1, 1));
-    let mut lane = Lane::new(1, "Kit");
+    let mut lane = Lane::new(1, "Kit", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
 
@@ -1069,22 +1064,12 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         env.release_ms = 5.0;
     }
     p.instruments[0].rack.zones.push(z_choker);
-    let long_hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 0.8,
-        gate: 3.5,
-        ..Step::default()
-    };
-    let choke_hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(2),
-        velocity: 0.8,
-        gate: 0.25,
-        ..Step::default()
-    };
-    p.patterns[0].kind = PatternKind::Notes {
-        steps: vec![long_hit, choke_hit, Step::default(), Step::default()],
+    p.nodes[0].body = NodeBody::Notes {
+        length_steps: 4,
+        events: vec![
+            NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(3.5),
+            NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(0.25),
+        ],
     };
     let choke_score = p.compile().unwrap();
     let (_, pcm) = render_schedule_pcm(&[(0, &choke_score)], 0, 4, Vec::new(), sr).unwrap();

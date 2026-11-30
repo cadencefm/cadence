@@ -91,7 +91,7 @@ impl ScoreInstrument {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreEvent {
     pub inst_idx: u8,
-    pub part_id: Option<Id>,
+    pub lane_id: Option<Id>,
     /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
     pub offset: f32,
     pub midi: u8,
@@ -162,13 +162,15 @@ pub struct ScoreWindow {
     pub events: Vec<ScoreEvent>,
     /// `(start, end)` bounds into `events` for each step slot `0..timeline_steps`.
     pub step_ranges: Vec<(u32, u32)>,
+    /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
+    pub step_bpm: Vec<f64>,
     /// Flat per-event parameter locks referenced by `ScoreEvent::{lock_start, lock_len}`.
     pub locks: Vec<ParamLock>,
     /// Active continuous/step instrument modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Sorted unique instrument IDs that emit at least one event in this window.
     pub required_instrument_ids: Vec<Id>,
-    /// Provenance records linking emitted events back to source lanes/placements/parts/patterns.
+    /// Provenance records linking emitted events back to source lanes, placements, and nodes.
     pub provenance: Vec<EventOrigin>,
 }
 
@@ -183,6 +185,12 @@ impl ScoreWindow {
 
     pub fn step_seconds(&self) -> f64 {
         60.0 / (self.bpm.max(1.0) * 4.0)
+    }
+
+    /// Effective tempo in BPM at `step_slot` (`self.step_bpm` when present, otherwise `self.bpm`).
+    #[inline]
+    pub fn bpm_at(&self, step_slot: usize) -> f64 {
+        self.step_bpm.get(step_slot).copied().unwrap_or(self.bpm)
     }
 
     pub fn instrument_index(&self, id: Id) -> Option<usize> {
@@ -318,7 +326,7 @@ impl ScoreWindow {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.bpm.is_finite() && (20.0..=300.0).contains(&self.bpm),
+            self.bpm.is_finite() && crate::material::TEMPO_BPM.contains(&self.bpm),
             "Tempo must be finite and between 20 and 300 BPM"
         );
         ensure!(
@@ -340,6 +348,16 @@ impl ScoreWindow {
             self.step_ranges.len() == self.arrangement_steps(),
             "Score step_ranges length mismatch"
         );
+        ensure!(
+            self.step_bpm.is_empty() || self.step_bpm.len() == self.step_ranges.len(),
+            "Score step_bpm length must be empty or match step_ranges"
+        );
+        for &bpm in &self.step_bpm {
+            ensure!(
+                bpm.is_finite() && crate::material::TEMPO_BPM.contains(&bpm),
+                "Per-step tempo must be finite and between 20 and 300 BPM"
+            );
+        }
         self.mixer.validate(self.arrangement_steps() as u32)?;
         Ok(())
     }
@@ -378,12 +396,26 @@ mod tests {
             mixer: Mixer::default(),
             events: Vec::new(),
             step_ranges: vec![(0, 0); STEPS_PER_BAR],
+            step_bpm: Vec::new(),
             locks: Vec::new(),
             mod_lanes: Vec::new(),
             required_instrument_ids: Vec::new(),
             provenance: Vec::new(),
         };
         score.validate().unwrap();
+        assert_eq!(score.bpm_at(0), 120.0);
+
+        score.step_bpm = vec![124.0; STEPS_PER_BAR];
+        score.step_bpm[8] = 128.0;
+        score.validate().unwrap();
+        assert_eq!(score.bpm_at(0), 124.0);
+        assert_eq!(score.bpm_at(8), 128.0);
+        assert_eq!(score.bpm_at(999), 120.0);
+
+        score.step_bpm = vec![120.0; 4];
+        assert!(score.validate().is_err());
+        score.step_bpm.clear();
+
         score.mixer.master.strip.gain = f32::NAN;
         assert!(score.validate().is_err());
     }

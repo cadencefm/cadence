@@ -1,6 +1,7 @@
 //! Semantic workflow specs, plans, and validation rules for staged object creation & editing.
 use super::form::{
-    bounded_integer, is_name, is_picker, parse_duration, parse_position, validate_new_name,
+    bounded_integer, is_name, is_picker, parse_duration, parse_percent_in, parse_position,
+    parse_section_feel, parse_section_key, parse_section_tempo, validate_new_name,
     validate_printable_name, DraftField,
 };
 use super::workflow::{
@@ -13,14 +14,15 @@ use crate::recording::RecordingMode;
 use anyhow::{ensure, Context, Result};
 use cadence_core::macros::{MAX_MACRO_NAME_LEN, MAX_PROJECT_MACROS};
 use cadence_core::material::{
-    Id, LanePart, ModulationTarget, PatternType, PhaseMode, Project, SectionInstance, ValueUnit,
-    MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_PARTS, MAX_PATTERNS,
-    MAX_PLACEMENTS, MAX_SECTIONS, TRANSPOSE_SEMITONES,
+    ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
+    VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES,
+    MAX_PLACEMENTS, MAX_SECTIONS, SWING_AMOUNT, TEMPO_BPM, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
 use cadence_core::mixer::{
     ChannelKind, ChannelRef, MAX_AUDIO_CHANNELS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_GROUPS,
     MAX_INSERTS, MAX_RETURNS, MAX_SENDS,
 };
+use cadence_core::params::ParamAddress;
 use cadence_core::rack::RackTemplate;
 use serde::{Deserialize, Serialize};
 
@@ -28,14 +30,13 @@ use serde::{Deserialize, Serialize};
 pub enum WorkflowKind {
     Instrument,
     RenameInstrument(Id),
-    Part,
-    RenamePart(Id),
     Lane,
     RenameLane(Id),
-    EditLanePart { lane: Id, part: Id },
-    FreezePattern(Id),
+    AddLaunchable(Id),
+    EditLaunchable { lane: Id, node: Id },
+    FreezeNode(Id),
     Place,
-    PlacedPart,
+    PlacedLane,
     Section,
     EditSection(Id),
     Channel,
@@ -60,14 +61,13 @@ impl WorkflowKind {
         match self {
             Self::Instrument => "NEW INSTRUMENT",
             Self::RenameInstrument(_) => "RENAME INSTRUMENT",
-            Self::Part => "NEW PART",
-            Self::RenamePart(_) => "RENAME PART",
             Self::Lane => "NEW LANE",
             Self::RenameLane(_) => "RENAME LANE",
-            Self::EditLanePart { .. } => "EDIT LAUNCHPAD ENTRY",
-            Self::FreezePattern(_) => "FREEZE PATTERN",
-            Self::Place => "PLACE PART",
-            Self::PlacedPart => "NEW PLACED PART",
+            Self::AddLaunchable(_) => "ADD LAUNCH SLOT",
+            Self::EditLaunchable { .. } => "EDIT LAUNCH SLOT",
+            Self::FreezeNode(_) => "FREEZE NODE",
+            Self::Place => "PLACE NODE",
+            Self::PlacedLane => "NEW PLACED LANE",
             Self::Section => "NEW SECTION",
             Self::EditSection(_) => "EDIT SECTION",
             Self::Channel => "NEW CHANNEL",
@@ -89,27 +89,29 @@ impl WorkflowKind {
     }
 }
 
-fn parse_part_transpose(text: &str) -> Result<i16> {
+fn parse_voice_transpose(text: &str) -> Result<i16> {
     bounded_integer(
         text,
         *TRANSPOSE_SEMITONES.start(),
         *TRANSPOSE_SEMITONES.end(),
-        "Part transpose",
+        "Voice transpose",
     )
+}
+
+fn parse_voice_dynamics(text: &str) -> Result<f32> {
+    parse_percent_in(text, &VELOCITY_SCALE, "Voice dynamics")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkflowContext {
-    pub pattern: Option<Id>,
+    pub node: Option<Id>,
     pub instrument: Option<Id>,
-    pub part: Option<Id>,
     pub lane: Option<Id>,
-    pub add_part_to_lane: Option<Id>,
     pub channel: Option<Id>,
     pub mixer_channel: Option<ChannelRef>,
     pub effect: Option<Id>,
     pub macro_slot: Option<u8>,
-    pub mod_target: Option<ModulationTarget>,
+    pub mod_target: Option<ParamAddress>,
     pub send_target: Option<Id>,
     pub arrange_step: u32,
 }
@@ -134,15 +136,22 @@ pub(crate) fn edited_instance(
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ModPatternChoice {
+pub enum ModNodeChoice {
     Existing(Id),
-    NewValues { name: String },
+    /// In-place unnamed `1`-pointer normalized Ramp `Values` node (or explicitly named if `Some`).
+    NewValues {
+        name: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum PatternChoice {
+pub enum NodeChoice {
     Existing(Id),
-    NewNotes { name: String, length: usize },
+    /// In-place unnamed `1`-pointer `NodeBody::Notes` (or explicitly named if `Some`).
+    NewNotes {
+        name: Option<String>,
+        length: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,29 +191,21 @@ pub enum InstrumentChoice {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PartSpec {
+pub struct LaneSpec {
     pub name: String,
-    pub pattern: PatternChoice,
     pub instrument: InstrumentChoice,
-    pub transpose: i16,
-    pub velocity_scale: f32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum PartChoice {
-    Existing(Id),
-    New(PartSpec),
+    pub voice: VoiceSlots,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaneChoice {
     Existing(Id),
-    New { name: String },
+    New(LaneSpec),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacementSpec {
-    pub part: PartChoice,
+    pub node: NodeChoice,
     pub lane: LaneChoice,
     pub start_step: u32,
     pub length_steps: u32,
@@ -215,34 +216,33 @@ pub struct PlacementSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowPlan {
     Instrument(InstrumentSpec),
-    Part(PartSpec),
-    BankPart {
-        lane: Id,
-        spec: PartSpec,
-    },
-    RenamePart {
-        part: Id,
+    RenameInstrument {
+        instrument: Id,
         name: String,
     },
-    Lane {
-        name: String,
-    },
+    Lane(LaneSpec),
     RenameLane {
         lane: Id,
         name: String,
     },
-    EditLanePart {
+    AddLaunchable {
         lane: Id,
-        entry: LanePart,
+        node: NodeChoice,
+        phase: PhaseMode,
+        offset_steps: i32,
     },
-    FreezePattern {
-        pattern: Id,
+    EditLaunchable {
+        lane: Id,
+        entry: Launchable,
+    },
+    FreezeNode {
+        node: Id,
         name: String,
         start: i64,
         length: usize,
     },
     Place(PlacementSpec),
-    PlacedPart(PlacementSpec),
+    PlacedLane(PlacementSpec),
     Section {
         id: Option<Id>,
         /// The instance the form moves; a new one is placed when there is none.
@@ -250,16 +250,12 @@ pub enum WorkflowPlan {
         name: String,
         start_step: u32,
         length_steps: u32,
-        harmony: Option<Id>,
+        conductor: ConductorSlots,
     },
     Channel {
         name: String,
         kind: ChannelKind,
         output: ChannelRef,
-    },
-    RenameInstrument {
-        instrument: Id,
-        name: String,
     },
     RenameChannel {
         channel: Id,
@@ -290,7 +286,7 @@ pub enum WorkflowPlan {
     Duck {
         id: Option<Id>,
         name: String,
-        source_part: Id,
+        source_lane: Id,
         target: ChannelRef,
         depth: f32,
         recovery_ms: f32,
@@ -298,8 +294,8 @@ pub enum WorkflowPlan {
     Modulation {
         id: Option<Id>,
         name: String,
-        pattern: ModPatternChoice,
-        target: ModulationTarget,
+        node: ModNodeChoice,
+        target: ParamAddress,
     },
     ZoneImportFolder {
         instrument: Id,
@@ -313,7 +309,7 @@ pub enum WorkflowPlan {
     Bounce {
         scope: BounceScope,
         name: Option<String>,
-        create_part: bool,
+        create_lane: bool,
         target: BounceTarget,
     },
     Record {
@@ -395,21 +391,17 @@ impl WorkflowDraft {
                         .filter(|i| i.id != edit_id)
                         .map(|i| i.name.as_str())
                         .collect(),
-                    WorkflowKind::Lane => project.lanes.iter().map(|l| l.name.as_str()).collect(),
+                    WorkflowKind::Lane | WorkflowKind::PlacedLane => {
+                        project.lanes.iter().map(|l| l.name.as_str()).collect()
+                    }
                     WorkflowKind::RenameLane(edit_id) => project
                         .lanes
                         .iter()
                         .filter(|l| l.id != edit_id)
                         .map(|l| l.name.as_str())
                         .collect(),
-                    WorkflowKind::RenamePart(edit_id) => project
-                        .parts
-                        .iter()
-                        .filter(|p| p.id != edit_id)
-                        .map(|p| p.name.as_str())
-                        .collect(),
-                    WorkflowKind::FreezePattern(_) => {
-                        project.patterns.iter().map(|p| p.name.as_str()).collect()
+                    WorkflowKind::FreezeNode(_) => {
+                        project.nodes.iter().filter_map(|n| n.name_str()).collect()
                     }
                     WorkflowKind::Section => {
                         project.sections.iter().map(|s| s.name.as_str()).collect()
@@ -451,11 +443,8 @@ impl WorkflowDraft {
                         .filter(|m| m.id != edit_id)
                         .map(|m| m.name.as_str())
                         .collect(),
-                    _ => project.parts.iter().map(|b| b.name.as_str()).collect(),
+                    _ => project.lanes.iter().map(|l| l.name.as_str()).collect(),
                 },
-                DraftField::PatternName => {
-                    project.patterns.iter().map(|p| p.name.as_str()).collect()
-                }
                 DraftField::InstrumentName => project
                     .instruments
                     .iter()
@@ -467,7 +456,6 @@ impl WorkflowDraft {
                     .iter()
                     .map(|c| c.name.as_str())
                     .collect(),
-                DraftField::PartName => project.parts.iter().map(|b| b.name.as_str()).collect(),
                 DraftField::LaneName => project.lanes.iter().map(|l| l.name.as_str()).collect(),
                 _ => Vec::new(),
             };
@@ -487,9 +475,9 @@ impl WorkflowDraft {
             validate_new_name(&name, names.into_iter(), limit)?;
         } else {
             match field {
-                DraftField::PatternLength => {
+                DraftField::NodeLength => {
                     let n: usize = self
-                        .pattern_length
+                        .node_length
                         .trim()
                         .parse()
                         .context("Enter a whole number of note steps")?;
@@ -498,14 +486,14 @@ impl WorkflowDraft {
                         "Note length must be 1..{MAX_LITERAL_STEPS} steps"
                     );
                 }
-                DraftField::PartTranspose => {
-                    parse_part_transpose(&self.part_transpose)?;
+                DraftField::VoiceTranspose => {
+                    parse_voice_transpose(&self.voice_transpose)?;
                 }
-                DraftField::PartVelocity => {
-                    parse_percent(&self.part_velocity)?;
+                DraftField::VoiceDynamics => {
+                    parse_voice_dynamics(&self.voice_dynamics)?;
                 }
                 DraftField::Start => {
-                    if matches!(self.kind, WorkflowKind::FreezePattern(_)) {
+                    if matches!(self.kind, WorkflowKind::FreezeNode(_)) {
                         let pos = parse_position(&self.start)?;
                         ensure!(pos <= 1_048_576, "Freeze start step is out of range");
                     } else {
@@ -532,6 +520,19 @@ impl WorkflowDraft {
                             .is_some_and(|end| end <= project.arrangement_steps() as u32),
                         "{label} must fit the arrangement; shorten its duration or extend the song first"
                     );
+                }
+                DraftField::SectionKey => {
+                    parse_section_key(
+                        &self.section_key,
+                        &project.scale,
+                        self.section_key_custom_scale.as_deref(),
+                    )?;
+                }
+                DraftField::SectionTempo => {
+                    parse_section_tempo(&self.section_tempo)?;
+                }
+                DraftField::SectionFeel => {
+                    parse_section_feel(&self.section_feel)?;
                 }
                 DraftField::Offset => {
                     let offset: i32 = self
@@ -578,8 +579,12 @@ impl WorkflowDraft {
                 DraftField::DuckRecovery => {
                     let ms = crate::param_ops::parse_ms(&self.duck_recovery)?;
                     ensure!(
-                        (10.0..=2000.0).contains(&ms),
-                        "Duck recovery must be 10..2000 ms"
+                        (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
+                            ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
+                            .contains(&ms),
+                        "Duck recovery must be {}..{} ms",
+                        cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
+                        cadence_core::mixer::DUCK_RECOVERY_MAX_MS
                     );
                 }
                 DraftField::Sample => {
@@ -657,29 +662,25 @@ impl WorkflowDraft {
                 instrument,
                 name: self.name.trim().into(),
             },
-            WorkflowKind::Part => {
-                let spec = self.part_spec(project)?;
-                if let Some(lane) = self.context.add_part_to_lane {
-                    WorkflowPlan::BankPart { lane, spec }
-                } else {
-                    WorkflowPlan::Part(spec)
-                }
-            }
-            WorkflowKind::RenamePart(part) => WorkflowPlan::RenamePart {
-                part,
-                name: self.name.trim().into(),
-            },
-            WorkflowKind::Lane => WorkflowPlan::Lane {
-                name: self.name.trim().into(),
-            },
+            WorkflowKind::Lane => WorkflowPlan::Lane(self.lane_spec(project)?),
             WorkflowKind::RenameLane(lane) => WorkflowPlan::RenameLane {
                 lane,
                 name: self.name.trim().into(),
             },
-            WorkflowKind::EditLanePart { lane, part } => WorkflowPlan::EditLanePart {
+            WorkflowKind::AddLaunchable(lane) => WorkflowPlan::AddLaunchable {
                 lane,
-                entry: LanePart {
-                    part,
+                node: self.node_choice()?,
+                phase: self.phase,
+                offset_steps: self
+                    .offset
+                    .trim()
+                    .parse()
+                    .context("Enter a signed step offset")?,
+            },
+            WorkflowKind::EditLaunchable { lane, node } => WorkflowPlan::EditLaunchable {
+                lane,
+                entry: Launchable {
+                    node,
                     phase: self.phase,
                     offset_steps: self
                         .offset
@@ -688,25 +689,25 @@ impl WorkflowDraft {
                         .context("Enter a signed step offset")?,
                 },
             },
-            WorkflowKind::FreezePattern(pattern) => WorkflowPlan::FreezePattern {
-                pattern,
+            WorkflowKind::FreezeNode(node) => WorkflowPlan::FreezeNode {
+                node,
                 name: self.name.trim().into(),
                 start: i64::from(parse_position(&self.start)?),
                 length: self
-                    .pattern_length
+                    .node_length
                     .trim()
                     .parse()
                     .context("Enter a whole number of steps to freeze")?,
             },
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
-            WorkflowKind::PlacedPart => WorkflowPlan::PlacedPart(self.placement_spec(project)?),
+            WorkflowKind::PlacedLane => WorkflowPlan::PlacedLane(self.placement_spec(project)?),
             WorkflowKind::Section => WorkflowPlan::Section {
                 id: None,
                 instance: None,
                 name: self.name.trim().into(),
                 start_step: parse_position(&self.start)?,
                 length_steps: parse_duration(&self.duration)?,
-                harmony: self.section_harmony,
+                conductor: self.section_conductor(project)?,
             },
             WorkflowKind::EditSection(id) => WorkflowPlan::Section {
                 id: Some(id),
@@ -715,7 +716,7 @@ impl WorkflowDraft {
                 name: self.name.trim().into(),
                 start_step: parse_position(&self.start)?,
                 length_steps: parse_duration(&self.duration)?,
-                harmony: self.section_harmony,
+                conductor: self.section_conductor(project)?,
             },
             WorkflowKind::Channel => WorkflowPlan::Channel {
                 name: self.name.trim().into(),
@@ -775,9 +776,9 @@ impl WorkflowDraft {
             WorkflowKind::Duck => WorkflowPlan::Duck {
                 id: None,
                 name: self.name.trim().into(),
-                source_part: self
+                source_lane: self
                     .duck_source
-                    .context("Choose a sidechain trigger part")?,
+                    .context("Choose a sidechain trigger lane")?,
                 target: self.duck_target,
                 depth: parse_percent(&self.duck_depth)?,
                 recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
@@ -785,9 +786,9 @@ impl WorkflowDraft {
             WorkflowKind::EditDuck(id) => WorkflowPlan::Duck {
                 id: Some(id),
                 name: self.name.trim().into(),
-                source_part: self
+                source_lane: self
                     .duck_source
-                    .context("Choose a sidechain trigger part")?,
+                    .context("Choose a sidechain trigger lane")?,
                 target: self.duck_target,
                 depth: parse_percent(&self.duck_depth)?,
                 recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
@@ -797,17 +798,9 @@ impl WorkflowDraft {
                     WorkflowKind::EditModulation(id) => Some(id),
                     _ => None,
                 };
-                let pattern = match self
-                    .mod_pattern
-                    .context("Choose a normalized Values source")?
-                {
-                    RefChoice::Existing(id) => ModPatternChoice::Existing(id),
-                    RefChoice::New => ModPatternChoice::NewValues {
-                        name: self
-                            .named_text(project, DraftField::PatternName)
-                            .trim()
-                            .into(),
-                    },
+                let node = match self.mod_node.context("Choose a normalized Values curve")? {
+                    RefChoice::Existing(id) => ModNodeChoice::Existing(id),
+                    RefChoice::New => ModNodeChoice::NewValues { name: None },
                 };
                 let target = self
                     .mod_target
@@ -815,7 +808,7 @@ impl WorkflowDraft {
                 WorkflowPlan::Modulation {
                     id: edit_id,
                     name: self.named_text(project, DraftField::Name).trim().into(),
-                    pattern,
+                    node,
                     target,
                 }
             }
@@ -830,17 +823,15 @@ impl WorkflowDraft {
             },
             WorkflowKind::Bounce => {
                 let scope = match self.bounce_scope_kind {
-                    BounceScopeKind::Part => {
-                        let part_id = self
-                            .bounce_part
-                            .context("Choose a Part to bounce (or switch Scope to Range)")?;
-                        BounceScope::Part(part_id)
+                    BounceScopeKind::Lane => {
+                        let lane_id = self
+                            .bounce_lane
+                            .context("Choose a Lane to bounce (or switch Scope to Range)")?;
+                        BounceScope::Lane(lane_id)
                     }
-                    BounceScopeKind::Pattern => {
-                        let pat_id = self
-                            .bounce_pattern
-                            .context("Choose a Notes Pattern to bounce")?;
-                        BounceScope::Pattern(pat_id)
+                    BounceScopeKind::Node => {
+                        let node_id = self.bounce_node.context("Choose a Notes node to bounce")?;
+                        BounceScope::Node(node_id)
                     }
                     BounceScopeKind::Range => {
                         let (start_bar, end_bar, _) =
@@ -852,41 +843,11 @@ impl WorkflowDraft {
                     let trimmed = self.name.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
-                let target = match self.bounce_target_kind {
-                    BounceTargetKind::NewSampler => BounceTarget::NewSampler,
-                    BounceTargetKind::ReplaceZone => {
-                        let inst_id = self
-                            .bounce_zone_instrument
-                            .context("Choose a target Rack instrument")?;
-                        let inst = project
-                            .instrument(inst_id)
-                            .context("Target Rack instrument missing")?;
-                        let z_idx = inst.rack.clamp_zone_index(self.bounce_zone_index);
-                        BounceTarget::RackZone {
-                            instrument: inst_id,
-                            zone_index: Some(z_idx),
-                            midi: None,
-                            zone_name: name.clone(),
-                        }
-                    }
-                    BounceTargetKind::NewZoneMidi => {
-                        let inst_id = self
-                            .bounce_zone_instrument
-                            .context("Choose a target Rack instrument")?;
-                        let midi = parse_zone_midi_token(&self.bounce_zone_midi)
-                            .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
-                        BounceTarget::RackZone {
-                            instrument: inst_id,
-                            zone_index: None,
-                            midi: Some(midi),
-                            zone_name: name.clone(),
-                        }
-                    }
-                };
+                let target = self.bounce_target_spec(project, name.clone())?;
                 WorkflowPlan::Bounce {
                     scope,
                     name,
-                    create_part: self.bounce_create_part,
+                    create_lane: self.bounce_create_lane,
                     target,
                 }
             }
@@ -916,48 +877,80 @@ impl WorkflowDraft {
                         Some(n)
                     }
                 };
-                let target = match self.bounce_target_kind {
-                    BounceTargetKind::NewSampler => BounceTarget::NewSampler,
-                    BounceTargetKind::ReplaceZone => {
-                        let inst_id = self
-                            .bounce_zone_instrument
-                            .context("Choose a target Rack instrument")?;
-                        let inst = project
-                            .instrument(inst_id)
-                            .context("Target Rack instrument missing")?;
-                        let z_idx = inst.rack.clamp_zone_index(self.bounce_zone_index);
-                        BounceTarget::RackZone {
-                            instrument: inst_id,
-                            zone_index: Some(z_idx),
-                            midi: None,
-                            zone_name: name.clone(),
-                        }
-                    }
-                    BounceTargetKind::NewZoneMidi => {
-                        let inst_id = self
-                            .bounce_zone_instrument
-                            .context("Choose a target Rack instrument")?;
-                        let midi = parse_zone_midi_token(&self.bounce_zone_midi)
-                            .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
-                        BounceTarget::RackZone {
-                            instrument: inst_id,
-                            zone_index: None,
-                            midi: Some(midi),
-                            zone_name: name.clone(),
-                        }
-                    }
-                };
+                let target = self.bounce_target_spec(project, name.clone())?;
                 WorkflowPlan::Record {
                     mode: self.record_mode,
                     bars,
                     name,
-                    place_in_arrange: self.bounce_create_part,
+                    place_in_arrange: self.bounce_create_lane,
                     target,
                 }
             }
         };
         plan.validate(project)?;
         Ok(plan)
+    }
+
+    fn bounce_target_spec(
+        &self,
+        project: &Project,
+        zone_name: Option<String>,
+    ) -> Result<BounceTarget> {
+        Ok(match self.bounce_target_kind {
+            BounceTargetKind::NewSampler => BounceTarget::NewSampler,
+            BounceTargetKind::ReplaceZone => {
+                let inst_id = self
+                    .bounce_zone_instrument
+                    .context("Choose a target Rack instrument")?;
+                let inst = project
+                    .instrument(inst_id)
+                    .context("Target Rack instrument missing")?;
+                let z_idx = inst.rack.clamp_zone_index(self.bounce_zone_index);
+                BounceTarget::RackZone {
+                    instrument: inst_id,
+                    zone_index: Some(z_idx),
+                    midi: None,
+                    zone_name,
+                }
+            }
+            BounceTargetKind::NewZoneMidi => {
+                let inst_id = self
+                    .bounce_zone_instrument
+                    .context("Choose a target Rack instrument")?;
+                let midi = parse_zone_midi_token(&self.bounce_zone_midi)
+                    .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
+                BounceTarget::RackZone {
+                    instrument: inst_id,
+                    zone_index: None,
+                    midi: Some(midi),
+                    zone_name,
+                }
+            }
+        })
+    }
+
+    fn section_conductor(&self, project: &Project) -> Result<ConductorSlots> {
+        Ok(ConductorSlots {
+            key: parse_section_key(
+                &self.section_key,
+                &project.scale,
+                self.section_key_custom_scale.as_deref(),
+            )?,
+            harmony: self.section_harmony,
+            tempo: parse_section_tempo(&self.section_tempo)?,
+            feel: parse_section_feel(&self.section_feel)?,
+        })
+    }
+
+    fn node_choice(&self) -> Result<NodeChoice> {
+        match self.node.context("Choose note material")? {
+            RefChoice::Existing(id) => Ok(NodeChoice::Existing(id)),
+            RefChoice::New => Ok(NodeChoice::NewNotes {
+                // In-place creation produces an unnamed 1-pointer inline node.
+                name: None,
+                length: self.node_length.trim().parse()?,
+            }),
+        }
     }
 
     fn instrument_spec(&self, project: &Project) -> Result<InstrumentSpec> {
@@ -1015,47 +1008,37 @@ impl WorkflowDraft {
         })
     }
 
-    fn part_spec(&self, project: &Project) -> Result<PartSpec> {
-        let pattern = match self.pattern.context("Choose note material")? {
-            RefChoice::Existing(id) => PatternChoice::Existing(id),
-            RefChoice::New => PatternChoice::NewNotes {
-                name: self
-                    .named_text(project, DraftField::PatternName)
-                    .trim()
-                    .into(),
-                length: self.pattern_length.trim().parse()?,
-            },
-        };
-        let instrument = match self.instrument.context("Choose a sound")? {
+    fn lane_spec(&self, project: &Project) -> Result<LaneSpec> {
+        let instrument = match self.instrument.context("Choose an instrument")? {
             RefChoice::Existing(id) => InstrumentChoice::Existing(id),
             RefChoice::New => InstrumentChoice::New(self.instrument_spec(project)?),
         };
-        Ok(PartSpec {
-            name: self.part_name(project).trim().into(),
-            pattern,
+        let transpose = parse_voice_transpose(&self.voice_transpose)?;
+        let dynamics = parse_voice_dynamics(&self.voice_dynamics)?;
+        let voice = VoiceSlots {
+            transpose: (transpose != 0).then_some(transpose),
+            dynamics: ((dynamics - 1.0).abs() > 1e-4).then_some(dynamics),
+            feel: None,
+        };
+        Ok(LaneSpec {
+            name: self.lane_name(project).trim().into(),
             instrument,
-            transpose: parse_part_transpose(&self.part_transpose)?,
-            velocity_scale: parse_percent(&self.part_velocity)?,
+            voice,
         })
     }
 
     fn placement_spec(&self, project: &Project) -> Result<PlacementSpec> {
-        let part = if self.kind == WorkflowKind::PlacedPart {
-            PartChoice::New(self.part_spec(project)?)
+        let node = self.node_choice()?;
+        let lane = if self.kind == WorkflowKind::PlacedLane {
+            LaneChoice::New(self.lane_spec(project)?)
         } else {
-            match self.part.context("Choose a part")? {
-                RefChoice::Existing(id) => PartChoice::Existing(id),
-                RefChoice::New => PartChoice::New(self.part_spec(project)?),
+            match self.lane.context("Choose a lane")? {
+                RefChoice::Existing(id) => LaneChoice::Existing(id),
+                RefChoice::New => LaneChoice::New(self.lane_spec(project)?),
             }
         };
-        let lane = match self.lane.context("Choose a lane")? {
-            RefChoice::Existing(id) => LaneChoice::Existing(id),
-            RefChoice::New => LaneChoice::New {
-                name: self.named_text(project, DraftField::LaneName).trim().into(),
-            },
-        };
         Ok(PlacementSpec {
-            part,
+            node,
             lane,
             start_step: parse_position(&self.start)?,
             length_steps: parse_duration(&self.duration)?,
@@ -1067,30 +1050,25 @@ impl WorkflowDraft {
 
 impl WorkflowPlan {
     pub fn validate(&self, project: &Project) -> Result<()> {
-        let mut counts = [0usize; 5]; // patterns, instruments, Audio channels, parts, lanes
+        let mut counts = [0usize; 4]; // nodes, instruments, Audio channels, lanes
         match self {
             Self::Instrument(i) => validate_instrument(project, i, &mut counts)?,
-            Self::Part(b) => validate_part(project, b, &mut counts)?,
-            Self::BankPart { lane, spec } => {
-                ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
-                validate_part(project, spec, &mut counts)?;
-            }
-            Self::RenamePart { part, name } => {
-                ensure!(project.part(*part).is_some(), "Part no longer exists");
+            Self::RenameInstrument { instrument, name } => {
+                ensure!(
+                    project.instrument(*instrument).is_some(),
+                    "Instrument no longer exists"
+                );
                 validate_new_name(
                     name,
                     project
-                        .parts
+                        .instruments
                         .iter()
-                        .filter(|p| p.id != *part)
-                        .map(|p| p.name.as_str()),
-                    120,
+                        .filter(|i| i.id != *instrument)
+                        .map(|i| i.name.as_str()),
+                    80,
                 )?;
             }
-            Self::Lane { name } => {
-                validate_new_name(name, project.lanes.iter().map(|l| l.name.as_str()), 120)?;
-                counts[4] += 1;
-            }
+            Self::Lane(l) => validate_lane(project, l, &mut counts)?,
             Self::RenameLane { lane, name } => {
                 ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
                 validate_new_name(
@@ -1103,52 +1081,50 @@ impl WorkflowPlan {
                     120,
                 )?;
             }
-            Self::EditLanePart { lane, entry } => {
+            Self::AddLaunchable {
+                lane,
+                node,
+                offset_steps,
+                ..
+            } => {
                 ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
-                ensure!(project.part(entry.part).is_some(), "Part no longer exists");
+                validate_node_choice(project, node, &mut counts)?;
+                ensure!(
+                    offset_steps.unsigned_abs() <= 1_048_576,
+                    "Offset must be within ±1048576 steps"
+                );
+            }
+            Self::EditLaunchable { lane, entry } => {
+                ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
+                ensure!(
+                    project.node_type(entry.node).ok() == Some(NodeType::Notes),
+                    "Launch slot node no longer exists"
+                );
                 ensure!(
                     entry.offset_steps.unsigned_abs() <= 1_048_576,
                     "Offset must be within ±1048576 steps"
                 );
             }
-            Self::FreezePattern {
-                pattern,
-                name,
-                length,
-                ..
+            Self::FreezeNode {
+                node, name, length, ..
             } => {
-                ensure!(
-                    project.pattern(*pattern).is_some(),
-                    "Pattern no longer exists"
-                );
-                validate_new_name(name, project.patterns.iter().map(|p| p.name.as_str()), 120)?;
+                ensure!(project.node(*node).is_some(), "Node no longer exists");
+                validate_new_name(name, project.nodes.iter().filter_map(|n| n.name_str()), 120)?;
                 ensure!(
                     (1..=MAX_LITERAL_STEPS).contains(length),
                     "Freeze length must be 1..{MAX_LITERAL_STEPS} steps"
                 );
                 counts[0] += 1;
             }
-            Self::Place(p) | Self::PlacedPart(p) => {
-                match &p.part {
-                    PartChoice::Existing(id) => {
-                        ensure!(project.part(*id).is_some(), "Part no longer exists");
-                    }
-                    PartChoice::New(b) => {
-                        validate_part(project, b, &mut counts)?;
-                    }
-                }
+            Self::Place(p) | Self::PlacedLane(p) => {
+                validate_node_choice(project, &p.node, &mut counts)?;
                 let lane = match &p.lane {
                     LaneChoice::Existing(id) => {
                         let lane = project.lane(*id).context("Lane no longer exists")?;
                         Some(lane)
                     }
-                    LaneChoice::New { name } => {
-                        validate_new_name(
-                            name,
-                            project.lanes.iter().map(|l| l.name.as_str()),
-                            120,
-                        )?;
-                        counts[4] += 1;
+                    LaneChoice::New(spec) => {
+                        validate_lane(project, spec, &mut counts)?;
                         None
                     }
                 };
@@ -1177,22 +1153,20 @@ impl WorkflowPlan {
                         "Placement overlaps existing material in this lane; choose another time or lane"
                     );
                 }
-                ensure!(
-                    project
-                        .lanes
-                        .iter()
-                        .map(|l| l.placements.len())
-                        .sum::<usize>()
-                        < MAX_PLACEMENTS,
-                    "Placement limit reached"
-                );
+                let total_placements = project
+                    .lanes
+                    .iter()
+                    .map(|l| l.placements.len())
+                    .sum::<usize>()
+                    + project.sheet_items().count();
+                ensure!(total_placements < MAX_PLACEMENTS, "Placement limit reached");
             }
             Self::Section {
                 id,
                 name,
                 start_step,
                 length_steps,
-                harmony,
+                conductor,
                 ..
             } => {
                 if let Some(edit_id) = *id {
@@ -1222,11 +1196,36 @@ impl WorkflowPlan {
                     *length_steps > 0 && end <= project.arrangement_steps() as u32,
                     "Section must fit the arrangement"
                 );
-                if let Some(harm_id) = *harmony {
+                if let Some(key) = &conductor.key {
                     ensure!(
-                        project.pattern_type(harm_id).ok()
-                            == Some(PatternType::Values(ValueUnit::Degrees)),
-                        "Section harmony must be a Degrees Values pattern"
+                        key.root_midi <= 127
+                            && !key.scale.is_empty()
+                            && key.scale.len() <= 12
+                            && key.scale[0] == 0
+                            && key.scale.iter().all(|v| (0..=11).contains(v))
+                            && key.scale.windows(2).all(|w| w[0] < w[1]),
+                        "Section key/scale is invalid"
+                    );
+                }
+                if let Some(harm_id) = conductor.harmony {
+                    ensure!(
+                        project.node_type(harm_id).ok()
+                            == Some(NodeType::Values(ValueUnit::Degrees)),
+                        "Section harmony must be a Degrees Values node"
+                    );
+                }
+                if let Some(tempo) = conductor.tempo {
+                    ensure!(
+                        tempo.is_finite() && TEMPO_BPM.contains(&tempo),
+                        "Section tempo must be {}..={} BPM",
+                        *TEMPO_BPM.start(),
+                        *TEMPO_BPM.end()
+                    );
+                }
+                if let Some(feel) = conductor.feel {
+                    ensure!(
+                        feel.is_finite() && SWING_AMOUNT.contains(&feel),
+                        "Section feel must be 0%..45%"
                     );
                 }
             }
@@ -1284,21 +1283,6 @@ impl WorkflowPlan {
                         );
                     }
                 }
-            }
-            Self::RenameInstrument { instrument, name } => {
-                ensure!(
-                    project.instrument(*instrument).is_some(),
-                    "Instrument no longer exists"
-                );
-                validate_new_name(
-                    name,
-                    project
-                        .instruments
-                        .iter()
-                        .filter(|i| i.id != *instrument)
-                        .map(|i| i.name.as_str()),
-                    80,
-                )?;
             }
             Self::RenameChannel { channel, name } => {
                 ensure!(
@@ -1419,7 +1403,7 @@ impl WorkflowPlan {
             Self::Duck {
                 id,
                 name,
-                source_part,
+                source_lane,
                 target,
                 depth,
                 recovery_ms,
@@ -1445,8 +1429,8 @@ impl WorkflowPlan {
                     80,
                 )?;
                 ensure!(
-                    project.part(*source_part).is_some(),
-                    "Sidechain source part no longer exists"
+                    project.lane(*source_lane).is_some(),
+                    "Sidechain source lane no longer exists"
                 );
                 ensure!(
                     channel_insert_count(project, *target).is_some(),
@@ -1469,7 +1453,7 @@ impl WorkflowPlan {
             Self::Modulation {
                 id,
                 name,
-                pattern,
+                node,
                 target,
             } => {
                 if let Some(edit_id) = *id {
@@ -1492,70 +1476,30 @@ impl WorkflowPlan {
                         .map(|m| m.name.as_str()),
                     120,
                 )?;
-                match pattern {
-                    ModPatternChoice::Existing(pat_id) => ensure!(
-                        project.pattern_type(*pat_id).ok()
-                            == Some(PatternType::Values(ValueUnit::Normalized)),
-                        "Modulation source must be a normalized Values pattern"
+                match node {
+                    ModNodeChoice::Existing(node_id) => ensure!(
+                        project.node_type(*node_id).ok()
+                            == Some(NodeType::Values(ValueUnit::Normalized)),
+                        "Modulation source must be a normalized Values node"
                     ),
-                    ModPatternChoice::NewValues { name: pat_name } => {
-                        validate_new_name(
-                            pat_name,
-                            project.patterns.iter().map(|p| p.name.as_str()),
-                            120,
-                        )?;
+                    ModNodeChoice::NewValues { name: opt_name } => {
+                        if let Some(n) = opt_name {
+                            validate_new_name(
+                                n,
+                                project.nodes.iter().filter_map(|x| x.name_str()),
+                                120,
+                            )?;
+                        }
                         counts[0] += 1;
                     }
                 }
-                match *target {
-                    ModulationTarget::Instrument {
-                        instrument,
-                        parameter,
-                    } => {
-                        let inst = project
-                            .instrument(instrument)
-                            .context("Target instrument no longer exists")?;
-                        inst.validate_parameter(parameter)?;
-                    }
-                    ModulationTarget::Effect { device, parameter } => {
-                        let (_, dev) = project
-                            .device(device)
-                            .context("Target effect no longer exists")?;
-                        ensure!(
-                            dev.supports_param(parameter),
-                            "Effect does not support that parameter"
-                        );
-                    }
-                    ModulationTarget::ChannelGain { channel }
-                    | ModulationTarget::ChannelPan { channel } => {
-                        ensure!(
-                            channel_insert_count(project, channel).is_some(),
-                            "Target channel no longer exists"
-                        );
-                    }
-                    ModulationTarget::Send { channel, target } => {
-                        let ChannelRef::Channel(src_id) = channel else {
-                            anyhow::bail!("Master cannot send to a Return channel");
-                        };
-                        ensure!(
-                            project
-                                .channel(src_id)
-                                .is_some_and(|c| c.kind != ChannelKind::Return),
-                            "Send modulation source must be an Audio or Group channel"
-                        );
-                        ensure!(
-                            project
-                                .channel(target)
-                                .is_some_and(|c| c.kind == ChannelKind::Return),
-                            "Send modulation destination must be a Return channel"
-                        );
-                    }
-                    ModulationTarget::Macro { index } => {
-                        ensure!(
-                            usize::from(index) < MAX_PROJECT_MACROS,
-                            "Macro slot must be 1..={MAX_PROJECT_MACROS}"
-                        );
-                    }
+                if let ParamAddress::Macro { index } = *target {
+                    ensure!(
+                        usize::from(index) < MAX_PROJECT_MACROS,
+                        "Macro slot must be 1..={MAX_PROJECT_MACROS}"
+                    );
+                } else {
+                    project.validate_address(*target)?;
                 }
             }
             Self::ZoneImportFolder { instrument, folder } => {
@@ -1587,13 +1531,13 @@ impl WorkflowPlan {
                     validate_printable_name("Bounce", n, 80)?;
                 }
                 match *scope {
-                    BounceScope::Part(id) => {
-                        ensure!(project.part(id).is_some(), "Bounce source part missing");
+                    BounceScope::Lane(id) => {
+                        ensure!(project.lane(id).is_some(), "Bounce source lane missing");
                     }
-                    BounceScope::Pattern(id) => {
+                    BounceScope::Node(id) => {
                         ensure!(
-                            project.pattern_type(id).ok() == Some(PatternType::Notes),
-                            "Bounce source pattern must produce notes"
+                            project.node_type(id).ok() == Some(NodeType::Notes),
+                            "Bounce source node must produce notes"
                         );
                     }
                     BounceScope::Range { start_bar, end_bar } => {
@@ -1632,8 +1576,8 @@ impl WorkflowPlan {
             }
         }
         ensure!(
-            project.patterns.len() + counts[0] <= MAX_PATTERNS,
-            "Pattern limit reached"
+            project.nodes.len() + counts[0] <= MAX_NODES,
+            "Node limit reached"
         );
         ensure!(
             project.instruments.len() + counts[1] <= MAX_INSTRUMENTS,
@@ -1651,11 +1595,7 @@ impl WorkflowPlan {
             "Audio-channel limit reached"
         );
         ensure!(
-            project.parts.len() + counts[3] <= MAX_PARTS,
-            "Part limit reached"
-        );
-        ensure!(
-            project.lanes.len() + counts[4] <= MAX_LANES,
+            project.lanes.len() + counts[3] <= MAX_LANES,
             "Lane limit reached"
         );
         Ok(())
@@ -1665,22 +1605,23 @@ impl WorkflowPlan {
         fn inst(i: &InstrumentSpec) -> usize {
             1 + usize::from(matches!(i.channel, ChannelChoice::New { .. }))
         }
-        fn part(b: &PartSpec) -> usize {
-            1 + usize::from(matches!(b.pattern, PatternChoice::NewNotes { .. }))
-                + match &b.instrument {
-                    InstrumentChoice::Existing(_) => 0,
-                    InstrumentChoice::New(i) => inst(i),
-                }
+        fn lane(l: &LaneSpec) -> usize {
+            1 + match &l.instrument {
+                InstrumentChoice::Existing(_) => 0,
+                InstrumentChoice::New(i) => inst(i),
+            }
         }
         match self {
             Self::Instrument(i) => inst(i),
-            Self::Part(b) | Self::BankPart { spec: b, .. } => part(b),
-            Self::Lane { .. } | Self::Channel { .. } => 1,
+            Self::Lane(l) => lane(l),
+            Self::Channel { .. } => 1,
+            Self::AddLaunchable { node, .. } => {
+                usize::from(matches!(node, NodeChoice::NewNotes { .. }))
+            }
             Self::RenameInstrument { .. }
-            | Self::RenamePart { .. }
             | Self::RenameLane { .. }
-            | Self::EditLanePart { .. }
-            | Self::FreezePattern { .. }
+            | Self::EditLaunchable { .. }
+            | Self::FreezeNode { .. }
             | Self::RenameChannel { .. }
             | Self::RenameEffect { .. }
             | Self::RenameMacro { .. }
@@ -1694,16 +1635,16 @@ impl WorkflowPlan {
                 usize::from(id.is_none()) + usize::from(instance.is_none())
             }
             Self::Duck { id, .. } => usize::from(id.is_none()),
-            Self::Modulation { id, pattern, .. } => {
+            Self::Modulation { id, node, .. } => {
                 usize::from(id.is_none())
-                    + usize::from(matches!(pattern, ModPatternChoice::NewValues { .. }))
+                    + usize::from(matches!(node, ModNodeChoice::NewValues { .. }))
             }
             Self::Send { target, .. } => usize::from(matches!(target, ChannelChoice::New { .. })),
-            Self::Place(p) | Self::PlacedPart(p) => {
-                1 + usize::from(matches!(p.lane, LaneChoice::New { .. }))
-                    + match &p.part {
-                        PartChoice::Existing(_) => 0,
-                        PartChoice::New(b) => part(b),
+            Self::Place(p) | Self::PlacedLane(p) => {
+                1 + usize::from(matches!(p.node, NodeChoice::NewNotes { .. }))
+                    + match &p.lane {
+                        LaneChoice::Existing(_) => 0,
+                        LaneChoice::New(l) => lane(l),
                     }
             }
         }
@@ -1713,7 +1654,7 @@ impl WorkflowPlan {
 fn validate_instrument(
     project: &Project,
     instrument: &InstrumentSpec,
-    counts: &mut [usize; 5],
+    counts: &mut [usize; 4],
 ) -> Result<()> {
     validate_new_name(
         &instrument.name,
@@ -1752,28 +1693,14 @@ fn validate_instrument(
     Ok(())
 }
 
-fn validate_part(project: &Project, part: &PartSpec, counts: &mut [usize; 5]) -> Result<()> {
+fn validate_lane(project: &Project, lane: &LaneSpec, counts: &mut [usize; 4]) -> Result<()> {
     validate_new_name(
-        &part.name,
-        project.parts.iter().map(|b| b.name.as_str()),
+        &lane.name,
+        project.lanes.iter().map(|l| l.name.as_str()),
         120,
     )?;
     counts[3] += 1;
-    match &part.pattern {
-        PatternChoice::Existing(id) => ensure!(
-            project.pattern_type(*id).ok() == Some(PatternType::Notes),
-            "Part needs existing note-producing material"
-        ),
-        PatternChoice::NewNotes { name, length } => {
-            validate_new_name(name, project.patterns.iter().map(|p| p.name.as_str()), 120)?;
-            ensure!(
-                (1..=MAX_LITERAL_STEPS).contains(length),
-                "Notes length must be 1..{MAX_LITERAL_STEPS} steps"
-            );
-            counts[0] += 1;
-        }
-    }
-    match &part.instrument {
+    match &lane.instrument {
         InstrumentChoice::Existing(id) => {
             project
                 .instrument(*id)
@@ -1781,11 +1708,47 @@ fn validate_part(project: &Project, part: &PartSpec, counts: &mut [usize; 5]) ->
         }
         InstrumentChoice::New(instrument) => validate_instrument(project, instrument, counts)?,
     }
-    ensure!(
-        TRANSPOSE_SEMITONES.contains(&part.transpose)
-            && part.velocity_scale.is_finite()
-            && (0.0..=1.0).contains(&part.velocity_scale),
-        "Part transpose/velocity out of range"
-    );
+    if let Some(t) = lane.voice.transpose {
+        ensure!(
+            TRANSPOSE_SEMITONES.contains(&t),
+            "Lane transpose out of range"
+        );
+    }
+    if let Some(d) = lane.voice.dynamics {
+        ensure!(
+            d.is_finite() && VELOCITY_SCALE.contains(&d),
+            "Lane dynamics out of range"
+        );
+    }
+    if let Some(f) = lane.voice.feel {
+        ensure!(
+            f.is_finite() && SWING_AMOUNT.contains(&f),
+            "Lane feel out of range"
+        );
+    }
+    Ok(())
+}
+
+fn validate_node_choice(
+    project: &Project,
+    choice: &NodeChoice,
+    counts: &mut [usize; 4],
+) -> Result<()> {
+    match choice {
+        NodeChoice::Existing(id) => ensure!(
+            project.node_type(*id).ok() == Some(NodeType::Notes),
+            "Needs an existing Notes node"
+        ),
+        NodeChoice::NewNotes { name, length } => {
+            if let Some(n) = name {
+                validate_new_name(n, project.nodes.iter().filter_map(|x| x.name_str()), 120)?;
+            }
+            ensure!(
+                (1..=MAX_LITERAL_STEPS).contains(length),
+                "Notes length must be 1..{MAX_LITERAL_STEPS} steps"
+            );
+            counts[0] += 1;
+        }
+    }
     Ok(())
 }

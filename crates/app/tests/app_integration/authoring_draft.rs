@@ -4,33 +4,34 @@ use cadence_app::{
     KeySequence, KeyStep,
 };
 use cadence_core::{
-    material::{Edit, Pattern, PatternKind, Project, ValuePoint, ValueUnit},
-    music::Step,
+    material::{Edit, Node, NodeBody, Project, TransformOp, ValuePoint, ValueUnit},
+    music::NoteEvent,
     params::ValueMode,
 };
 
 fn fixture() -> Project {
     let mut p = Project::empty();
-    p.patterns = vec![
-        Pattern {
-            id: 1,
-            name: "Motif".into(),
-            kind: PatternKind::Notes {
-                steps: [0, 2, 4, 7, 6]
-                    .map(|n| Step {
-                        active: true,
-                        pitch: cadence_core::music::Pitch::degree(n + 1),
-                        velocity: 0.8,
-                        gate: 0.75,
-                        ..Step::default()
+    p.nodes = vec![
+        Node::named(
+            1,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 5,
+                events: [0, 2, 4, 7, 6]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(step, n)| {
+                        NoteEvent::degree(step as u32, n + 1)
+                            .with_velocity(0.8)
+                            .with_gate(0.75)
                     })
-                    .into(),
+                    .collect(),
             },
-        },
-        Pattern {
-            id: 2,
-            name: "Harmony".into(),
-            kind: PatternKind::Values {
+        ),
+        Node::named(
+            2,
+            "Harmony",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 64,
                 mode: ValueMode::Hold,
@@ -38,11 +39,11 @@ fn fixture() -> Project {
                     .map(|(step, value)| ValuePoint { step, value })
                     .into(),
             },
-        },
-        Pattern {
-            id: 3,
-            name: "Pan".into(),
-            kind: PatternKind::Values {
+        ),
+        Node::named(
+            3,
+            "Pan",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Ramp,
@@ -57,30 +58,34 @@ fn fixture() -> Project {
                     },
                 ],
             },
-        },
-        Pattern {
-            id: 4,
-            name: "Pulse".into(),
-            kind: PatternKind::Rhythm {
+        ),
+        Node::named(
+            4,
+            "Pulse",
+            NodeBody::Rhythm {
                 steps: (0..16).map(|n| n % 4 == 0).collect(),
             },
-        },
-        Pattern {
-            id: 5,
-            name: "ExistingDerived".into(),
-            kind: PatternKind::AddDegrees {
-                notes: 1,
-                values: 2,
+        ),
+        Node::named(
+            5,
+            "ExistingDerived",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: 1,
+                side: vec![2],
             },
-        },
-        Pattern {
-            id: 6,
-            name: "Descendant".into(),
-            kind: PatternKind::Transpose {
-                source: 5,
-                semitones: 12,
+        ),
+        Node::named(
+            6,
+            "Descendant",
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 12 },
+                bypassed: false,
+                main: 5,
+                side: Vec::new(),
             },
-        },
+        ),
     ];
     p.validate().unwrap();
     p
@@ -106,11 +111,11 @@ fn submission(outcome: DraftOutcome) -> DraftSubmission {
     }
 }
 fn accept(p: &mut Project, value: DraftSubmission) {
-    p.apply(Edit::PutPattern {
-        pattern: Pattern {
+    p.apply(Edit::PutNode {
+        node: Node {
             id: value.target.unwrap_or_else(|| p.max_id() + 1),
             name: value.name,
-            kind: value.kind,
+            body: value.body,
         },
     })
     .unwrap();
@@ -120,7 +125,7 @@ fn accept(p: &mut Project, value: DraftSubmission) {
 fn degrees_creation_is_a_cancellable_nonmutating_draft_with_one_final_submission() {
     let p = fixture();
     let before = p.clone();
-    let mut draft = Draft::new_pattern();
+    let mut draft = Draft::new_node();
     assert_eq!(draft.view(&p).input, DraftInput::Choice);
     keys(
         &mut draft,
@@ -134,11 +139,11 @@ fn degrees_creation_is_a_cancellable_nonmutating_draft_with_one_final_submission
     assert_eq!(draft.view(&p).text, "16");
     assert!(draft.view(&p).replace_on_type);
     let value = submission(keys(&mut draft, &p, ["6", "4", "Enter"]));
-    assert_eq!(value.name, "NewHarmony");
+    assert_eq!(value.name.as_deref(), Some("NewHarmony"));
     assert_eq!(value.target, None);
     assert_eq!(
-        value.kind,
-        PatternKind::Values {
+        value.body,
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 64,
             mode: ValueMode::Hold,
@@ -152,7 +157,7 @@ fn degrees_creation_is_a_cancellable_nonmutating_draft_with_one_final_submission
         p, before,
         "even submission leaves persistence to the action layer"
     );
-    let mut cancelled = Draft::new_pattern();
+    let mut cancelled = Draft::new_node();
     keys(
         &mut cancelled,
         &p,
@@ -178,7 +183,7 @@ fn typed_inputs_preselect_compatible_material_and_keep_derived_relationships() {
         [
             cadence_app::KeyStep::text("Moving"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("l"),
         ],
     );
     let notes = draft.view(&p);
@@ -197,20 +202,33 @@ fn typed_inputs_preselect_compatible_material_and_keep_derived_relationships() {
     keys(&mut draft, &p, ["Enter"]);
     let degrees = draft.view(&p);
     assert_eq!(degrees.field, DraftField::Degrees);
-    assert_eq!(degrees.candidates.len(), 1);
-    assert_eq!(degrees.candidates[0].id, Some(2));
+    assert_eq!(
+        degrees.candidates[degrees.selected.unwrap()].id,
+        Some(2),
+        "preferred compatible degree curve is preselected ahead of the inline option"
+    );
+    assert_eq!(
+        degrees
+            .candidates
+            .iter()
+            .filter_map(|c| c.id.filter(|&id| id != 0))
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
     let value = submission(keys(&mut draft, &p, ["Enter"]));
     assert_eq!(
-        value.kind,
-        PatternKind::AddDegrees {
-            notes: 1,
-            values: 2
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: 1,
+            side: vec![2],
         }
     );
     assert_eq!(p, before);
     accept(&mut p, value);
-    assert_eq!(p.pattern_period(7).unwrap(), 320);
-    assert_eq!(p.pattern(7).unwrap().kind.sources(), vec![1, 2]);
+    assert_eq!(p.node_period(7).unwrap(), 320);
+    assert_eq!(p.node(7).unwrap().body.sources(), vec![1, 2]);
 }
 
 #[test]
@@ -239,10 +257,12 @@ fn search_selects_a_visible_source_by_id_and_never_accepts_a_hidden_match() {
     assert_eq!(draft.view(&p).field, DraftField::Semitones);
     let value = submission(keys(&mut draft, &p, ["-", "1", "2", "Enter"]));
     assert_eq!(
-        value.kind,
-        PatternKind::Transpose {
-            source: 5,
-            semitones: -12
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: -12 },
+            bypassed: false,
+            main: 5,
+            side: Vec::new(),
         }
     );
     let mut empty = Draft::derive(Some(1));
@@ -252,7 +272,7 @@ fn search_selects_a_visible_source_by_id_and_never_accepts_a_hidden_match() {
         [
             cadence_app::KeyStep::text("NoMatch"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::text("a/absent-source"),
+            cadence_app::KeyStep::text("l/absent-source"),
         ],
     );
     assert!(empty.view(&p).candidates.is_empty());
@@ -274,7 +294,7 @@ fn search_selects_a_visible_source_by_id_and_never_accepts_a_hidden_match() {
 #[test]
 fn invalid_fields_and_action_rejections_preserve_editable_draft_data() {
     let p = fixture();
-    let mut draft = Draft::new_pattern();
+    let mut draft = Draft::new_node();
     keys(
         &mut draft,
         &p,
@@ -321,7 +341,7 @@ fn invalid_fields_and_action_rejections_preserve_editable_draft_data() {
         "back navigation retains accepted or edited fields"
     );
     let value = submission(keys(&mut draft, &p, ["Enter"]));
-    assert_eq!(value.name, "Renamed");
+    assert_eq!(value.name.as_deref(), Some("Renamed"));
     draft.set_error("Rejected by the action compiler".into());
     let view = draft.view(&p);
     assert_eq!(view.text, "64");
@@ -347,18 +367,20 @@ fn editing_a_derivation_filters_self_and_transitive_cycles_and_preserves_identit
     keys(&mut draft, &p, ["Enter"]);
     let value = submission(keys(&mut draft, &p, ["7", "Enter"]));
     assert_eq!(value.target, Some(5));
-    assert_eq!(value.name, "ExistingDerived");
+    assert_eq!(value.name.as_deref(), Some("ExistingDerived"));
     assert_eq!(
-        value.kind,
-        PatternKind::Transpose {
-            source: 1,
-            semitones: 7
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 7 },
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
         }
     );
     accept(&mut p, value);
-    assert_eq!(p.pattern(6).unwrap().kind.sources(), vec![5]);
-    // Literal patterns also support `Draft::edit` for Name + Length while preserving note steps.
-    let mut lit_draft = Draft::edit(&p, 1).expect("literal Notes pattern supports metadata edit");
+    assert_eq!(p.node(6).unwrap().body.sources(), vec![5]);
+    // Literal nodes also support `Draft::edit` for Name + Length while preserving authored note events.
+    let mut lit_draft = Draft::edit(&p, 1).expect("literal Notes node supports metadata edit");
     let lit_sub = submission(keys(
         &mut lit_draft,
         &p,
@@ -370,9 +392,15 @@ fn editing_a_derivation_filters_self_and_transitive_cycles_and_preserves_identit
         ],
     ));
     assert_eq!(lit_sub.target, Some(1));
-    assert_eq!(lit_sub.name, "RenamedNotes");
-    match &lit_sub.kind {
-        PatternKind::Notes { steps } => assert_eq!(steps.len(), 8),
+    assert_eq!(lit_sub.name.as_deref(), Some("RenamedNotes"));
+    match &lit_sub.body {
+        NodeBody::Notes {
+            length_steps,
+            events,
+        } => {
+            assert_eq!(*length_steps, 8);
+            assert_eq!(events.len(), 5);
+        }
         other => panic!("expected resized literal Notes, got {other:?}"),
     }
     assert!(Draft::edit(&p, 9999).is_err());
@@ -389,8 +417,9 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
                 "5".into(),
                 "Enter".into(),
             ],
-            PatternKind::Notes {
-                steps: vec![Step::default(); 5],
+            NodeBody::Notes {
+                length_steps: 5,
+                events: Vec::new(),
             },
         ),
         (
@@ -400,7 +429,7 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
                 "7".into(),
                 "Enter".into(),
             ],
-            PatternKind::Rhythm {
+            NodeBody::Rhythm {
                 steps: vec![false; 7],
             },
         ),
@@ -413,7 +442,7 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
                 "Enter".into(),
                 "r".into(),
             ],
-            PatternKind::Values {
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 64,
                 mode: ValueMode::Ramp,
@@ -443,7 +472,7 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
                 "%".into(),
                 "Enter".into(),
             ],
-            PatternKind::SeededValues {
+            NodeBody::SeededValues {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 seed: 123,
@@ -452,9 +481,9 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
             },
         ),
     ] {
-        let mut draft = Draft::new_pattern();
+        let mut draft = Draft::new_node();
         let value = submission(keys(&mut draft, &p, script));
-        assert_eq!(value.kind, expected);
+        assert_eq!(value.body, expected);
         accept(&mut p, value);
     }
     let mut mask = Draft::derive(Some(1));
@@ -472,10 +501,12 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
         ],
     ));
     assert_eq!(
-        value.kind,
-        PatternKind::Mask {
-            notes: 1,
-            rhythm: 4
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            bypassed: false,
+            main: 1,
+            side: vec![4],
         }
     );
     accept(&mut p, value);
@@ -500,13 +531,16 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
         ],
     ));
     assert_eq!(
-        value.kind,
-        PatternKind::NotesFromValues {
-            values: 2,
-            rhythm: 4,
-            degree_offset: -14,
-            velocity: 0.85,
-            gate: 1.25
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::NotesFromValues {
+                degree_offset: -14,
+                velocity: 0.85,
+                gate: 1.25,
+            },
+            bypassed: false,
+            main: 2,
+            side: vec![4],
         }
     );
     accept(&mut p, value);
@@ -522,7 +556,7 @@ fn backtracking_changes_operation_without_reinterpreting_incompatible_sources() 
         [
             cadence_app::KeyStep::text("Changed"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("l"),
             cadence_app::KeyStep::stroke("Enter"),
         ],
     );
@@ -547,10 +581,12 @@ fn backtracking_changes_operation_without_reinterpreting_incompatible_sources() 
         ],
     ));
     assert_eq!(
-        value.kind,
-        PatternKind::Mask {
-            notes: 1,
-            rhythm: 4
+        value.body,
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            bypassed: false,
+            main: 1,
+            side: vec![4],
         }
     );
 }
@@ -565,7 +601,7 @@ fn empty_or_changed_source_libraries_are_recoverable_and_do_not_guess_references
         [
             cadence_app::KeyStep::text("Missing"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("l"),
         ],
     );
     let view = draft.view(&p);
@@ -581,10 +617,10 @@ fn empty_or_changed_source_libraries_are_recoverable_and_do_not_guess_references
         [
             cadence_app::KeyStep::text("Stale"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::stroke("a"),
+            cadence_app::KeyStep::stroke("l"),
         ],
     );
-    p.patterns.clear();
+    p.nodes.clear();
     assert_eq!(keys(&mut draft, &p, ["Enter"]), DraftOutcome::Continue);
     assert!(draft.view(&p).error.unwrap().contains("missing"));
 }
@@ -592,7 +628,7 @@ fn empty_or_changed_source_libraries_are_recoverable_and_do_not_guess_references
 #[test]
 fn bounds_nonfinite_numbers_and_repeated_accept_keys_do_not_escape_validation() {
     let p = fixture();
-    let mut draft = Draft::new_pattern();
+    let mut draft = Draft::new_node();
     keys(
         &mut draft,
         &p,
@@ -623,7 +659,7 @@ fn bounds_nonfinite_numbers_and_repeated_accept_keys_do_not_escape_validation() 
         keys(&mut draft, &p, ["Enter"]),
         DraftOutcome::Submit(_)
     ));
-    let mut seed = Draft::new_pattern();
+    let mut seed = Draft::new_node();
     keys(
         &mut seed,
         &p,

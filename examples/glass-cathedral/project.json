@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 2,
   "title": "Glass Cathedral",
   "bpm": 108.0,
   "root_midi": 50,
@@ -13,11 +13,11 @@
     10
   ],
   "bars": 32,
-  "patterns": [
+  "nodes": [
     {
       "id": 27,
       "name": "Dorian Drift",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "degrees",
         "period": 128,
@@ -44,20 +44,16 @@
     },
     {
       "id": 28,
-      "name": "Open 9th",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 32,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.78,
             "gate": 15.8,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            },
             "chord": [
               {
                 "degree": 3,
@@ -86,180 +82,11 @@
             ]
           },
           {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": true,
+            "step": 16,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.68,
             "gate": 15.8,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            },
             "chord": [
               {
                 "degree": 3,
@@ -286,171 +113,6 @@
                 "gate": 15.8
               }
             ]
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
           }
         ]
       }
@@ -458,16 +120,20 @@
     {
       "id": 29,
       "name": "Cathedral Chords",
-      "kind": {
-        "type": "add_degrees",
-        "notes": 28,
-        "values": 27
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "follow"
+        },
+        "main": 28,
+        "side": [
+          27
+        ]
       }
     },
     {
       "id": 30,
-      "name": "Seeded 7",
-      "kind": {
+      "body": {
         "type": "seeded_values",
         "unit": "degrees",
         "period": 7,
@@ -478,8 +144,7 @@
     },
     {
       "id": 31,
-      "name": "Euclid 5/11",
-      "kind": {
+      "body": {
         "type": "euclidean",
         "pulses": 5,
         "steps": 11,
@@ -489,66 +154,205 @@
     {
       "id": 32,
       "name": "Glass Stream",
-      "kind": {
-        "type": "notes_from_values",
-        "values": 30,
-        "rhythm": 31,
-        "degree_offset": 7,
-        "velocity": 0.74,
-        "gate": 2.2
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "notes_from_values",
+          "degree_offset": 7,
+          "velocity": 0.74,
+          "gate": 2.2
+        },
+        "main": 30,
+        "side": [
+          31
+        ]
       }
     },
     {
       "id": 33,
-      "name": "Glass Mirror",
-      "kind": {
-        "type": "reverse",
-        "source": 32
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "reverse"
+        },
+        "main": 32
       }
     },
     {
       "id": 34,
-      "name": "Glass Phasing",
-      "kind": {
-        "type": "every",
-        "interval": 3,
-        "base": 32,
-        "alt": 33
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "every",
+          "interval": 3
+        },
+        "main": 32,
+        "side": [
+          33
+        ]
       }
     },
     {
       "id": 35,
-      "name": "Rain Arp",
-      "kind": {
-        "type": "arp",
-        "source": 29,
-        "mode": "random",
-        "rate": 1
+      "name": "Glass Phasing",
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "velocity",
+          "scale": 0.8
+        },
+        "main": 34
       }
     },
     {
       "id": 36,
-      "name": "Triplet Rain",
-      "kind": {
-        "type": "time_scale",
-        "source": 35,
-        "num": 3,
-        "den": 2
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "arp",
+          "mode": "random",
+          "rate": 1
+        },
+        "main": 29
       }
     },
     {
       "id": 37,
-      "name": "Cathedral Bells",
-      "kind": {
-        "type": "mini",
-        "code": "d5 ~ [a5 c6] ~ ~ f5 [e5 d5] ~ a4 ~ [c5 e5 g5] ~ ~ [f5 a5] ~ ~",
-        "steps": 16
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "time_scale",
+          "num": 3,
+          "den": 2
+        },
+        "main": 36
       }
     },
     {
       "id": 38,
-      "name": "Cello Bow",
-      "kind": {
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "transpose",
+          "semitones": 12
+        },
+        "main": 37
+      }
+    },
+    {
+      "id": 39,
+      "name": "Triplet Rain",
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "velocity",
+          "scale": 0.52
+        },
+        "main": 38
+      }
+    },
+    {
+      "id": 40,
+      "name": "Cathedral Bells",
+      "body": {
+        "type": "notes",
+        "length_steps": 16,
+        "events": [
+          {
+            "step": 0,
+            "degree": 15,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.85
+          },
+          {
+            "step": 2,
+            "degree": 19,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          },
+          {
+            "step": 2,
+            "offset": 0.5,
+            "degree": 21,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          },
+          {
+            "step": 5,
+            "degree": 17,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.85
+          },
+          {
+            "step": 6,
+            "degree": 16,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          },
+          {
+            "step": 6,
+            "offset": 0.5,
+            "degree": 15,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          },
+          {
+            "step": 8,
+            "degree": 12,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.85
+          },
+          {
+            "step": 10,
+            "degree": 14,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.28333333
+          },
+          {
+            "step": 10,
+            "offset": 0.33333334,
+            "degree": 16,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.28333333
+          },
+          {
+            "step": 10,
+            "offset": 0.6666667,
+            "degree": 18,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.28333333
+          },
+          {
+            "step": 13,
+            "degree": 17,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          },
+          {
+            "step": 13,
+            "offset": 0.5,
+            "degree": 19,
+            "accidental": 0,
+            "velocity": 0.8,
+            "gate": 0.425
+          }
+        ]
+      }
+    },
+    {
+      "id": 41,
+      "body": {
         "type": "rhythm",
         "steps": [
           true,
@@ -587,31 +391,37 @@
       }
     },
     {
-      "id": 39,
-      "name": "Cello Root",
-      "kind": {
-        "type": "notes_from_values",
-        "values": 27,
-        "rhythm": 38,
-        "degree_offset": 0,
-        "velocity": 0.78,
-        "gate": 15.5
+      "id": 42,
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "notes_from_values",
+          "degree_offset": 0,
+          "velocity": 0.78,
+          "gate": 15.5
+        },
+        "main": 27,
+        "side": [
+          41
+        ]
       }
     },
     {
-      "id": 40,
+      "id": 43,
       "name": "Cello Drone",
-      "kind": {
-        "type": "range_fold",
-        "source": 39,
-        "low_midi": 36,
-        "high_midi": 48
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "range_fold",
+          "low_midi": 36,
+          "high_midi": 48
+        },
+        "main": 42
       }
     },
     {
-      "id": 41,
-      "name": "Pulse 5/16",
-      "kind": {
+      "id": 44,
+      "body": {
         "type": "euclidean",
         "pulses": 5,
         "steps": 16,
@@ -619,9 +429,8 @@
       }
     },
     {
-      "id": 42,
-      "name": "Root Degree",
-      "kind": {
+      "id": 45,
+      "body": {
         "type": "values",
         "unit": "degrees",
         "period": 16,
@@ -635,225 +444,171 @@
       }
     },
     {
-      "id": 43,
+      "id": 46,
       "name": "IDM Pulse",
-      "kind": {
-        "type": "notes_from_values",
-        "values": 42,
-        "rhythm": 41,
-        "degree_offset": 0,
-        "velocity": 0.72,
-        "gate": 0.8
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "notes_from_values",
+          "degree_offset": 0,
+          "velocity": 0.72,
+          "gate": 0.8
+        },
+        "main": 45,
+        "side": [
+          44
+        ]
       }
     },
     {
-      "id": 44,
-      "name": "Click Grid",
-      "kind": {
+      "id": 47,
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 16,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 1,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 2,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 3,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 4,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 5,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 6,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 7,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 8,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 9,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 10,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 11,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 12,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 13,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 14,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           },
           {
-            "active": true,
+            "step": 15,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.56,
-            "gate": 0.4,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.4
           }
         ]
       }
     },
     {
-      "id": 45,
-      "name": "Swung Click",
-      "kind": {
-        "type": "swing",
-        "source": 44,
-        "amount": 0.22
+      "id": 48,
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "swing",
+          "amount": 0.22
+        },
+        "main": 47
       }
     },
     {
-      "id": 46,
+      "id": 49,
       "name": "Micro Dust",
-      "kind": {
-        "type": "chance",
-        "source": 45,
-        "probability": 0.36,
-        "seed": 909
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "chance",
+          "probability": 0.36,
+          "seed": 909
+        },
+        "main": 48
       }
     },
     {
-      "id": 47,
+      "id": 50,
       "name": "Vault Bloom Arc",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "normalized",
         "period": 512,
@@ -903,9 +658,9 @@
       }
     },
     {
-      "id": 48,
+      "id": 51,
       "name": "Tap Phrasing Swell",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "normalized",
         "period": 128,
@@ -935,9 +690,9 @@
       }
     },
     {
-      "id": 49,
+      "id": 52,
       "name": "Cathedral Halo Swell",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "normalized",
         "period": 512,
@@ -2607,223 +2362,172 @@
       "channel": 5
     }
   ],
-  "parts": [
-    {
-      "id": 50,
-      "name": "Cathedral Pad",
-      "pattern": 29,
-      "instrument": 21,
-      "transpose": 0,
-      "velocity_scale": 0.72,
-      "parameter_links": []
-    },
-    {
-      "id": 51,
-      "name": "Glass 5/11",
-      "pattern": 34,
-      "instrument": 22,
-      "transpose": 0,
-      "velocity_scale": 0.8,
-      "parameter_links": []
-    },
-    {
-      "id": 52,
-      "name": "Triplet Rain",
-      "pattern": 36,
-      "instrument": 22,
-      "transpose": 12,
-      "velocity_scale": 0.52,
-      "parameter_links": []
-    },
-    {
-      "id": 53,
-      "name": "Mini Chimes",
-      "pattern": 37,
-      "instrument": 23,
-      "transpose": 0,
-      "velocity_scale": 0.72,
-      "parameter_links": []
-    },
-    {
-      "id": 54,
-      "name": "Cello Drone",
-      "pattern": 40,
-      "instrument": 24,
-      "transpose": 0,
-      "velocity_scale": 0.84,
-      "parameter_links": []
-    },
-    {
-      "id": 55,
-      "name": "IDM Pulse",
-      "pattern": 43,
-      "instrument": 25,
-      "transpose": 0,
-      "velocity_scale": 0.82,
-      "parameter_links": []
-    },
-    {
-      "id": 56,
-      "name": "Micro Dust",
-      "pattern": 46,
-      "instrument": 26,
-      "transpose": 0,
-      "velocity_scale": 0.72,
-      "parameter_links": []
-    }
-  ],
   "lanes": [
     {
-      "id": 57,
+      "id": 53,
       "name": "Pad",
-      "parts": [
+      "instrument": 21,
+      "voice": {
+        "dynamics": 0.72
+      },
+      "launch": [
         {
-          "part": 50,
+          "node": 29,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 58,
-          "part": 50,
+          "id": 54,
+          "node": 29,
           "start_step": 0,
           "length_steps": 496,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         }
       ]
     },
     {
-      "id": 59,
+      "id": 55,
       "name": "Glass",
-      "parts": [
+      "instrument": 22,
+      "launch": [
         {
-          "part": 51,
+          "node": 35,
           "phase": "song"
         },
         {
-          "part": 52,
+          "node": 39,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 60,
-          "part": 51,
+          "id": 56,
+          "node": 35,
           "start_step": 64,
           "length_steps": 192,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         },
         {
-          "id": 61,
-          "part": 52,
+          "id": 57,
+          "node": 39,
           "start_step": 256,
           "length_steps": 192,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "name": "Chimes",
+      "instrument": 23,
+      "voice": {
+        "dynamics": 0.72
+      },
+      "launch": [
+        {
+          "node": 40,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 59,
+          "node": 40,
+          "start_step": 128,
+          "length_steps": 320,
+          "phase": "song"
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "name": "Cello",
+      "instrument": 24,
+      "voice": {
+        "dynamics": 0.84
+      },
+      "launch": [
+        {
+          "node": 43,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 61,
+          "node": 43,
+          "start_step": 64,
+          "length_steps": 416,
+          "phase": "song"
         }
       ]
     },
     {
       "id": 62,
-      "name": "Chimes",
-      "parts": [
+      "name": "Pulse",
+      "instrument": 25,
+      "voice": {
+        "dynamics": 0.82
+      },
+      "launch": [
         {
-          "part": 53,
+          "node": 46,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 63,
-          "part": 53,
-          "start_step": 128,
-          "length_steps": 320,
-          "phase": "song",
-          "offset_steps": 0
+          "node": 46,
+          "start_step": 192,
+          "length_steps": 256,
+          "phase": "song"
         }
       ]
     },
     {
       "id": 64,
-      "name": "Cello",
-      "parts": [
+      "name": "Dust",
+      "instrument": 26,
+      "voice": {
+        "dynamics": 0.72
+      },
+      "launch": [
         {
-          "part": 54,
+          "node": 49,
           "phase": "song"
         }
       ],
       "placements": [
         {
           "id": 65,
-          "part": 54,
-          "start_step": 64,
-          "length_steps": 416,
-          "phase": "song",
-          "offset_steps": 0
-        }
-      ]
-    },
-    {
-      "id": 66,
-      "name": "Pulse",
-      "parts": [
-        {
-          "part": 55,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 67,
-          "part": 55,
+          "node": 49,
           "start_step": 192,
           "length_steps": 256,
-          "phase": "song",
-          "offset_steps": 0
-        }
-      ]
-    },
-    {
-      "id": 68,
-      "name": "Dust",
-      "parts": [
-        {
-          "part": 56,
           "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 69,
-          "part": 56,
-          "start_step": 192,
-          "length_steps": 256,
-          "phase": "song",
-          "offset_steps": 0
         }
       ]
     }
   ],
   "sections": [
     {
-      "id": 70,
+      "id": 66,
       "name": "Nave",
       "length_steps": 128
     },
     {
-      "id": 71,
+      "id": 67,
       "name": "Refraction",
       "length_steps": 128
     },
     {
-      "id": 72,
+      "id": 68,
       "name": "Resonance",
       "length_steps": 128
     },
     {
-      "id": 73,
+      "id": 69,
       "name": "Stillness",
       "length_steps": 128
     }
@@ -2831,22 +2535,22 @@
   "instances": [
     {
       "id": 1,
-      "section": 70,
+      "section": 66,
       "start_step": 0
     },
     {
       "id": 2,
-      "section": 71,
+      "section": 67,
       "start_step": 128
     },
     {
       "id": 3,
-      "section": 72,
+      "section": 68,
       "start_step": 256
     },
     {
       "id": 4,
-      "section": 73,
+      "section": 69,
       "start_step": 384
     }
   ],
@@ -3203,39 +2907,39 @@
   "ducks": [],
   "modulations": [
     {
-      "id": 74,
+      "id": 70,
       "name": "Vault Bloom",
       "target": {
-        "type": "macro",
+        "kind": "macro",
         "index": 0
       },
-      "pattern": 47
+      "node": 50
     },
     {
-      "id": 75,
+      "id": 71,
       "name": "Glass Tap Swell",
       "target": {
-        "type": "send",
+        "kind": "send",
         "channel": {
           "kind": "channel",
           "id": 2
         },
         "target": 6
       },
-      "pattern": 48
+      "node": 51
     },
     {
-      "id": 76,
+      "id": 72,
       "name": "Pad Vault Swell",
       "target": {
-        "type": "send",
+        "kind": "send",
         "channel": {
           "kind": "channel",
           "id": 1
         },
         "target": 7
       },
-      "pattern": 49
+      "node": 52
     }
   ],
   "macros": [

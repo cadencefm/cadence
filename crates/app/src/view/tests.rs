@@ -197,15 +197,15 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
     assert!(tut.show_tutorial());
     assert_eq!(tut.help_ui.tutorial_step, 1);
 
-    // 3. Derived pattern chips always indicate active source chip without Tabbing.
+    // 3. Derived node chips always indicate active source chip without Tabbing.
     let derived = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.kind.sources().len() >= 2)
-        .expect("derived pattern with >=2 sources")
+        .find(|n| n.body.sources().len() >= 2)
+        .expect("derived node with >=2 sources")
         .id;
-    app.apply(crate::Action::SelectPattern { pattern: derived })
+    app.apply(crate::Action::SelectNode { node: derived })
         .unwrap();
     let snap = AudioSnapshot::default();
     let fv0 = app.frame_view(&snap, "silent");
@@ -378,8 +378,9 @@ fn frame_view_builds_every_deck_family_and_overlays() {
 }
 
 #[test]
-fn mini_algebra_graph_deck_and_instrument_navigation() {
-    use cadence_core::material::{ArpMode, PatternKind};
+fn node_algebra_graph_deck_and_instrument_navigation() {
+    use cadence_core::material::{ArpMode, NodeBody, TransformOp};
+    use cadence_core::music::{ChordTone, NoteEvent, Pitch};
 
     let mut app = demo_app();
     let snap = AudioSnapshot {
@@ -390,23 +391,41 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
         ..AudioSnapshot::default()
     };
 
-    // Mini pattern projects sub-step events and its code bar.
-    app.apply(crate::Action::CreatePattern {
-        name: "Hook".into(),
-        kind: PatternKind::Mini {
-            code: "c4 [e4 g4] ~ [c4,e4,g4]".into(),
-            steps: 4,
+    // Sparse Notes node projects fractional sub-step events and chords.
+    let mut chord_ev = NoteEvent::midi(3, 60);
+    chord_ev.chord = vec![
+        ChordTone {
+            pitch: Pitch::Midi(64),
+            velocity: 0.8,
+            gate: 0.75,
+        },
+        ChordTone {
+            pitch: Pitch::Midi(67),
+            velocity: 0.8,
+            gate: 0.75,
+        },
+    ];
+    app.apply(crate::Action::CreateNode {
+        name: Some("Hook".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                NoteEvent::midi(0, 60),
+                NoteEvent::midi(1, 64),
+                NoteEvent::midi(1, 67).with_offset(0.5),
+                chord_ev,
+            ],
         },
     })
     .unwrap();
     let hook_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Hook")
+        .find(|n| n.name.as_deref() == Some("Hook"))
         .unwrap()
         .id;
-    app.apply(crate::Action::SelectPattern { pattern: hook_id })
+    app.apply(crate::Action::SelectNode { node: hook_id })
         .unwrap();
     let fv = app.frame_view(&snap, "silent");
     let pat = fv
@@ -417,88 +436,106 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
             _ => None,
         })
         .expect("pattern deck");
-    assert_eq!(pat.mini_code.as_deref(), Some("c4 [e4 g4] ~ [c4,e4,g4]"));
     match &pat.content {
         PatternContentView::Notes { sub_notes, .. } => {
             assert!(
                 sub_notes.iter().any(|n| n.offset > 0.4),
-                "Mini subdivision must produce fractional sub-step notes"
+                "Sub-step NoteEvent must produce fractional sub-step notes"
             );
         }
         other => panic!("expected Notes content, got {other:?}"),
     }
 
-    // Euclidean and derived algebra patterns
-    app.apply(crate::Action::CreatePattern {
-        name: "Tresillo".into(),
-        kind: PatternKind::Euclidean {
+    // Euclidean and derived algebra nodes
+    app.apply(crate::Action::CreateNode {
+        name: Some("Tresillo".into()),
+        body: NodeBody::Euclidean {
             pulses: 3,
             steps: 8,
             rotation: 0,
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "ArpHook".into(),
-        kind: PatternKind::Arp {
-            source: hook_id,
-            mode: ArpMode::UpDown,
-            rate: 2,
+    app.apply(crate::Action::CreateNode {
+        name: Some("ArpHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Arp {
+                mode: ArpMode::UpDown,
+                rate: 2,
+            },
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "SwungHook".into(),
-        kind: PatternKind::Swing {
-            source: hook_id,
-            amount: 0.20,
+    app.apply(crate::Action::CreateNode {
+        name: Some("SwungHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.20 },
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "RollHook".into(),
-        kind: PatternKind::Ratchet {
-            source: hook_id,
-            count: 3,
+    app.apply(crate::Action::CreateNode {
+        name: Some("RollHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 3 },
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "FastHook".into(),
-        kind: PatternKind::TimeScale {
-            source: hook_id,
-            num: 3,
-            den: 2,
+    app.apply(crate::Action::CreateNode {
+        name: Some("FastHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 3, den: 2 },
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "BassFold".into(),
-        kind: PatternKind::RangeFold {
-            source: hook_id,
-            low_midi: 36,
-            high_midi: 48,
+    app.apply(crate::Action::CreateNode {
+        name: Some("BassFold".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 48,
+            },
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreatePattern {
-        name: "RevHook".into(),
-        kind: PatternKind::Reverse { source: hook_id },
+    app.apply(crate::Action::CreateNode {
+        name: Some("RevHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Reverse,
+            bypassed: false,
+            main: hook_id,
+            side: Vec::new(),
+        },
     })
     .unwrap();
     let rev_hook_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "RevHook")
+        .find(|n| n.name.as_deref() == Some("RevHook"))
         .unwrap()
         .id;
-    app.apply(crate::Action::CreatePattern {
-        name: "EveryHook".into(),
-        kind: PatternKind::Every {
-            interval: 4,
-            base: hook_id,
-            alt: rev_hook_id,
+    app.apply(crate::Action::CreateNode {
+        name: Some("EveryHook".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Every { interval: 4 },
+            bypassed: false,
+            main: hook_id,
+            side: vec![rev_hook_id],
         },
     })
     .unwrap();
@@ -528,9 +565,7 @@ fn mini_algebra_graph_deck_and_instrument_navigation() {
 }
 
 #[test]
-fn loop_clear_inline_mini_tabbed_help_and_settings_modal() {
-    use cadence_core::material::PatternKind;
-
+fn loop_clear_tabbed_help_and_settings_modal() {
     let mut app = demo_app();
     let snap = AudioSnapshot::default();
 
@@ -546,37 +581,7 @@ fn loop_clear_inline_mini_tabbed_help_and_settings_modal() {
     app.apply(crate::Action::ClearLoop).unwrap();
     assert_eq!(app.loop_region(), None);
 
-    // 2. Pressing `Enter` on a Mini pattern opens the dedicated Mini-Notation Editor modal!
-    app.apply(crate::Action::CreatePattern {
-        name: "Riff".into(),
-        kind: PatternKind::Mini {
-            code: "c4 [e4 g4] ~ c5".into(),
-            steps: 4,
-        },
-    })
-    .unwrap();
-    let riff_id = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Riff")
-        .unwrap()
-        .id;
-    app.apply(crate::Action::SelectPattern { pattern: riff_id })
-        .unwrap();
-    app.press_keys(["Enter"]).unwrap();
-    let fv_mini = app.frame_view(&snap, "silent");
-    match &fv_mini.overlay {
-        Some(OverlayView::MiniEditor(me)) => {
-            assert_eq!(me.code, "c4 [e4 g4] ~ c5");
-            assert!(me.valid);
-            assert!(me.event_count > 0);
-        }
-        other => panic!("expected MiniEditor overlay, got {other:?}"),
-    }
-    app.press_keys(["Esc"]).unwrap();
-
-    // 3. Tabbed + `/` searchable Help dialog (`?`)
+    // 2. Tabbed + `/` searchable Help dialog (`?`)
     app.press_keys(["?"]).unwrap();
     let fv_all = app.frame_view(&snap, "silent");
     let total = match &fv_all.overlay {
@@ -610,7 +615,7 @@ fn loop_clear_inline_mini_tabbed_help_and_settings_modal() {
     }
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    // 4. Settings modal (`g,`) switches live theme & updates chrome.theme!
+    // 3. Settings modal (`g,`) switches live theme & updates chrome.theme!
     app.press_keys(["g", ","]).unwrap();
     let fv_set = app.frame_view(&snap, "silent");
     assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
@@ -1051,9 +1056,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
 #[test]
 fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit,
-    };
+    use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::mixer::{ChannelParam, EffectDevice, EffectKind, EffectParam, FilterPatch};
     use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::rack::{FilterMode, ModuleKind, ModuleParam};
@@ -1278,10 +1281,10 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     // and loop B01 (steps 0..16). At absolute_step = 20, raw absolute_step would read descending
     // value ~0.75, whereas smooth song_position wraps to song step 4 (ascending value 0.25)!
     let ramp_pat = project.max_id() + 2;
-    project.patterns.push(Pattern {
-        id: ramp_pat,
-        name: "Macro Ramp".into(),
-        kind: PatternKind::Values {
+    project.nodes.push(Node::named(
+        ramp_pat,
+        "Macro Ramp",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 32,
             mode: ValueMode::Ramp,
@@ -1300,13 +1303,13 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 },
             ],
         },
-    });
+    ));
     let m_id = project.max_id() + 3;
     project.modulations.push(Modulation {
         id: m_id,
         name: "M1 Ramp".into(),
-        pattern: ramp_pat,
-        target: ModulationTarget::Macro { index: 0 },
+        node: ramp_pat,
+        target: ParamAddress::Macro { index: 0 },
     });
 
     let mut loop_app = App::new_in_memory(project, "demo.json".into()).unwrap();
@@ -1363,11 +1366,9 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
 #[test]
 fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit,
-    };
+    use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::mixer::{ChannelParam, EffectDevice, EffectKind, EffectParam, FilterPatch};
-    use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+    use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
     let mut project = Project::demo();
@@ -1399,10 +1400,10 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let mut add_const_pat = |name: &str, val: f32| {
         let id = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
+        project.nodes.push(Node::named(
             id,
-            name: name.into(),
-            kind: PatternKind::Values {
+            name,
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -1411,7 +1412,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                     value: val,
                 }],
             },
-        });
+        ));
         id
     };
 
@@ -1420,50 +1421,53 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let pat_hi = add_const_pat("Hi 0.9", 0.9);
     let pat_scale = add_const_pat("Scale 0.5", 0.5);
 
-    let mut push_mod =
-        |name: &str, pattern: cadence_core::material::Id, target: ModulationTarget| {
-            let id = next_id;
-            next_id += 1;
-            project.modulations.push(Modulation {
-                id,
-                name: name.into(),
-                pattern,
-                target,
-            });
-        };
+    let mut push_mod = |name: &str, node: cadence_core::material::Id, target: ParamAddress| {
+        let id = next_id;
+        next_id += 1;
+        project.modulations.push(Modulation {
+            id,
+            name: name.into(),
+            node,
+            target,
+        });
+    };
 
     // Direct Filter Cutoff (0.5) must beat automated Macro Cutoff (0.9)!
     push_mod(
         "Direct Cutoff",
         pat_mid,
-        ModulationTarget::Instrument {
+        ParamAddress::Module {
             instrument: synth_id,
-            parameter: InstrumentParam::Module {
-                zone: zone_id,
-                module: filter_mod_id,
-                param: ModuleParam::Cutoff,
-            },
+            zone: zone_id,
+            module: filter_mod_id,
+            param: ModuleParam::Cutoff,
         },
     );
     // Direct Pan (0.1 -> -0.8) must beat automated Macro Pan (0.9 -> +0.8)!
     push_mod(
         "Direct Pan",
         pat_lo,
-        ModulationTarget::ChannelPan { channel: ch_ref },
+        ParamAddress::Channel {
+            channel: ch_ref,
+            param: ChannelParam::Pan,
+        },
     );
     // Direct ChannelGain (0.5 scale) MULTIPLIES Macro's ChannelParam::Gain (0.9 * 0.8 = 0.72 -> 0.36)!
     push_mod(
         "Direct Gain Scale",
         pat_scale,
-        ModulationTarget::ChannelGain { channel: ch_ref },
+        ParamAddress::Channel {
+            channel: ch_ref,
+            param: ChannelParam::Gain,
+        },
     );
     // Direct Effect Cutoff (0.5) must beat automated Macro Cutoff (0.9)!
     push_mod(
         "Direct Fx",
         pat_mid,
-        ModulationTarget::Effect {
+        ParamAddress::Effect {
             device: filt_id,
-            parameter: EffectParam::Cutoff,
+            param: EffectParam::Cutoff,
         },
     );
 
@@ -1559,7 +1563,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
             },
         ],
     });
-    push_mod("M3 Auto", pat_hi, ModulationTarget::Macro { index: 2 });
+    push_mod("M3 Auto", pat_hi, ParamAddress::Macro { index: 2 });
 
     let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
     let snap = AudioSnapshot {
@@ -1657,7 +1661,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
 
 #[test]
 fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_mods_and_midi() {
-    use cadence_core::material::{ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit};
+    use cadence_core::material::{Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::midi_map::MidiTarget;
     use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice, EffectKind, EffectParam};
     use cadence_core::params::{ParamAddress, ValueMode};
@@ -1673,10 +1677,10 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     drive_dev.name = "ModeDrive".into();
     project.mixer.master.inserts.push(delay_dev);
     project.mixer.master.inserts.push(drive_dev);
-    project.patterns.push(Pattern {
-        id: pat_id,
-        name: "ModeAuto".into(),
-        kind: PatternKind::Values {
+    project.nodes.push(Node::named(
+        pat_id,
+        "ModeAuto",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -1685,7 +1689,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
                 value: 1.0,
             }],
         },
-    });
+    ));
     project.validate().unwrap();
 
     let mut app = App::new_in_memory(project, "modes-sym.json".into()).unwrap();
@@ -1803,13 +1807,13 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     }
 
     // 4. Modulation targeting DelayMode drives live DelayVisual mode!
-    app.apply(crate::Action::CreateModulation {
+    app.apply(crate::Action::AddModulation {
         name: "DelayModeMod".into(),
-        target: ModulationTarget::Effect {
+        target: ParamAddress::Effect {
             device: delay_id,
-            parameter: EffectParam::DelayMode,
+            param: EffectParam::DelayMode,
         },
-        pattern: pat_id,
+        node: pat_id,
     })
     .unwrap();
     app.open_effect(delay_id).unwrap();
@@ -1833,8 +1837,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
 
 #[test]
 fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_focus_gated() {
-    use cadence_core::material::{Pattern, PatternKind};
-    use cadence_core::music::Step;
+    use cadence_core::material::{Node, NodeBody};
 
     // 1. Short 4-bar and 12-bar songs: `-` at full song stays 100%, `=` zooms in monotonically, `-` returns to 100%.
     for song_bars in [4usize, 12] {
@@ -1938,15 +1941,16 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     // 3. Short 8-step Pattern: `-` at full pattern stays 100%, `=` zooms in monotonically to 4 steps, `-` returns to 100%.
     let mut pat_proj = Project::demo();
     let short_id = pat_proj.max_id() + 1;
-    pat_proj.patterns.push(Pattern {
-        id: short_id,
-        name: "EightStep".into(),
-        kind: PatternKind::Notes {
-            steps: vec![Step::default(); 8],
+    pat_proj.nodes.push(Node::named(
+        short_id,
+        "EightStep",
+        NodeBody::Notes {
+            length_steps: 8,
+            events: Vec::new(),
         },
-    });
+    ));
     let mut app = App::new_in_memory(pat_proj, "short-pat.json".into()).unwrap();
-    app.apply(crate::Action::SelectPattern { pattern: short_id })
+    app.apply(crate::Action::SelectNode { node: short_id })
         .unwrap();
     assert_eq!(app.pattern_visible_steps(8), 8);
     app.zoom_view(-1);
@@ -2258,9 +2262,8 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
 #[test]
 fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
-    // Pattern 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
-    app.apply(crate::Action::SelectPattern { pattern: 4 })
-        .unwrap();
+    // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
+    app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
     app.cursor = 0;
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
@@ -2315,11 +2318,10 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
 
 #[test]
 fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() {
-    use cadence_core::material::{
-        Edit, MacroControl, Modulation, ModulationTarget, Pattern, PatternKind, Placement,
-    };
+    use cadence_core::material::{Edit, MacroControl, Modulation, Node, NodeBody, Placement};
     use cadence_core::mixer::{EffectDevice, EffectKind};
-    use cadence_core::music::{EndRule, Step};
+    use cadence_core::music::EndRule;
+    use cadence_core::params::ParamAddress;
     use cadence_core::playback::PlaybackUse;
 
     let pattern_view_of = |app: &App, snap: &AudioSnapshot| -> PatternDeckView {
@@ -2335,8 +2337,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
 
     let mut app = demo_app();
     // 1. Placed at bars 5..=16 while paused at bar 1 -> "Placed (bars 5–16)", never "No active song use".
-    app.apply(crate::Action::SelectPattern { pattern: 4 })
-        .unwrap();
+    app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
     let paused_snap = AudioSnapshot {
         playing: false,
         absolute_step: 0,
@@ -2381,35 +2382,35 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     let at_end = pattern_view_of(&app, &past_end_snap);
     assert_eq!(at_end.playback_status, "At song end");
 
-    // 5. Truly unreferenced pattern reports "Unused in song".
+    // 5. Truly unreferenced node reports "Unused in song".
     let unused_id = app.project().max_id() + 1;
     app.apply(crate::Action::Edit {
-        edit: Edit::PutPattern {
-            pattern: Pattern {
-                id: unused_id,
-                name: "Spare".into(),
-                kind: PatternKind::Notes {
-                    steps: vec![Step::default(); 16],
+        edit: Edit::PutNode {
+            node: Node::named(
+                unused_id,
+                "Spare",
+                NodeBody::Notes {
+                    length_steps: 16,
+                    events: Vec::new(),
                 },
-            },
+            ),
         },
     })
     .unwrap();
-    app.apply(crate::Action::SelectPattern { pattern: unused_id })
+    app.apply(crate::Action::SelectNode { node: unused_id })
         .unwrap();
     let unused = pattern_view_of(&app, &paused_snap);
     assert_eq!(unused.playback_status, "Unused in song");
 
     // 6. Disjoint placements report "Placed · idle here" when playhead sits in the gap.
     let mut disjoint_proj = Project::demo();
-    let part_id = disjoint_proj.parts[0].id;
     disjoint_proj.lanes[0].placements = vec![
-        Placement::new(101, part_id, 0, 16),
-        Placement::new(102, part_id, 64, 16),
+        Placement::new(101, 1, 0, 16),
+        Placement::new(102, 1, 64, 16),
     ];
     let mut disjoint_app = App::new_in_memory(disjoint_proj, "disjoint.json".into()).unwrap();
     disjoint_app
-        .apply(crate::Action::SelectPattern { pattern: 1 })
+        .apply(crate::Action::SelectNode { node: 1 })
         .unwrap();
     let gap_snap = AudioSnapshot {
         playing: true,
@@ -2425,13 +2426,13 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     let mut fx_proj = Project::demo();
     fx_proj.end = EndRule::Stop;
     let env_pat_id = fx_proj.max_id() + 1;
-    fx_proj.patterns.push(Pattern {
-        id: env_pat_id,
-        name: "PumpEnv".into(),
-        kind: PatternKind::Rhythm {
+    fx_proj.nodes.push(Node::named(
+        env_pat_id,
+        "PumpEnv",
+        NodeBody::Rhythm {
             steps: (0..16).map(|i| i % 4 == 0).collect(),
         },
-    });
+    ));
     let flt_id = env_pat_id + 1;
     let mut flt = EffectDevice::filter(flt_id);
     if let EffectKind::Filter(ref mut fp) = flt.kind {
@@ -2440,10 +2441,10 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     fx_proj.mixer.channels[0].inserts.push(flt);
 
     let macro_pat_id = flt_id + 1;
-    fx_proj.patterns.push(Pattern {
-        id: macro_pat_id,
-        name: "MacroRamp".into(),
-        kind: PatternKind::Values {
+    fx_proj.nodes.push(Node::named(
+        macro_pat_id,
+        "MacroRamp",
+        NodeBody::Values {
             unit: cadence_core::material::ValueUnit::Normalized,
             period: 16,
             mode: cadence_core::params::ValueMode::Ramp,
@@ -2452,19 +2453,17 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
                 value: 0.5,
             }],
         },
-    });
+    ));
     fx_proj.macros.push(MacroControl::new(0, "Tone"));
     fx_proj.modulations.push(Modulation {
         id: macro_pat_id + 1,
         name: "DriveM1".into(),
-        target: ModulationTarget::Macro { index: 0 },
-        pattern: macro_pat_id,
+        target: ParamAddress::Macro { index: 0 },
+        node: macro_pat_id,
     });
     let mut fx_app = App::new_in_memory(fx_proj, "fx-status.json".into()).unwrap();
     fx_app
-        .apply(crate::Action::SelectPattern {
-            pattern: env_pat_id,
-        })
+        .apply(crate::Action::SelectNode { node: env_pat_id })
         .unwrap();
     let playing_snap = AudioSnapshot {
         playing: true,
@@ -2481,9 +2480,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         "At song end · Filter Env"
     );
     fx_app
-        .apply(crate::Action::SelectPattern {
-            pattern: macro_pat_id,
-        })
+        .apply(crate::Action::SelectNode { node: macro_pat_id })
         .unwrap();
     assert_eq!(
         pattern_view_of(&fx_app, &past_end_snap).playback_status,

@@ -1,7 +1,6 @@
 use crate::common::{
-    build_snapshot, degree_steps, frame_diff_ratio, part_id_named, pattern_id_named,
-    render_checked, section_id_named, with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W,
-    STATUS,
+    build_snapshot, degree_events, frame_diff_ratio, lane_id_named, node_id_named, render_checked,
+    section_id_named, with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, HelpTab, OverlayView, PatternContentView, UiModeKind};
@@ -11,8 +10,11 @@ use cadence_app::{
     SongPropRow,
 };
 use cadence_core::config::ThemeId;
-use cadence_core::material::{Boundary, EditTiming, PatternKind, Project, ValuePoint, ValueUnit};
-use cadence_core::music::{cycle_scale, ChordTone, Pitch};
+use cadence_core::material::{
+    Boundary, ContextMode, EditTiming, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
+    ValueUnit, VoiceSlots,
+};
+use cadence_core::music::{cycle_scale, ChordTone, NoteEvent, Pitch, StepChange};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
@@ -49,19 +51,36 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             length_steps: 4 * 16,
         })
         .unwrap();
-        app.apply(Action::CreatePattern {
-            name: "AcidRiff".into(),
-            kind: PatternKind::Mini {
-                code: "c4 [e4 g4] ~ [b4 c5] g4 ~ e4 d4".into(),
-                steps: 16,
+        // Build a sparse Notes node exercising sub-step subdivision (`×2`), probability (`?65%`),
+        // and retrigger (`r3`) step badges.
+        app.apply(Action::CreateNode {
+            name: Some("SparseSparkle".into()),
+            body: NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.5),
+                    NoteEvent::midi(0, 64)
+                        .with_offset(0.5)
+                        .with_velocity(0.76)
+                        .with_gate(0.45),
+                    NoteEvent::midi(4, 67)
+                        .with_velocity(0.84)
+                        .with_gate(0.75)
+                        .with_probability(0.65),
+                    NoteEvent::midi(8, 72)
+                        .with_velocity(0.90)
+                        .with_gate(1.0)
+                        .with_retrigger(3),
+                    NoteEvent::midi(12, 65).with_velocity(0.80).with_gate(1.0),
+                ],
             },
         })
         .unwrap();
-        let acid_id = pattern_id_named(&app, "AcidRiff");
+        let sparse_id = node_id_named(&app, "SparseSparkle");
         let snap = build_snapshot(app.project(), 18);
 
         // 1. Polyphonic Pattern chords (3-voice step 0 with lengthened Voice 2/3 in Edit vs Normal & Step Insert)
-        let mut chord_steps = degree_steps(&[
+        let mut chord_events = degree_events(&[
             Some(0),
             None,
             Some(2),
@@ -79,7 +98,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             Some(7),
             None,
         ]);
-        chord_steps[0].chord = vec![
+        chord_events[0].chord = vec![
             ChordTone {
                 pitch: Pitch::degree(3),
                 velocity: 0.8,
@@ -91,14 +110,16 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                 gate: 0.75,
             },
         ];
-        app.apply(Action::CreatePattern {
-            name: "ChordVisual".into(),
-            kind: PatternKind::Notes { steps: chord_steps },
+        app.apply(Action::CreateNode {
+            name: Some("ChordVisual".into()),
+            body: NodeBody::Notes {
+                length_steps: 16,
+                events: chord_events,
+            },
         })
         .unwrap();
-        let chord_id = pattern_id_named(&app, "ChordVisual");
-        app.apply(Action::SelectPattern { pattern: chord_id })
-            .unwrap();
+        let chord_id = node_id_named(&app, "ChordVisual");
+        app.apply(Action::SelectNode { node: chord_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         app.note_voice = 1;
         app.set_edit_mode(true).unwrap();
@@ -153,9 +174,9 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.press_keys(["Esc"]).unwrap();
 
         // 2. Values Pattern Deck: literal `VALUES` vs derived `DERIVED` pill
-        app.apply(Action::CreatePattern {
-            name: "SweepCurve".into(),
-            kind: PatternKind::Values {
+        app.apply(Action::CreateNode {
+            name: Some("SweepCurve".into()),
+            body: NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Ramp,
@@ -176,9 +197,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             },
         })
         .unwrap();
-        let sweep_id = pattern_id_named(&app, "SweepCurve");
-        app.apply(Action::SelectPattern { pattern: sweep_id })
-            .unwrap();
+        let sweep_id = node_id_named(&app, "SweepCurve");
+        app.apply(Action::SelectNode { node: sweep_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         app.set_zoomed(true);
         let fv_val_lit = app.frame_view(&snap, STATUS);
@@ -189,19 +209,18 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         )));
         let px_val_lit = render_checked(gpu, "pat-04-values-literal.png", &fv_val_lit, &dark, 0.20);
 
-        app.apply(Action::CreatePattern {
-            name: "ShiftedSweep".into(),
-            kind: PatternKind::Shift {
-                source: sweep_id,
-                steps: 4,
+        app.apply(Action::CreateNode {
+            name: Some("ShiftedSweep".into()),
+            body: NodeBody::Apply {
+                op: TransformOp::Shift { steps: 4 },
+                bypassed: false,
+                main: sweep_id,
+                side: Vec::new(),
             },
         })
         .unwrap();
-        let shifted_id = pattern_id_named(&app, "ShiftedSweep");
-        app.apply(Action::SelectPattern {
-            pattern: shifted_id,
-        })
-        .unwrap();
+        let shifted_id = node_id_named(&app, "ShiftedSweep");
+        app.apply(Action::SelectNode { node: shifted_id }).unwrap();
         let fv_val_drv = app.frame_view(&snap, STATUS);
         assert!(fv_val_drv.decks.iter().any(|d| matches!(
             &d.view,
@@ -269,47 +288,95 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         assert!(frame_diff_ratio(&px_sp_norm, &px_sp_dark) > 0.005);
         assert!(frame_diff_ratio(&px_sp_dark, &px_sp_light) > 0.50);
 
-        // 5. Mini-Notation Editor (`Mode::MiniEditor`): Valid (Dark & Light) vs Syntax Error
-        app.apply(Action::SelectPattern { pattern: acid_id })
-            .unwrap();
+        // 5. Pattern Deck: sparse step badges (`×2`, `?65%`, `r3`) & `Variation` step delta highlights
+        // First Esc exits Song Properties edit mode; second Esc closes the overlay.
+        app.press_keys(["Esc", "Esc"]).unwrap();
+        app.apply(Action::SelectNode { node: sparse_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
-        app.open_mini_editor_view().unwrap();
-        let fv_mini_ok = app.frame_view(&snap, STATUS);
-        assert!(matches!(
-            fv_mini_ok.overlay,
-            Some(OverlayView::MiniEditor(ref m)) if m.valid
-        ));
-        let px_mini_dark = render_checked(
-            gpu,
-            "ov-04-mini-editor-valid-dark.png",
-            &fv_mini_ok,
-            &dark,
-            0.15,
+        app.set_zoomed(true);
+        let fv_sparse = app.frame_view(&snap, STATUS);
+        assert!(
+            fv_sparse.overlay.is_none(),
+            "Pattern sparse-badge capture must not be occluded by an overlay"
         );
-        let mut fv_mini_light = fv_mini_ok;
-        fv_mini_light.chrome.theme = ThemeId::StudioLight;
+        let sparse_badges_ok = fv_sparse.decks.iter().any(|d| match &d.view {
+            DeckView::Pattern(pv) => match &pv.content {
+                PatternContentView::Notes { steps, .. } => {
+                    steps.iter().any(|s| s.event_count > 1)
+                        && steps.iter().any(|s| s.probability < 0.99)
+                        && steps.iter().any(|s| s.retrigger > 1)
+                }
+                _ => false,
+            },
+            _ => false,
+        });
+        assert!(
+            sparse_badges_ok,
+            "SparseSparkle must surface sub-step count, probability, and retrigger badges"
+        );
+        let px_sparse_dark = render_checked(
+            gpu,
+            "pat-08-sparse-badges-dark.png",
+            &fv_sparse,
+            &dark,
+            0.20,
+        );
         render_checked(
             gpu,
-            "ov-05-mini-editor-valid-light.png",
-            &fv_mini_light,
+            "pat-09-sparse-badges-light.png",
+            &fv_sparse,
             &light,
-            0.15,
+            0.20,
         );
-        app.press_keys([cadence_app::KeyStep::text(" [c5")])
-            .unwrap();
-        let fv_mini_err = app.frame_view(&snap, STATUS);
-        assert!(matches!(
-            fv_mini_err.overlay,
-            Some(OverlayView::MiniEditor(ref m)) if !m.valid
-        ));
-        let px_mini_err = render_checked(
-            gpu,
-            "ov-06-mini-editor-error-dark.png",
-            &fv_mini_err,
-            &dark,
-            0.15,
+
+        app.apply(Action::CreateNode {
+            name: Some("ChordVar".into()),
+            body: NodeBody::Variation {
+                base: chord_id,
+                changes: vec![
+                    StepChange {
+                        step: 2,
+                        events: vec![NoteEvent::degree(0, 6)
+                            .with_velocity(0.92)
+                            .with_gate(1.0)
+                            .with_probability(0.75)],
+                    },
+                    StepChange {
+                        step: 6,
+                        events: Vec::new(),
+                    },
+                ],
+            },
+        })
+        .unwrap();
+        let var_id = node_id_named(&app, "ChordVar");
+        app.apply(Action::SelectNode { node: var_id }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.set_zoomed(true);
+        let fv_var = app.frame_view(&snap, STATUS);
+        assert!(
+            fv_var.overlay.is_none(),
+            "Pattern Variation capture must not be occluded by an overlay"
         );
-        assert!(frame_diff_ratio(&px_mini_dark, &px_mini_err) > 0.01);
+        let var_ok = fv_var.decks.iter().any(|d| match &d.view {
+            DeckView::Pattern(pv) => {
+                pv.is_variation
+                    && matches!(
+                        &pv.content,
+                        PatternContentView::Notes { steps, .. }
+                            if steps.iter().any(|s| s.overridden) && steps.iter().any(|s| s.inherited)
+                    )
+            }
+            _ => false,
+        });
+        assert!(
+            var_ok,
+            "ChordVar must expose Variation overridden & inherited steps"
+        );
+        let px_var_dark = render_checked(gpu, "pat-10-variation-dark.png", &fv_var, &dark, 0.20);
+        render_checked(gpu, "pat-11-variation-light.png", &fv_var, &light, 0.20);
+        assert!(frame_diff_ratio(&px_sparse_dark, &px_var_dark) > 0.005);
+        app.set_zoomed(false);
 
         // 6. Fuzzy Action Palette: empty, fuzzy filtered (Dark & Light), CMD passthrough
         app.open_palette_view("");
@@ -396,7 +463,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.set_edit_mode(false).unwrap();
 
         // 8. Picker active searching vs committed filter + LiveTiming::Cycle Chrome pill
-        let pat_id = app.project().patterns[0].id;
+        let node0_id = app.project().nodes[0].id;
         app.press_keys([cadence_app::KeyStep::text("tQ/bar")])
             .unwrap();
         let fv_pick_search = app.frame_view(&snap, STATUS);
@@ -428,14 +495,14 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.press_keys(["Esc", "Esc"]).unwrap();
 
         app.apply(Action::SetTiming {
-            launch: Some(Boundary::Cycle { pattern: pat_id }),
+            launch: Some(Boundary::Cycle { node: node0_id }),
             edits: Some(EditTiming::Launch),
             late_tolerance_steps: None,
         })
         .unwrap();
         assert_eq!(
             app.project().timing.launch,
-            Boundary::Cycle { pattern: pat_id }
+            Boundary::Cycle { node: node0_id }
         );
 
         // 9. Pattern Derive 16-ops overlay (with Cycle pill active in Chrome)
@@ -565,7 +632,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         io.set_home_dir("/virtual/home");
         io.insert_file(
             "/virtual/studio/session.json",
-            b"{\"title\":\"Afterglow\",\"bpm\":128.0,\"bars\":16,\"instruments\":[],\"patterns\":[]}",
+            b"{\"version\":2,\"title\":\"Afterglow\",\"bpm\":128.0,\"bars\":16,\"instruments\":[],\"nodes\":[]}",
         );
         io.insert_file("/virtual/studio/LiveJam.take.jsonl", b"{}\n");
         io.create_dir("/virtual/studio/archive");
@@ -778,27 +845,30 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
 }
 
 #[test]
-fn gpu_renders_part_chain_rows_and_the_add_transform_form() {
+fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
 
         let mut app =
-            App::new_in_memory(Project::empty(), PathBuf::from("part_chain.json")).unwrap();
-        app.apply(Action::PlacedPart {
+            App::new_in_memory(Project::empty(), PathBuf::from("lane_placement_chain.json"))
+                .unwrap();
+        app.apply(Action::PlacedLane {
             name: "Ghost".into(),
             sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-            notes: degree_steps(&[Some(0), None, None, None]),
+            length_steps: 4,
+            events: degree_events(&[Some(0), None, None, None]),
             start_step: 0,
-            length_steps: None,
-            transpose: None,
-            velocity_scale: None,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
         })
         .unwrap();
-        app.apply(Action::PlacedPart {
+        app.apply(Action::PlacedLane {
             name: "Hats".into(),
             sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-            notes: degree_steps(&[
+            length_steps: 8,
+            events: degree_events(&[
                 Some(0),
                 None,
                 Some(0),
@@ -809,75 +879,161 @@ fn gpu_renders_part_chain_rows_and_the_add_transform_form() {
                 None,
             ]),
             start_step: 0,
-            length_steps: None,
-            transpose: None,
-            velocity_scale: None,
-        })
-        .unwrap();
-        let ghost_id = part_id_named(&app, "Ghost");
-        let hats_id = part_id_named(&app, "Hats");
-        app.apply(Action::Wrap {
-            site: ChainSite::Part(hats_id),
-            kind: PatternKind::TimeScale {
-                source: 0,
-                num: 3,
-                den: 1,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots {
+                transpose: Some(12),
+                dynamics: Some(0.85),
+                feel: Some(0.18),
             },
-            name: None,
         })
         .unwrap();
-        let time_scale_id = pattern_id_named(&app, "Hats motif time scale");
-        app.apply(Action::UpdatePart {
-            part: ghost_id,
-            pattern: Some(time_scale_id),
-            instrument: None,
-            transpose: None,
-            velocity_scale: None,
+        app.apply(Action::CreateNode {
+            name: Some("CtrlSweep".into()),
+            body: NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Ramp,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.4,
+                }],
+            },
+        })
+        .unwrap();
+        let sweep_id = node_id_named(&app, "CtrlSweep");
+        let ghost_lane = lane_id_named(&app, "Ghost");
+        let hats_lane = lane_id_named(&app, "Hats");
+        let hats_placement = app.lane(hats_lane).unwrap().placements[0].id;
+
+        // Named shared TimeScale transform (`×2`), bypassed Velocity stage (`BYP`),
+        // and an unresolved Control stage (`⚠ CTRL` + warning banner).
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(hats_placement),
+            transform: TransformOp::TimeScale { num: 3, den: 1 },
+            side: Vec::new(),
+            name: Some("TripletDrive".into()),
+        })
+        .unwrap();
+        let triplet_id = node_id_named(&app, "TripletDrive");
+        app.apply(Action::AddLaunchable {
+            lane: ghost_lane,
+            entry: cadence_core::material::Launchable::new(triplet_id),
         })
         .unwrap();
         app.apply(Action::Wrap {
-            site: ChainSite::Part(hats_id),
-            kind: PatternKind::Chance {
-                source: 0,
-                probability: 0.30,
-                seed: 1,
-            },
-            name: None,
+            site: ChainSite::Placement(hats_placement),
+            transform: TransformOp::Velocity { scale: 0.72 },
+            side: Vec::new(),
+            name: Some("VelDip".into()),
         })
         .unwrap();
+        let vel_id = node_id_named(&app, "VelDip");
+        app.apply(Action::SetNodeBypass {
+            node: vel_id,
+            bypassed: true,
+        })
+        .unwrap();
+        app.apply(Action::Wrap {
+            site: ChainSite::Placement(hats_placement),
+            transform: TransformOp::Control {
+                target: "missing_param".into(),
+            },
+            side: vec![sweep_id],
+            name: Some("BadCtrl".into()),
+        })
+        .unwrap();
+        // Set ContextMode::Own on the placement so ContextMode renders visibly in Placement detail.
+        let mut p_edit = app.lane(hats_lane).unwrap().placements[0].clone();
+        p_edit.context = ContextMode::Own;
+        app.apply(Action::Edit {
+            edit: cadence_core::material::Edit::PutPlacement {
+                lane: hats_lane,
+                placement: p_edit,
+            },
+        })
+        .unwrap();
+
         let snap = build_snapshot(app.project(), 4);
 
-        // 1. Part deck: the chain under the part, source first, with the cursor on a transform.
-        app.open_part(hats_id).unwrap();
+        // 1. Placement Detail deck: ContextMode, VoiceSlots, BYP / ×2 / ⚠ CTRL pills + warning banner.
+        app.open_placement(hats_placement).unwrap();
         let chain_idx = app
             .control_descriptors()
             .iter()
             .rposition(|c| matches!(c.target, ControlTarget::Chain { .. }))
             .expect("chain transform row");
         app.select_control(chain_idx);
-        let fv_chain = app.frame_view(&snap, STATUS);
-        let rows: Vec<_> = app
-            .control_descriptors()
-            .into_iter()
-            .filter(|c| matches!(c.target, ControlTarget::Chain { .. }))
-            .map(|c| c.display)
-            .collect();
-        assert_eq!(
-            rows,
-            ["Notes", "Time scale ×3 · 2 readers", "Chance 30%"],
-            "the chain lists the source first and counts readers of a shared transform"
+        let fv_place = app.frame_view(&snap, STATUS);
+        let obj_place = fv_place
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Object(o) => Some(o),
+                _ => None,
+            })
+            .expect("Placement ObjectDeckView");
+        assert!(
+            !obj_place.warnings.is_empty(),
+            "unresolved Control transform must surface warnings on Placement detail"
         );
-        let px_chain = render_checked(gpu, "part-01-chain-dark.png", &fv_chain, &dark, 0.10);
-        render_checked(gpu, "part-02-chain-light.png", &fv_chain, &light, 0.10);
+        assert!(
+            obj_place
+                .controls
+                .iter()
+                .any(|c| c.driver_pills.iter().any(|p| p == "BYP")),
+            "bypassed Velocity stage must show BYP pill"
+        );
+        assert!(
+            obj_place
+                .controls
+                .iter()
+                .any(|c| c.driver_pills.iter().any(|p| p.starts_with('×'))),
+            "shared TripletDrive stage must show pointer-count badge"
+        );
+        assert!(
+            obj_place
+                .controls
+                .iter()
+                .any(|c| c.driver_pills.iter().any(|p| p == "⚠ CTRL")),
+            "unresolved Control stage must show ⚠ CTRL pill"
+        );
+        let px_place_dark = render_checked(
+            gpu,
+            "detail-01-placement-warnings-dark.png",
+            &fv_place,
+            &dark,
+            0.12,
+        );
+        render_checked(
+            gpu,
+            "detail-02-placement-warnings-light.png",
+            &fv_place,
+            &light,
+            0.12,
+        );
 
-        // 2. `d` opens the transform form with no name and no main input to fill in.
+        // 2. Lane Detail deck (`DeckKind::Lane`) with VoiceSlots, launch slots, chain, and preview.
+        app.open_lane(hats_lane).unwrap();
+        let fv_lane = app.frame_view(&snap, STATUS);
+        let px_lane = render_checked(gpu, "detail-03-lane-chain-dark.png", &fv_lane, &dark, 0.12);
+        assert!(frame_diff_ratio(&px_place_dark, &px_lane) > 0.005);
+
+        // 3. `d` on Placement detail opens the Add Transform authoring overlay.
+        app.open_placement(hats_placement).unwrap();
         app.press_keys(["d"]).unwrap();
         let fv_form = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_form.overlay,
-            Some(OverlayView::Authoring(ref draft)) if draft.title.starts_with("ADD TRANSFORM · Hats")
+            Some(OverlayView::Authoring(ref draft)) if draft.title.starts_with("ADD TRANSFORM")
         ));
-        let px_form = render_checked(gpu, "part-03-add-transform-form.png", &fv_form, &dark, 0.15);
-        assert!(frame_diff_ratio(&px_chain, &px_form) > 0.01);
+        let px_form = render_checked(
+            gpu,
+            "detail-04-add-transform-form.png",
+            &fv_form,
+            &dark,
+            0.15,
+        );
+        assert!(frame_diff_ratio(&px_place_dark, &px_form) > 0.01);
     });
 }

@@ -28,9 +28,11 @@ use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MixerSlot, RackTab, Workspace,
 };
-use cadence_core::material::{Id, PatternKind, PhaseMode, Project, ValuePoint, ValueUnit};
+use cadence_core::material::{
+    ContextMode, Id, NodeBody, PhaseMode, Project, ValuePoint, ValueUnit, VoiceSlots,
+};
 use cadence_core::mixer::{Channel, ChannelKind, ChannelRef};
-use cadence_core::music::{Pitch, Step};
+use cadence_core::music::NoteEvent;
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackTemplate};
 
@@ -49,17 +51,11 @@ fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
-fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+fn note_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
     degrees
         .iter()
-        .map(|deg| match deg {
-            Some(d) => Step {
-                active: true,
-                pitch: Pitch::degree(*d),
-                ..Step::default()
-            },
-            None => Step::default(),
-        })
+        .enumerate()
+        .filter_map(|(step, deg)| deg.map(|d| NoteEvent::degree(step as u32, d)))
         .collect()
 }
 
@@ -172,14 +168,14 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     let synth_id = app.project().instruments[0].id;
     let motif_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
+        .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::CreatePattern {
-        name: "Sweep".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Sweep".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -196,15 +192,15 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
         },
     })
     .unwrap();
-    let sweep_id = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "HatRhy".into(),
-        kind: PatternKind::Rhythm {
+    let sweep_id = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("HatRhy".into()),
+        body: NodeBody::Rhythm {
             steps: (0..16).map(|i| i % 2 == 0).collect(),
         },
     })
     .unwrap();
-    let hat_id = app.selected_pattern.unwrap();
+    let hat_id = app.selected_node.unwrap();
     app.apply(Action::CreateInstrument {
         name: "Kit".into(),
         sound: SoundChoice::Template(RackTemplate::Kit),
@@ -234,18 +230,15 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     .unwrap();
 
     // Pattern: Notes, Values, Rhythm
-    app.apply(Action::SelectPattern { pattern: motif_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "p"]).unwrap();
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Pattern(Notes)");
 
-    app.apply(Action::SelectPattern { pattern: sweep_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: sweep_id }).unwrap();
     app.press_keys(["g", "p"]).unwrap();
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Pattern(Values)");
 
-    app.apply(Action::SelectPattern { pattern: hat_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: hat_id }).unwrap();
     app.press_keys(["g", "p"]).unwrap();
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Pattern(Rhythm)");
 
@@ -298,10 +291,10 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
     );
     app.set_rack_tab(RackTab::Panel);
 
-    // Part, Arrange, Placement, Macros, Bank, Graph, MIDI
-    let part_id = app.project().parts[0].id;
-    app.open_part(part_id).unwrap();
-    assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Detail::Part");
+    // Lane, Arrange, Placement, Macros, Bank, Graph, MIDI
+    let lane_id = app.project().lanes[0].id;
+    app.open_lane(lane_id).unwrap();
+    assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Detail::Lane");
 
     app.press_keys(["g", "a"]).unwrap();
     assert_normal_navigation_and_unassigned_keys_never_mutate(&mut app, "Arrange");
@@ -428,26 +421,37 @@ fn normal_mode_navigation_and_unassigned_chords_never_mutate_across_every_deck_a
 #[test]
 fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     let (_dir, mut app) = temp_demo_app("pattern_edit_mode.json");
-    app.apply(Action::CreatePattern {
-        name: "ChordLab".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, None, None, None, None, None, None]),
+    app.apply(Action::CreateNode {
+        name: Some("ChordLab".into()),
+        body: NodeBody::Notes {
+            length_steps: 8,
+            events: note_events(&[Some(1), None, None, None, None, None, None, None]),
         },
     })
     .unwrap();
     app.press_keys(["g", "p"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
 
-    let pat_id = app
+    let node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "ChordLab")
+        .find(|n| n.name_str() == Some("ChordLab"))
         .unwrap()
         .id;
-    let read_step = |app: &App, idx: usize| match &app.project().pattern(pat_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[idx].clone(),
-        _ => panic!("expected Notes pattern"),
+    let read_events = |app: &App, idx: u32| -> Vec<NoteEvent> {
+        match &app.project().node(node_id).unwrap().body {
+            NodeBody::Notes { events, .. } => {
+                events.iter().filter(|e| e.step == idx).cloned().collect()
+            }
+            _ => panic!("expected Notes node"),
+        }
+    };
+    let read_first = |app: &App, idx: u32| -> NoteEvent {
+        read_events(app, idx)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("expected note on step {idx}"))
     };
 
     // Enter Mode::Edit (`e`): `UiModeKind::Edit` is active in both App and FrameView chrome.
@@ -459,16 +463,16 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     // `o` stacks a chord tone (+2 degrees -> 3rd) and stays in EDIT.
     app.press_keys(["o"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
-    assert_eq!(read_step(&app, 0).chord.len(), 1);
+    assert_eq!(read_first(&app, 0).chord.len(), 1);
     assert_eq!(
-        read_step(&app, 0).chord[0].pitch,
+        read_first(&app, 0).chord[0].pitch,
         cadence_core::music::Pitch::degree(3)
     );
 
     // Stack a 3rd voice (`o` -> 5th) and transpose it down 1 octave (`J`) below root.
     app.press_keys(["o", "J"]).unwrap();
     assert_eq!(
-        read_step(&app, 0).chord[1].pitch,
+        read_first(&app, 0).chord[1].pitch,
         cadence_core::music::Pitch::degree(-2)
     );
     assert_eq!(app.mode_name(), "EDIT");
@@ -496,14 +500,14 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
 
     // Re-enter Mode::Edit (`e`) to sculpt ONLY the selected root voice:
     // k pitch +1, ] accidental +1, l gate +0.25, L gate +1.0, . velocity +5%, c condition.
-    let low_before = read_step(&app, 0).chord[1];
-    let high_before = read_step(&app, 0).chord[0];
-    let gate_before = read_step(&app, 0).gate;
-    let vel_before = read_step(&app, 0).velocity;
-    assert!(read_step(&app, 0).condition.is_always());
+    let low_before = read_first(&app, 0).chord[1];
+    let high_before = read_first(&app, 0).chord[0];
+    let gate_before = read_first(&app, 0).gate;
+    let vel_before = read_first(&app, 0).velocity;
+    assert!(read_first(&app, 0).condition.is_always());
 
     app.press_keys(["e", "k", "]", "l", "L", ".", "c"]).unwrap();
-    let after = read_step(&app, 0);
+    let after = read_first(&app, 0);
     assert_eq!(
         after.pitch,
         cadence_core::music::Pitch::Degree {
@@ -520,41 +524,46 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
     // `[` flattens accidental back to 0; `C` cycles condition backwards to Always.
     app.press_keys(["[", "C"]).unwrap();
     assert_eq!(
-        read_step(&app, 0).pitch,
+        read_first(&app, 0).pitch,
         cadence_core::music::Pitch::degree(2)
     );
-    assert!(read_step(&app, 0).condition.is_always());
+    assert!(read_first(&app, 0).condition.is_always());
 
-    // `m` mutes/rests the step preserving pitch & chord, and `m` again restores it.
+    // `m` toggles the step to rest (empty) and back to an active note; undo restores the 3-voice chord.
     app.press_keys(["m"]).unwrap();
-    assert!(!read_step(&app, 0).active);
-    assert_eq!(read_step(&app, 0).chord.len(), 2);
+    assert!(read_events(&app, 0).is_empty());
     app.press_keys(["m"]).unwrap();
-    assert!(read_step(&app, 0).active);
+    assert!(!read_events(&app, 0).is_empty());
+    app.press_keys(["u", "u"]).unwrap();
+    assert_eq!(read_first(&app, 0).chord.len(), 2);
 
     // Exit to Normal, select root voice (Voice 2/3), then `e` -> `i` switches directly into
     // STEP INSERT (preserving sibling chord voices).
-    app.press_keys(["Esc", "k", "e", "i"]).unwrap();
+    app.press_keys(["Esc"]).unwrap();
+    while !get_readout(&app).starts_with("Voice 2/3") {
+        app.press_keys(["k"]).unwrap();
+    }
+    app.press_keys(["e", "i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
     app.press_keys(["3"]).unwrap(); // sets selected voice (root) to degree 3, advances to step 1
     send_key(&mut app, KeyCode::Esc);
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(
-        read_step(&app, 0).pitch,
+        read_first(&app, 0).pitch,
         cadence_core::music::Pitch::degree(3)
     );
     assert_eq!(
-        read_step(&app, 0).chord.len(),
+        read_first(&app, 0).chord.len(),
         2,
         "`i` Step Insert must preserve sibling chord tones"
     );
 
     // `;` repeats last edit on step 1.
     assert_eq!(app.cursor, 1);
-    assert!(!read_step(&app, 1).active);
+    assert!(read_events(&app, 1).is_empty());
     app.press_keys([";"]).unwrap();
     assert!(
-        read_step(&app, 1).active,
+        !read_events(&app, 1).is_empty(),
         "`;` must repeat last pattern step edit"
     );
 
@@ -579,11 +588,10 @@ fn edit_mode_pattern_notes_sculpting_chords_insert_and_repeat_last() {
         app.press_keys(["j"]).unwrap();
     }
     app.press_keys(["x"]).unwrap();
-    assert!(read_step(&app, 0).active);
-    assert_eq!(read_step(&app, 0).chord.len(), 1);
+    assert!(!read_events(&app, 0).is_empty());
+    assert_eq!(read_first(&app, 0).chord.len(), 1);
     app.press_keys(["X"]).unwrap();
-    assert!(!read_step(&app, 0).active);
-    assert!(read_step(&app, 0).chord.is_empty());
+    assert!(read_events(&app, 0).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -642,24 +650,25 @@ fn edit_mode_key_repeat_coalesces_into_single_undo_and_respects_from_here_fork()
     assert_eq!(app.mode_name(), "NORMAL");
 
     // 2. Pattern Notes in Mode::Edit: `k` Press + 3 Repeats -> ONE `u` restores!
-    app.apply(Action::CreatePattern {
-        name: "CoalesceMel".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, None, None]),
+    app.apply(Action::CreateNode {
+        name: Some("CoalesceMel".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: note_events(&[Some(1), None, None, None]),
         },
     })
     .unwrap();
     app.press_keys(["g", "p", "e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
-    let pat_id = app
+    let node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "CoalesceMel")
+        .find(|n| n.name_str() == Some("CoalesceMel"))
         .unwrap()
         .id;
-    let deg = |app: &App| match &app.project().pattern(pat_id).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].pitch,
+    let deg = |app: &App| match &app.project().node(node_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().pitch,
         _ => panic!("expected Notes"),
     };
     let d0 = deg(&app);
@@ -681,9 +690,9 @@ fn edit_mode_key_repeat_coalesces_into_single_undo_and_respects_from_here_fork()
     send_key(&mut app, KeyCode::Char('k'));
     assert!(!app.from_here, "From-Here consumes on first coalesced edit");
     send_key(&mut app, KeyCode::Char('k'));
-    let active_pat = app.selected_pattern.unwrap();
-    let active_deg = match &app.project().pattern(active_pat).unwrap().kind {
-        PatternKind::Notes { steps } => steps[0].pitch,
+    let active_node = app.selected_node.unwrap();
+    let active_deg = match &app.project().node(active_node).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().pitch,
         _ => panic!("expected Notes"),
     };
     assert_eq!(active_deg, d0.shifted_degrees(2));
@@ -723,7 +732,7 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
         .find(|c| c.kind == ChannelKind::Return)
         .unwrap()
         .id;
-    let part_id = app.project().parts[0].id;
+    let lane_id = app.project().lanes[0].id;
     app.apply(Action::AddEffect {
         channel: ChannelRef::Channel(audio_id),
         kind: "filter".into(),
@@ -740,9 +749,9 @@ fn edit_mode_mixer_sculpting_reorder_reset_exact_value_and_row_walking() {
         amount: Some(0.35),
     })
     .unwrap();
-    app.apply(Action::CreateDuck {
+    app.apply(Action::AddDuck {
         name: "Pump".into(),
-        source_part: part_id,
+        source_lane: lane_id,
         target: ChannelRef::Channel(audio_id),
         depth: 0.40,
         recovery_ms: 160.0,
@@ -1124,9 +1133,9 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     assert_eq!(app.mode_name(), "PICK", "`&` on Macros opens Links picker");
     send_key(&mut app, KeyCode::Esc);
 
-    app.press_keys(["e", "L"]).unwrap(); // dial +10%
+    app.press_keys(["e", "L"]).unwrap(); // dial +5%
     assert_eq!(app.mode_name(), "EDIT");
-    assert!(app.project().macros[0].value > 0.05);
+    assert!((app.project().macros[0].value - 0.05).abs() < 1e-4);
     app.press_keys(["Backspace"]).unwrap(); // reset dial -> 0%
     assert!(app.project().macros[0].value.abs() < 1e-4);
     send_key(&mut app, KeyCode::Enter);
@@ -1154,37 +1163,32 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     // --- Arrange Placements: `e` EDIT (`l` move start +4, `.`/`,` resize ±4, `j` move lane) ---
     let motif_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
+        .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::CreatePart {
-        name: "KitPart".into(),
-        pattern: motif_id,
-        instrument: kit_id,
-        transpose: None,
-        velocity_scale: None,
-    })
-    .unwrap();
-    let kit_part_id = app.project().parts.last().unwrap().id;
     app.apply(Action::CreateLane {
         name: "FreeLaneA".into(),
+        instrument: kit_id,
     })
     .unwrap();
     let lane_a = app.project().lanes.last().unwrap().id;
     app.apply(Action::CreateLane {
         name: "FreeLaneB".into(),
+        instrument: kit_id,
     })
     .unwrap();
     let lane_b = app.project().lanes.last().unwrap().id;
-    app.apply(Action::Place {
-        part: kit_part_id,
+    app.apply(Action::PlaceNode {
         lane: lane_a,
+        node: motif_id,
         start_step: 16,
         length_steps: 64,
         phase: PhaseMode::Song,
         offset_steps: 0,
+        context: ContextMode::default(),
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     let pl_id = app.project().lane(lane_a).unwrap().placements[0].id;
@@ -1227,9 +1231,9 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     }
 
     // --- Pattern Values: `e` EDIT (`K` raises value coarsely, `l` slides breakpoint +1) ---
-    app.apply(Action::CreatePattern {
-        name: "EnvVal".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("EnvVal".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -1249,13 +1253,13 @@ fn edit_mode_rack_macros_arrange_values_links_and_overlays() {
     app.press_keys(["g", "p", "e", "K"]).unwrap();
     let v_after = match &app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "EnvVal")
+        .find(|n| n.name_str() == Some("EnvVal"))
         .unwrap()
-        .kind
+        .body
     {
-        PatternKind::Values { points, .. } => points[0].value,
+        NodeBody::Values { points, .. } => points[0].value,
         _ => panic!("expected Values"),
     };
     assert!(v_after > 0.25);
@@ -1451,9 +1455,9 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     // Bank Parts: `0`/`G` navigate lanes without mutating Material cursor, and `Shift+Enter` launches immediately!
     send_mod(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
     assert!(app.bank_focused());
-    let pat_before = app.selected_pattern;
+    let node_before = app.selected_node;
     app.press_keys(["G", "0"]).unwrap();
-    assert_eq!(app.selected_pattern, pat_before);
+    assert_eq!(app.selected_node, node_before);
     send_mod(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
     let lane0 = app.project().lanes[0].id;
     assert!(

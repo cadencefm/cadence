@@ -509,14 +509,7 @@ fn draw_macro_card(
 }
 
 fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
-    match kind {
-        MacroTargetKind::Rack | MacroTargetKind::Module => theme.accent.routing,
-        MacroTargetKind::Cable => theme.accent.jam,
-        MacroTargetKind::Zone => theme.accent.focus,
-        MacroTargetKind::Effect => theme.accent.modulation,
-        MacroTargetKind::Channel => theme.accent.playhead,
-        MacroTargetKind::Send => theme.accent.warning_key,
-    }
+    theme.macro_target_color(kind)
 }
 
 fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, theme: &Theme) {

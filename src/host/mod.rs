@@ -395,7 +395,7 @@ fn sync_audio_runtime(
             note.midi,
             note.velocity,
             note.sustain,
-            note.part_id,
+            note.lane_id,
         );
     }
     for note in &out.live_notes_off {
@@ -552,10 +552,10 @@ mod tests {
     use super::*;
     use cadence_app::{Action, ExportMode, ExportRequest};
     use cadence_core::material::{
-        Edit, InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement, Project,
+        Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project,
     };
     use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::Step;
+    use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 
@@ -584,23 +584,19 @@ mod tests {
             channel: 1,
             rack,
         });
-        let mut steps = vec![Step::default(); 16];
-        for i in (0..16).step_by(4) {
-            steps[i] = Step {
-                active: true,
-                pitch: cadence_core::music::Pitch::degree(1),
-                velocity: 0.9,
-                gate: 1.0,
-                ..Step::default()
-            };
-        }
-        proj.patterns.push(Pattern {
-            id: 1,
-            name: "Beat".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        proj.parts.push(Part::new(1, "BeatPart", 1, 1));
-        let mut lane = Lane::new(1, "Hits");
+        let events: Vec<NoteEvent> = (0..16)
+            .step_by(4)
+            .map(|i| NoteEvent::degree(i, 1).with_velocity(0.9).with_gate(1.0))
+            .collect();
+        proj.nodes.push(Node::named(
+            1,
+            "Beat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(1, "Hits", 1);
         lane.placements.push(Placement::new(1, 1, 0, 32));
         proj.lanes.push(lane);
 
@@ -616,10 +612,6 @@ mod tests {
         app.advance(16);
         app.apply(Action::Edit {
             edit: Edit::RemoveLane { id: 1 },
-        })
-        .unwrap();
-        app.apply(Action::Edit {
-            edit: Edit::RemovePart { id: 1 },
         })
         .unwrap();
         app.apply(Action::Edit {

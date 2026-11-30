@@ -171,12 +171,13 @@ impl App {
             .live
             .boundary(self.doc.project(), self.doc.project().timing.launch)?;
         let segment = Segment::new(at, start, Some((start, len)), self.end_rule());
-        self.live
+        let pending_id = self
+            .live
             .enqueue(at, Change::Timeline { segment }, label.clone());
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label);
+        self.status = self.describe_landing(&label, pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()

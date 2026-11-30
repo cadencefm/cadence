@@ -29,7 +29,7 @@ impl App {
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
         // The written value of a macro that a curve drives is not what is heard: say so.
         let slot = usize::from(index) + 1;
-        let label = match self.driven_now(ModulationTarget::Macro { index }) {
+        let label = match self.driven_now(ParamAddress::Macro { index }) {
             Some(driven) => format!(
                 "M{slot} {name} written as {:.0}% · {} plays over it (e rides it live)",
                 value * 100.0,
@@ -46,15 +46,16 @@ impl App {
     }
 
     /// Set a macro by hand, from its dial, its value field or a knob: a macro that a
-    /// curve drives is ridden with a live value, and any other has its value edited.
+    /// curve/section drives (or already has a live value) is ridden with a live value,
+    /// and any other has its value edited.
     pub(crate) fn set_macro_by_hand(
         &mut self,
         index: u8,
         value: f32,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let target = ModulationTarget::Macro { index };
-        if !self.doc.project().is_driven(target) {
+        let target = ParamAddress::Macro { index };
+        if !self.doc.project().is_driven(target) && self.live.live_value(target).is_none() {
             return self.commit_macro_value(index, value, coalesce);
         }
         let name = self
@@ -69,11 +70,13 @@ impl App {
         )
     }
 
-    /// Where Project Macro `index` is now: where it is driven to if a curve drives it,
+    /// Where Project Macro `index` is now: where it is live or driven to if active/driven,
     /// otherwise its written value.
     pub(crate) fn macro_position(&self, index: u8) -> f32 {
-        self.driven_now(ModulationTarget::Macro { index })
-            .map(|driven| driven.value)
+        let target = ParamAddress::Macro { index };
+        self.live
+            .live_value(target)
+            .or_else(|| self.driven_now(target).map(|driven| driven.value))
             .or_else(|| self.doc.project().macro_control(index).map(|m| m.value))
             .unwrap_or(0.0)
     }
@@ -109,7 +112,12 @@ impl App {
         );
         let binding = MacroBinding::new(target, min, max);
         binding.validate()?;
-        self.doc.project().validate_macro_target(target)?;
+        ensure!(
+            !matches!(target, ParamAddress::Macro { .. }),
+            "Macro {} cannot bind to another Macro",
+            usize::from(index) + 1
+        );
+        self.doc.project().validate_address(target)?;
 
         let mut macro_control = self
             .doc
@@ -196,15 +204,33 @@ impl App {
             self.status = format!("Macro {} is already empty", usize::from(index) + 1);
             return Ok(Outcome::default());
         }
-        let mut edits: Vec<Edit> = self
-            .doc
-            .project()
+        let project = self.doc.project();
+        let target = ParamAddress::Macro { index };
+        let mut edits: Vec<Edit> = project
             .modulations
             .iter()
-            .filter(|m| m.target == ModulationTarget::Macro { index })
+            .filter(|m| m.target == target)
             .map(|m| Edit::RemoveModulation { id: m.id })
             .collect();
         let removed_mods = edits.len();
+        for section in &project.sections {
+            if section.values.iter().any(|(addr, _)| *addr == target) {
+                edits.push(Edit::SetSectionValue {
+                    section: section.id,
+                    address: target,
+                    value: None,
+                });
+            }
+        }
+        for instance in &project.instances {
+            if instance.values.iter().any(|(addr, _)| *addr == target) {
+                edits.push(Edit::SetInstanceValue {
+                    instance: instance.id,
+                    address: target,
+                    value: None,
+                });
+            }
+        }
         edits.push(Edit::RemoveMacro { index });
         let label = if removed_mods > 0 {
             format!(
@@ -378,7 +404,7 @@ impl App {
         self.commit(vec![Edit::PutMacro { macro_control: mac }], label)
     }
 
-    /// Direct-manipulate the focused Macro dial (`±2%` fine, `±10%` coarse) or binding range (`min`/`max`).
+    /// Direct-manipulate the focused Macro dial (`±1%` fine, `±5%` coarse via SPOT) or binding range (`min`/`max`).
     pub(crate) fn nudge_macro_focused(
         &mut self,
         direction: i8,
@@ -390,9 +416,12 @@ impl App {
         match self.view_state.macro_binding_cursor {
             None => {
                 let current = self.macro_position(slot);
-                let step = if coarse { 0.10 } else { 0.02 };
-                let next = (((current + f32::from(direction) * step) * 100.0).round() / 100.0)
-                    .clamp(0.0, 1.0);
+                let next = self.param_native_nudge_normalized(
+                    ParamAddress::Macro { index: slot },
+                    current,
+                    i32::from(direction),
+                    coarse,
+                );
                 self.apply_macro_nudge(slot, next, coalesce)
             }
             Some(b_idx) => {
@@ -440,7 +469,7 @@ impl App {
             None => {
                 let name = format!("M{}", usize::from(slot) + 1);
                 if let Some(released) =
-                    self.release_live_value(ModulationTarget::Macro { index: slot }, &name)?
+                    self.release_live_value(ParamAddress::Macro { index: slot }, &name)?
                 {
                     return Ok(released);
                 }
@@ -536,14 +565,18 @@ impl App {
                 }
             }
             // What is heard: a live value, the curve's value now, or the written value.
-            let position = match self.driven_now(ModulationTarget::Macro { index }) {
+            let target = ParamAddress::Macro { index };
+            let position = match self.driven_now(target) {
                 Some(driven) if driven.live => format!(
                     "live {:.0}% over {} · e + Bksp releases",
                     driven.value * 100.0,
                     driven.curve
                 ),
                 Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
-                None => format!("{:.0}%", mac.value * 100.0),
+                None => match self.live.live_value(target) {
+                    Some(v) => format!("live {:.0}% · e + Bksp releases", v * 100.0),
+                    None => format!("{:.0}%", mac.value * 100.0),
+                },
             };
             format!(
                 "M{} {} · {position} · {} binding{}",

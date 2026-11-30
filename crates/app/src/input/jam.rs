@@ -177,10 +177,10 @@ impl App {
             }
             KeyCode::Char(c @ '1'..='9') => {
                 let index = c as usize - '1' as usize;
-                Some(self.lane_part_at(lane, index).and_then(|part| {
+                Some(self.lane_launch_at(lane, index).and_then(|entry| {
                     self.apply(Action::Launch {
                         lane,
-                        part,
+                        entry,
                         at: None,
                     })
                 }))
@@ -189,21 +189,10 @@ impl App {
         }
     }
 
-    /// The instrument Jam and MIDI notes play: the named lane's playing (or
-    /// first) part, otherwise what you are on, otherwise the selected lane's.
+    /// The instrument Jam and MIDI notes play: the named lane's instrument,
+    /// otherwise what you are on, otherwise the selected lane's instrument.
     pub(crate) fn jam_instrument(&self) -> Option<Id> {
-        let lane_instrument = |lane: Id| {
-            self.live
-                .expected()
-                .iter()
-                .find(|a| a.lane == lane)
-                .and_then(|a| self.doc.project().part_instrument(a.part.part))
-                .or_else(|| {
-                    self.lane(lane)
-                        .and_then(|l| l.parts.first())
-                        .and_then(|p| self.doc.project().part_instrument(p.part))
-                })
-        };
+        let lane_instrument = |lane: Id| self.lane(lane).map(|l| l.instrument);
         self.input
             .focused_lane
             .and_then(lane_instrument)
@@ -238,9 +227,9 @@ impl App {
                 midi,
                 velocity,
                 sustain: sustain_notes,
-                part_id: self
-                    .selected_part
-                    .filter(|part| self.part(*part).is_some_and(|b| b.instrument == instrument)),
+                lane_id: self
+                    .focused_lane()
+                    .filter(|lane| self.lane(*lane).is_some_and(|l| l.instrument == instrument)),
             }],
             ..Outcome::default()
         }))

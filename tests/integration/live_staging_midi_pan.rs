@@ -7,8 +7,7 @@ use cadence_app::{
 };
 use cadence_core::live::{Change, StagedChange};
 use cadence_core::material::{
-    Boundary, Id, LanePart, Modulation, ModulationTarget, Pattern, PatternKind, PhaseMode, Project,
-    ValuePoint, ValueUnit,
+    Boundary, Id, Launchable, Modulation, Node, NodeBody, PhaseMode, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam, MixerParamTarget};
@@ -22,17 +21,17 @@ use std::sync::Arc;
 fn demo_app() -> App {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("live_staging.json")).unwrap();
     let drums = lane_id(&app, "Drums");
-    let kick = app
+    let pulse = app
         .project()
-        .parts
+        .nodes
         .iter()
-        .find(|p| p.name == "Kick")
+        .find(|n| n.name_str() == Some("Pulse"))
         .unwrap()
         .id;
-    app.apply(Action::AddLanePart {
+    app.apply(Action::AddLaunchable {
         lane: drums,
-        entry: LanePart {
-            part: kick,
+        entry: Launchable {
+            node: pulse,
             phase: PhaseMode::Restart,
             offset_steps: 0,
         },
@@ -106,10 +105,10 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
 
     // Start playing and launch Drums override now so we can stage releasing it.
     app.apply(Action::Play { playing: true }).unwrap();
-    let kick_lp = app.project().lane(drums).unwrap().parts[0];
+    let pulse_entry = app.project().lane(drums).unwrap().launch[0];
     app.apply(Action::Launch {
         lane: drums,
-        part: kick_lp,
+        entry: pulse_entry,
         at: Some(Boundary::Now),
     })
     .unwrap();
@@ -117,7 +116,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(app.live.lane_state(drums).is_some());
     assert!(app.live.pending.is_empty());
 
-    // 2. Enter staging via `S`, queue Launch (Lead part 2), Release (Drums), Mute (Bass),
+    // 2. Enter staging via `S`, queue Launch (Lead slot 2), Release (Drums), Mute (Bass),
     // Solo (Lead), and Section jump (Alt-2 -> Motion).
     let rev_before = app.revision();
     keys(
@@ -274,7 +273,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
             },
             StagedChange::Launch {
                 lane: lead,
-                part: app.project().lane(lead).unwrap().parts[0],
+                entry: app.project().lane(lead).unwrap().launch[0],
             },
         ]
     );
@@ -430,24 +429,21 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     })
     .unwrap();
 
-    let cutoff_target = ModulationTarget::Instrument {
-        instrument: inst_id,
-        parameter: saw_cutoff_param,
-    };
+    let cutoff_target = ParamAddress::from_instrument(inst_id, saw_cutoff_param);
     let cutoff_mod = app
         .project()
         .modulations
         .iter()
         .find(|m| m.target == cutoff_target)
         .expect("lazy Rack Filter Cutoff modulation created");
-    let PatternKind::Values {
+    let NodeBody::Values {
         unit,
         period,
         mode,
         points,
-    } = &app.project().pattern(cutoff_mod.pattern).unwrap().kind
+    } = &app.project().node(cutoff_mod.node).unwrap().body
     else {
-        panic!("expected Values pattern");
+        panic!("expected Values node");
     };
     assert_eq!(*unit, ValueUnit::Normalized);
     assert_eq!(*mode, ValueMode::Ramp);
@@ -464,7 +460,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .iter()
         .any(|l| { l.target == saw_cutoff_param && (l.values[8] - 1.0).abs() < 1e-3 }));
 
-    // Undo once: coalesced CC pass reverts atomically (removes lazy pattern + modulation)!
+    // Undo once: coalesced CC pass reverts atomically (removes lazy node + modulation)!
     app.apply(Action::Undo).unwrap();
     assert!(
         !app.project()
@@ -483,9 +479,9 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     .unwrap();
     assert!(app.project().modulations.iter().any(|m| {
         m.target
-            == ModulationTarget::Effect {
+            == ParamAddress::Effect {
                 device: delay_dev_id,
-                parameter: EffectParam::Feedback,
+                param: EffectParam::Feedback,
             }
     }));
 
@@ -498,21 +494,25 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     .unwrap();
     let bass_ch_id = app.project().mixer.channels[1].id;
     assert!((app.project().channel(bass_ch_id).unwrap().strip.gain - 1.0).abs() < 1e-6);
-    assert!(app
-        .project()
-        .modulations
-        .iter()
-        .any(|m| { m.target == ModulationTarget::ChannelGain { channel: bass_ch } }));
+    assert!(app.project().modulations.iter().any(|m| {
+        m.target
+            == ParamAddress::Channel {
+                channel: bass_ch,
+                param: ChannelParam::Gain,
+            }
+    }));
     app.apply(Action::Undo).unwrap();
     assert!(
         (app.project().channel(bass_ch_id).unwrap().strip.gain - orig_bass_gain).abs() < 1e-6,
         "undoing lazy ChannelGain recording must restore original strip trim"
     );
-    assert!(!app
-        .project()
-        .modulations
-        .iter()
-        .any(|m| { m.target == ModulationTarget::ChannelGain { channel: bass_ch } }));
+    assert!(!app.project().modulations.iter().any(|m| {
+        m.target
+            == ParamAddress::Channel {
+                channel: bass_ch,
+                param: ChannelParam::Gain,
+            }
+    }));
 
     // 4. MasterGain CC recording.
     app.handle_midi(MidiMessage::Control {
@@ -523,8 +523,9 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     .unwrap();
     assert!(app.project().modulations.iter().any(|m| {
         m.target
-            == ModulationTarget::ChannelGain {
+            == ParamAddress::Channel {
                 channel: ChannelRef::Master,
+                param: ChannelParam::Gain,
             }
     }));
 
@@ -534,13 +535,11 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         value: 4096,
     })
     .unwrap();
-    assert!(app.project().modulations.iter().any(|m| {
-        m.target
-            == ModulationTarget::Instrument {
-                instrument: inst_id,
-                parameter: saw_res_param,
-            }
-    }));
+    assert!(app
+        .project()
+        .modulations
+        .iter()
+        .any(|m| m.target == ParamAddress::from_instrument(inst_id, saw_res_param)));
 
     // 6. ChannelPan CC recording + Chrome & MIDI Deck view indicators!
     app.handle_midi(MidiMessage::Control {
@@ -560,11 +559,16 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .project()
         .modulations
         .iter()
-        .find(|m| m.target == ModulationTarget::ChannelPan { channel: lead_ch })
+        .find(|m| {
+            m.target
+                == ParamAddress::Channel {
+                    channel: lead_ch,
+                    param: ChannelParam::Pan,
+                }
+        })
         .expect("lazy ChannelPan modulation created");
-    let PatternKind::Values { points, .. } = &app.project().pattern(pan_mod.pattern).unwrap().kind
-    else {
-        panic!("expected Values pattern");
+    let NodeBody::Values { points, .. } = &app.project().node(pan_mod.node).unwrap().body else {
+        panic!("expected Values node");
     };
     assert_eq!(points.len(), 2);
     assert!(points[0].value < 0.01);
@@ -595,12 +599,12 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
         music.sends.clear();
     }
     let lead_ch = ChannelRef::Channel(1);
-    let pat_id = project.max_id() + 1;
-    let mod_id = pat_id + 1;
-    project.patterns.push(Pattern {
-        id: pat_id,
-        name: "Lead Pan Sweep".into(),
-        kind: PatternKind::Values {
+    let node_id = project.max_id() + 1;
+    let mod_id = node_id + 1;
+    project.nodes.push(Node::named(
+        node_id,
+        "Lead Pan Sweep",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 64,
             mode: ValueMode::Ramp,
@@ -623,18 +627,22 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
                 },
             ],
         },
-    });
+    ));
     project.modulations.push(Modulation {
         id: mod_id,
         name: "Lead Auto Pan".into(),
-        target: ModulationTarget::ChannelPan { channel: lead_ch },
-        pattern: pat_id,
+        target: ParamAddress::Channel {
+            channel: lead_ch,
+            param: ChannelParam::Pan,
+        },
+        node: node_id,
     });
 
     // 1. Validate rejects missing channel IDs on ChannelPan.
     let mut bad = project.clone();
-    bad.modulations.last_mut().unwrap().target = ModulationTarget::ChannelPan {
+    bad.modulations.last_mut().unwrap().target = ParamAddress::Channel {
         channel: ChannelRef::Channel(9999),
+        param: ChannelParam::Pan,
     };
     assert!(bad.validate().is_err());
 
@@ -717,7 +725,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
         .unwrap();
     assert!(ch_r.effective_pan.unwrap() > 0.95);
 
-    // Graph deck connects Lead Pan Sweep pattern -> Lead Channel via Modulation edge!
+    // Graph deck connects Lead Pan Sweep node -> Lead Channel via Modulation edge!
     app.open_deck(DeckKind::Graph).unwrap();
     let fv_g = app.frame_view(&snap_right, "test");
     let graph = fv_g
@@ -728,13 +736,13 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
             _ => None,
         })
         .unwrap();
-    let pat_pos = graph
+    let node_pos = graph
         .columns
         .iter()
         .flat_map(|c| &c.nodes)
-        .find(|n| n.target == GraphTarget::Pattern(pat_id))
+        .find(|n| n.target == GraphTarget::Node(node_id))
         .map(|n| (n.col, n.row))
-        .expect("pan pattern node");
+        .expect("pan value node");
     let ch_pos = graph
         .columns
         .iter()
@@ -745,10 +753,10 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
     assert!(
         graph.edges.iter().any(|e| {
             e.kind == GraphEdgeKind::Modulation
-                && (e.from_col, e.from_row) == pat_pos
+                && (e.from_col, e.from_row) == node_pos
                 && (e.to_col, e.to_row) == ch_pos
         }),
-        "Graph must wire ChannelPan modulation pattern -> Channel"
+        "Graph must wire ChannelPan modulation node -> Channel"
     );
 }
 
@@ -853,10 +861,10 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
 
     // Launch Lead override so we have an active override to release.
     let lead_lane = lane_id(&app, "Lead");
-    let lead_part = app.project().lane(lead_lane).unwrap().parts[1];
+    let lead_entry = app.project().lane(lead_lane).unwrap().launch[1];
     app.apply(Action::Launch {
         lane: lead_lane,
-        part: lead_part,
+        entry: lead_entry,
         at: None,
     })
     .unwrap();
@@ -895,13 +903,13 @@ fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
     let mut overdub_proj = Project::demo();
     let ch_id = overdub_proj.mixer.channels[0].id;
     let ch_ref = ChannelRef::Channel(ch_id);
-    let pat_id = overdub_proj.max_id() + 1;
+    let node_id = overdub_proj.max_id() + 1;
     let mod_id = overdub_proj.max_id() + 2;
     overdub_proj.mixer.channels[0].strip.gain = 0.5;
-    overdub_proj.patterns.push(Pattern {
-        id: pat_id,
-        name: "GainMod".into(),
-        kind: PatternKind::Values {
+    overdub_proj.nodes.push(Node::named(
+        node_id,
+        "GainMod",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -910,12 +918,15 @@ fn midi_cc_overdub_resets_channel_strip_gain_to_unity() {
                 value: 0.8,
             }],
         },
-    });
+    ));
     overdub_proj.modulations.push(Modulation {
         id: mod_id,
         name: "Ch0 Gain".into(),
-        pattern: pat_id,
-        target: ModulationTarget::ChannelGain { channel: ch_ref },
+        node: node_id,
+        target: ParamAddress::Channel {
+            channel: ch_ref,
+            param: ChannelParam::Gain,
+        },
     });
     let mut overdub_app = App::new_in_memory(overdub_proj, "overdub.json".into()).unwrap();
     overdub_app.config.midi_mappings.push(MidiMapping {

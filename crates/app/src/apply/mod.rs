@@ -55,15 +55,18 @@ impl App {
             Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
             Action::SaveBundle { dir } => self.apply_save_bundle(dir),
             Action::SavePreset { instrument, path } => self.apply_save_preset(instrument, path),
-            Action::Inspect { pattern } => Ok(Outcome {
-                inspection: Some(self.inspect(pattern)),
+            Action::Inspect { node } => Ok(Outcome {
+                inspection: Some(self.inspect(node)),
                 ..Outcome::default()
             }),
-            Action::SelectPattern { pattern } => {
-                self.select_pattern(pattern)?;
+            Action::SelectNode { node } => {
+                self.select_node(node)?;
                 Ok(Outcome::default())
             }
-            Action::SelectLane { lane } => self.apply_select_lane(lane),
+            Action::SelectLane { lane } => {
+                self.open_lane(lane)?;
+                Ok(Outcome::default())
+            }
             Action::SelectPlacement { placement } => {
                 self.select_placement(placement)?;
                 Ok(Outcome::default())
@@ -80,10 +83,6 @@ impl App {
                 self.open_effect(device)?;
                 Ok(Outcome::default())
             }
-            Action::SelectPart { part } => {
-                self.open_part(part)?;
-                Ok(Outcome::default())
-            }
             Action::Edit { edit } => {
                 let label = self.describe_edit(&edit);
                 self.commit(vec![edit], label)
@@ -91,8 +90,41 @@ impl App {
             Action::Transaction { edits } => {
                 self.commit(edits, "Committed musical transaction".into())
             }
-            Action::CreatePattern { name, kind } => self.apply_create_pattern(name, kind),
-            Action::CreateLane { name } => self.apply_create_lane(name),
+            Action::CreateNode { name, body } => self.apply_create_node(name, body),
+            Action::RenameNode { node, name } => self.apply_rename_node(node, name),
+            Action::DeleteNode { node } => self.delete_node_safe(node),
+            Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
+            Action::SetNodeBypass { node, bypassed } => self.apply_set_node_bypass(node, bypassed),
+            Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
+            Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
+            Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),
+            Action::SetValueMode { node, mode } => self.set_value_mode(node, Some(mode)),
+            Action::VaryNode { base, name } => self.apply_vary_node(base, name),
+            Action::DetachNode { node, name } => self.apply_detach_node(node, name),
+            Action::SetVariationStep { node, step, events } => {
+                self.apply_set_variation_step(node, step, events)
+            }
+            Action::ForkNode { source, name } => self.apply_fork_node(source, name),
+            Action::FreezeNode {
+                source,
+                name,
+                start,
+                length,
+            } => self.apply_freeze_node(source, name, start, length),
+            Action::ExtractRhythm { source, name } => self.apply_extract_rhythm(source, name),
+            Action::ExtractContour { source, name } => self.apply_extract_contour(source, name),
+            Action::Wrap {
+                site,
+                transform,
+                side,
+                name,
+            } => self.apply_wrap(site, transform, side, name),
+            Action::Unwrap { site, stage } => self.apply_unwrap(site, stage),
+            Action::ReorderChain {
+                site,
+                stage,
+                direction,
+            } => self.apply_reorder_chain(site, stage, direction),
             Action::CreateInstrument {
                 name,
                 sound,
@@ -101,52 +133,55 @@ impl App {
                 let rack = self.materialize_sound_choice(&sound, false)?;
                 self.create_instrument(name, rack, channel)
             }
-            Action::CreatePart {
-                name,
-                pattern,
-                instrument,
-                transpose,
-                velocity_scale,
-            } => self.apply_create_part(name, pattern, instrument, transpose, velocity_scale),
-            Action::Place {
-                part,
+            Action::CreateLane { name, instrument } => self.apply_create_lane(name, instrument),
+            Action::UpdateLane {
                 lane,
+                instrument,
+                voice,
+            } => self.apply_update_lane(lane, instrument, voice),
+            Action::PlacedLane {
+                name,
+                sound,
+                length_steps,
+                events,
+                start_step,
+                duration_steps,
+                phase,
+                voice,
+            } => self.apply_placed_lane(material::PlacedLaneSpec {
+                name,
+                sound,
+                length_steps,
+                events,
+                start_step,
+                duration_steps,
+                phase,
+                voice,
+            }),
+            Action::PlaceNode {
+                lane,
+                node,
                 start_step,
                 length_steps,
                 phase,
                 offset_steps,
-            } => self.apply_place(part, lane, start_step, length_steps, phase, offset_steps),
-            Action::PlacedPart {
-                name,
-                sound,
-                notes,
+                context,
+                voice,
+            } => self.apply_place_node(material::PlaceNodeSpec {
+                lane,
+                node,
                 start_step,
                 length_steps,
-                transpose,
-                velocity_scale,
-            } => self.apply_placed_part(material::PlacedPartSpec {
-                name,
-                sound,
-                notes,
-                start_step,
-                length_steps,
-                transpose,
-                velocity_scale,
+                phase,
+                offset_steps,
+                context,
+                voice,
             }),
-            Action::Fork { source, name } => self.apply_fork(source, name),
-            Action::Wrap { site, kind, name } => self.apply_wrap(site, kind, name),
-            Action::Unwrap { site } => self.apply_unwrap(site),
-            Action::ReorderChain { site, index, delta } => {
-                self.apply_reorder_chain(site, index, delta)
-            }
-            Action::ExtractRhythm { pattern, name } => self.apply_extract_rhythm(pattern, name),
-            Action::ExtractContour { pattern, name } => self.apply_extract_contour(pattern, name),
-            Action::Freeze {
-                source,
-                name,
-                start,
-                length,
-            } => self.apply_freeze(source, name, start, length),
+            Action::SetException {
+                placement,
+                step,
+                events,
+            } => self.apply_set_exception(placement, step, events),
             Action::SetParam { address, value } => {
                 let label = self.describe_param(address, value);
                 self.commit_param(address, value, label, false)
@@ -207,35 +242,24 @@ impl App {
             Action::RenameInstrument { instrument, name } => {
                 self.apply_rename_instrument(instrument, name)
             }
-            Action::RenamePattern { pattern, name } => self.apply_rename_pattern(pattern, name),
-            Action::RenamePart { part, name } => self.apply_rename_part(part, name),
             Action::RenameLane { lane, name } => self.apply_rename_lane(lane, name),
             Action::ReorderLane { lane, target_index } => {
                 self.apply_reorder_lane(lane, target_index)
             }
             Action::DeleteInstrument { instrument } => self.apply_delete_instrument(instrument),
-            Action::DeletePattern { pattern } => self.delete_pattern_safe(pattern),
-            Action::DeletePart { part } => self.delete_part_safe(part),
             Action::DeleteLane { lane } => self.delete_lane_safe(lane),
             Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
             Action::DeleteSection { section } => self.delete_section_confirmed(section),
             Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
             Action::DeleteDuck { duck } => self.apply_delete_duck(duck),
-            Action::UpdatePart {
-                part,
-                pattern,
-                instrument,
-                transpose,
-                velocity_scale,
-            } => self.apply_update_part(part, pattern, instrument, transpose, velocity_scale),
             Action::UpdateDuck {
                 duck,
                 name,
-                source_part,
+                source_lane,
                 target,
                 depth,
                 recovery_ms,
-            } => self.apply_update_duck(duck, name, source_part, target, depth, recovery_ms),
+            } => self.apply_update_duck(duck, name, source_lane, target, depth, recovery_ms),
             Action::CreateChannel { name, kind } => self.apply_create_channel(name, kind),
             Action::RenameChannel { channel, name } => self.apply_rename_channel(channel, name),
             Action::DeleteChannel { channel } => self.delete_channel_safe(channel),
@@ -263,9 +287,9 @@ impl App {
                 ensure!(channel != ChannelRef::Master, "Master cannot be soloed");
                 self.set_channel_flags(channel, None, Some(solo))
             }
-            Action::AddLanePart { lane, entry } => self.add_lane_part(lane, entry),
-            Action::DropLanePart { lane, part } => self.drop_lane_part(lane, part),
-            Action::Launch { lane, part, at } => self.launch(lane, part, at),
+            Action::AddLaunchable { lane, entry } => self.add_launchable(lane, entry),
+            Action::DropLaunchable { lane, node } => self.drop_launchable(lane, node),
+            Action::Launch { lane, entry, at } => self.launch(lane, entry, at),
             Action::Release { lane, at } => self.release_lane(lane, at),
             Action::ReleaseAll { at } => self.release_all(at),
             Action::ToggleLane { lane, at } => self.toggle_lane(lane, at),
@@ -315,6 +339,24 @@ impl App {
             Action::SetSectionHarmony { section, harmony } => {
                 self.apply_set_section_harmony(section, harmony)
             }
+            Action::SetSectionTempo { section, bpm } => self.apply_set_section_tempo(section, bpm),
+            Action::SetSectionFeel { section, amount } => {
+                self.apply_set_section_feel(section, amount)
+            }
+            Action::SetSectionValue {
+                section,
+                address,
+                value,
+            } => self.apply_set_section_value(section, address, value),
+            Action::SetInstanceConductor {
+                instance,
+                conductor,
+            } => self.apply_set_instance_conductor(instance, conductor),
+            Action::SetInstanceValue {
+                instance,
+                address,
+                value,
+            } => self.apply_set_instance_value(instance, address, value),
             Action::CaptureSection { section, at_step } => self.capture_section(section, at_step),
             Action::DetachSection { section, at_step } => self.detach_section(section, at_step),
             Action::OwnSectionBlock { placement } => self.own_section_block(placement),
@@ -329,19 +371,23 @@ impl App {
             } => self.apply_silence_lane(lane, start_step, length_steps, section, instance),
             Action::UpdatePlacement {
                 placement,
+                node,
                 start_step,
                 length_steps,
-                part,
                 phase,
                 offset_steps,
-            } => self.apply_update_placement(
+                context,
+                voice,
+            } => self.apply_update_placement(material::UpdatePlacementSpec {
                 placement,
+                node,
                 start_step,
                 length_steps,
-                part,
                 phase,
                 offset_steps,
-            ),
+                context,
+                voice,
+            }),
             Action::SetTempo { bpm } => self.apply_set_tempo(bpm),
             Action::SetBars { bars } => self.apply_set_bars(bars),
             Action::SetKey { root_midi, scale } => self.apply_set_key(root_midi, scale),
@@ -351,20 +397,10 @@ impl App {
                 edits,
                 late_tolerance_steps,
             } => self.apply_set_timing(launch, edits, late_tolerance_steps),
-            Action::SetValueMode { pattern, mode } => self.set_value_mode(pattern, Some(mode)),
-            Action::ResizePattern { pattern, length } => self.apply_resize_pattern(pattern, length),
-            Action::SetFilterEnvSource { device, pattern } => {
-                self.set_filter_env_source(device, pattern)
+            Action::SetFilterEnvSource { device, node } => {
+                self.apply_set_filter_env_source(device, node)
             }
-            Action::AddPartParamLink {
-                part,
-                param,
-                source,
-            } => self.apply_add_part_param_link(part, param, source),
-            Action::RemovePartParamLink { part, param } => {
-                self.apply_remove_part_param_link(part, param)
-            }
-            Action::SetSongHarmony { pattern } => self.set_song_harmony(pattern),
+            Action::SetSongHarmony { node } => self.set_song_harmony(node),
             Action::SetSongFeel { amount } => self.set_song_feel(amount, false),
             Action::SetEndRule { rule } => self.set_end_rule(rule),
             Action::ToggleLoop => self.toggle_song_loop(),
@@ -378,18 +414,16 @@ impl App {
                 self.activate_loop((start_step, start_step.saturating_add(length_steps)))
             }
             Action::LoopSection { section } => self.apply_loop_section(section),
-            Action::CreateModulation {
+            Action::AddModulation { name, target, node } => {
+                self.apply_add_modulation(name, target, node)
+            }
+            Action::AddDuck {
                 name,
-                target,
-                pattern,
-            } => self.apply_create_modulation(name, target, pattern),
-            Action::CreateDuck {
-                name,
-                source_part,
+                source_lane,
                 target,
                 depth,
                 recovery_ms,
-            } => self.apply_create_duck(name, source_part, target, depth, recovery_ms),
+            } => self.apply_add_duck(name, source_lane, target, depth, recovery_ms),
             Action::ClearMeters { channel } => {
                 self.status = match channel {
                     Some(ch) => format!("Cleared peak/clip hold on {}", self.channel_name(ch)),
@@ -432,7 +466,7 @@ impl App {
                 Ok(Outcome::default())
             }
             Action::CueBar { bar } => self.apply_cue_bar(bar),
-            Action::Audition { pattern, length } => self.start_audition(pattern, length),
+            Action::Audition { node, length } => self.start_audition(node, length),
             Action::StopAudition => self.stop_audition(),
             Action::Undo => self.step_history(HistoryStep::Undo),
             Action::Redo => self.step_history(HistoryStep::Redo),
@@ -510,7 +544,7 @@ impl App {
                 zone,
                 module,
                 replace_existing,
-                create_pattern,
+                create_node,
                 choke_group,
                 kit_name,
             } => self.apply_slice_to_rack_kit(
@@ -518,7 +552,7 @@ impl App {
                 zone,
                 module,
                 replace_existing,
-                create_pattern,
+                create_node,
                 choke_group,
                 kit_name,
             ),
@@ -536,9 +570,9 @@ impl App {
             Action::Bounce {
                 scope,
                 name,
-                create_part,
+                create_lane,
                 target,
-            } => self.prepare_bounce(scope, name, create_part, target),
+            } => self.prepare_bounce(scope, name, create_lane, target),
             Action::ToggleAudioRecord => self.toggle_audio_recording(),
             Action::StartAudioRecord {
                 mode,
@@ -568,6 +602,8 @@ impl App {
             Action::SetMacro { index, value } => self.apply_set_macro(index, value),
             Action::LiveValue { target, value } => self.apply_live_value(target, value),
             Action::ReleaseLiveValues => self.release_live_values(),
+            Action::KeepLiveValue { target, flatten } => self.keep_live_value(target, flatten),
+            Action::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
             Action::RenameMacro { index, name } => self.apply_rename_macro(index, name),
             Action::BindMacro {
                 index,

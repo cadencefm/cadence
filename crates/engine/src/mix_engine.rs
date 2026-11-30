@@ -432,9 +432,16 @@ impl ActiveEffect {
         dispatch_active_effect!(&mut *self, advance_silent_frames(frames, bypassed));
     }
 
-    fn set_parameters(&mut self, id: u64, kind: EffectKind, score: &ScoreWindow, clock_pos: f64) {
+    fn set_parameters(
+        &mut self,
+        id: u64,
+        kind: EffectKind,
+        score: &ScoreWindow,
+        clock_pos: f64,
+        bpm: f64,
+    ) {
         match (self, kind) {
-            (Self::Delay(fx), EffectKind::Delay(patch)) => fx.set_parameters(patch, score.bpm),
+            (Self::Delay(fx), EffectKind::Delay(patch)) => fx.set_parameters(patch, bpm),
             (Self::Reverb(fx), EffectKind::Reverb(patch)) => fx.set_parameters(patch),
             (Self::Eq(fx), EffectKind::Eq(patch)) => fx.set_parameters(patch),
             (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.set_parameters(patch),
@@ -444,7 +451,7 @@ impl ActiveEffect {
                     .env_pattern_id
                     .and_then(|_| score.mixer.filter_env_trigger(id))
                     .unwrap_or_else(|| score.mixer.resolve_filter_groove(patch.env_pattern));
-                fx.set_parameters_with_clock(patch, compiled, clock_pos, score.bpm);
+                fx.set_parameters_with_clock(patch, compiled, clock_pos, bpm);
             }
             (Self::Compressor(fx), EffectKind::Compressor(patch)) => fx.set_parameters(patch),
             (Self::Limiter(fx), EffectKind::Limiter(patch)) => fx.set_parameters(patch),
@@ -616,7 +623,7 @@ const DUCK_PENDING_CAPACITY: usize = 4;
 #[derive(Clone, Copy)]
 struct DuckState {
     id: Option<u64>,
-    source_part: u64,
+    source_lane: u64,
     /// Target channel slot index in `0..MAX_CHANNELS`, or `None` when inactive.
     target: Option<u8>,
     depth: f32,
@@ -632,7 +639,7 @@ impl Default for DuckState {
     fn default() -> Self {
         Self {
             id: None,
-            source_part: 0,
+            source_lane: 0,
             target: None,
             depth: 0.0,
             recovery_frames: 1.0,
@@ -701,6 +708,7 @@ pub(crate) struct MixerEngine {
     dynamic_effects: [usize; MAX_EFFECT_DEVICES],
     dynamic_effect_count: usize,
     controls_dirty: bool,
+    last_bpm: f64,
     total_output_latency: usize,
     sample_rate: f64,
     envelope_smoothing: f32,
@@ -748,6 +756,7 @@ impl MixerEngine {
             dynamic_effects: [0; MAX_EFFECT_DEVICES],
             dynamic_effect_count: 0,
             controls_dirty: true,
+            last_bpm: 0.0,
             total_output_latency: 0,
             sample_rate: sr,
             envelope_smoothing: one_pole_coeff_ms(1.0, sr) as f32,
@@ -1207,7 +1216,7 @@ impl MixerEngine {
             };
             let mut state = DuckState {
                 id: Some(definition.id),
-                source_part: definition.source_part,
+                source_lane: definition.source_lane,
                 target: Some(target as u8),
                 depth: definition.depth,
                 recovery_frames: (f64::from(definition.recovery_ms) * 0.001 * self.sample_rate)
@@ -1427,7 +1436,13 @@ impl MixerEngine {
         }
     }
 
-    pub(crate) fn update_controls(&mut self, score: &ScoreWindow, auto_pos: f64, clock_pos: f64) {
+    pub(crate) fn update_controls(
+        &mut self,
+        score: &ScoreWindow,
+        auto_pos: f64,
+        clock_pos: f64,
+        bpm: f64,
+    ) {
         let auto_slots = self.automated_mixer_slots;
         for &slot in &auto_slots[..self.automated_mixer_slot_count] {
             let plan = &mut self.channels[slot];
@@ -1468,7 +1483,11 @@ impl MixerEngine {
             }
         }
 
-        let (effect_indices, effect_count) = if self.controls_dirty {
+        let bpm_changed = (bpm - self.last_bpm).abs() > 1e-9 || !self.last_bpm.is_finite();
+        if bpm_changed {
+            self.last_bpm = bpm;
+        }
+        let (effect_indices, effect_count) = if self.controls_dirty || bpm_changed {
             self.controls_dirty = false;
             (self.active_effects, self.active_effect_count)
         } else {
@@ -1494,7 +1513,7 @@ impl MixerEngine {
                 }
             }
             if let Some(effect) = slot.effect.as_mut() {
-                effect.set_parameters(id, kind, score, clock_pos);
+                effect.set_parameters(id, kind, score, clock_pos, bpm);
             }
             slot.bypassed = device.bypassed;
             if slot.bypassed {
@@ -1798,11 +1817,11 @@ fn apply_pan_lr(input: [f32; 2], pan_lr: [f32; 2]) -> [f32; 2] {
 }
 
 impl MixerEngine {
-    pub(crate) fn trigger_part(&mut self, part: u64) {
+    pub(crate) fn trigger_lane(&mut self, lane: u64) {
         let active_ducks = self.active_ducks;
         for &duck_idx in &active_ducks[..self.active_duck_count] {
             let duck = &mut self.ducks[duck_idx];
-            if duck.id.is_some() && duck.source_part == part {
+            if duck.id.is_some() && duck.source_lane == lane {
                 if duck.pdc_delay == 0 {
                     duck.elapsed = 0.0;
                 } else {

@@ -36,43 +36,47 @@ impl App {
     pub(crate) fn instrument_delete_summary(&self, id: Id) -> Result<(String, String)> {
         let project = self.doc.project();
         let inst = project.instrument(id).context("Instrument missing")?;
-        let part_ids: Vec<Id> = project
-            .parts
+        let lane_ids: Vec<Id> = project
+            .lanes
             .iter()
-            .filter(|p| p.instrument == id)
-            .map(|p| p.id)
+            .filter(|l| l.instrument == id)
+            .map(|l| l.id)
             .collect();
-        let placement_count = project
-            .placements_playing(|part| part_ids.contains(&part))
-            .len();
+        let placement_count: usize = project
+            .lanes
+            .iter()
+            .filter(|l| l.instrument == id)
+            .map(|l| project.placements_on(l))
+            .sum();
         let duck_count = project
             .ducks
             .iter()
-            .filter(|d| part_ids.contains(&d.source_part))
+            .filter(|d| lane_ids.contains(&d.source_lane))
             .count();
         let mod_count = project
             .modulations
             .iter()
             .filter(|m| {
-                matches!(
-                    m.target,
-                    ModulationTarget::Instrument { instrument, .. } if instrument == id
-                )
+                m.target.as_instrument().is_some_and(|(iid, _)| iid == id)
+                    || matches!(m.target, ParamAddress::Lane { lane, .. } if lane_ids.contains(&lane))
             })
             .count();
         let macro_count: usize = project
             .macros
             .iter()
             .flat_map(|m| &m.bindings)
-            .filter(|b| b.target.as_instrument().is_some_and(|(iid, _)| iid == id))
+            .filter(|b| {
+                b.target.as_instrument().is_some_and(|(iid, _)| iid == id)
+                    || matches!(b.target, ParamAddress::Lane { lane, .. } if lane_ids.contains(&lane))
+            })
             .count();
 
         let mut deps = Vec::new();
-        if !part_ids.is_empty() {
+        if !lane_ids.is_empty() {
             deps.push(format!(
-                "{} part{}",
-                part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" }
+                "{} lane{}",
+                lane_ids.len(),
+                if lane_ids.len() == 1 { "" } else { "s" }
             ));
         }
         if placement_count > 0 {
@@ -101,7 +105,7 @@ impl App {
         }
         let detail = if deps.is_empty() {
             format!(
-                "Delete instrument '{}'?\nNo dependent parts or modulations · undoable with u.",
+                "Delete instrument '{}'?\nNo dependent lanes or modulations · undoable with u.",
                 inst.name
             )
         } else {
@@ -129,46 +133,51 @@ impl App {
             .context("Instrument missing")?
             .name
             .clone();
-        let part_ids: Vec<Id> = project
-            .parts
+        let lane_ids: Vec<Id> = project
+            .lanes
             .iter()
-            .filter(|p| p.instrument == id)
-            .map(|p| p.id)
+            .filter(|l| l.instrument == id)
+            .map(|l| l.id)
             .collect();
         let mut edits = Vec::new();
-        for id in project.placements_playing(|part| part_ids.contains(&part)) {
-            edits.push(Edit::RemovePlacement { id });
-        }
         for duck in &project.ducks {
-            if part_ids.contains(&duck.source_part) {
+            if lane_ids.contains(&duck.source_lane) {
                 edits.push(Edit::RemoveDuck { id: duck.id });
             }
         }
-        for &part_id in &part_ids {
-            edits.push(Edit::RemovePart { id: part_id });
+        for &lane_id in &lane_ids {
+            edits.push(Edit::RemoveLane { id: lane_id });
         }
         for m in &project.modulations {
-            if matches!(
-                m.target,
-                ModulationTarget::Instrument { instrument, .. } if instrument == id
-            ) {
+            if m.target.as_instrument().is_some_and(|(iid, _)| iid == id) {
                 edits.push(Edit::RemoveModulation { id: m.id });
             }
         }
+        super::mixer::push_clear_pinned_values(
+            project,
+            |addr| addr.as_instrument().is_some_and(|(iid, _)| iid == id),
+            &mut edits,
+        );
         edits.push(Edit::RemoveInstrument { id });
 
-        let label = if part_ids.is_empty() {
+        let label = if lane_ids.is_empty() {
             format!("Deleted instrument '{inst_name}' · u restores")
         } else {
             format!(
-                "Deleted instrument '{inst_name}' ({} part{} removed) · u restores",
-                part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" }
+                "Deleted instrument '{inst_name}' ({} lane{} removed) · u restores",
+                lane_ids.len(),
+                if lane_ids.len() == 1 { "" } else { "s" }
             )
         };
         let out = self.commit(edits, label)?;
+        if self
+            .selected_lane
+            .is_some_and(|lid| lane_ids.contains(&lid))
+        {
+            self.selected_lane = self.doc.project().lanes.first().map(|l| l.id);
+        }
         if self.detail == Detail::Instrument(id)
-            || matches!(self.detail, Detail::Part(pid) if part_ids.contains(&pid))
+            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid))
         {
             if let Some(next_id) = self.doc.project().instruments.first().map(|i| i.id) {
                 self.selected_instrument = Some(next_id);

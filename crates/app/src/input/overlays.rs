@@ -39,13 +39,13 @@ impl App {
             _ => {}
         }
         self.input.mode = Mode::Search(query);
-        let first = self.visible_patterns().first().map(|p| p.id);
+        let first = self.visible_nodes().first().map(|n| n.id);
         if !self
-            .visible_patterns()
+            .visible_nodes()
             .iter()
-            .any(|p| Some(p.id) == self.selected_pattern)
+            .any(|n| Some(n.id) == self.selected_node)
         {
-            self.select_library_pattern(first);
+            self.select_library_node(first);
         }
         Ok(Outcome::default())
     }
@@ -411,8 +411,7 @@ impl App {
                     ConfirmAction::DeleteEffect(device) => {
                         self.apply(Action::DeleteEffect { device })
                     }
-                    ConfirmAction::DeletePattern(pattern) => self.delete_pattern_safe(pattern),
-                    ConfirmAction::DeletePart(part) => self.delete_part_safe(part),
+                    ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
                     ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
                     ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
                     ConfirmAction::DeleteInstrument(instrument) => {

@@ -160,15 +160,15 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
 #[test]
 fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    // Find a literal Notes pattern and select it.
-    let note_pat_id = app
+    // Find a literal Notes node and select it.
+    let note_node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Notes { .. }))
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.select_pattern(note_pat_id).unwrap();
+    app.select_node(note_node_id).unwrap();
     app.cursor = 0;
 
     // Enable MIDI record.
@@ -200,12 +200,19 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         velocity: 96,
     })
     .unwrap();
-    let step_idx = (app.song_step_heard() as usize) % 16;
-    let PatternKind::Notes { steps } = &app.pattern(note_pat_id).unwrap().kind else {
-        panic!("expected notes pattern");
+    let NodeBody::Notes {
+        length_steps,
+        events,
+    } = &app.node(note_node_id).unwrap().body
+    else {
+        panic!("expected notes node");
     };
-    assert!(steps[step_idx].active);
-    assert_eq!(steps[step_idx].chord.len(), 1);
+    let step_idx = (app.song_step_heard() % u64::from((*length_steps).max(1))) as u32;
+    let recorded = events
+        .iter()
+        .find(|ev| ev.step == step_idx)
+        .expect("recorded note event");
+    assert_eq!(recorded.chord.len(), 1);
 }
 
 #[test]
@@ -281,7 +288,6 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
 
 #[test]
 fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
-    use cadence_core::material::ModulationTarget;
     use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
@@ -312,11 +318,26 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         max: 1.0,
     })
     .unwrap();
-    let target = ModulationTarget::Macro { index: 0 };
-    app.apply(Action::CreateModulation {
+    let curve_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| {
+            matches!(
+                n.body,
+                NodeBody::Values {
+                    unit: ValueUnit::Normalized,
+                    ..
+                }
+            )
+        })
+        .expect("demo normalized values node")
+        .id;
+    let target = ParamAddress::Macro { index: 0 };
+    app.apply(Action::AddModulation {
         name: "Sweep".into(),
         target,
-        pattern: 7,
+        node: curve_id,
     })
     .unwrap();
     app.config.midi_pickup = false;

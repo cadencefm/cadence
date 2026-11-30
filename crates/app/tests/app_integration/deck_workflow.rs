@@ -5,56 +5,69 @@ use cadence_app::{
     Action, App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace,
 };
 use cadence_core::{
-    material::{Edit, LanePart, PatternKind, Project, ValuePoint, ValueUnit},
-    music::{Pitch, Step},
+    material::{
+        Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint, ValueUnit,
+        VoiceSlots,
+    },
+    music::NoteEvent,
     params::{InstrumentParam, ParamAddress, ValueMode},
     rack::RackTemplate,
     runtime::TransportIntent,
 };
 
-fn note_steps(degrees: &[i16]) -> Vec<Step> {
+fn note_events(degrees: &[i16]) -> Vec<NoteEvent> {
     degrees
         .iter()
-        .map(|&d| Step {
-            active: true,
-            pitch: Pitch::degree(d),
-            ..Step::default()
-        })
+        .enumerate()
+        .map(|(step, &d)| NoteEvent::degree(step as u32, d))
         .collect()
 }
 
 fn app() -> App {
     let mut app = empty_app();
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "One".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&[1, 3, 5, 7, 8]),
+        length_steps: 5,
+        events: note_events(&[1, 3, 5, 7, 8]),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.apply(Action::PlacedPart {
+    let one_node = app.project().lanes[0].placements[0].node;
+    app.apply(Action::RenameNode {
+        node: one_node,
+        name: Some("One motif".into()),
+    })
+    .unwrap();
+    app.apply(Action::PlacedLane {
         name: "Two".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&[1, 2, 3, 4, 5, 6, 7]),
+        length_steps: 7,
+        events: note_events(&[1, 2, 3, 4, 5, 6, 7]),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let one_motif = pattern_id(&app, "One motif");
-    app.apply(Action::SelectPattern { pattern: one_motif })
-        .unwrap();
+    let two_node = app.project().lanes[1].placements[0].node;
+    app.apply(Action::RenameNode {
+        node: two_node,
+        name: Some("Two motif".into()),
+    })
+    .unwrap();
+    let one_motif = node_id(&app, "One motif");
+    app.apply(Action::SelectNode { node: one_motif }).unwrap();
     app
 }
-fn pattern_id(app: &App, name: &str) -> u64 {
+fn node_id(app: &App, name: &str) -> u64 {
     app.project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == name)
+        .find(|n| n.name_str() == Some(name))
         .unwrap()
         .id
 }
@@ -127,15 +140,9 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
         cadence_app::KeyStep::stroke("G"),
     ])
     .unwrap();
-    assert_eq!(
-        a.selected_pattern,
-        a.project().patterns.last().map(|p| p.id)
-    );
+    assert_eq!(a.selected_node, a.project().nodes.last().map(|n| n.id));
     a.press_keys(["g", "g"]).unwrap();
-    assert_eq!(
-        a.selected_pattern,
-        a.project().patterns.first().map(|p| p.id)
-    );
+    assert_eq!(a.selected_node, a.project().nodes.first().map(|n| n.id));
     a.press_keys(["g", "m", "G"]).unwrap();
     assert_eq!(a.selected_channel, cadence_core::mixer::ChannelRef::Master);
     a.press_keys(["g", "g"]).unwrap();
@@ -285,8 +292,8 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .unwrap();
     assert_eq!(out.live_notes_on[0].instrument_id, one);
     assert_eq!(
-        out.live_notes_on[0].part_id, None,
-        "the other part must not drive this audition"
+        out.live_notes_on[0].lane_id, None,
+        "the other lane must not drive this audition"
     );
     a.release_held();
     a.press_keys(["Ctrl+Shift+J"]).unwrap();
@@ -307,10 +314,9 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         a.workspace(),
         a.focus(),
         a.scope,
-        a.selected_pattern,
+        a.selected_node,
         a.selected_lane,
         a.selected_placement,
-        a.selected_part,
         a.selected_instrument,
         a.selected_channel,
         a.cursor,
@@ -351,10 +357,9 @@ fn nested_back_restores_complete_canvas_and_control_context() {
             a.workspace(),
             a.focus(),
             a.scope,
-            a.selected_pattern,
+            a.selected_node,
             a.selected_lane,
             a.selected_placement,
-            a.selected_part,
             a.selected_instrument,
             a.selected_channel,
             a.cursor,
@@ -398,9 +403,8 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     .unwrap();
     let unused = instrument(&a, "Unused");
     a.apply(Action::PinDeck { pinned: true }).unwrap();
-    let one_motif = pattern_id(&a, "One motif");
-    a.apply(Action::SelectPattern { pattern: one_motif })
-        .unwrap();
+    let one_motif = node_id(&a, "One motif");
+    a.apply(Action::SelectNode { node: one_motif }).unwrap();
     a.apply(Action::Edit {
         edit: Edit::RemoveInstrument { id: unused },
     })
@@ -433,7 +437,7 @@ fn normal_uppercase_u_redoes_the_same_musical_transaction() {
 
 #[test]
 fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
-    use cadence_core::material::PatternValue;
+    use cadence_core::material::NodeValue;
     for keys in [
         vec![cadence_app::KeyStep::stroke("Tab"), "j".into()],
         vec![cadence_app::KeyStep::stroke("Tab"), "G".into()],
@@ -451,19 +455,25 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
         let revision = a.revision();
         a.press_keys(keys.clone()).unwrap();
         assert_eq!(a.scope, EditScope::Definition, "{keys:?}");
-        assert_eq!(a.selected_pattern_object().unwrap().name, "Two motif");
+        assert_eq!(
+            a.selected_node_object().unwrap().name_str(),
+            Some("Two motif")
+        );
         assert_eq!(a.current_length(), 7);
-        let PatternValue::Notes(note) = a.current_value(1).unwrap() else {
+        let NodeValue::Notes(events) = a.current_value(1).unwrap() else {
             panic!()
         };
         assert_eq!(
-            note.pitch,
+            events[0].pitch,
             cadence_core::music::Pitch::degree(2),
             "new header/selection must read the new definition"
         );
         a.press_keys(["Esc"]).unwrap();
         assert_eq!(a.scope, EditScope::Placement(placement));
-        assert_eq!(a.selected_pattern_object().unwrap().name, "One motif");
+        assert_eq!(
+            a.selected_node_object().unwrap().name_str(),
+            Some("One motif")
+        );
         assert_eq!(a.cursor, 37);
         assert_eq!(a.current_length(), a.project().bars * 16);
         assert_eq!(a.project(), &before);
@@ -477,7 +487,10 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     .unwrap();
     a.press_keys(["Tab", "g", "g"]).unwrap();
     assert_eq!(a.scope, EditScope::Definition);
-    assert_eq!(a.selected_pattern_object().unwrap().name, "One motif");
+    assert_eq!(
+        a.selected_node_object().unwrap().name_str(),
+        Some("One motif")
+    );
     a.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
@@ -485,7 +498,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     a.press_keys([cadence_app::KeyStep::text("/no matches anywhere")])
         .unwrap();
     assert_eq!(a.scope, EditScope::Definition);
-    assert!(a.selected_pattern.is_none());
+    assert!(a.selected_node.is_none());
     assert!(a.current_value(0).is_err());
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(placement));
@@ -494,10 +507,10 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
 #[test]
 fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events() {
     let mut a = app();
-    let one_motif = pattern_id(&a, "One motif");
-    a.apply(Action::CreatePattern {
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    let one_motif = node_id(&a, "One motif");
+    a.apply(Action::CreateNode {
+        name: Some("Harmony".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 32,
             mode: ValueMode::Hold,
@@ -518,25 +531,27 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         },
     })
     .unwrap();
-    let harmony = a.selected_pattern.unwrap();
-    a.apply(Action::CreatePattern {
-        name: "Moving".into(),
-        kind: PatternKind::AddDegrees {
-            notes: one_motif,
-            values: harmony,
+    let harmony = a.selected_node.unwrap();
+    a.apply(Action::CreateNode {
+        name: Some("Moving".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: one_motif,
+            side: vec![harmony],
         },
     })
     .unwrap();
-    let moving = a.selected_pattern.unwrap();
+    let moving = a.selected_node.unwrap();
     let revision = a.revision();
-    // Derived pattern immediately shows source 0 selected; j/k do not move horizontal chips,
+    // Derived node immediately shows source 0 selected; j/k do not move horizontal chips,
     // while L/H cycle SOURCES chips and Enter opens the selected source.
     a.press_keys(["j"]).unwrap();
     assert_eq!(a.source_cursor, 0);
     a.press_keys(["L", "Enter"]).unwrap();
-    assert_eq!(a.selected_pattern, Some(harmony));
+    assert_eq!(a.selected_node, Some(harmony));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.selected_pattern, Some(moving));
+    assert_eq!(a.selected_node, Some(moving));
     assert_eq!(a.source_cursor, 1);
     a.press_keys(["H"]).unwrap();
     assert_eq!(a.source_cursor, 0);
@@ -567,29 +582,29 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
 fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail() {
     use cadence_app::layout::{DeckKind, Target};
     let mut a = demo_app();
-    let moving = pattern_id(&a, "Moving lead");
+    let moving = node_id(&a, "Moving lead");
     // Arrange, the Bank and Output start pinned; nothing is working yet.
     assert!(a.layout().working().is_none());
-    a.apply(Action::SelectPattern { pattern: moving }).unwrap();
+    a.apply(Action::SelectNode { node: moving }).unwrap();
     a.press_keys(["Ctrl+w", "p"]).unwrap();
     assert!(a
         .layout()
         .pinned()
         .iter()
-        .any(|d| d.kind == DeckKind::Pattern && d.target == Target::Pattern(moving)));
+        .any(|d| d.kind == DeckKind::Pattern && d.target == Target::Node(moving)));
     a.press_keys(["g", "s"]).unwrap();
     let source = a.layout().working().unwrap().target;
     assert_eq!(
         source,
-        Target::Pattern(pattern_id(&a, "Motif")),
+        Target::Node(node_id(&a, "Motif")),
         "gs opens the first source"
     );
     assert!(
         a.layout()
             .pinned()
             .iter()
-            .any(|d| d.target == Target::Pattern(moving)),
-        "the pinned deck keeps its pattern"
+            .any(|d| d.target == Target::Node(moving)),
+        "the pinned deck keeps its node"
     );
     assert!(a.trail().last().unwrap().contains("Motif"));
     a.press_keys(["Esc"]).unwrap();
@@ -611,9 +626,8 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         panic!("Enter opens the placement deck, got {:?}", a.detail)
     };
     assert!(a.deck_focused());
-    let part = |a: &App| a.placement(id).unwrap().1.part;
-    let pattern_of = |a: &App| a.part(part(a)).unwrap().pattern;
-    let original = (part(&a), pattern_of(&a));
+    let node_of = |a: &App| a.placement(id).unwrap().1.node;
+    let original = node_of(&a);
     let others: Vec<_> = a
         .project()
         .lanes
@@ -628,16 +642,16 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
     let view = a.picker_view().unwrap();
     assert!(
         view.items.iter().any(|(_, _, current)| *current),
-        "the current pattern is marked"
+        "the current node is marked"
     );
     assert!(
         view.items.first().is_some_and(|(_, _, current)| *current),
-        "the current pattern is listed first, ahead of its relatives"
+        "the current node is listed first, ahead of its relatives"
     );
-    // Pick another pattern by name; positions follow relation to the current pattern.
+    // Pick another node by name; positions follow relation to the current node.
     let (motif, motif_name) = {
-        let first = &a.project().patterns[0];
-        (first.id, first.name.clone())
+        let first = &a.project().nodes[0];
+        (first.id, first.display_name())
     };
     a.press_keys([
         cadence_app::KeyStep::text(format!("/{motif_name}")),
@@ -646,7 +660,7 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
     ])
     .unwrap();
     assert_eq!(a.mode_name(), "NORMAL");
-    assert_eq!(pattern_of(&a), motif);
+    assert_eq!(node_of(&a), motif);
     let after: Vec<_> = a
         .project()
         .lanes
@@ -657,12 +671,17 @@ fn a_placement_deck_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .collect();
     assert_eq!(after, others, "other placements are untouched");
     a.press_keys(["u"]).unwrap();
-    assert_eq!((part(&a), pattern_of(&a)), original);
+    assert_eq!(node_of(&a), original);
 
     a.press_keys(["f"]).unwrap();
-    let forked = pattern_of(&a);
-    assert_ne!(forked, original.1);
-    assert!(a.pattern(forked).unwrap().name.ends_with("fork"));
+    let forked = node_of(&a);
+    assert_ne!(forked, original);
+    assert!(a
+        .node(forked)
+        .unwrap()
+        .name_str()
+        .unwrap()
+        .ends_with("fork"));
     a.press_keys(["u"]).unwrap();
 
     let (start, length) = {
@@ -843,7 +862,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
 
     let mut a = demo_app();
 
-    // 1. Bank Launchpad (gb): hjkl navigates lanes/parts, Enter launches, x releases, v switches to Material.
+    // 1. Bank Launchpad (gb): hjkl navigates lanes/slots, Enter launches, x releases, v switches to Material.
     let lead_lane = a
         .project()
         .lanes
@@ -851,16 +870,10 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .find(|l| l.name == "Lead")
         .unwrap()
         .id;
-    let intro_part = a
-        .project()
-        .parts
-        .iter()
-        .find(|p| p.name == "Intro")
-        .unwrap()
-        .id;
-    a.apply(Action::AddLanePart {
+    let motif = node_id(&a, "Motif");
+    a.apply(Action::AddLaunchable {
         lane: lead_lane,
-        entry: LanePart::new(intro_part),
+        entry: Launchable::new(motif),
     })
     .unwrap();
     a.press_keys(["g", "b"]).unwrap();
@@ -868,12 +881,12 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     a.press_keys(["Enter"]).unwrap();
     assert!(
         a.overriding(),
-        "Enter in Bank Parts launches the selected part"
+        "Enter in Bank launchpad launches the selected slot"
     );
     a.press_keys(["x"]).unwrap();
     assert!(
         !a.overriding(),
-        "x in Bank Parts releases the lane's override"
+        "x in Bank launchpad releases the lane's override"
     );
     a.press_keys(["v"]).unwrap();
     assert_eq!(a.view_state.bank_mode, BankMode::Material);
@@ -894,24 +907,24 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     a.press_keys(["z", "2"]).unwrap();
     assert!(a.deck_visible_kind(DeckKind::Bank));
 
-    // 3. ' ("from here") forks edited pattern & splits straddling placements from cursor bar in 1 undo!
+    // 3. ' ("from here") forks edited node & splits straddling placements from cursor bar in 1 undo!
     let mut b = demo_app();
     let baseline = b.project().clone();
     let harmony_id = b
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, cadence_core::material::PatternKind::Values { .. }))
+        .find(|n| matches!(n.body, NodeBody::Values { .. }))
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
     b.arrange_ui.step = 8 * 16;
-    b.selected_pattern = Some(harmony_id);
+    b.selected_node = Some(harmony_id);
     b.press_keys(["'"]).unwrap();
     assert!(b.from_here);
     b.apply(Action::Edit {
         edit: Edit::SetValue {
-            pattern: harmony_id,
+            node: harmony_id,
             step: 0,
             value: Some(4.0),
         },
@@ -919,19 +932,16 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     .unwrap();
     assert!(!b.from_here, "from_here disarms automatically after edit");
     assert!(
-        b.project().patterns.len() > baseline.patterns.len(),
-        "from_here forked Harmony and its dependent derived patterns"
+        b.project().nodes.len() > baseline.nodes.len(),
+        "from_here forked Harmony and its dependent derived nodes"
     );
     // Original Harmony stays completely untouched!
-    assert_eq!(
-        b.project().pattern(harmony_id),
-        baseline.pattern(harmony_id)
-    );
+    assert_eq!(b.project().node(harmony_id), baseline.node(harmony_id));
     // One single undo restores everything cleanly!
     b.press_keys(["u"]).unwrap();
     assert_eq!(b.project(), &baseline);
 
-    // 4. Take deck (gt): arm take, navigate bars, mark range, keep range with k!
+    // 4. Take deck (gt): arm take, navigate bars, mark range, keep range with Enter!
     let mut c = demo_app();
     c.apply(Action::SetTakeArmed { armed: true }).unwrap();
     c.apply(Action::Play { playing: true }).unwrap();
@@ -952,16 +962,16 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
 }
 
 #[test]
-fn rack_tab_hints_and_replace_pattern_picker_filtering() {
+fn rack_tab_hints_and_replace_node_picker_filtering() {
     use cadence_app::view::OverlayView;
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = demo_app();
 
-    // 1. Replace pattern picker (`r` on a Placement) filters strictly to PatternType::Notes.
-    app.apply(Action::CreatePattern {
-        name: "NonNotesVal".into(),
-        kind: PatternKind::Values {
+    // 1. Replace node picker (`r` on a Placement) filters strictly to NodeType::Notes.
+    app.apply(Action::CreateNode {
+        name: Some("NonNotesVal".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -978,9 +988,9 @@ fn rack_tab_hints_and_replace_pattern_picker_filtering() {
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "NonNotesRhy".into(),
-        kind: PatternKind::Rhythm {
+    app.apply(Action::CreateNode {
+        name: Some("NonNotesRhy".into()),
+        body: NodeBody::Rhythm {
             steps: vec![true, false, false, false],
         },
     })
@@ -993,7 +1003,7 @@ fn rack_tab_hints_and_replace_pattern_picker_filtering() {
                 !p.items
                     .iter()
                     .any(|i| i.0 == "NonNotesVal" || i.0 == "NonNotesRhy"),
-                "Replace pattern picker must filter strictly to PatternType::Notes, got {:?}",
+                "Replace node picker must filter strictly to NodeType::Notes, got {:?}",
                 p.items.iter().map(|i| &i.0).collect::<Vec<_>>()
             );
         }
@@ -1036,30 +1046,25 @@ fn rack_tab_hints_and_replace_pattern_picker_filtering() {
 #[test]
 fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override() {
     use cadence_app::view::DeckView;
-    use cadence_core::material::{Boundary, LanePart, PhaseMode};
+    use cadence_core::material::Boundary;
     use cadence_core::runtime::AudioSnapshot;
 
     let mut proj = Project::demo();
-    let base_pat = proj.patterns[0].id;
     let lane0_id = proj.lanes[0].id;
-    let inst0_id = proj.instruments[0].id;
-    let next_start = proj.parts.iter().map(|p| p.id).max().unwrap_or(100) + 10;
+    let next_start = proj.max_id() + 10;
+    proj.lanes[0].launch.clear();
     for i in 0..22u64 {
-        let pid = next_start + i;
-        proj.parts.push(cadence_core::material::Part {
-            id: pid,
-            name: format!("Slot {:02}", i + 1),
-            pattern: base_pat,
-            instrument: inst0_id,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        });
-        if proj.lanes[0].parts.len() < 22 {
-            proj.lanes[0].parts.push(LanePart::new(pid));
-        }
+        let nid = next_start + i;
+        proj.nodes.push(Node::named(
+            nid,
+            format!("Slot {:02}", i + 1),
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        proj.lanes[0].launch.push(Launchable::new(nid));
     }
-    proj.lanes[0].parts.truncate(22);
     proj.validate().unwrap();
 
     let mut app = App::new_in_memory(proj, "bank_scroll.json".into()).unwrap();
@@ -1104,40 +1109,32 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     assert_eq!(lg21.parts.len(), 9);
     assert_eq!(lg21.parts.last().unwrap().slot_num, 22);
 
-    // Unselected lane with >9 parts centers its window on the active override part.
+    // Unselected lane with >9 launch slots centers its window on the active override slot.
     let lane1_id = app.project().lanes[1].id;
-    let pat_id = app.project().patterns[0].id;
-    let inst_id = app.project().instruments[0].id;
-    let mut extra_parts = Vec::new();
+    let mut extra_nodes = Vec::new();
     for i in 0..12 {
-        let pname = format!("ExtraBank{i}");
-        app.apply(Action::CreatePart {
-            name: pname.clone(),
-            pattern: pat_id,
-            instrument: inst_id,
-            transpose: None,
-            velocity_scale: None,
+        let nname = format!("ExtraBank{i}");
+        app.apply(Action::CreateNode {
+            name: Some(nname.clone()),
+            body: NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
         })
         .unwrap();
-        let pid = app
-            .project()
-            .parts
-            .iter()
-            .find(|p| p.name == pname)
-            .unwrap()
-            .id;
-        extra_parts.push(pid);
+        let nid = node_id(&app, &nname);
+        extra_nodes.push(nid);
     }
     let mut lane1 = app.lane(lane1_id).unwrap().clone();
-    for &pid in &extra_parts {
-        lane1.parts.push(LanePart {
-            part: pid,
+    for &nid in &extra_nodes {
+        lane1.launch.push(Launchable {
+            node: nid,
             phase: PhaseMode::Song,
             offset_steps: 0,
         });
     }
-    let target_part = *extra_parts.last().unwrap();
-    let target_slot_idx = lane1.parts.len() - 1;
+    let target_node = *extra_nodes.last().unwrap();
+    let target_slot_idx = lane1.launch.len() - 1;
     assert!(target_slot_idx >= 12);
     app.apply(Action::Edit {
         edit: Edit::PutLane { lane: lane1 },
@@ -1146,8 +1143,8 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
 
     app.apply(Action::Launch {
         lane: lane1_id,
-        part: LanePart {
-            part: target_part,
+        entry: Launchable {
+            node: target_node,
             phase: PhaseMode::Song,
             offset_steps: 0,
         },
@@ -1168,10 +1165,10 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     let lane1_view = &bank.lanes[1];
     assert!(
         lane1_view.part_window_start > 0,
-        "Unselected lane >9 parts window must scroll to center active override, got start=0"
+        "Unselected lane >9 slots window must scroll to center active override, got start=0"
     );
     assert!(
-        lane1_view.parts.iter().any(|p| p.part_id == target_part),
-        "Active override part at slot {target_slot_idx} must be visible in unselected lane's window"
+        lane1_view.parts.iter().any(|p| p.node_id == target_node),
+        "Active override slot {target_slot_idx} must be visible in unselected lane's window"
     );
 }

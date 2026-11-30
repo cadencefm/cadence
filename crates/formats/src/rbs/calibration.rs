@@ -228,7 +228,7 @@ pub(super) fn rbs_drum_velocities(accent_knob: u8) -> DrumVelocities {
 /// while staying inside safe sub-step bounds (`0.035..=0.48` of a step).
 pub(super) fn rbs_909_flam_offset(flam_interval: u8, song_bpm: f64) -> f32 {
     let flam_ms = 10.0 + (f32::from(flam_interval.min(127)) / 127.0) * 32.0;
-    let step_ms = 15_000.0 / (song_bpm.clamp(20.0, 300.0) as f32);
+    let step_ms = 15_000.0 / (super::clamp_bpm(song_bpm) as f32);
     (flam_ms / step_ms).clamp(0.035, 0.48)
 }
 

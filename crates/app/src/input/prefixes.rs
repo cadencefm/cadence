@@ -114,7 +114,7 @@ impl App {
             layout::DeckKind::Instrument => {
                 let id = self
                     .selected_instrument
-                    .context("Select a part or instrument")?;
+                    .context("Select a lane or instrument")?;
                 self.open_instrument(id)?;
             }
             _ => {}
@@ -148,27 +148,28 @@ impl App {
             }
             GoVerb::BrowseSamples => return self.browse_samples(),
             GoVerb::FollowSource => {
-                // From a Filter Effect deck (or a Pattern link row inside Detail::Effect), jump directly
-                // to the linked pattern; from a derived Pattern deck, open the selected source chip;
-                // elsewhere, open the selected material's definition.
+                // From a Filter Effect deck (or a Node/Modulation/Control link row inside a detail
+                // deck), jump directly to the linked node; from a derived Pattern deck, open the
+                // selected source chip; elsewhere, open the selected material's definition.
                 if self.deck_focused() {
+                    if let Some(
+                        &ControlTarget::Node(nid)
+                        | &ControlTarget::ModulationLink { node: nid, .. }
+                        | &ControlTarget::ControlStage { curve: nid, .. },
+                    ) = self
+                        .control_descriptors()
+                        .get(self.control_cursor)
+                        .map(|c| &c.target)
+                    {
+                        self.select_node(nid)?;
+                        self.normalize_focus();
+                        return Ok(Outcome::default());
+                    }
                     if let Detail::Effect(dev_id) = self.detail {
-                        if let Some(
-                            &ControlTarget::Pattern(pid)
-                            | &ControlTarget::ModulationLink { pattern: pid, .. },
-                        ) = self
-                            .control_descriptors()
-                            .get(self.control_cursor)
-                            .map(|c| &c.target)
-                        {
-                            self.select_pattern(pid)?;
-                            self.normalize_focus();
-                            return Ok(Outcome::default());
-                        }
                         if let Some((_, dev)) = self.effect(dev_id) {
                             if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
-                                if let Some(pid) = fp.env_pattern_id {
-                                    self.select_pattern(pid)?;
+                                if let Some(nid) = fp.env_pattern_id {
+                                    self.select_node(nid)?;
                                     self.normalize_focus();
                                     return Ok(Outcome::default());
                                 }
@@ -178,7 +179,7 @@ impl App {
                                         .map(|c| &c.target),
                                     Some(ControlTarget::FilterEnvSource(_))
                                 ) {
-                                    self.status = "Filter uses Groove Bank · Enter picks a pattern · f forks groove"
+                                    self.status = "Filter uses Groove Bank · Enter picks a node · f forks groove"
                                         .into();
                                     return Ok(Outcome::default());
                                 }
@@ -191,10 +192,10 @@ impl App {
                     .focused()
                     .is_some_and(|d| d.kind == layout::DeckKind::Pattern);
                 let source = on_pattern
-                    .then(|| self.selected_pattern_object())
+                    .then(|| self.selected_node_object())
                     .flatten()
-                    .and_then(|p| {
-                        let sources = p.kind.sources();
+                    .and_then(|n| {
+                        let sources = n.body.sources();
                         if sources.is_empty() {
                             None
                         } else {
@@ -202,10 +203,8 @@ impl App {
                             sources.get(idx).copied()
                         }
                     });
-                let id = source
-                    .or(self.selected_pattern)
-                    .context("Select material")?;
-                self.select_pattern(id)?;
+                let id = source.or(self.selected_node).context("Select material")?;
+                self.select_node(id)?;
             }
             GoVerb::EdgeStart => self.navigate_edge(false),
             GoVerb::EdgeEnd => self.navigate_edge(true),

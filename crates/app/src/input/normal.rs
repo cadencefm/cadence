@@ -38,7 +38,7 @@ impl App {
         if self.deck_focused() {
             return match self.detail {
                 Detail::Placement(_) => NormalScope::DetailPlacement,
-                Detail::Part(_) => NormalScope::DetailPart,
+                Detail::Lane(_) => NormalScope::DetailLane,
                 Detail::Channel(_) => NormalScope::DetailChannel,
                 Detail::Effect(_) if self.is_filter_effect_detail() => {
                     NormalScope::DetailFilterEffect
@@ -66,15 +66,14 @@ impl App {
             if self.value_canvas() {
                 return NormalScope::PatternValues;
             }
-            if self.can_edit_current_pattern_notes() {
+            if self.can_edit_current_node_notes() {
                 return NormalScope::PatternNotes;
             }
             if self.scope == EditScope::Definition {
-                if let Some(pat) = self.selected_pattern_object() {
-                    return match &pat.kind {
-                        PatternKind::Rhythm { .. } => NormalScope::PatternRhythm,
-                        PatternKind::Mini { .. } => NormalScope::PatternMini,
-                        kind if !kind.sources().is_empty() => NormalScope::PatternDerived,
+                if let Some(node) = self.selected_node_object() {
+                    return match &node.body {
+                        NodeBody::Rhythm { .. } => NormalScope::PatternRhythm,
+                        body if !body.sources().is_empty() => NormalScope::PatternDerived,
                         _ => NormalScope::PatternGenerator,
                     };
                 }
@@ -522,19 +521,19 @@ impl App {
             // --- Pattern actions & inspection ---
             NormalVerb::EnterStepInsert => Some(self.enter_step_insert()),
             NormalVerb::DerivePattern => {
-                Some(self.begin_authoring(Draft::derive(self.selected_pattern)))
+                Some(self.begin_authoring(Draft::derive(self.selected_node)))
             }
-            NormalVerb::EditPattern => Some(self.edit_selected_pattern()),
-            NormalVerb::FreezePattern => Some(self.freeze_selected_pattern()),
-            NormalVerb::ForkPattern => Some(self.fork_selected_pattern()),
+            NormalVerb::EditPattern => Some(self.edit_selected_node()),
+            NormalVerb::FreezePattern => Some(self.freeze_selected_node()),
+            NormalVerb::ForkPattern => Some(self.fork_selected_node()),
             NormalVerb::InspectPattern => {
                 self.help_ui.overlay_scroll = 0;
                 self.input.mode = Mode::Inspect;
                 self.status = "Inspect · j/k scroll · Esc close".into();
                 Some(Ok(Outcome::default()))
             }
-            NormalVerb::AuditionPattern => Some(self.audition_selected_pattern()),
-            NormalVerb::ClearStepOrDeletePattern => Some(self.clear_step_or_delete_pattern(scope)),
+            NormalVerb::AuditionPattern => Some(self.audition_selected_node()),
+            NormalVerb::ClearStepOrDeletePattern => Some(self.clear_step_or_delete_node(scope)),
 
             // --- Arrange verbs ---
             NormalVerb::DuplicatePlacement => Some(self.duplicate_selected_placement()),
@@ -670,48 +669,62 @@ impl App {
             NormalVerb::OpenFilterGrooves => Some(self.open_groove_browser()),
             NormalVerb::ForkFilterGroove => Some(self.fork_active_filter_groove()),
 
-            // --- Instrument / Part / Placement verbs ---
+            // --- Instrument / Lane / Placement verbs ---
             NormalVerb::OpenPresetBrowser => Some(self.open_preset_browser()),
-            NormalVerb::AddPartParamLink => {
-                let Detail::Part(part_id) = self.detail else {
+            NormalVerb::AuditionLane => {
+                let Detail::Lane(lane_id) = self.detail else {
                     return None;
                 };
-                Some(self.open_add_part_param_link_picker(part_id))
+                Some(self.lane_audition(lane_id))
             }
-            NormalVerb::AuditionPart => {
-                let Detail::Part(part_id) = self.detail else {
+            NormalVerb::LaneReplaceOrRename => {
+                let Detail::Lane(id) = self.detail else {
                     return None;
                 };
-                let pat = self.part(part_id)?.pattern;
-                Some(if self.audition_pattern() == Some(pat) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(pat, None)
-                })
+                Some(self.lane_replace_or_rename(id))
             }
-            NormalVerb::PartReplaceOrRename => {
-                let Detail::Part(id) = self.detail else {
+            NormalVerb::LaneAddTransform => {
+                let Detail::Lane(id) = self.detail else {
                     return None;
                 };
-                Some(self.part_replace_or_rename(id))
+                Some(self.lane_add_transform(id))
             }
-            NormalVerb::PartAddTransform => {
-                let Detail::Part(id) = self.detail else {
+            NormalVerb::LaneDelete => {
+                let Detail::Lane(id) = self.detail else {
                     return None;
                 };
-                Some(self.part_add_transform(id))
+                Some(self.request_delete_lane(id))
             }
-            NormalVerb::PartDelete => {
-                let Detail::Part(id) = self.detail else {
-                    return None;
-                };
-                Some(self.request_delete_part(id))
+            NormalVerb::ChainBypassOrJumpPrev => {
+                if matches!(
+                    self.selected_control().map(|c| c.target),
+                    Some(ControlTarget::Chain { .. })
+                ) {
+                    if repeat {
+                        return Some(Ok(Outcome::default()));
+                    }
+                    return self.detail_toggle_chain_bypass();
+                }
+                self.jump_control_group(-1);
+                Some(Ok(Outcome::default()))
             }
             NormalVerb::PlacementReplace => {
                 let Detail::Placement(id) = self.detail else {
                     return None;
                 };
                 Some(self.placement_replace(id))
+            }
+            NormalVerb::PlacementAddTransform => {
+                let Detail::Placement(id) = self.detail else {
+                    return None;
+                };
+                Some(self.placement_add_transform(id))
+            }
+            NormalVerb::PlacementVary => {
+                let Detail::Placement(id) = self.detail else {
+                    return None;
+                };
+                Some(self.vary_for_placement(id))
             }
             NormalVerb::PlacementFork => {
                 let Detail::Placement(id) = self.detail else {
@@ -814,8 +827,8 @@ impl App {
                 Some(Ok(Outcome::default()))
             }
             NormalVerb::BankAddPartOrLane => Some(self.bank_parts_add()),
-            NormalVerb::BankEditLanePart => Some(self.bank_parts_edit_part()),
-            NormalVerb::BankDropLanePart => Some(self.bank_parts_drop_part()),
+            NormalVerb::BankEditLaunchable => Some(self.bank_parts_edit_part()),
+            NormalVerb::BankDropLaunchable => Some(self.bank_parts_drop_part()),
             NormalVerb::BankAuditionPart => Some(self.bank_parts_audition_part()),
 
             // --- Sample deck verbs ---
@@ -975,11 +988,11 @@ impl App {
 
     pub(crate) fn enter_step_insert(&mut self) -> Result<Outcome> {
         ensure!(
-            self.can_edit_current_pattern_notes(),
-            "Open a literal note source (Enter/gs) or local occurrence (o from Placement)"
+            self.can_edit_current_node_notes(),
+            "Open a literal note source, variation, or local occurrence (o from Placement)"
         );
-        if let Some(pat_id) = self.selected_pattern {
-            self.sync_kit_octave_for_pattern(pat_id, self.scope, false);
+        if let Some(node_id) = self.selected_node {
+            self.sync_kit_octave_for_node(node_id, self.scope, false);
         }
         self.clamp_note_voice();
         self.input.mode = Mode::Insert;
@@ -987,55 +1000,67 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn edit_selected_pattern(&mut self) -> Result<Outcome> {
-        let id = self.selected_pattern.context("Select a pattern to edit")?;
+    pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
+        let id = self.selected_node.context("Select a node to edit")?;
         self.begin_authoring(Draft::edit(self.doc.project(), id)?)
     }
 
-    fn freeze_selected_pattern(&mut self) -> Result<Outcome> {
-        let id = self
-            .selected_pattern
-            .context("Select a pattern to freeze")?;
-        let pat = self.pattern(id).context("Pattern missing")?;
+    fn freeze_selected_node(&mut self) -> Result<Outcome> {
+        let id = self.selected_node.context("Select a node to freeze")?;
+        let node = self.node(id).context("Node missing")?;
         if matches!(
-            pat.kind,
-            PatternKind::Notes { .. } | PatternKind::Rhythm { .. } | PatternKind::Values { .. }
+            node.body,
+            NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
         ) {
-            self.status = format!("Pattern '{}' is already literal", pat.name);
+            self.status = format!("Node '{}' is already literal", node.display_name());
             return Ok(Outcome::default());
         }
-        self.begin_workflow(WorkflowKind::FreezePattern(id))
+        self.begin_workflow(WorkflowKind::FreezeNode(id))
     }
 
-    fn fork_selected_pattern(&mut self) -> Result<Outcome> {
-        let id = self.selected_pattern.context("Select a pattern to fork")?;
-        let source = self.pattern(id).context("Pattern missing")?;
-        let name = crate::unique_name(
-            &format!("{} fork", source.name),
-            self.doc.project().patterns.iter().map(|p| p.name.as_str()),
-            None,
-        );
-        self.apply(Action::Fork { source: id, name })
+    fn fork_selected_node(&mut self) -> Result<Outcome> {
+        let id = self.selected_node.context("Select a node to fork")?;
+        let source = self.node(id).context("Node missing")?;
+        let name = source.name_str().map(|orig| {
+            crate::unique_name_in(
+                &format!("{orig} fork"),
+                self.doc.project().nodes.iter().filter_map(Node::name_str),
+            )
+        });
+        self.apply(Action::ForkNode { source: id, name })
     }
 
-    pub(super) fn audition_selected_pattern(&mut self) -> Result<Outcome> {
+    pub(super) fn audition_selected_node(&mut self) -> Result<Outcome> {
         if self.is_auditioning() {
             return self.stop_audition();
         }
-        self.start_audition(
-            self.selected_pattern.context("Select a note pattern")?,
-            None,
-        )
+        self.start_audition(self.selected_node.context("Select a note node")?, None)
     }
 
-    fn clear_step_or_delete_pattern(&mut self, scope: NormalScope) -> Result<Outcome> {
+    pub(super) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
+        let lane = self.lane(lane_id).context("Lane missing")?;
+        let inst = lane.instrument;
+        let node = self
+            .selected_placement
+            .and_then(|pid| self.placement(pid))
+            .filter(|(l, _)| l.id == lane_id)
+            .map(|(_, p)| p.node)
+            .or_else(|| lane.placements.first().map(|p| p.node))
+            .or_else(|| lane.launch.first().map(|e| e.node))
+            .context("This lane has no placed or launchable node to audition")?;
+        if self.audition_node() == Some(node) {
+            self.stop_audition()
+        } else {
+            self.start_audition_on(node, inst, None)
+        }
+    }
+
+    fn clear_step_or_delete_node(&mut self, scope: NormalScope) -> Result<Outcome> {
         if scope == NormalScope::PatternNotes {
             return self.clear_current_step();
         }
-        let id = self
-            .selected_pattern
-            .context("Select a pattern to delete")?;
-        self.request_delete_pattern(id)
+        let id = self.selected_node.context("Select a node to delete")?;
+        self.request_delete_node(id)
     }
 
     pub(super) fn edit_arrange_target(&mut self) -> Result<Outcome> {
@@ -1166,13 +1191,19 @@ impl App {
                 Some(self.delete_active_rack_zone(id))
             }
             NormalScope::DetailPlacement => {
+                if let Some(result) = self.detail_unwrap_selected() {
+                    return Some(result);
+                }
+                if let Some(result) = self.unlink_focused_control_link() {
+                    return Some(result);
+                }
                 let Detail::Placement(id) = self.detail else {
                     return None;
                 };
                 Some(self.delete_placement(id))
             }
-            NormalScope::DetailPart => {
-                if let Some(result) = self.part_unwrap_selected() {
+            NormalScope::DetailLane => {
+                if let Some(result) = self.detail_unwrap_selected() {
                     return Some(result);
                 }
                 self.unlink_focused_control_link()
@@ -1274,12 +1305,12 @@ impl App {
             NormalScope::PatternValues => Some(self.delete_value_point()),
             NormalScope::PatternNotes => Some(self.delete_selected_voice()),
             NormalScope::PatternDerived => {
-                self.status = "Derived pattern · H/L selects source · Enter/gs opens".into();
+                self.status = "Derived node · H/L selects source · Enter/gs opens".into();
                 Some(Ok(Outcome::default()))
             }
-            NormalScope::PatternRhythm
-            | NormalScope::PatternMini
-            | NormalScope::PatternGenerator => Some(self.toggle_material()),
+            NormalScope::PatternRhythm | NormalScope::PatternGenerator => {
+                Some(self.toggle_material())
+            }
             _ => {
                 if self.deck_focused() {
                     return self.unlink_focused_control_link();
@@ -1299,16 +1330,16 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn normal_scope_classifies_all_27_scopes_cleanly() {
+    fn normal_scope_classifies_all_26_scopes_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let save_path = dir.path().join("scopes.json");
         let lib = SampleLibrary::from_roots(&[], Some(&save_path));
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
 
-        // Seed every entity kind required to reach all 27 scopes.
-        app.apply(Action::CreatePattern {
-            name: "ScopeVal".into(),
-            kind: PatternKind::Values {
+        // Seed every entity kind required to reach all 26 scopes.
+        app.apply(Action::CreateNode {
+            name: Some("ScopeVal".into()),
+            body: NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -1325,34 +1356,25 @@ mod tests {
             },
         })
         .unwrap();
-        let scope_val = app.selected_pattern.unwrap();
-        app.apply(Action::CreatePattern {
-            name: "ScopeRhy".into(),
-            kind: PatternKind::Rhythm {
+        let scope_val = app.selected_node.unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("ScopeRhy".into()),
+            body: NodeBody::Rhythm {
                 steps: (0..16).map(|i| i % 2 == 0).collect(),
             },
         })
         .unwrap();
-        let scope_rhy = app.selected_pattern.unwrap();
-        app.apply(Action::CreatePattern {
-            name: "ScopeMini".into(),
-            kind: PatternKind::Mini {
-                code: "c4 e4 g4 ~".into(),
-                steps: 16,
-            },
-        })
-        .unwrap();
-        let scope_mini = app.selected_pattern.unwrap();
-        app.apply(Action::CreatePattern {
-            name: "ScopeEuc".into(),
-            kind: PatternKind::Euclidean {
+        let scope_rhy = app.selected_node.unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("ScopeEuc".into()),
+            body: NodeBody::Euclidean {
                 pulses: 5,
                 steps: 16,
                 rotation: 0,
             },
         })
         .unwrap();
-        let scope_euc = app.selected_pattern.unwrap();
+        let scope_euc = app.selected_node.unwrap();
         app.apply(Action::CreateInstrument {
             name: "ScopeKit".into(),
             sound: workflow::SoundChoice::Template(RackTemplate::Kit),
@@ -1395,92 +1417,78 @@ mod tests {
         record(&app, NormalScope::ArrangeEvaluated);
         app.arrange_ui.view = ArrangeView::Placements;
 
-        // 3-8. All 6 Pattern scopes
+        // 3-7. All 5 Pattern scopes
         let motif_id = app
             .project()
-            .patterns
+            .nodes
             .iter()
-            .find(|p| p.name == "Motif")
-            .unwrap()
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .expect("literal notes node")
             .id;
-        app.apply(Action::SelectPattern { pattern: motif_id })
-            .unwrap();
+        app.apply(Action::SelectNode { node: motif_id }).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         record(&app, NormalScope::PatternNotes);
 
-        app.apply(Action::SelectPattern { pattern: scope_val })
-            .unwrap();
+        app.apply(Action::SelectNode { node: scope_val }).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         record(&app, NormalScope::PatternValues);
 
-        app.apply(Action::SelectPattern { pattern: scope_rhy })
-            .unwrap();
+        app.apply(Action::SelectNode { node: scope_rhy }).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         record(&app, NormalScope::PatternRhythm);
 
         let derived_id = app
             .project()
-            .patterns
+            .nodes
             .iter()
-            .find(|p| !p.kind.sources().is_empty())
-            .expect("derived pattern")
+            .find(|n| matches!(n.body, NodeBody::Apply { .. }))
+            .expect("derived node")
             .id;
-        app.apply(Action::SelectPattern {
-            pattern: derived_id,
-        })
-        .unwrap();
+        app.apply(Action::SelectNode { node: derived_id }).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         record(&app, NormalScope::PatternDerived);
 
-        app.apply(Action::SelectPattern {
-            pattern: scope_mini,
-        })
-        .unwrap();
-        app.press_keys(["g", "p"]).unwrap();
-        record(&app, NormalScope::PatternMini);
-
-        app.apply(Action::SelectPattern { pattern: scope_euc })
-            .unwrap();
+        app.apply(Action::SelectNode { node: scope_euc }).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         record(&app, NormalScope::PatternGenerator);
 
-        // 9. Mixer
+        // 8. Mixer
         app.press_keys(["g", "m"]).unwrap();
         record(&app, NormalScope::Mixer);
 
-        // 10-11. BankParts & BankMaterial
+        // 9-10. BankParts & BankMaterial
         app.press_keys(["g", "b"]).unwrap();
         record(&app, NormalScope::BankParts);
         app.press_keys(["v"]).unwrap();
         record(&app, NormalScope::BankMaterial);
 
-        // 12. Take
+        // 11. Take
         app.press_keys(["g", "t"]).unwrap();
         record(&app, NormalScope::Take);
 
-        // 13-14. GraphSignal & GraphComposition
+        // 12-13. GraphSignal & GraphComposition
         app.press_keys(["g", "G"]).unwrap();
         app.view_state.graph_mode = GraphMode::Signal;
         record(&app, NormalScope::GraphSignal);
         app.press_keys(["v"]).unwrap();
         record(&app, NormalScope::GraphComposition);
 
-        // 15. Sample
+        // 14. Sample
         app.open_instrument(scope_kit).unwrap();
         app.press_keys(["g", "w"]).unwrap();
         record(&app, NormalScope::Sample);
 
-        // 16. Macros
+        // 15. Macros
         app.press_keys(["g", "k"]).unwrap();
         record(&app, NormalScope::Macros);
 
-        // 17-18. DevicesAudio & DevicesMidi
+        // 16-17. DevicesAudio & DevicesMidi
         app.open_devices_deck(DevicesTab::Audio);
         record(&app, NormalScope::DevicesAudio);
         app.open_devices_deck(DevicesTab::Midi);
         record(&app, NormalScope::DevicesMidi);
 
-        // 19. DetailPlacement
+        // 18. DetailPlacement
         let placement_id = app
             .project()
             .lanes
@@ -1492,16 +1500,16 @@ mod tests {
         app.show_detail(Detail::Placement(placement_id));
         record(&app, NormalScope::DetailPlacement);
 
-        // 20. DetailPart
-        let part_id = app.project().parts[0].id;
-        app.show_detail(Detail::Part(part_id));
-        record(&app, NormalScope::DetailPart);
+        // 19. DetailLane
+        let lane_id = app.project().lanes[0].id;
+        app.show_detail(Detail::Lane(lane_id));
+        record(&app, NormalScope::DetailLane);
 
-        // 21. DetailChannel
+        // 20. DetailChannel
         app.open_channel(ChannelRef::Master).unwrap();
         record(&app, NormalScope::DetailChannel);
 
-        // 22-23. DetailEffect & DetailFilterEffect
+        // 21-22. DetailEffect & DetailFilterEffect
         let filter_id = app
             .project()
             .mixer
@@ -1527,7 +1535,7 @@ mod tests {
         app.show_detail(Detail::Effect(filter_id));
         record(&app, NormalScope::DetailFilterEffect);
 
-        // 24-26. DetailInstrumentPanel, DetailInstrumentPatchbay, DetailInstrumentZones
+        // 23-25. DetailInstrumentPanel, DetailInstrumentPatchbay, DetailInstrumentZones
         let inst_id = app.project().instruments[0].id;
         app.open_instrument(inst_id).unwrap();
         app.rack_ui.tab = RackTab::Panel;
@@ -1537,7 +1545,7 @@ mod tests {
         app.rack_ui.tab = RackTab::Zones;
         record(&app, NormalScope::DetailInstrumentZones);
 
-        // 27. Global (when focused deck is Output monitor, which has no specialized scope)
+        // 26. Global (when focused deck is Output monitor, which has no specialized scope)
         app.view_state.monitor_visible = true;
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Output));
         record(&app, NormalScope::Global);
@@ -1545,7 +1553,7 @@ mod tests {
         assert_eq!(
             observed.len(),
             NormalScope::ALL.len(),
-            "Every single one of the 27 NormalScopes must be reachable; missing: {:?}",
+            "Every single one of the 26 NormalScopes must be reachable; missing: {:?}",
             NormalScope::ALL
                 .iter()
                 .filter(|s| !observed.contains(s))

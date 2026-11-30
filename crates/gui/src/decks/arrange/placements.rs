@@ -1,8 +1,8 @@
 //! Arrangement placement grid with live staging badges, override double-bars, and M/S pills.
 use super::{
     compute_placements_scroll, draw_dashed_rect, draw_folded_badge, draw_gutter_scrollbar,
-    draw_lane_meter_pill, draw_shared_instrument_bracket, draw_vertical_time_grid, placement_rows,
-    TimelineGeom,
+    draw_lane_meter_pill, draw_lane_name_and_voice_hint, draw_shared_instrument_bracket,
+    draw_vertical_time_grid, placement_rows, TimelineGeom,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
@@ -18,7 +18,7 @@ pub(super) fn draw_placements(
     if view.lanes.is_empty() {
         dl.text(
             body.inset(12.0, 12.0),
-            "No lanes yet  ·  press np for a placed part, or n for creation menu",
+            "No lanes yet  ·  press np for a placed lane, or n for creation menu",
             theme.font.body,
             false,
             theme.text.muted,
@@ -136,20 +136,21 @@ pub(super) fn draw_placements(
             };
             let ms_w = 40.0 + meter_reserve;
             let name_w = (geom.gutter_w - (gx - body.x) - ms_w - fold_reserve - 4.0).max(20.0);
-            let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
-            dl.text(
+            let name_col = if lane.selected {
+                theme.accent.focus
+            } else if lane.muted {
+                theme.text.muted
+            } else {
+                theme.text.primary
+            };
+            draw_lane_name_and_voice_hint(
+                dl,
                 Rect::new(gx, y, name_w, row_h),
-                trim_label(&lane.name, max_c),
-                theme.font.small,
+                &lane.name,
+                lane.voice_hint.as_deref(),
                 lane.selected,
-                if lane.selected {
-                    theme.accent.focus
-                } else if lane.muted {
-                    theme.text.muted
-                } else {
-                    theme.text.primary
-                },
-                TextAlign::Left,
+                name_col,
+                theme,
             );
             if let Some(count) = lane.folded_count {
                 let fold_x = body.x + geom.gutter_w - ms_w - fold_badge_w - 2.0;
@@ -312,7 +313,7 @@ pub(super) fn draw_placements(
                 );
                 fg
             } else {
-                let pcol = theme.track_color(pl.part_id as usize);
+                let pcol = theme.track_color(pl.node_id as usize);
                 let (fill, border, fg) = if is_arr {
                     (pcol.with_alpha(0.10), theme.border.subtle, theme.text.muted)
                 } else if lane.muted {
@@ -371,18 +372,18 @@ pub(super) fn draw_placements(
                     // and an instance's own block carries the double dagger. Silence blocks add ⊘.
                     let mut lbl = if pl.is_silence {
                         if pl.own {
-                            format!("‡ ⊘ {}", pl.part_name)
+                            format!("‡ ⊘ {}", pl.node_name)
                         } else if pl.section.is_some() {
-                            format!("§ ⊘ {}", pl.part_name)
+                            format!("§ ⊘ {}", pl.node_name)
                         } else {
-                            format!("⊘ {}", pl.part_name)
+                            format!("⊘ {}", pl.node_name)
                         }
                     } else if pl.own {
-                        format!("‡ {}", pl.part_name)
+                        format!("‡ {}", pl.node_name)
                     } else if pl.section.is_some() {
-                        format!("§ {}", pl.part_name)
+                        format!("§ {}", pl.node_name)
                     } else {
-                        pl.part_name.clone()
+                        pl.node_name.clone()
                     };
                     if pl.has_exceptions {
                         lbl.push_str(" *");
@@ -443,10 +444,10 @@ pub(super) fn draw_placements(
                         if lbl_w >= 28.0 {
                             let max_c =
                                 ((lbl_w - 6.0) / theme.char_width(theme.font.small)) as usize;
-                            let lbl = if max_c >= ov.part_name.chars().count() + 28 {
-                                format!("▶ LIVE: {}  (Alt+x rel · Alt+c keep)", ov.part_name)
+                            let lbl = if max_c >= ov.node_name.chars().count() + 28 {
+                                format!("▶ LIVE: {}  (Alt+x rel · Alt+c keep)", ov.node_name)
                             } else {
-                                format!("▶ LIVE: {}", ov.part_name)
+                                format!("▶ LIVE: {}", ov.node_name)
                             };
                             dl.text(
                                 Rect::new(r.x + 6.0, r.y, lbl_w - 6.0, r.h),
@@ -611,6 +612,7 @@ mod tests {
                 id: 1,
                 index: 0,
                 name: "Arp".into(),
+                voice_hint: None,
                 key_char: Some('e'),
                 shares_instrument_above: false,
                 shares_instrument_below: false,
@@ -626,8 +628,8 @@ mod tests {
                 placements: vec![
                     ArrangePlacementBlock {
                         id: 10,
-                        part_id: 100,
-                        part_name: "Intro Hook".into(),
+                        node_id: 100,
+                        node_name: "Intro Hook".into(),
                         start_step: 0,
                         length_steps: 16,
                         section: None,
@@ -640,8 +642,8 @@ mod tests {
                     },
                     ArrangePlacementBlock {
                         id: 11,
-                        part_id: 101,
-                        part_name: "Arp 16th".into(),
+                        node_id: 101,
+                        node_name: "Arp 16th".into(),
                         start_step: 16,
                         length_steps: 48,
                         section: None,
@@ -678,8 +680,8 @@ mod tests {
         // the dimmed `↪ arr.` underlay label and the non-overlapped "Intro Hook" main-row label.
         for (from_step, end_step) in [(16, 64), (32, 80)] {
             let view = sample_view(Some(ArrangeOverrideRow {
-                part_id: 200,
-                part_name: "Arp 32nd Lift".into(),
+                node_id: 200,
+                node_name: "Arp 32nd Lift".into(),
                 from_step,
                 end_step,
             }));
@@ -761,8 +763,8 @@ mod tests {
         view.lanes[0].placements = vec![
             ArrangePlacementBlock {
                 id: 20,
-                part_id: 200,
-                part_name: "Tiny Sliver".into(),
+                node_id: 200,
+                node_name: "Tiny Sliver".into(),
                 start_step: 0,
                 length_steps: 33,
                 section: None,
@@ -775,8 +777,8 @@ mod tests {
             },
             ArrangePlacementBlock {
                 id: 21,
-                part_id: 201,
-                part_name: "Long Verse Pad".into(),
+                node_id: 201,
+                node_name: "Long Verse Pad".into(),
                 start_step: 0,
                 length_steps: 96,
                 section: None,
@@ -828,8 +830,8 @@ mod tests {
             span_steps: 128.0,
         };
         let view = sample_view(Some(ArrangeOverrideRow {
-            part_id: 200,
-            part_name: "Arp Lift".into(),
+            node_id: 200,
+            node_name: "Arp Lift".into(),
             from_step: 0,
             end_step: 128,
         }));
@@ -864,8 +866,8 @@ mod tests {
         view.lanes[0].placements = vec![
             ArrangePlacementBlock {
                 id: 30,
-                part_id: 0,
-                part_name: "Silence".into(),
+                node_id: 0,
+                node_name: "Silence".into(),
                 start_step: 0,
                 length_steps: 32,
                 section: Some("Verse".into()),
@@ -878,8 +880,8 @@ mod tests {
             },
             ArrangePlacementBlock {
                 id: 31,
-                part_id: 0,
-                part_name: "Silence".into(),
+                node_id: 0,
+                node_name: "Silence".into(),
                 start_step: 64,
                 length_steps: 32,
                 section: Some("Chorus".into()),
@@ -930,6 +932,7 @@ mod tests {
                     id: (idx + 1) as u64,
                     index: idx,
                     name: (*name).into(),
+                    voice_hint: None,
                     key_char: Some(match idx {
                         0 => 'q',
                         1 => 'w',
@@ -1040,5 +1043,46 @@ mod tests {
                 .any(|q| (q.rect[2] - 3.0).abs() < 0.01 && q.color_top == expected_track_col),
             "non-overflowing Arrange must omit gutter scrollbar track"
         );
+    }
+
+    #[test]
+    fn arrange_renders_section_conductor_badges_and_lane_voice_hint() {
+        use super::super::draw_arrange;
+        use cadence_app::view::{SectionBand, UiModeKind};
+
+        let theme = Theme::cadence_dark();
+        let mut view = sample_view(None);
+        view.lanes[0].voice_hint = Some("+12st · 80%".into());
+        view.sections = vec![SectionBand {
+            id: 1,
+            instance: 10,
+            name: "Chorus".into(),
+            context: Some(
+                "F4 Major · follows Chorus chords · 128 BPM · straight · 2 values".into(),
+            ),
+            start_step: 0,
+            length_steps: 128,
+            key_char: Some('1'),
+            active: true,
+            queued: false,
+            staged: false,
+            under_cursor: false,
+        }];
+        let mut dl = DisplayList::new(1120.0, 220.0, 1.0);
+        draw_arrange(
+            &mut dl,
+            Rect::new(0.0, 0.0, 1120.0, 220.0),
+            &view,
+            UiModeKind::Normal,
+            &theme,
+        );
+        assert_eq!(dl.current_clip(), dl.viewport);
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("Chorus")));
+        assert!(texts.iter().any(|t| t.contains("F4 Major")));
+        assert!(texts.iter().any(|t| t.contains("128 BPM")));
+        assert!(texts.iter().any(|t| t.contains("straight")));
+        assert!(texts.iter().any(|t| t.contains("2 values")));
+        assert!(texts.iter().any(|t| t.contains("+12st")));
     }
 }

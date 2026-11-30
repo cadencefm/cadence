@@ -7,8 +7,10 @@ use cadence_app::{
     workflow::SoundChoice, Action, App, BounceScope, ControlTarget, DeckKind, Detail, RackTab,
     ZoneControl,
 };
-use cadence_core::material::{Lane, Part, Pattern, PatternKind, PhaseMode, Placement, Project};
-use cadence_core::music::Step;
+use cadence_core::material::{
+    ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, Project, VoiceSlots,
+};
+use cadence_core::music::{NoteEvent, Pitch};
 use cadence_core::params::{InstrumentParam, ParamAddress, ZoneParam};
 use cadence_core::rack::{drum_midi, module_sample_key, ModuleKind, ModuleParam, RackTemplate};
 use cadence_core::sampler::SampleLoopMode;
@@ -210,7 +212,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     let wav_abs = dir.path().join("samples/punch.wav");
     write_test_wav(&wav_abs, 220.0, 0.25, 48_000);
 
-    // Build an isolated 1-bar drum pattern triggering MIDI 36 (BD) on beats 1 and 3.
+    // Build an isolated 1-bar drum note node triggering MIDI 36 (BD) on beats 1 and 3.
     let catalog = cadence_core::presets::PresetCatalog::discover(
         &[],
         None,
@@ -233,46 +235,35 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
             channel: 1,
         });
     let (deg, acc) = project.midi_to_degree(drum_midi::BD);
-    let mut steps = vec![Step::default(); 16];
-    for idx in [0usize, 8] {
-        steps[idx] = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: deg,
-                accidental: acc,
-            },
-            velocity: 0.85,
-            gate: 1.0,
-            ..Step::default()
-        };
-    }
-    project.patterns.push(Pattern {
-        id: 3,
-        name: "Kick".into(),
-        kind: PatternKind::Notes { steps },
-    });
-    project.parts.push(Part {
-        id: 4,
-        name: "KickPart".into(),
-        pattern: 3,
-        instrument: 2,
-        transpose: 0,
-        velocity_scale: 1.0,
-        parameter_links: Vec::new(),
-    });
+    let events: Vec<NoteEvent> = [0u32, 8]
+        .into_iter()
+        .map(|step| {
+            NoteEvent::note(
+                step,
+                Pitch::Degree {
+                    degree: deg,
+                    accidental: acc,
+                },
+            )
+            .with_velocity(0.85)
+            .with_gate(1.0)
+        })
+        .collect();
+    project.nodes.push(Node::named(
+        3,
+        "Kick",
+        NodeBody::Notes {
+            length_steps: 16,
+            events,
+        },
+    ));
     project.lanes.push(Lane {
         id: 5,
         name: "Drums".into(),
-        parts: Vec::new(),
-        placements: vec![Placement {
-            id: 6,
-            part: 4,
-            start_step: 0,
-            length_steps: 16,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        }],
+        instrument: 2,
+        voice: VoiceSlots::default(),
+        launch: Vec::new(),
+        placements: vec![Placement::new(6, 3, 0, 16)],
     });
     project.bars = 1;
 
@@ -434,16 +425,16 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 }
 
 #[test]
-fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
+fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     let (dir, mut app) = make_temp_demo_app();
 
-    // 1. Action::Bounce part -> LeadBounce
-    let first_part_id = app.project().parts[0].id;
+    // 1. Action::Bounce lane -> LeadBounce
+    let first_lane_id = app.project().lanes[0].id;
     let out = app
         .apply(Action::Bounce {
-            scope: Some(BounceScope::Part(first_part_id)),
+            scope: Some(BounceScope::Lane(first_lane_id)),
             name: Some("LeadBounce".into()),
-            create_part: false,
+            create_lane: false,
             target: None,
         })
         .unwrap();
@@ -477,7 +468,7 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
         .unwrap_or(0);
     assert!(
         peak > 500,
-        "bounced part WAV must be non-silent (peak={peak})"
+        "bounced lane WAV must be non-silent (peak={peak})"
     );
 
     // Verify the new Sampler instrument is open in `gi` and uses the portable relative path.
@@ -503,9 +494,9 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
     // Collision avoidance: bouncing again with same name writes samples/leadbounce-2.wav!
     let out2 = app
         .apply(Action::Bounce {
-            scope: Some(BounceScope::Part(first_part_id)),
+            scope: Some(BounceScope::Lane(first_lane_id)),
             name: Some("LeadBounce".into()),
-            create_part: false,
+            create_lane: false,
             target: None,
         })
         .unwrap();
@@ -514,31 +505,31 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
     execute_bounce_request(&mut app, &req2).unwrap();
     assert!(dir.path().join("samples/leadbounce-2.wav").is_file());
 
-    // 2. Action::Bounce pattern -> PatBounce
-    let note_pat_id = app
+    // 2. Action::Bounce node -> NodeBounce
+    let note_node_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Notes { .. }))
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    let out_pat = app
+    let out_node = app
         .apply(Action::Bounce {
-            scope: Some(BounceScope::Pattern(note_pat_id)),
-            name: Some("PatBounce".into()),
-            create_part: false,
+            scope: Some(BounceScope::Node(note_node_id)),
+            name: Some("NodeBounce".into()),
+            create_lane: false,
             target: None,
         })
         .unwrap();
-    let req_pat = out_pat.bounce.expect("pattern BounceRequest");
-    assert!(matches!(req_pat.scope, BounceScope::Pattern(_)));
-    execute_bounce_request(&mut app, &req_pat).unwrap();
-    assert!(req_pat.output_path.is_file());
+    let req_node = out_node.bounce.expect("node BounceRequest");
+    assert!(matches!(req_node.scope, BounceScope::Node(_)));
+    execute_bounce_request(&mut app, &req_node).unwrap();
+    assert!(req_node.output_path.is_file());
     assert!(app.ready());
 
-    // 3. Action::Bounce range bars 1..2 -> MixBounce with trigger part
-    let parts_before = app.project().parts.len();
-    let patterns_before = app.project().patterns.len();
+    // 3. Action::Bounce range bars 1..2 -> MixBounce with trigger lane
+    let lanes_before = app.project().lanes.len();
+    let nodes_before = app.project().nodes.len();
     let out_bars = app
         .apply(Action::Bounce {
             scope: Some(BounceScope::Range {
@@ -546,7 +537,7 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
                 end_bar: 2,
             }),
             name: Some("MixBounce".into()),
-            create_part: true,
+            create_lane: true,
             target: None,
         })
         .unwrap();
@@ -560,44 +551,53 @@ fn bounce_part_pattern_and_bars_to_playable_sampler_end_to_end() {
     );
     assert_eq!(req_bars.start_step, 0);
     assert_eq!(req_bars.steps, 32);
-    assert!(req_bars.create_part);
+    assert!(req_bars.create_lane);
 
     execute_bounce_request(&mut app, &req_bars).unwrap();
     assert!(req_bars.output_path.is_file());
-    assert_eq!(app.project().parts.len(), parts_before + 1);
-    assert_eq!(app.project().patterns.len(), patterns_before + 1);
+    assert_eq!(app.project().lanes.len(), lanes_before + 1);
+    assert_eq!(app.project().nodes.len(), nodes_before + 1);
     assert!(app.ready());
 
-    let new_part = app.project().parts.last().unwrap().clone();
-    assert_eq!(new_part.name, "MixBounce");
-    let new_pat = app.pattern(new_part.pattern).unwrap();
-    match &new_pat.kind {
-        PatternKind::Notes { steps } => {
-            assert_eq!(steps.len(), 32);
-            assert!(steps[0].active);
-            assert_eq!(app.project().midi_of(steps[0].pitch), 60);
-            assert!(steps[1..].iter().all(|s| !s.active));
+    let new_lane = app.project().lanes.last().unwrap().clone();
+    assert_eq!(new_lane.name, "MixBounce");
+    let new_node_id = new_lane.launch[0].node;
+    let new_node = app.node(new_node_id).unwrap();
+    match &new_node.body {
+        NodeBody::Notes {
+            length_steps,
+            events,
+        } => {
+            assert_eq!(*length_steps, 32);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].step, 0);
+            assert_eq!(app.project().midi_of(events[0].pitch), 60);
         }
-        other => panic!("expected Notes trigger pattern, got {other:?}"),
+        other => panic!("expected Notes trigger node, got {other:?}"),
     }
 
-    // Play ONLY the newly bounced Sampler part in a 2-bar render and confirm non-silent audio!
+    // Play ONLY the newly bounced Sampler lane in a 2-bar render and confirm non-silent audio!
     let mut playback_proj = app.project().clone();
     playback_proj.bars = 2;
     playback_proj.sections.clear();
     playback_proj.instances.clear();
+    playback_proj.ducks.clear();
     let lane_id = playback_proj.lanes.iter().map(|l| l.id).max().unwrap_or(0) + 100;
     playback_proj.lanes = vec![Lane {
         id: lane_id,
         name: "BouncedOnly".into(),
-        parts: Vec::new(),
+        instrument: new_lane.instrument,
+        voice: VoiceSlots::default(),
+        launch: Vec::new(),
         placements: vec![Placement {
             id: lane_id + 1,
-            part: new_part.id,
+            node: new_node_id,
             start_step: 0,
             length_steps: 32,
             phase: PhaseMode::Restart,
             offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         }],
     }];
@@ -909,7 +909,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
                 end_bar: 1,
             }),
             name: None,
-            create_part: false,
+            create_lane: false,
             target: Some(BounceTarget::RackZone {
                 instrument: kit_id,
                 zone_index: Some(0),
@@ -988,7 +988,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
                 end_bar: 1,
             }),
             name: Some("HighBounce".into()),
-            create_part: false,
+            create_lane: false,
             target: Some(BounceTarget::RackZone {
                 instrument: kit_id,
                 zone_index: None,
@@ -1094,7 +1094,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         BounceTarget::RackZone { instrument, zone_index: Some(0), .. } if instrument == inst_id
     ));
 
-    // 2. Customize Target (`New Zone + MIDI`), MIDI (`C5`), Name (`"LoopSlice"`), and `--part` (`y`) in Bounce modal!
+    // 2. Customize Target (`New Zone + MIDI`), MIDI (`C5`), Name (`"LoopSlice"`), and arrange lane (`y`) in Bounce modal!
     app.press_keys(["t", "b", "t"]).unwrap(); // Bounce -> Change target
     app.press_keys(["n"]).unwrap(); // New Zone + MIDI
     app.press_keys(["Enter"]).unwrap(); // accept pre-selected Rack
@@ -1104,12 +1104,12 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap(); // Name
-    let custom_outs = app.press_keys(["y"]).unwrap(); // Trigger part = Yes -> submits!
+    let custom_outs = app.press_keys(["y"]).unwrap(); // Arrange lane = Yes -> submits!
     let custom_req = custom_outs
         .into_iter()
         .find_map(|o| o.bounce)
         .expect("Customized Bounce dialog must emit BounceRequest");
-    assert!(custom_req.create_part);
+    assert!(custom_req.create_lane);
     assert!(matches!(
         custom_req.target,
         BounceTarget::RackZone {

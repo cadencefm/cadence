@@ -2,7 +2,7 @@
 //!
 //! A frontend may observe clocks to retain the last active Song use through a gap.
 //! The immutable query also works for a one-shot/headless snapshot with no history.
-use crate::material::{Id, Project, MAX_BARS, MAX_PATTERNS, MAX_PLACEMENTS, STEPS_PER_BAR};
+use crate::material::{Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS, STEPS_PER_BAR};
 use crate::mixer::LiveFlags;
 use crate::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
 pub const PATTERN_PAGE_STEPS: usize = 16;
-const MAX_ANCHORS: usize = MAX_PATTERNS + MAX_PLACEMENTS;
+const MAX_ANCHORS: usize = MAX_NODES + MAX_PLACEMENTS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,13 +56,13 @@ impl FollowPage {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct AnchorKey {
-    pattern: Id,
+    node: Id,
     placement: Option<Id>,
 }
 impl From<PlaybackRequest> for AnchorKey {
     fn from(request: PlaybackRequest) -> Self {
         Self {
-            pattern: request.pattern,
+            node: request.node,
             placement: match request.scope {
                 PlaybackScope::Definition => None,
                 PlaybackScope::Placement(id) => Some(id),
@@ -177,13 +177,12 @@ impl FollowState {
     }
     fn prune(&mut self, project: &Project) {
         self.anchors.retain(|key, _| {
-            project.pattern(key.pattern).is_some()
+            project.node(key.node).is_some()
                 && key.placement.is_none_or(|id| {
-                    project.placement(id).is_some_and(|(_, p)| {
-                        project
-                            .part(p.part)
-                            .is_some_and(|b| b.pattern == key.pattern)
-                    })
+                    project
+                        .block(id, None)
+                        .and_then(|b| b.as_play().map(|p| p.node))
+                        .is_some_and(|node| node == key.node)
                 })
         });
         self.order.retain(|key| self.anchors.contains_key(key));
@@ -655,7 +654,7 @@ mod tests {
         follow.set_enabled(true);
 
         let req_active = PlaybackRequest {
-            pattern: 4, // Moving lead (period 320), active in bars 5..=16 (steps 64..256)
+            node: 4, // Moving lead (period 320), active in bars 5..=16 (steps 64..256)
             scope: PlaybackScope::Definition,
             preferred_placement: Some(2),
             clock: PlaybackClock::Song { step: 83.0 },

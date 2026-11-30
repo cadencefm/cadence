@@ -44,7 +44,6 @@ pub struct RecordingRequest {
     pub punch_in_song_step: u32,
     /// Optional absolute transport step for automatic punch-out (loop end or fixed bar count).
     pub punch_out_abs_step: Option<u64>,
-    pub source_lane: Option<Id>,
     /// Manual latency compensation trim in milliseconds copied from `UserConfig`.
     pub latency_trim_ms: f32,
     /// Lock-free capture gate specification handed to `AudioRuntime::arm_capture`.
@@ -276,7 +275,12 @@ impl App {
             .unwrap_or_else(|| "Audio Rec".into());
         let (instrument_name, file_slug_base) = match &target {
             BounceTarget::NewSampler => {
-                let unique = self.unique_named_entity(&requested_name, "Audio Rec");
+                let base = if requested_name.trim().is_empty() {
+                    "Audio Rec"
+                } else {
+                    requested_name.as_str()
+                };
+                let unique = crate::unique_name_in(base, self.existing_entity_names());
                 (unique.clone(), unique)
             }
             BounceTarget::RackZone {
@@ -342,7 +346,6 @@ impl App {
             punch_in_abs_step,
             punch_in_song_step,
             punch_out_abs_step,
-            source_lane: self.selected_lane,
             latency_trim_ms: self.config.audio_input_latency_ms,
             arm_spec,
         };
@@ -520,9 +523,8 @@ impl App {
             output_path: req.output_path.clone(),
             instrument_name: req.instrument_name.clone(),
             steps: recorded_steps,
-            create_part: req.place_in_arrange,
+            create_lane: req.place_in_arrange,
             place_in_arrange_at: place_at,
-            source_lane: req.source_lane,
             status_summary,
         })
     }

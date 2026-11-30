@@ -1,17 +1,19 @@
 use cadence_core::{
     follow::{arrange_page, FollowMode, FollowState, PageOrigin},
-    material::{LiveFlags, PatternKind, PhaseMode, Project, ValuePoint, ValueUnit},
+    material::{LiveFlags, NodeBody, PhaseMode, Project, ValuePoint, ValueUnit},
     mixer::ChannelRef,
     playback::{PlaybackClock, PlaybackRequest, PlaybackScope},
 };
-fn request(pattern: u64, step: f64) -> PlaybackRequest {
+
+fn request(node: u64, step: f64) -> PlaybackRequest {
     PlaybackRequest {
-        pattern,
+        node,
         scope: PlaybackScope::Definition,
         preferred_placement: Some(2),
         clock: PlaybackClock::Song { step },
     }
 }
+
 fn active() -> FollowState {
     let mut state = FollowState::default();
     state.set_enabled(true);
@@ -117,7 +119,7 @@ fn restart_offset_and_local_clocks_have_distinct_follow_positions() {
     );
     let local = PlaybackRequest {
         scope: PlaybackScope::Placement(2),
-        ..request(4, 80.0)
+        ..request(9, 80.0)
     };
     assert_eq!(
         state
@@ -133,7 +135,7 @@ fn restart_offset_and_local_clocks_have_distinct_follow_positions() {
 }
 
 #[test]
-fn gaps_hold_only_the_same_song_pattern_and_scope_and_preview_never_leaks() {
+fn gaps_hold_only_the_same_song_node_and_scope_and_preview_never_leaks() {
     let project = Project::demo();
     let flags = LiveFlags::default();
     let mut state = active();
@@ -155,7 +157,7 @@ fn gaps_hold_only_the_same_song_pattern_and_scope_and_preview_never_leaks() {
             &flags,
             PlaybackRequest {
                 scope: PlaybackScope::Placement(2),
-                ..request(4, 20.0)
+                ..request(9, 20.0)
             },
             5,
         )
@@ -163,7 +165,7 @@ fn gaps_hold_only_the_same_song_pattern_and_scope_and_preview_never_leaks() {
     assert_eq!(local.origin, PageOrigin::Editing);
     let preview = PlaybackRequest {
         clock: PlaybackClock::Audition {
-            pattern: 4,
+            node: 4,
             step: 160.0,
             length: 320,
         },
@@ -185,7 +187,7 @@ fn gaps_hold_only_the_same_song_pattern_and_scope_and_preview_never_leaks() {
     );
     let unrelated = PlaybackRequest {
         clock: PlaybackClock::Audition {
-            pattern: 1,
+            node: 1,
             step: 3.0,
             length: 5,
         },
@@ -211,8 +213,8 @@ fn gaps_hold_only_the_same_song_pattern_and_scope_and_preview_never_leaks() {
 fn a_shared_definition_follows_the_preferred_active_use_without_erasing_others() {
     let mut project = Project::demo();
     let mut flags = LiveFlags::default();
-    project.part_mut(3).unwrap().pattern = 4;
     let place = project.placement_mut(3).unwrap();
+    place.node = 4;
     place.phase = PhaseMode::Restart;
     place.offset_steps = 9;
     let state = active();
@@ -239,8 +241,8 @@ fn cached_definition_clock_remaps_periods_and_local_clock_clamps_after_shrink() 
     let mut project = Project::demo();
     let flags = LiveFlags::default();
     let mut state = active();
-    state.observe(&project, &flags, request(2, 100.0)).unwrap(); // source time100, old wrapped step36
-    project.pattern_mut(2).unwrap().kind = PatternKind::Values {
+    state.observe(&project, &flags, request(2, 100.0)).unwrap(); // source time 100, old wrapped step 36
+    project.node_mut(2).unwrap().body = NodeBody::Values {
         unit: ValueUnit::Degrees,
         period: 7,
         mode: cadence_core::params::ValueMode::Hold,
@@ -252,10 +254,10 @@ fn cached_definition_clock_remaps_periods_and_local_clock_clamps_after_shrink() 
     let held = state
         .pattern_page(&project, &flags, request(2, 20.0), 0)
         .unwrap();
-    assert_eq!((held.anchor, held.origin), (Some(2), PageOrigin::Held)); //100%7, not36%7
+    assert_eq!((held.anchor, held.origin), (Some(2), PageOrigin::Held)); // 100 % 7, not 36 % 7
     let local = PlaybackRequest {
         scope: PlaybackScope::Placement(2),
-        ..request(4, 164.0)
+        ..request(9, 164.0)
     };
     state.observe(&project, &flags, local).unwrap();
     project.placement_mut(2).unwrap().length_steps = 32;
@@ -309,7 +311,7 @@ fn arrange_follow_respects_song_boundaries_and_keeps_preview_on_editing_page() {
     let preview = arrange_page(
         FollowMode::Active,
         PlaybackClock::Audition {
-            pattern: 4,
+            node: 4,
             step: 240.0,
             length: 320,
         },
@@ -329,7 +331,7 @@ fn cache_clear_and_deleted_scope_pruning_prevent_stale_viewports() {
     let mut state = active();
     let local = PlaybackRequest {
         scope: PlaybackScope::Placement(2),
-        ..request(4, 164.0)
+        ..request(9, 164.0)
     };
     state.observe(&project, &flags, local).unwrap();
     let removed = project.lanes[0].placements.remove(1);
@@ -380,7 +382,7 @@ fn invalid_clock_and_viewport_requests_reject_without_panics() {
     assert!(arrange_page(
         FollowMode::Active,
         PlaybackClock::Audition {
-            pattern: 1,
+            node: 1,
             step: 0.0,
             length: 0
         },

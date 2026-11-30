@@ -22,7 +22,7 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
         (l, Rect::new(r.x + 12.0, r.y, (r.w - 12.0).max(0.0), r.h))
     };
 
-    // Left field list (vertically scrolled around the active field so deep nested PlacedPart drafts never clip).
+    // Left field list (vertically scrolled around the active field so deep nested PlacedLane drafts never clip).
     if !left.is_empty() {
         dl.rounded(left, theme.surface.recessed, theme.radii.pill);
         dl.push_clip(left);
@@ -448,7 +448,7 @@ mod tests {
     fn sample_draft(with_fields: bool) -> DraftView {
         DraftView {
             title: if with_fields {
-                "NEW PLACED PART".into()
+                "NEW PLACED LANE".into()
             } else {
                 "NEW · choose an object".into()
             },
@@ -479,8 +479,8 @@ mod tests {
             candidates: vec![DraftCandidate {
                 id: None,
                 key: Some('p'),
-                label: "Placed part".into(),
-                detail: "Pattern + Instrument + Part + Lane".into(),
+                label: "Placed lane".into(),
+                detail: "Node + Instrument + Lane".into(),
             }],
             selected: Some(0),
             summary: "Summary".into(),

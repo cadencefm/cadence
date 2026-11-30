@@ -1,45 +1,44 @@
 //! Live clock compilation and boundary arithmetic, independent of the UI.
 use cadence_core::live::{Change, Performance};
 use cadence_core::material::{
-    Boundary, Edit, LanePart, LiveFlags, LiveSegment, Override, PhaseMode, Project, LIVE_RING_STEPS,
+    Boundary, Edit, Launchable, LiveFlags, LiveSegment, Override, PhaseMode, Project,
+    LIVE_RING_STEPS,
 };
 use std::sync::Arc;
 
 const LEAD: u64 = 1;
 const BASS: u64 = 2;
 const DRUMS: u64 = 3;
-const LEAD_PART: LanePart = LanePart {
-    part: 2,
+const LEAD_ENTRY: Launchable = Launchable {
+    node: 9,
     phase: PhaseMode::Song,
     offset_steps: 0,
 };
-const BASS_PART: LanePart = LanePart {
-    part: 3,
+const BASS_ENTRY: Launchable = Launchable {
+    node: 5,
     phase: PhaseMode::Song,
     offset_steps: 0,
 };
-const KICK_PART: LanePart = LanePart {
-    part: 4,
+const KICK_ENTRY: Launchable = Launchable {
+    node: 6,
     phase: PhaseMode::Restart,
     offset_steps: 0,
 };
-const INTRO_PART: LanePart = LanePart {
-    part: 1,
+const INTRO_ENTRY: Launchable = Launchable {
+    node: 1,
     phase: PhaseMode::Song,
     offset_steps: 0,
 };
 
-fn demo_with_parts() -> Project {
+fn demo_with_launchables() -> Project {
     let mut project = Project::demo();
-    for (lane, part) in [
-        (LEAD, LEAD_PART),
-        (BASS, BASS_PART),
-        (DRUMS, KICK_PART),
-        (LEAD, INTRO_PART),
+    for (lane, entry) in [
+        (LEAD, LEAD_ENTRY),
+        (BASS, BASS_ENTRY),
+        (DRUMS, KICK_ENTRY),
+        (LEAD, INTRO_ENTRY),
     ] {
-        project
-            .apply(Edit::AddLanePart { lane, entry: part })
-            .unwrap();
+        project.apply(Edit::AddLaunchable { lane, entry }).unwrap();
     }
     project
 }
@@ -55,12 +54,12 @@ fn track_of(
 
 #[test]
 fn song_phase_slots_play_the_same_notes_as_song_phase_placements() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     let arrangement = project.compile().unwrap();
     let active = [Override {
         lane: LEAD,
-        part: LEAD_PART,
+        entry: LEAD_ENTRY,
         anchor: 0,
     }];
     let live = project
@@ -82,7 +81,7 @@ fn song_phase_slots_play_the_same_notes_as_song_phase_placements() {
     assert_eq!((window.start, window.end), (0, LIVE_RING_STEPS));
     let track = track_of(&project, &live, 1);
     let arranged = track_of(&project, &arrangement, 1);
-    // Placement 2 plays part 2 (Moving) in Song phase from step 64.
+    // Placement 2 plays node 9 (Moving) in Song phase from step 64.
     for step in 64..256u64 {
         let a = arrangement.event_for(arranged, step);
         let b = live.event_for(track, step);
@@ -91,17 +90,17 @@ fn song_phase_slots_play_the_same_notes_as_song_phase_placements() {
     assert!(live
         .provenance
         .iter()
-        .all(|p| p.lane == LEAD && p.part == LEAD_PART.part));
+        .all(|p| p.lane == LEAD && p.node == LEAD_ENTRY.node));
 }
 
 #[test]
 fn a_pending_launch_starts_on_its_boundary_and_restart_phase_counts_from_there() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     let heard: [Override; 0] = [];
     let launched = [Override {
         lane: DRUMS,
-        part: KICK_PART,
+        entry: KICK_ENTRY,
         anchor: 32,
     }];
     let live = project
@@ -135,16 +134,16 @@ fn a_pending_launch_starts_on_its_boundary_and_restart_phase_counts_from_there()
     assert!(live.event_for(kick, 32).is_some());
     let first = live.provenance.iter().find(|p| p.song_step == 32).unwrap();
     assert_eq!(first.pattern_time, 0);
-    assert_eq!(first.part, KICK_PART.part);
+    assert_eq!(first.node, KICK_ENTRY.node);
 }
 
 #[test]
 fn the_ring_holds_steps_beyond_the_arrangement_and_is_silent_outside_its_window() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     let active = [Override {
         lane: DRUMS,
-        part: KICK_PART,
+        entry: KICK_ENTRY,
         anchor: 0,
     }];
     let base = 5 * LIVE_RING_STEPS + 64;
@@ -176,7 +175,7 @@ fn the_ring_holds_steps_beyond_the_arrangement_and_is_silent_outside_its_window(
 
 #[test]
 fn boundaries_round_up_and_forgive_a_late_press() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let mut session = Performance::new(&project);
     session.playing = true;
     session.next_step = 18;
@@ -199,7 +198,7 @@ fn boundaries_round_up_and_forgive_a_late_press() {
     session.next_step = 70;
     assert_eq!(
         session
-            .boundary(&project, Boundary::Cycle { pattern: 2 })
+            .boundary(&project, Boundary::Cycle { node: 2 })
             .unwrap(),
         128
     );
@@ -209,7 +208,7 @@ fn boundaries_round_up_and_forgive_a_late_press() {
 
 #[test]
 fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let mut session = Performance::new(&project);
     session.playing = true;
     session.next_step = 3;
@@ -217,7 +216,7 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
         16,
         Change::Launch {
             lane: LEAD,
-            part: LEAD_PART,
+            entry: LEAD_ENTRY,
         },
         "lead".into(),
     );
@@ -225,7 +224,7 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
         32,
         Change::Launch {
             lane: LEAD,
-            part: INTRO_PART,
+            entry: INTRO_ENTRY,
         },
         "intro".into(),
     );
@@ -238,7 +237,7 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
         16,
         Change::Launch {
             lane: BASS,
-            part: BASS_PART,
+            entry: BASS_ENTRY,
         },
         "bass".into(),
     );
@@ -248,13 +247,13 @@ fn pending_changes_land_in_order_and_newest_launch_wins_a_lane() {
     assert_eq!(session.lane_state(BASS).unwrap().anchor, 16);
     session.next_step = 33;
     session.land_due();
-    assert_eq!(session.lane_state(LEAD).unwrap().part, INTRO_PART);
+    assert_eq!(session.lane_state(LEAD).unwrap().entry, INTRO_ENTRY);
     assert!(session.pending.is_empty());
 }
 
 #[test]
 fn song_changes_never_overtake_each_other_and_compile_from_their_step() {
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     let mut session = Performance::new(&project);
     session.playing = true;
@@ -263,15 +262,15 @@ fn song_changes_never_overtake_each_other_and_compile_from_their_step() {
         0,
         Change::Launch {
             lane: LEAD,
-            part: LEAD_PART,
+            entry: LEAD_ENTRY,
         },
         "lead".into(),
     );
     session.land_due();
     let mut transposed = project.clone();
-    let mut part = transposed.part(2).unwrap().clone();
-    part.transpose = 12;
-    transposed.apply(Edit::PutPart { part }).unwrap();
+    let mut lane = transposed.lane(LEAD).unwrap().clone();
+    lane.voice.transpose = Some(12);
+    transposed.apply(Edit::PutLane { lane }).unwrap();
     let transposed = Arc::new(transposed);
     session.enqueue(
         128,
@@ -319,11 +318,11 @@ fn song_changes_never_overtake_each_other_and_compile_from_their_step() {
 #[test]
 fn the_engine_plays_a_live_window_far_past_the_arrangement_and_is_silent_after_it() {
     use cadence_engine::audio::render_schedule_report;
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     let active = [Override {
         lane: DRUMS,
-        part: KICK_PART,
+        entry: KICK_ENTRY,
         anchor: 0,
     }];
     let base = 7 * LIVE_RING_STEPS + 32;
@@ -362,14 +361,14 @@ fn the_engine_plays_a_live_window_far_past_the_arrangement_and_is_silent_after_i
 fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continuing_ends() {
     use cadence_core::music::EndRule;
     use cadence_core::timeline::Segment;
-    let project = demo_with_parts();
+    let project = demo_with_launchables();
     let flags = LiveFlags::default();
     // Loop bars 5..9 (steps 64..128) while Lead plays Moving (5-step motif + 64-step harmony) in Song phase.
     // Because 64 % 5 != 0, reading transport step vs timeline song_step produces DIFFERENT notes on pass 2!
     let loop_seg = Segment::new(0, 64, Some((64, 64)), EndRule::Loop);
     let active = [Override {
         lane: LEAD,
-        part: LEAD_PART,
+        entry: LEAD_ENTRY,
         anchor: 0,
     }];
     let live = project

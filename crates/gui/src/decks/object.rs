@@ -1,8 +1,9 @@
-//! GPU Object decks (Placement, Part, Channel): grouped property bars and live preview.
+//! GPU Object decks (Placement, Lane, Channel): grouped property bars, control warning banner,
+//! and live preview.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 use cadence_app::view::{ControlView, ObjectDeckView, ObjectPreviewView, UiModeKind};
 use cadence_core::music::note_name;
 
@@ -17,13 +18,18 @@ pub fn draw_object(
     mode: UiModeKind,
     theme: &Theme,
 ) {
+    let accent = if !view.warnings.is_empty() {
+        theme.badges.warning
+    } else {
+        theme.accent.focus
+    };
     let inner = draw_deck_frame(
         dl,
         area,
         &DeckFrameSpec {
             title: &view.title,
             right_badge: Some(view.kind.label()),
-            accent: theme.accent.focus,
+            accent,
             focused,
             mode,
         },
@@ -33,13 +39,25 @@ pub fn draw_object(
         return;
     }
     dl.push_clip(inner);
+
+    let body = if !view.warnings.is_empty() && inner.h >= 72.0 {
+        let two_lines = view.warnings.len() > 1 && inner.h >= 180.0;
+        let banner_h = if two_lines { 40.0 } else { 24.0 };
+        let (banner, rest) = inner.split_top(banner_h);
+        draw_warnings_banner(dl, banner, &view.warnings, two_lines, theme);
+        let (_, body) = rest.split_top(6.0_f32.min(rest.h));
+        body
+    } else {
+        inner
+    };
+
     if let Some(preview) = view
         .preview
         .as_ref()
-        .filter(|_| inner.w >= OBJECT_PREVIEW_MIN_WIDTH)
+        .filter(|_| body.w >= OBJECT_PREVIEW_MIN_WIDTH)
     {
-        let left_w = ((inner.w - OBJECT_PREVIEW_GUTTER) * 0.52).floor();
-        let (left_rect, rest) = inner.split_left(left_w);
+        let left_w = ((body.w - OBJECT_PREVIEW_GUTTER) * 0.52).floor();
+        let (left_rect, rest) = body.split_left(left_w);
         let (_gutter, right_rect) = rest.split_left(OBJECT_PREVIEW_GUTTER);
         draw_control_list_with_max_cols(
             dl,
@@ -51,9 +69,113 @@ pub fn draw_object(
         );
         draw_object_preview(dl, right_rect, preview, theme);
     } else {
-        draw_control_list(dl, inner, &view.controls, view.control_cursor, theme);
+        draw_control_list(dl, body, &view.controls, view.control_cursor, theme);
     }
     dl.pop_clip();
+}
+
+fn draw_warnings_banner(
+    dl: &mut DisplayList,
+    area: Rect,
+    warnings: &[String],
+    two_lines: bool,
+    theme: &Theme,
+) {
+    if warnings.is_empty() || area.w < 80.0 || area.h < 18.0 {
+        return;
+    }
+    let col = theme.badges.warning;
+    dl.panel(
+        area,
+        col.with_alpha(0.14),
+        col.with_alpha(0.85),
+        theme.radii.badge,
+        1.0,
+        0.14,
+    );
+    let inner = area.inset(6.0, 2.0);
+    let badge_font = theme.font.small - 1.0;
+    let badge_cw = theme.char_width(badge_font);
+    let badge_label = if warnings.len() == 1 {
+        "⚠ WARN".to_string()
+    } else {
+        format!("⚠ {} WARN", warnings.len())
+    };
+    let badge_w = (badge_label.chars().count() as f32 * badge_cw + 12.0).min(inner.w * 0.35);
+    let badge_h = 16.0_f32.min(inner.h);
+    let badge_r = Rect::new(
+        inner.x,
+        inner.y + (inner.h - badge_h) * 0.5,
+        badge_w,
+        badge_h,
+    );
+    dl.rounded(badge_r, col.with_alpha(0.24), theme.radii.badge);
+    dl.text(
+        badge_r,
+        badge_label,
+        badge_font,
+        true,
+        col,
+        TextAlign::Center,
+    );
+
+    let text_x = badge_r.right() + 8.0;
+    let text_w = (inner.right() - text_x).max(0.0);
+    if text_w < 24.0 {
+        return;
+    }
+    let font = theme.font.small - 0.5;
+    let max_c = (text_w / theme.char_width(font)).floor().max(4.0) as usize;
+    if two_lines && warnings.len() >= 2 {
+        let (line1, line2) = Rect::new(text_x, inner.y, text_w, inner.h).split_top(inner.h * 0.5);
+        dl.text(
+            line1,
+            trim_label(&warnings[0], max_c),
+            font,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+        let second = if warnings.len() > 2 {
+            format!("{} (+{} more)", warnings[1], warnings.len() - 2)
+        } else {
+            warnings[1].clone()
+        };
+        dl.text(
+            line2,
+            trim_label(&second, max_c),
+            font,
+            false,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+    } else {
+        let msg = if warnings.len() > 1 {
+            format!("{} (+{} more)", warnings[0], warnings.len() - 1)
+        } else {
+            warnings[0].clone()
+        };
+        dl.text(
+            Rect::new(text_x, inner.y, text_w, inner.h),
+            trim_label(&msg, max_c),
+            font,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+    }
+}
+
+fn control_pill_style(pill: &str, theme: &Theme) -> (Color, f32) {
+    if pill == "BYP" {
+        (theme.badges.bypass, 0.0)
+    } else if pill.starts_with('×') {
+        (theme.badges.pointer, 0.06)
+    } else if pill.starts_with('⚠') {
+        (theme.badges.warning, 0.22)
+    } else {
+        (theme.accent.modulation, 0.08)
+    }
 }
 
 fn draw_object_preview(
@@ -544,6 +666,7 @@ pub(crate) fn draw_control_list_with_max_cols(
             }
             RowEntry::Control(ctrl) => {
                 let is_pinned = ctrl.pinned;
+                let is_bypassed = ctrl.driver_pills.iter().any(|p| p == "BYP");
                 let r = Rect::new(x, y, col_w, row_h - 3.0);
                 if ctrl.selected {
                     dl.panel(
@@ -557,7 +680,10 @@ pub(crate) fn draw_control_list_with_max_cols(
                 } else {
                     dl.rounded(
                         r,
-                        theme.surface.recessed.with_alpha(0.65),
+                        theme
+                            .surface
+                            .recessed
+                            .with_alpha(if is_bypassed { 0.45 } else { 0.65 }),
                         theme.radii.badge,
                     );
                 }
@@ -583,13 +709,16 @@ pub(crate) fn draw_control_list_with_max_cols(
                     ctrl.selected,
                     if ctrl.selected {
                         theme.accent.focus
+                    } else if is_bypassed {
+                        theme.text.muted
                     } else {
                         theme.text.primary
                     },
                     TextAlign::Left,
                 );
 
-                // Optional inline driver pill (`M1`, Mod name, `Link:Part`) and MIDI badge (`CC 74` / `LEARN…`).
+                // Optional inline semantic pills (`BYP`, `×N`, `⚠ CTRL`, `M1`, `Ctrl:…`, Mod name)
+                // and MIDI badge (`CC 74` / `LEARN…`).
                 let badge_font = theme.font.small - 1.5;
                 let badge_cw = theme.char_width(badge_font);
                 let badge_text = if ctrl.midi_learning {
@@ -604,36 +733,50 @@ pub(crate) fn draw_control_list_with_max_cols(
                 };
                 let badge_gap = if badge_w > 0.0 { 6.0 } else { 0.0 };
 
-                let driver_text = if !ctrl.driver_pills.is_empty() && r.w >= 260.0 {
-                    if ctrl.driver_pills.len() == 1 {
-                        Some(trim_label(&ctrl.driver_pills[0], 14))
-                    } else {
-                        Some(trim_label(
-                            &format!(
-                                "{} +{}",
-                                trim_label(&ctrl.driver_pills[0], 10),
-                                ctrl.driver_pills.len() - 1
-                            ),
-                            15,
-                        ))
+                let mut rendered_pills: Vec<(String, f32, Color, f32)> = Vec::new();
+                if !ctrl.driver_pills.is_empty() && r.w >= 260.0 {
+                    let max_pills = if r.w >= 420.0 { 3 } else { 2 };
+                    let pill_budget = (r.w * 0.34).clamp(72.0, 196.0);
+                    let mut used_w = 0.0_f32;
+                    let total = ctrl.driver_pills.len();
+                    for (idx, raw) in ctrl.driver_pills.iter().enumerate() {
+                        if idx >= max_pills {
+                            let rem = total - idx;
+                            let more = format!("+{rem}");
+                            let mw = (more.len() as f32 * badge_cw + 8.0).min(34.0);
+                            if used_w + mw <= pill_budget {
+                                rendered_pills.push((more, mw, theme.text.secondary, 0.0));
+                            }
+                            break;
+                        }
+                        let (col, glow) = control_pill_style(raw, theme);
+                        let trimmed = trim_label(raw, 14);
+                        let pw = (trimmed.chars().count() as f32 * badge_cw + 10.0).min(92.0);
+                        let gap = if rendered_pills.is_empty() { 0.0 } else { 4.0 };
+                        if used_w + gap + pw > pill_budget && !rendered_pills.is_empty() {
+                            let rem = total - idx;
+                            let more = format!("+{rem}");
+                            let mw = (more.len() as f32 * badge_cw + 8.0).min(34.0);
+                            if used_w + 4.0 + mw <= pill_budget {
+                                rendered_pills.push((more, mw, theme.text.secondary, 0.0));
+                            }
+                            break;
+                        }
+                        rendered_pills.push((trimmed, pw, col, glow));
+                        used_w += gap + pw;
                     }
-                } else {
-                    None
-                };
-                let driver_w = if let Some(dt) = driver_text.as_deref() {
-                    (dt.chars().count() as f32 * badge_cw + 10.0).min(96.0)
-                } else {
-                    0.0
-                };
-                let driver_gap = if driver_w > 0.0 { 5.0 } else { 0.0 };
+                }
+                let driver_pills_w: f32 = rendered_pills.iter().map(|p| p.1).sum::<f32>()
+                    + rendered_pills.len().saturating_sub(1) as f32 * 4.0;
+                let driver_gap = if driver_pills_w > 0.0 { 5.0 } else { 0.0 };
                 // Optional Quick Panel pinned glyph badge (`✶`) on module/zone/rack controls.
                 let pin_w = if is_pinned { 18.0 } else { 0.0 };
                 let pin_gap = if is_pinned { 5.0 } else { 0.0 };
-                let pills_total_w = badge_w + badge_gap + driver_w + driver_gap + pin_w + pin_gap;
+                let pills_total_w =
+                    badge_w + badge_gap + driver_pills_w + driver_gap + pin_w + pin_gap;
 
-                // Text-only rows reclaim the unused bar region so long labels (e.g.
-                // "Pat: Pad Gate Groove") stay on one line; numeric rows flex up cleanly
-                // for live modulation spans while reserving bar width.
+                // Text-only rows reclaim the unused bar region so long labels stay on one line;
+                // numeric rows flex up cleanly for live modulation spans while reserving bar width.
                 let needed_val_w = ctrl.display.chars().count() as f32 * val_cw + 8.0;
                 let max_text_val_w =
                     (r.right() - (label_x + label_w + 12.0) - pills_total_w - 6.0).max(76.0);
@@ -656,6 +799,8 @@ pub(crate) fn draw_control_list_with_max_cols(
                         if fill_w > 0.5 {
                             let bar_col = if ctrl.midi_learning {
                                 theme.accent.warning_key
+                            } else if is_bypassed {
+                                theme.badges.bypass
                             } else if ctrl.controlled {
                                 theme.accent.modulation
                             } else if ctrl.selected {
@@ -669,6 +814,8 @@ pub(crate) fn draw_control_list_with_max_cols(
                                 3.0,
                                 if ctrl.selected || ctrl.midi_learning {
                                     0.30
+                                } else if is_bypassed {
+                                    0.0
                                 } else {
                                     0.10
                                 },
@@ -728,23 +875,19 @@ pub(crate) fn draw_control_list_with_max_cols(
                     );
                     pill_right -= badge_w + badge_gap;
                 }
-                if let Some(dt) = driver_text.as_deref() {
-                    let dr = Rect::new(
-                        pill_right - driver_w,
-                        r.y + 3.0,
-                        driver_w,
-                        (r.h - 6.0).max(12.0),
-                    );
-                    let col = theme.accent.modulation;
+                // Draw semantic pills right-to-left in reverse order so they read naturally left-to-right.
+                for (text, pw, col, glow) in rendered_pills.iter().rev() {
+                    let dr = Rect::new(pill_right - *pw, r.y + 3.0, *pw, (r.h - 6.0).max(12.0));
                     dl.panel(
                         dr,
                         col.with_alpha(0.18),
                         col.with_alpha(0.80),
                         theme.radii.badge,
                         1.0,
-                        0.08,
+                        *glow,
                     );
-                    dl.text(dr, dt, badge_font, true, col, TextAlign::Center);
+                    dl.text(dr, text.as_str(), badge_font, true, *col, TextAlign::Center);
+                    pill_right -= *pw + 4.0;
                 }
 
                 let max_val_c = (val_w / val_cw).floor().max(4.0) as usize;
@@ -755,6 +898,8 @@ pub(crate) fn draw_control_list_with_max_cols(
                     ctrl.selected,
                     if ctrl.selected {
                         theme.accent.warning_key
+                    } else if is_bypassed {
+                        theme.text.muted
                     } else {
                         theme.text.secondary
                     },
@@ -888,12 +1033,18 @@ mod tests {
         let theme = Theme::cadence_dark();
         let controls: Vec<ControlView> = (0..8)
             .map(|i| ControlView {
-                module: if i < 4 { "PART" } else { "CHAIN" },
+                module: if i < 4 { "LANE" } else { "CHAIN" },
                 label: format!("Row {i}"),
                 display: format!("val {i}"),
                 normalized: Some(0.5),
                 controlled: false,
-                driver_pills: Vec::new(),
+                driver_pills: if i == 4 {
+                    vec!["BYP".into(), "×3".into()]
+                } else if i == 5 {
+                    vec!["⚠ CTRL".into()]
+                } else {
+                    Vec::new()
+                },
                 pinned: false,
                 selected: i == 0,
                 midi_badge: None,
@@ -902,10 +1053,11 @@ mod tests {
             .collect();
 
         let play_view = ObjectDeckView {
-            kind: DeckKind::Part,
-            title: "PART Bass".into(),
+            kind: DeckKind::Lane,
+            title: "LANE Bass".into(),
             controls: controls.clone(),
             control_cursor: 0,
+            warnings: vec!["Lane Bass: unresolved control 'bad_param'".into()],
             preview: Some(ObjectPreviewView {
                 header: "LIVE PREVIEW · 32 steps · 2 notes".into(),
                 total_steps: 32,
@@ -933,9 +1085,9 @@ mod tests {
             }),
         };
 
-        let area = Rect::new(0.0, 0.0, 1100.0, 260.0);
-        let sentinel = Rect::new(2.0, 2.0, 1096.0, 256.0);
-        let mut dl = DisplayList::new(1100.0, 260.0, 1.0);
+        let area = Rect::new(0.0, 0.0, 1100.0, 300.0);
+        let sentinel = Rect::new(2.0, 2.0, 1096.0, 296.0);
+        let mut dl = DisplayList::new(1100.0, 300.0, 1.0);
         dl.push_clip(sentinel);
         draw_object(&mut dl, area, &play_view, true, UiModeKind::Normal, &theme);
         assert_eq!(
@@ -968,11 +1120,25 @@ mod tests {
             "left control list must remain single-column alongside preview card"
         );
 
+        assert!(
+            texts.iter().any(|t| t.contains("WARN")),
+            "expected warning banner badge when ObjectDeckView.warnings is non-empty, got: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"BYP") && texts.contains(&"×3"),
+            "expected distinct BYP and ×3 chain pills, got: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"⚠ CTRL"),
+            "expected ⚠ CTRL chain warning pill, got: {texts:?}"
+        );
+
         let silence_view = ObjectDeckView {
             kind: DeckKind::Placement,
             title: "SILENCE · Drums · B05 · every Chorus".into(),
             controls: controls.clone(),
             control_cursor: 0,
+            warnings: Vec::new(),
             preview: Some(ObjectPreviewView {
                 header: "SILENCE · 16 steps · blocks lower sheets".into(),
                 total_steps: 16,
@@ -984,7 +1150,7 @@ mod tests {
                 empty_hint: "Blocks lower sheets on Drums".into(),
             }),
         };
-        let mut dl_silence = DisplayList::new(1100.0, 260.0, 1.0);
+        let mut dl_silence = DisplayList::new(1100.0, 300.0, 1.0);
         dl_silence.push_clip(sentinel);
         draw_object(
             &mut dl_silence,

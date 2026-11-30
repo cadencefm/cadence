@@ -1,18 +1,16 @@
 use crate::common::{
-    build_snapshot, instrument_id_named, load_demo_project, render_checked, repo_root, with_gpu,
-    write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+    build_showcase_project, build_snapshot, instrument_id_named, render_checked, repo_root,
+    with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, InstrumentVisualView, ModuleVisualView, OverlayView, RackTab};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App};
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::env::EnvMode;
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::DriveMode;
 use cadence_core::music::parse_root_midi;
-use cadence_core::params::{InstrumentParam, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
@@ -265,30 +263,35 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, demo_path) = load_demo_project();
+        let tmp = TempTestDir::new("rack-panel");
+        let save_path = tmp.path().join("showcase.json");
+        write_test_wav(&tmp.path().join("samples/brass-pad.wav"), 64_000, 48_000);
+        let (mut project, _) = build_showcase_project();
 
         let inst0_id = project.instruments[0].id;
         project.instruments[0].name = "Eurorack Lead".into();
         project.instruments[0].rack = build_full_modular_rack("samples/brass-pad.wav");
-        project.modulations.retain(|m| match m.target {
-            ModulationTarget::Instrument { instrument, .. } => instrument != inst0_id,
-            _ => true,
-        });
-        for part in &mut project.parts {
-            if part.instrument == inst0_id {
-                part.parameter_links.clear();
-            }
-        }
+        project
+            .modulations
+            .retain(|m| m.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
         for m in &mut project.macros {
             m.bindings
                 .retain(|b| b.target.as_instrument().map(|(id, _)| id) != Some(inst0_id));
         }
+        for s in &mut project.sections {
+            s.values
+                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+        }
+        for inst in &mut project.instances {
+            inst.values
+                .retain(|(addr, _)| addr.as_instrument().map(|(id, _)| id) != Some(inst0_id));
+        }
         let curve_id = project.max_id() + 1;
         let mod_id = curve_id + 1;
-        project.patterns.push(Pattern {
-            id: curve_id,
-            name: "FilterSweep".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            curve_id,
+            "FilterSweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 32,
                 mode: ValueMode::Ramp,
@@ -303,25 +306,25 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: mod_id,
             name: "LeadSweep".into(),
-            pattern: curve_id,
-            target: ModulationTarget::Instrument {
-                instrument: inst0_id,
-                parameter: InstrumentParam::Module {
+            node: curve_id,
+            target: ParamAddress::from_instrument(
+                inst0_id,
+                InstrumentParam::Module {
                     zone: 1,
                     module: 7,
                     param: ModuleParam::Cutoff,
                 },
-            },
+            ),
         });
         project.validate().expect("modular showcase validates");
 
         let snap = build_snapshot(&project, 16);
-        let lib = SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut app = App::new_with_library(project, demo_path.clone(), lib).expect("init app");
+        let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
+        let mut app = App::new_with_library(project, save_path.clone(), lib).expect("init app");
 
         // 1. PinnedOverview (Dark & Light) + clean H/L Instrument hints (no redundant `-/=`).
         app.open_instrument(inst0_id).unwrap();
@@ -497,9 +500,9 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         assert_ne!(px_pb_dark, px_pb_light);
 
         // 4. Rack Instrument Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
-        let (midi_proj, _) = load_demo_project();
-        let midi_lib = SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut midi_app = App::new_with_library(midi_proj, demo_path, midi_lib).unwrap();
+        let (midi_proj, midi_path) = build_showcase_project();
+        let midi_lib = SampleLibrary::from_roots(&[], Some(&midi_path));
+        let mut midi_app = App::new_with_library(midi_proj, midi_path, midi_lib).unwrap();
         midi_app
             .apply(Action::SetMidiProfile {
                 profile: "minilab3_daw".into(),

@@ -1,10 +1,20 @@
-//! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset pattern evaluation.
+//! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset node evaluation.
 
-use super::eval::shift_degrees;
-use super::{ArpMode, EvalContext, Id, PatternKind, PatternType, PatternValue, Project, MAX_DEPTH};
+use super::eval::{shift_degrees, EvalMemo};
+use super::{
+    ArpMode, EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
+    RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE,
+};
 use crate::evaluate::EvaluatedEvent;
-use crate::music::{self, Step};
+use crate::music::{self, NoteEvent, StepCondition};
+use crate::params::NodeParam;
 use anyhow::{bail, ensure, Context, Result};
+
+struct ArpTone {
+    pitch: music::Pitch,
+    velocity: f32,
+    controls: Vec<(String, f32)>,
+}
 
 impl Project {
     pub(crate) fn evaluate_notes_events_into(
@@ -14,146 +24,313 @@ impl Project {
         time: i64,
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
-        self.evaluate_notes_events_depth(ctx, id, time, 0, out)
+        let mut memo = EvalMemo::default();
+        self.evaluate_notes_events_memoized(ctx, id, time, 0, &mut memo, out)
     }
 
-    fn evaluate_rhythm_offsets_depth(
+    /// Expand authored `NoteEvent`s belonging to a single step slot (optionally filtered to
+    /// `only_step`), applying pass condition (optional), deterministic probability hash,
+    /// inherited harmony, and `retrigger > 1` evenly spaced sub-slot repeats.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn expand_slot_events(
+        &self,
+        ctx: &EvalContext<'_>,
+        source_id: Id,
+        time: i64,
+        period: i64,
+        events: &[NoteEvent],
+        only_step: Option<u32>,
+        check_condition: bool,
+        out: &mut Vec<EvaluatedEvent>,
+    ) {
+        let mut sorted: Vec<&NoteEvent> = match only_step {
+            Some(step) => events.iter().filter(|ev| ev.step == step).collect(),
+            None => events.iter().collect(),
+        };
+        if sorted.is_empty() {
+            return;
+        }
+        if sorted.len() > 1 {
+            sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+        }
+        let cycle = time.div_euclid(period.max(1));
+        for (idx, ev) in sorted.iter().enumerate() {
+            if check_condition && !ev.condition.is_always() {
+                let every = i64::from(ev.condition.every.max(1));
+                let turn = i64::from(ev.condition.turn.saturating_sub(1));
+                if cycle.rem_euclid(every) != turn {
+                    continue;
+                }
+            }
+            if ev.probability < 1.0
+                && (ev.probability <= 0.0
+                    || crate::evaluate::det_hash(0, source_id, time, idx as u32) >= ev.probability)
+            {
+                continue;
+            }
+            let mut base = (*ev).clone();
+            base.condition = StepCondition::ALWAYS;
+            base.probability = 1.0;
+            base.retrigger = 1;
+            shift_degrees(&mut base, ctx.harmony);
+
+            let n = ev.retrigger.clamp(1, music::MAX_RETRIGGER);
+            if n <= 1 {
+                let offset = ev.offset.clamp(0.0, 0.9999);
+                base.offset = offset;
+                out.push(EvaluatedEvent {
+                    offset,
+                    event: base,
+                    controls: Vec::new(),
+                });
+            } else {
+                let next_offset = sorted[idx + 1..]
+                    .iter()
+                    .find(|other| other.offset > ev.offset + 1e-6)
+                    .map_or(1.0_f32, |other| other.offset);
+                let span = (next_offset - ev.offset).max(1e-4);
+                let step_span = span / f32::from(n);
+                let gate_div = f32::from(n);
+                for k in 0..n {
+                    let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
+                    let mut hit = base.clone();
+                    hit.offset = offset;
+                    hit.gate =
+                        (hit.gate / gate_div).clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                    for tone in &mut hit.chord {
+                        tone.gate = (tone.gate / gate_div)
+                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                    }
+                    out.push(EvaluatedEvent {
+                        offset,
+                        event: hit,
+                        controls: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn evaluate_rhythm_offsets_memoized(
         &self,
         ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         depth: usize,
+        memo: &mut EvalMemo,
         out: &mut Vec<f32>,
     ) -> Result<()> {
-        ensure!(depth < MAX_DEPTH, "Pattern depth exceeds {MAX_DEPTH}");
-        let p = self
-            .pattern(id)
-            .with_context(|| format!("Missing pattern {id}"))?;
-        if self.pattern_type(id)? == PatternType::Notes {
+        ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
+        let key = (id, time, ctx.song_step);
+        if let Some(cached) = memo.rhythm_offsets.get(&key) {
+            out.extend_from_slice(cached);
+            return Ok(());
+        }
+        let start = out.len();
+        self.evaluate_rhythm_offsets_uncached(ctx, id, time, depth, memo, out)?;
+        if depth > 0 {
+            memo.rhythm_offsets.insert(key, out[start..].to_vec());
+        }
+        Ok(())
+    }
+
+    fn evaluate_rhythm_offsets_uncached(
+        &self,
+        ctx: &EvalContext<'_>,
+        id: Id,
+        time: i64,
+        depth: usize,
+        memo: &mut EvalMemo,
+        out: &mut Vec<f32>,
+    ) -> Result<()> {
+        let node = self
+            .node(id)
+            .with_context(|| format!("Missing node {id}"))?;
+        if self.cached_node_type(id, memo)? == NodeType::Notes {
             let mut tmp = Vec::with_capacity(4);
-            self.evaluate_notes_events_depth(ctx, id, time, depth, &mut tmp)?;
+            self.evaluate_notes_events_memoized(ctx, id, time, depth, memo, &mut tmp)?;
             for ev in tmp {
-                if ev.step.active {
-                    out.push(ev.offset);
-                }
+                out.push(ev.offset);
             }
             return Ok(());
         }
-        match &p.kind {
-            PatternKind::Rhythm { .. } | PatternKind::Euclidean { .. } => {
-                if self.evaluate_inner(ctx, id, time, depth)?.active() {
+        match &node.body {
+            NodeBody::Rhythm { .. } | NodeBody::Euclidean { .. } => {
+                if self.evaluate_memoized(ctx, id, time, depth, memo)?.active() {
                     out.push(0.0);
                 }
             }
-            PatternKind::TimeScale { source, num, den } => {
-                let n = f64::from((*num).max(1));
-                let d = f64::from((*den).max(1));
-                let rate = n / d;
-                let src_start = (time as f64 * n) / d;
-                let src_end = ((time + 1) as f64 * n) / d;
-                let first_step = (src_start - 1e-6).floor() as i64;
-                let last_step = (src_end - 1e-6).floor() as i64;
-                let mut tmp = Vec::with_capacity(4);
-                for st in first_step..=last_step {
-                    tmp.clear();
-                    self.evaluate_rhythm_offsets_depth(ctx, *source, st, depth + 1, &mut tmp)?;
-                    for off in tmp.drain(..) {
-                        let exact_src = st as f64 + f64::from(off);
-                        if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
-                            let new_off =
-                                ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
-                            out.push(new_off);
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => {
+                if *bypassed && op.can_bypass() {
+                    return self.evaluate_rhythm_offsets_memoized(
+                        ctx,
+                        *main,
+                        time,
+                        depth + 1,
+                        memo,
+                        out,
+                    );
+                }
+                match op {
+                    TransformOp::TimeScale { num, den } => {
+                        let n = f64::from((*num).max(1));
+                        let d = f64::from((*den).max(1));
+                        let rate = n / d;
+                        let src_start = (time as f64 * n) / d;
+                        let src_end = ((time + 1) as f64 * n) / d;
+                        let first_step = (src_start - 1e-6).floor() as i64;
+                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let mut tmp = Vec::with_capacity(4);
+                        for st in first_step..=last_step {
+                            tmp.clear();
+                            self.evaluate_rhythm_offsets_memoized(
+                                ctx,
+                                *main,
+                                st,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for off in tmp.drain(..) {
+                                let exact_src = st as f64 + f64::from(off);
+                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                    let new_off =
+                                        ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
+                                    out.push(new_off);
+                                }
+                            }
                         }
                     }
-                }
-            }
-            PatternKind::Shift { source, steps } => {
-                self.evaluate_rhythm_offsets_depth(
-                    ctx,
-                    *source,
-                    time - i64::from(*steps),
-                    depth + 1,
-                    out,
-                )?;
-            }
-            PatternKind::Reverse { source } => {
-                let period = self.pattern_period(*source)? as i64;
-                let cycle = time.div_euclid(period);
-                let idx = time.rem_euclid(period);
-                let rev_zero = cycle * period + (period - 1 - idx);
-                let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
-                let mut tmp = Vec::with_capacity(4);
-                if rev_zero == rev_frac {
-                    self.evaluate_rhythm_offsets_depth(
-                        ctx,
-                        *source,
-                        rev_zero,
-                        depth + 1,
-                        &mut tmp,
-                    )?;
-                    for off in tmp {
-                        out.push(if off <= 1e-6 {
-                            0.0
+                    TransformOp::Shift { steps } => {
+                        let s = self
+                            .effective_node_param(ctx, id, NodeParam::ShiftSteps, *steps as f32)
+                            .round() as i32;
+                        self.evaluate_rhythm_offsets_memoized(
+                            ctx,
+                            *main,
+                            time - i64::from(s),
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                    }
+                    TransformOp::Reverse => {
+                        let period = self.cached_node_period(*main, memo)? as i64;
+                        let cycle = time.div_euclid(period);
+                        let idx = time.rem_euclid(period);
+                        let rev_zero = cycle * period + (period - 1 - idx);
+                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let mut tmp = Vec::with_capacity(4);
+                        if rev_zero == rev_frac {
+                            self.evaluate_rhythm_offsets_memoized(
+                                ctx,
+                                *main,
+                                rev_zero,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for off in tmp {
+                                out.push(if off <= 1e-6 {
+                                    0.0
+                                } else {
+                                    (1.0 - off).clamp(0.0, 0.9999)
+                                });
+                            }
                         } else {
-                            (1.0 - off).clamp(0.0, 0.9999)
-                        });
-                    }
-                } else {
-                    self.evaluate_rhythm_offsets_depth(
-                        ctx,
-                        *source,
-                        rev_zero,
-                        depth + 1,
-                        &mut tmp,
-                    )?;
-                    for off in tmp.drain(..) {
-                        if off <= 1e-6 {
-                            out.push(0.0);
+                            self.evaluate_rhythm_offsets_memoized(
+                                ctx,
+                                *main,
+                                rev_zero,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for off in tmp.drain(..) {
+                                if off <= 1e-6 {
+                                    out.push(0.0);
+                                }
+                            }
+                            self.evaluate_rhythm_offsets_memoized(
+                                ctx,
+                                *main,
+                                rev_frac,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for off in tmp.drain(..) {
+                                if off > 1e-6 {
+                                    out.push((1.0 - off).clamp(0.0, 0.9999));
+                                }
+                            }
                         }
                     }
-                    self.evaluate_rhythm_offsets_depth(
-                        ctx,
-                        *source,
-                        rev_frac,
-                        depth + 1,
-                        &mut tmp,
-                    )?;
-                    for off in tmp.drain(..) {
-                        if off > 1e-6 {
-                            out.push((1.0 - off).clamp(0.0, 0.9999));
+                    TransformOp::Chance { probability, seed } => {
+                        let prob = self
+                            .effective_node_param(ctx, id, NodeParam::ChanceProb, *probability)
+                            .clamp(0.0, 1.0);
+                        let mut tmp = Vec::with_capacity(4);
+                        self.evaluate_rhythm_offsets_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            &mut tmp,
+                        )?;
+                        tmp.sort_by(f32::total_cmp);
+                        for (i, off) in tmp.into_iter().enumerate() {
+                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                                out.push(off);
+                            }
                         }
                     }
-                }
-            }
-            PatternKind::Chance {
-                source,
-                probability,
-                seed,
-            } => {
-                let mut tmp = Vec::with_capacity(4);
-                self.evaluate_rhythm_offsets_depth(ctx, *source, time, depth + 1, &mut tmp)?;
-                tmp.sort_by(f32::total_cmp);
-                for (i, off) in tmp.into_iter().enumerate() {
-                    if crate::evaluate::det_hash(*seed, id, time, i as u32) < *probability {
-                        out.push(off);
+                    TransformOp::Every { interval } => {
+                        let alt = *side
+                            .first()
+                            .context("Every transform requires an alternative side node")?;
+                        let target =
+                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        self.evaluate_rhythm_offsets_memoized(
+                            ctx,
+                            target,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
                     }
-                }
-            }
-            PatternKind::Every {
-                interval,
-                base,
-                alt,
-            } => {
-                let target = self.resolve_every_target(*interval, *base, *alt, time)?;
-                self.evaluate_rhythm_offsets_depth(ctx, target, time, depth + 1, out)?;
-            }
-            PatternKind::Concat { parts } => {
-                let (chosen, rem) = self.resolve_concat_step(parts, time)?;
-                self.evaluate_rhythm_offsets_depth(ctx, chosen, rem, depth + 1, out)?;
-            }
-            PatternKind::Stack { parts } => {
-                for &part in parts {
-                    self.evaluate_rhythm_offsets_depth(ctx, part, time, depth + 1, out)?;
+                    TransformOp::Concat => {
+                        let (chosen, rem) =
+                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        self.evaluate_rhythm_offsets_memoized(
+                            ctx,
+                            chosen,
+                            rem,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                    }
+                    TransformOp::Stack => {
+                        for input in std::iter::once(*main).chain(side.iter().copied()) {
+                            self.evaluate_rhythm_offsets_memoized(
+                                ctx,
+                                input,
+                                time,
+                                depth + 1,
+                                memo,
+                                out,
+                            )?;
+                        }
+                    }
+                    _ => bail!("Expected Rhythm or Notes source"),
                 }
             }
             _ => bail!("Expected Rhythm or Notes source"),
@@ -161,407 +338,747 @@ impl Project {
         Ok(())
     }
 
-    pub(super) fn evaluate_notes_events_depth(
+    pub(super) fn evaluate_notes_events_memoized(
         &self,
         ctx: &EvalContext<'_>,
         id: Id,
         time: i64,
         depth: usize,
+        memo: &mut EvalMemo,
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
-        ensure!(depth < MAX_DEPTH, "Pattern depth exceeds {MAX_DEPTH}");
-        let p = self
-            .pattern(id)
-            .with_context(|| format!("Missing pattern {id}"))?;
-        match &p.kind {
-            PatternKind::Notes { .. } => {
-                if let PatternValue::Notes(step) = self.evaluate_inner(ctx, id, time, depth)? {
-                    if step.active {
-                        out.push(EvaluatedEvent { offset: 0.0, step });
-                    }
-                }
-            }
-            PatternKind::NotesFromValues {
-                values,
-                rhythm,
-                degree_offset,
-                velocity,
-                gate,
+        ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
+        let key = (id, time, ctx.song_step);
+        if let Some(cached) = memo.notes.get(&key) {
+            out.extend(cached.iter().cloned());
+            return Ok(());
+        }
+        let start = out.len();
+        self.evaluate_notes_events_uncached(ctx, id, time, depth, memo, out)?;
+        if depth > 0 {
+            memo.notes.insert(key, out[start..].to_vec());
+        }
+        Ok(())
+    }
+
+    fn evaluate_notes_events_uncached(
+        &self,
+        ctx: &EvalContext<'_>,
+        id: Id,
+        time: i64,
+        depth: usize,
+        memo: &mut EvalMemo,
+        out: &mut Vec<EvaluatedEvent>,
+    ) -> Result<()> {
+        let node = self
+            .node(id)
+            .with_context(|| format!("Missing node {id}"))?;
+        match &node.body {
+            NodeBody::Notes {
+                length_steps,
+                events,
             } => {
-                let mut offsets = Vec::with_capacity(4);
-                self.evaluate_rhythm_offsets_depth(ctx, *rhythm, time, depth + 1, &mut offsets)?;
-                for offset in offsets {
-                    let degree = (self
-                        .value_inner(*values, time as f64 + f64::from(offset))?
-                        .round() as i32
-                        + i32::from(*degree_offset)
-                        + 1)
-                    .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
-                        as i16;
-                    let mut step = Step {
-                        active: true,
-                        pitch: music::Pitch::degree(degree),
-                        velocity: *velocity,
-                        gate: *gate,
-                        ..Step::default()
-                    };
-                    shift_degrees(&mut step, ctx.harmony);
-                    out.push(EvaluatedEvent { offset, step });
-                }
+                ensure!(*length_steps > 0, "Empty note source");
+                let period = i64::from(*length_steps);
+                let step = time.rem_euclid(period) as u32;
+                self.expand_slot_events(ctx, id, time, period, events, Some(step), true, out);
             }
-            PatternKind::Mini { code, steps } => {
-                let ast = crate::mini::parse_mini(code)?;
-                let start = out.len();
-                crate::mini::evaluate_mini_into(
-                    &ast,
-                    *steps,
-                    id,
-                    time,
-                    |m| music::midi_to_degree(ctx.root_midi, ctx.scale, m, 0),
-                    out,
-                );
-                for ev in &mut out[start..] {
-                    shift_degrees(&mut ev.step, ctx.harmony);
-                }
-            }
-            PatternKind::AddDegrees { notes, values } => {
-                let start = out.len();
-                self.evaluate_notes_events_depth(ctx, *notes, time, depth + 1, out)?;
-                for ev in &mut out[start..] {
-                    let offset = self
-                        .value_inner(*values, time as f64 + f64::from(ev.offset))?
-                        .round() as i16;
-                    shift_degrees(&mut ev.step, offset);
-                }
-            }
-            PatternKind::Mask { notes, rhythm } => {
-                let active = self.evaluate_inner(ctx, *rhythm, time, depth + 1)?.active();
-                if active {
-                    self.evaluate_notes_events_depth(ctx, *notes, time, depth + 1, out)?;
-                }
-            }
-            PatternKind::Transpose { source, semitones } => {
-                let start = out.len();
-                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
-                for ev in &mut out[start..] {
-                    self.transpose_step(ctx, &mut ev.step, *semitones);
-                }
-            }
-            PatternKind::TimeScale { source, num, den } => {
-                let n = f64::from((*num).max(1));
-                let d = f64::from((*den).max(1));
-                let rate = n / d;
-                let src_start = (time as f64 * n) / d;
-                let src_end = ((time + 1) as f64 * n) / d;
-                let first_step = (src_start - 1e-6).floor() as i64;
-                let last_step = (src_end - 1e-6).floor() as i64;
-                let mut tmp = Vec::with_capacity(4);
-                for st in first_step..=last_step {
-                    tmp.clear();
-                    self.evaluate_notes_events_depth(ctx, *source, st, depth + 1, &mut tmp)?;
-                    for mut ev in tmp.drain(..) {
-                        let exact_src = st as f64 + f64::from(ev.offset);
-                        if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
-                            let new_off =
-                                ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
-                            ev.offset = new_off;
-                            ev.step.gate = (ev.step.gate / rate as f32).clamp(0.05, 64.0);
-                            for tone in &mut ev.step.chord {
-                                tone.gate = (tone.gate / rate as f32).clamp(0.05, 64.0);
-                            }
-                            out.push(ev);
-                        }
-                    }
-                }
-            }
-            PatternKind::Swing { source, amount } => {
-                let shift = amount.clamp(0.0, 0.45);
-                if shift <= 0.0 {
-                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
-                } else if time.rem_euclid(2) == 1 {
-                    // Odd step: delay hits by `shift`; hits carrying into `time + 1`
-                    // (`offset + shift >= 1.0`) are picked up on the following even step.
-                    let mut tmp = Vec::with_capacity(4);
-                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
-                    for mut ev in tmp {
-                        let shifted = f64::from(ev.offset) + f64::from(shift);
-                        if shifted < 1.0 {
-                            ev.offset = (shifted as f32).clamp(0.0, 0.9999);
-                            out.push(ev);
-                        }
-                    }
+            NodeBody::Variation { base, changes } => {
+                let base_period = self.cached_node_period(*base, memo)? as i64;
+                let step = time.rem_euclid(base_period) as u32;
+                if let Some(change) = changes.iter().find(|c| c.step == step) {
+                    self.expand_slot_events(
+                        ctx,
+                        id,
+                        time,
+                        base_period,
+                        &change.events,
+                        None,
+                        true,
+                        out,
+                    );
                 } else {
-                    // Even step: pull carry-ins from the preceding odd step (`time - 1`)
-                    // alongside unshifted hits on `time`.
-                    let mut prev = Vec::with_capacity(4);
-                    self.evaluate_notes_events_depth(ctx, *source, time - 1, depth + 1, &mut prev)?;
-                    for mut ev in prev {
-                        let shifted = f64::from(ev.offset) + f64::from(shift);
-                        if shifted >= 1.0 {
-                            ev.offset = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
-                            out.push(ev);
-                        }
-                    }
-                    self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
+                    self.evaluate_notes_events_memoized(ctx, *base, time, depth + 1, memo, out)?;
                 }
             }
-            PatternKind::Ratchet { source, count } => {
-                let n = (*count).clamp(1, 8);
-                let step_span = 1.0 / f32::from(n);
-                let emit_ratchet =
-                    |ev: EvaluatedEvent, carry_from_prev: bool, dest: &mut Vec<EvaluatedEvent>| {
-                        for k in 0..n {
-                            let raw = f64::from(ev.offset) + f64::from(k) / f64::from(n);
-                            let off = if carry_from_prev {
-                                if raw < 1.0 {
-                                    continue;
-                                }
-                                ((raw - 1.0) as f32).clamp(0.0, 0.9999)
-                            } else {
-                                if raw >= 1.0 {
-                                    continue;
-                                }
-                                (raw as f32).clamp(0.0, 0.9999)
-                            };
-                            let mut hit = ev.step.clone();
-                            let scale = (1.0 - 0.05 * f32::from(k)).max(0.5);
-                            hit.velocity = (hit.velocity * scale).clamp(0.05, 1.0);
-                            hit.gate = (hit.gate * step_span).clamp(0.05, 64.0);
-                            for tone in &mut hit.chord {
-                                tone.velocity = (tone.velocity * scale).clamp(0.05, 1.0);
-                                tone.gate = (tone.gate * step_span).clamp(0.05, 64.0);
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => {
+                if *bypassed && op.can_bypass() {
+                    return self.evaluate_notes_events_memoized(
+                        ctx,
+                        *main,
+                        time,
+                        depth + 1,
+                        memo,
+                        out,
+                    );
+                }
+                match op {
+                    TransformOp::Follow => {
+                        let values = *side
+                            .first()
+                            .context("Follow transform requires a degree curve side node")?;
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        for ev in &mut out[start..] {
+                            let offset = self
+                                .value_inner(values, time as f64 + f64::from(ev.offset))?
+                                .round() as i16;
+                            shift_degrees(&mut ev.event, offset);
+                        }
+                    }
+                    TransformOp::Mask => {
+                        let mask = *side
+                            .first()
+                            .context("Mask transform requires a Rhythm or Notes side node")?;
+                        let active = self
+                            .evaluate_memoized(ctx, mask, time, depth + 1, memo)?
+                            .active();
+                        if active {
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                time,
+                                depth + 1,
+                                memo,
+                                out,
+                            )?;
+                        }
+                    }
+                    TransformOp::Transpose { semitones } => {
+                        let semi = self
+                            .effective_node_param(
+                                ctx,
+                                id,
+                                NodeParam::Transpose,
+                                f32::from(*semitones),
+                            )
+                            .round() as i16;
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        for ev in &mut out[start..] {
+                            self.transpose_event(ctx, &mut ev.event, semi);
+                        }
+                    }
+                    TransformOp::Velocity { scale } => {
+                        let factor = self
+                            .effective_node_param(ctx, id, NodeParam::Velocity, *scale)
+                            .clamp(*VELOCITY_SCALE.start(), *VELOCITY_SCALE.end());
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        for ev in &mut out[start..] {
+                            ev.event.velocity = (ev.event.velocity * factor).clamp(0.0, 1.0);
+                            for tone in &mut ev.event.chord {
+                                tone.velocity = (tone.velocity * factor).clamp(0.0, 1.0);
                             }
-                            dest.push(EvaluatedEvent {
-                                offset: off,
-                                step: hit,
+                        }
+                    }
+                    TransformOp::Shape => {
+                        let velocity = *side
+                            .first()
+                            .context("Shape transform requires a velocity curve side node")?;
+                        let gate = side.get(1).copied();
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        for ev in &mut out[start..] {
+                            let t = time as f64 + f64::from(ev.offset);
+                            let v = self.value_inner(velocity, t)?.clamp(0.0, 1.0);
+                            ev.event.velocity = (ev.event.velocity * v).clamp(0.01, 1.0);
+                            for tone in &mut ev.event.chord {
+                                tone.velocity = (tone.velocity * v).clamp(0.01, 1.0);
+                            }
+                            if let Some(g_id) = gate {
+                                let g = self.value_inner(g_id, t)?.clamp(0.05, 1.0);
+                                ev.event.gate = (ev.event.gate * g * 2.0)
+                                    .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                for tone in &mut ev.event.chord {
+                                    tone.gate = (tone.gate * g * 2.0)
+                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                }
+                            }
+                        }
+                    }
+                    TransformOp::Control { target } => {
+                        let curve = *side
+                            .first()
+                            .context("Control transform requires a value curve side node")?;
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        for ev in &mut out[start..] {
+                            let val = self
+                                .value_inner(curve, time as f64 + f64::from(ev.offset))?
+                                .clamp(0.0, 1.0);
+                            ev.controls.push((target.clone(), val));
+                        }
+                    }
+                    TransformOp::NotesFromValues {
+                        degree_offset,
+                        velocity,
+                        gate,
+                    } => {
+                        let rhythm = *side
+                            .first()
+                            .context("Notes from values requires a Rhythm or Notes side node")?;
+                        let deg_off = self
+                            .effective_node_param(
+                                ctx,
+                                id,
+                                NodeParam::DegreeOffset,
+                                f32::from(*degree_offset),
+                            )
+                            .round() as i16;
+                        let vel = self
+                            .effective_node_param(ctx, id, NodeParam::NotesVel, *velocity)
+                            .clamp(0.0, 1.0);
+                        let g = self
+                            .effective_node_param(ctx, id, NodeParam::NotesGate, *gate)
+                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                        let mut offsets = Vec::with_capacity(4);
+                        self.evaluate_rhythm_offsets_memoized(
+                            ctx,
+                            rhythm,
+                            time,
+                            depth + 1,
+                            memo,
+                            &mut offsets,
+                        )?;
+                        for offset in offsets {
+                            let degree = (self
+                                .value_inner(*main, time as f64 + f64::from(offset))?
+                                .round() as i32
+                                + i32::from(deg_off)
+                                + 1)
+                            .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
+                                as i16;
+                            let mut event = NoteEvent::degree(0, degree)
+                                .with_offset(offset)
+                                .with_velocity(vel)
+                                .with_gate(g);
+                            shift_degrees(&mut event, ctx.harmony);
+                            out.push(EvaluatedEvent {
+                                offset,
+                                event,
+                                controls: Vec::new(),
                             });
                         }
-                    };
-                let mut tmp = Vec::with_capacity(4);
-                if n > 1 {
-                    self.evaluate_notes_events_depth(ctx, *source, time - 1, depth + 1, &mut tmp)?;
-                    for ev in tmp.drain(..) {
-                        emit_ratchet(ev, true, out);
                     }
-                }
-                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
-                for ev in tmp.drain(..) {
-                    emit_ratchet(ev, false, out);
-                }
-            }
-            PatternKind::Shift { source, steps } => {
-                self.evaluate_notes_events_depth(
-                    ctx,
-                    *source,
-                    time - i64::from(*steps),
-                    depth + 1,
-                    out,
-                )?;
-            }
-            PatternKind::Reverse { source } => {
-                // Exact period involution `t' = cycle * P + (P - 1 - t_in_cycle) mod P`:
-                // on-beat hits (`offset == 0`) stay on beat at `rev_zero = P - 1 - idx`,
-                // while fractional sub-step hits (`offset > 0`) mirror to `1 - offset`
-                // from `rev_frac = (P - 2 - idx) mod P` so all inter-onset intervals reverse
-                // cleanly and `Reverse(Reverse(x)) == x`.
-                let period = self.pattern_period(*source)? as i64;
-                let cycle = time.div_euclid(period);
-                let idx = time.rem_euclid(period);
-                let rev_zero = cycle * period + (period - 1 - idx);
-                let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
-                let mut tmp = Vec::with_capacity(4);
-                if rev_zero == rev_frac {
-                    self.evaluate_notes_events_depth(ctx, *source, rev_zero, depth + 1, &mut tmp)?;
-                    for mut ev in tmp.drain(..) {
-                        if ev.offset > 1e-6 {
-                            ev.offset = (1.0 - ev.offset).clamp(0.0, 0.9999);
-                        } else {
-                            ev.offset = 0.0;
-                        }
-                        out.push(ev);
-                    }
-                } else {
-                    self.evaluate_notes_events_depth(ctx, *source, rev_zero, depth + 1, &mut tmp)?;
-                    for mut ev in tmp.drain(..) {
-                        if ev.offset <= 1e-6 {
-                            ev.offset = 0.0;
-                            out.push(ev);
-                        }
-                    }
-                    self.evaluate_notes_events_depth(ctx, *source, rev_frac, depth + 1, &mut tmp)?;
-                    for mut ev in tmp.drain(..) {
-                        if ev.offset > 1e-6 {
-                            ev.offset = (1.0 - ev.offset).clamp(0.0, 0.9999);
-                            out.push(ev);
-                        }
-                    }
-                }
-            }
-            PatternKind::Chance {
-                source,
-                probability,
-                seed,
-            } => {
-                let mut tmp = Vec::with_capacity(4);
-                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, &mut tmp)?;
-                tmp.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-                for (i, ev) in tmp.into_iter().enumerate() {
-                    if crate::evaluate::det_hash(*seed, id, time, i as u32) < *probability {
-                        out.push(ev);
-                    }
-                }
-            }
-            PatternKind::Every {
-                interval,
-                base,
-                alt,
-            } => {
-                let target = self.resolve_every_target(*interval, *base, *alt, time)?;
-                self.evaluate_notes_events_depth(ctx, target, time, depth + 1, out)?;
-            }
-            PatternKind::Arp { source, mode, rate } => {
-                // Collect every note currently sounding at `time` (struck on `time` or held
-                // across its gate from any prior step — do not stop lookback at a short note
-                // when an earlier chord is still held underneath!).
-                let period = self.pattern_period(*source)? as i64;
-                let mut pitches: Vec<(music::Pitch, f32)> = Vec::new();
-                let mut probe = Vec::with_capacity(4);
-                for back in 0..period.min(65) {
-                    probe.clear();
-                    self.evaluate_notes_events_depth(
-                        ctx,
-                        *source,
-                        time - back,
-                        depth + 1,
-                        &mut probe,
-                    )?;
-                    for ev in &probe {
-                        let held = back == 0 || (ev.offset + ev.step.gate) > back as f32;
-                        if held {
-                            pitches.push((ev.step.pitch, ev.step.velocity));
-                        }
-                        for t in &ev.step.chord {
-                            if back == 0 || (ev.offset + t.gate) > back as f32 {
-                                pitches.push((t.pitch, t.velocity));
-                            }
-                        }
-                    }
-                }
-                if pitches.is_empty() {
-                    return Ok(());
-                }
-                pitches.sort_by_key(|&(pitch, _)| ctx.midi_of(pitch));
-                pitches.dedup_by_key(|(pitch, _)| ctx.midi_of(*pitch));
-                let r = (*rate).clamp(1, 4);
-                let sub_span = 1.0 / f32::from(r);
-                let len = pitches.len();
-                for k in 0..r {
-                    let tick = time * i64::from(r) + i64::from(k);
-                    let idx = match mode {
-                        ArpMode::Up => tick.rem_euclid(len as i64) as usize,
-                        ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
-                        ArpMode::UpDown => {
-                            if len <= 1 {
-                                0
-                            } else {
-                                let cycle = (2 * len - 2) as i64;
-                                let p = tick.rem_euclid(cycle) as usize;
-                                if p < len {
-                                    p
-                                } else {
-                                    2 * len - 2 - p
+                    TransformOp::TimeScale { num, den } => {
+                        let n = f64::from((*num).max(1));
+                        let d = f64::from((*den).max(1));
+                        let rate = n / d;
+                        let src_start = (time as f64 * n) / d;
+                        let src_end = ((time + 1) as f64 * n) / d;
+                        let first_step = (src_start - 1e-6).floor() as i64;
+                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let mut tmp = Vec::with_capacity(4);
+                        for st in first_step..=last_step {
+                            tmp.clear();
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                st,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for mut ev in tmp.drain(..) {
+                                let exact_src = st as f64 + f64::from(ev.offset);
+                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                    let new_off =
+                                        ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
+                                    ev.offset = new_off;
+                                    ev.event.offset = new_off;
+                                    ev.event.gate = (ev.event.gate / rate as f32)
+                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    for tone in &mut ev.event.chord {
+                                        tone.gate = (tone.gate / rate as f32)
+                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    }
+                                    out.push(ev);
                                 }
                             }
                         }
-                        ArpMode::Random => {
-                            let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
-                            ((h * len as f32) as usize).min(len - 1)
-                        }
-                    };
-                    let (pitch, vel) = pitches[idx];
-                    out.push(EvaluatedEvent {
-                        offset: (f32::from(k) * sub_span).clamp(0.0, 0.999),
-                        step: Step {
-                            active: true,
-                            pitch,
-                            velocity: vel,
-                            gate: (0.72 * sub_span).clamp(0.08, 2.0),
-                            ..Step::default()
-                        },
-                    });
-                }
-            }
-            PatternKind::RangeFold {
-                source,
-                low_midi,
-                high_midi,
-            } => {
-                let start = out.len();
-                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
-                let fold = |midi: u8| -> u8 {
-                    let mut m = i32::from(midi);
-                    let lo = i32::from(*low_midi);
-                    let hi = i32::from(*high_midi);
-                    while m < lo {
-                        m += 12;
                     }
-                    while m > hi {
-                        m -= 12;
-                    }
-                    m.clamp(lo, hi) as u8
-                };
-                // Only degree notes are folded: an absolute note stays where it was written.
-                let folded = |pitch: music::Pitch| match pitch {
-                    music::Pitch::Degree { .. } => music::Pitch::from_midi_in_key(
-                        fold(ctx.midi_of(pitch)),
-                        ctx.root_midi,
-                        ctx.scale,
-                    ),
-                    music::Pitch::Midi(_) => pitch,
-                };
-                for ev in &mut out[start..] {
-                    ev.step.pitch = folded(ev.step.pitch);
-                    for tone in &mut ev.step.chord {
-                        tone.pitch = folded(tone.pitch);
-                    }
-                }
-            }
-            PatternKind::Concat { parts } => {
-                let (chosen, rem) = self.resolve_concat_step(parts, time)?;
-                self.evaluate_notes_events_depth(ctx, chosen, rem, depth + 1, out)?;
-            }
-            PatternKind::Stack { parts } => {
-                for &part in parts {
-                    self.evaluate_notes_events_depth(ctx, part, time, depth + 1, out)?;
-                }
-            }
-            PatternKind::Shape {
-                source,
-                velocity,
-                gate,
-            } => {
-                let start = out.len();
-                self.evaluate_notes_events_depth(ctx, *source, time, depth + 1, out)?;
-                for ev in &mut out[start..] {
-                    let t = time as f64 + f64::from(ev.offset);
-                    let v = self.value_inner(*velocity, t)?.clamp(0.0, 1.0);
-                    ev.step.velocity = (ev.step.velocity * v).clamp(0.01, 1.0);
-                    for tone in &mut ev.step.chord {
-                        tone.velocity = (tone.velocity * v).clamp(0.01, 1.0);
-                    }
-                    if let Some(g_id) = gate {
-                        let g = self.value_inner(*g_id, t)?.clamp(0.05, 1.0);
-                        ev.step.gate = (ev.step.gate * g * 2.0).clamp(0.05, 64.0);
-                        for tone in &mut ev.step.chord {
-                            tone.gate = (tone.gate * g * 2.0).clamp(0.05, 64.0);
+                    TransformOp::Swing { amount } => {
+                        let shift = self
+                            .effective_node_param(ctx, id, NodeParam::SwingAmount, *amount)
+                            .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+                        if time.rem_euclid(2) == 1 {
+                            if shift <= 0.0 {
+                                self.evaluate_notes_events_memoized(
+                                    ctx,
+                                    *main,
+                                    time,
+                                    depth + 1,
+                                    memo,
+                                    out,
+                                )?;
+                            } else {
+                                let mut tmp = Vec::with_capacity(4);
+                                self.evaluate_notes_events_memoized(
+                                    ctx,
+                                    *main,
+                                    time,
+                                    depth + 1,
+                                    memo,
+                                    &mut tmp,
+                                )?;
+                                for mut ev in tmp {
+                                    let shifted = f64::from(ev.offset) + f64::from(shift);
+                                    if shifted < 1.0 {
+                                        let off = (shifted as f32).clamp(0.0, 0.9999);
+                                        ev.offset = off;
+                                        ev.event.offset = off;
+                                        out.push(ev);
+                                    }
+                                }
+                            }
+                        } else {
+                            let prev_ctx = EvalContext {
+                                song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
+                                ..*ctx
+                            };
+                            let prev_shift = self
+                                .effective_node_param(
+                                    &prev_ctx,
+                                    id,
+                                    NodeParam::SwingAmount,
+                                    *amount,
+                                )
+                                .clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
+                            if prev_shift > 0.0 {
+                                let mut prev = Vec::with_capacity(4);
+                                self.evaluate_notes_events_memoized(
+                                    &prev_ctx,
+                                    *main,
+                                    time - 1,
+                                    depth + 1,
+                                    memo,
+                                    &mut prev,
+                                )?;
+                                for mut ev in prev {
+                                    let shifted = f64::from(ev.offset) + f64::from(prev_shift);
+                                    if shifted >= 1.0 {
+                                        let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
+                                        ev.offset = off;
+                                        ev.event.offset = off;
+                                        out.push(ev);
+                                    }
+                                }
+                            }
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                time,
+                                depth + 1,
+                                memo,
+                                out,
+                            )?;
                         }
                     }
+                    TransformOp::Ratchet { count } => {
+                        let resolve_count = |eval_ctx: &EvalContext<'_>| -> u8 {
+                            (self
+                                .effective_node_param(
+                                    eval_ctx,
+                                    id,
+                                    NodeParam::RatchetCount,
+                                    f32::from(*count),
+                                )
+                                .round() as i32)
+                                .clamp(
+                                    i32::from(*RATCHET_COUNT.start()),
+                                    i32::from(*RATCHET_COUNT.end()),
+                                ) as u8
+                        };
+                        let emit_ratchet =
+                            |ev: EvaluatedEvent,
+                             n: u8,
+                             carry_from_prev: bool,
+                             dest: &mut Vec<EvaluatedEvent>| {
+                                let step_span = 1.0 / f32::from(n);
+                                for k in 0..n {
+                                    let raw = f64::from(ev.offset) + f64::from(k) / f64::from(n);
+                                    let off = if carry_from_prev {
+                                        if raw < 1.0 {
+                                            continue;
+                                        }
+                                        ((raw - 1.0) as f32).clamp(0.0, 0.9999)
+                                    } else {
+                                        if raw >= 1.0 {
+                                            continue;
+                                        }
+                                        (raw as f32).clamp(0.0, 0.9999)
+                                    };
+                                    let mut hit = ev.event.clone();
+                                    let scale = (1.0 - 0.05 * f32::from(k)).max(0.5);
+                                    hit.offset = off;
+                                    hit.velocity = (hit.velocity * scale).clamp(0.05, 1.0);
+                                    hit.gate = (hit.gate * step_span)
+                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    for tone in &mut hit.chord {
+                                        tone.velocity = (tone.velocity * scale).clamp(0.05, 1.0);
+                                        tone.gate = (tone.gate * step_span)
+                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    }
+                                    dest.push(EvaluatedEvent {
+                                        offset: off,
+                                        event: hit,
+                                        controls: ev.controls.clone(),
+                                    });
+                                }
+                            };
+                        let mut tmp = Vec::with_capacity(4);
+                        let prev_ctx = EvalContext {
+                            song_step: ctx.song_step.map(|s| s.saturating_sub(1)),
+                            ..*ctx
+                        };
+                        let prev_n = resolve_count(&prev_ctx);
+                        if prev_n > 1 {
+                            self.evaluate_notes_events_memoized(
+                                &prev_ctx,
+                                *main,
+                                time - 1,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for ev in tmp.drain(..) {
+                                emit_ratchet(ev, prev_n, true, out);
+                            }
+                        }
+                        let cur_n = resolve_count(ctx);
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            &mut tmp,
+                        )?;
+                        for ev in tmp.drain(..) {
+                            emit_ratchet(ev, cur_n, false, out);
+                        }
+                    }
+                    TransformOp::Shift { steps } => {
+                        let s = self
+                            .effective_node_param(ctx, id, NodeParam::ShiftSteps, *steps as f32)
+                            .round() as i32;
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time - i64::from(s),
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                    }
+                    TransformOp::Reverse => {
+                        let period = self.cached_node_period(*main, memo)? as i64;
+                        let cycle = time.div_euclid(period);
+                        let idx = time.rem_euclid(period);
+                        let rev_zero = cycle * period + (period - 1 - idx);
+                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let mut tmp = Vec::with_capacity(4);
+                        if rev_zero == rev_frac {
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                rev_zero,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for mut ev in tmp.drain(..) {
+                                let off = if ev.offset > 1e-6 {
+                                    (1.0 - ev.offset).clamp(0.0, 0.9999)
+                                } else {
+                                    0.0
+                                };
+                                ev.offset = off;
+                                ev.event.offset = off;
+                                out.push(ev);
+                            }
+                        } else {
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                rev_zero,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for mut ev in tmp.drain(..) {
+                                if ev.offset <= 1e-6 {
+                                    ev.offset = 0.0;
+                                    ev.event.offset = 0.0;
+                                    out.push(ev);
+                                }
+                            }
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                rev_frac,
+                                depth + 1,
+                                memo,
+                                &mut tmp,
+                            )?;
+                            for mut ev in tmp.drain(..) {
+                                if ev.offset > 1e-6 {
+                                    let off = (1.0 - ev.offset).clamp(0.0, 0.9999);
+                                    ev.offset = off;
+                                    ev.event.offset = off;
+                                    out.push(ev);
+                                }
+                            }
+                        }
+                    }
+                    TransformOp::Chance { probability, seed } => {
+                        let prob = self
+                            .effective_node_param(ctx, id, NodeParam::ChanceProb, *probability)
+                            .clamp(0.0, 1.0);
+                        let mut tmp = Vec::with_capacity(4);
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            &mut tmp,
+                        )?;
+                        tmp.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+                        for (i, ev) in tmp.into_iter().enumerate() {
+                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                                out.push(ev);
+                            }
+                        }
+                    }
+                    TransformOp::Every { interval } => {
+                        let alt = *side
+                            .first()
+                            .context("Every transform requires an alternative side node")?;
+                        let target =
+                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            target,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                    }
+                    TransformOp::Arp { mode, rate } => {
+                        let period = self.cached_node_period(*main, memo)? as i64;
+                        let mut pitches: Vec<ArpTone> = Vec::new();
+                        let mut probe = Vec::with_capacity(4);
+                        for back in 0..period.min(65) {
+                            probe.clear();
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                *main,
+                                time - back,
+                                depth + 1,
+                                memo,
+                                &mut probe,
+                            )?;
+                            for ev in &probe {
+                                let held = back == 0 || (ev.offset + ev.event.gate) > back as f32;
+                                if held {
+                                    pitches.push(ArpTone {
+                                        pitch: ev.event.pitch,
+                                        velocity: ev.event.velocity,
+                                        controls: ev.controls.clone(),
+                                    });
+                                }
+                                for t in &ev.event.chord {
+                                    if back == 0 || (ev.offset + t.gate) > back as f32 {
+                                        pitches.push(ArpTone {
+                                            pitch: t.pitch,
+                                            velocity: t.velocity,
+                                            controls: ev.controls.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        if pitches.is_empty() {
+                            return Ok(());
+                        }
+                        pitches.sort_by_key(|tone| ctx.midi_of(tone.pitch));
+                        pitches.dedup_by_key(|tone| ctx.midi_of(tone.pitch));
+                        let r = (self
+                            .effective_node_param(ctx, id, NodeParam::ArpRate, f32::from(*rate))
+                            .round() as i32)
+                            .clamp(i32::from(*ARP_RATE.start()), i32::from(*ARP_RATE.end()))
+                            as u8;
+                        let sub_span = 1.0 / f32::from(r);
+                        let len = pitches.len();
+                        for k in 0..r {
+                            let tick = time * i64::from(r) + i64::from(k);
+                            let idx = match mode {
+                                ArpMode::Up => tick.rem_euclid(len as i64) as usize,
+                                ArpMode::Down => (len - 1) - (tick.rem_euclid(len as i64) as usize),
+                                ArpMode::UpDown => {
+                                    if len <= 1 {
+                                        0
+                                    } else {
+                                        let cycle = (2 * len - 2) as i64;
+                                        let p = tick.rem_euclid(cycle) as usize;
+                                        if p < len {
+                                            p
+                                        } else {
+                                            2 * len - 2 - p
+                                        }
+                                    }
+                                }
+                                ArpMode::Random => {
+                                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
+                                    ((h * len as f32) as usize).min(len - 1)
+                                }
+                            };
+                            let tone = &pitches[idx];
+                            let off = (f32::from(k) * sub_span).clamp(0.0, 0.999);
+                            out.push(EvaluatedEvent {
+                                offset: off,
+                                event: NoteEvent::note(0, tone.pitch)
+                                    .with_offset(off)
+                                    .with_velocity(tone.velocity)
+                                    .with_gate((0.72 * sub_span).clamp(0.08, 2.0)),
+                                controls: tone.controls.clone(),
+                            });
+                        }
+                    }
+                    TransformOp::RangeFold {
+                        low_midi,
+                        high_midi,
+                    } => {
+                        let raw_lo = self
+                            .effective_node_param(
+                                ctx,
+                                id,
+                                NodeParam::RangeLow,
+                                f32::from(*low_midi),
+                            )
+                            .round()
+                            .clamp(0.0, 127.0) as i32;
+                        let raw_hi = self
+                            .effective_node_param(
+                                ctx,
+                                id,
+                                NodeParam::RangeHigh,
+                                f32::from(*high_midi),
+                            )
+                            .round()
+                            .clamp(0.0, 127.0) as i32;
+                        let (lo, hi) = if raw_lo <= raw_hi {
+                            (raw_lo, raw_hi)
+                        } else {
+                            (raw_hi, raw_lo)
+                        };
+                        let start = out.len();
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            *main,
+                            time,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                        let fold = |midi: u8| -> u8 {
+                            let mut m = i32::from(midi);
+                            while m < lo {
+                                m += 12;
+                            }
+                            while m > hi {
+                                m -= 12;
+                            }
+                            m.clamp(lo, hi) as u8
+                        };
+                        let folded = |pitch: music::Pitch| match pitch {
+                            music::Pitch::Degree { .. } => music::Pitch::from_midi_in_key(
+                                fold(ctx.midi_of(pitch)),
+                                ctx.root_midi,
+                                ctx.scale,
+                            ),
+                            music::Pitch::Midi(_) => pitch,
+                        };
+                        for ev in &mut out[start..] {
+                            ev.event.pitch = folded(ev.event.pitch);
+                            for tone in &mut ev.event.chord {
+                                tone.pitch = folded(tone.pitch);
+                            }
+                        }
+                    }
+                    TransformOp::Concat => {
+                        let (chosen, rem) =
+                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        self.evaluate_notes_events_memoized(
+                            ctx,
+                            chosen,
+                            rem,
+                            depth + 1,
+                            memo,
+                            out,
+                        )?;
+                    }
+                    TransformOp::Stack => {
+                        for input in std::iter::once(*main).chain(side.iter().copied()) {
+                            self.evaluate_notes_events_memoized(
+                                ctx,
+                                input,
+                                time,
+                                depth + 1,
+                                memo,
+                                out,
+                            )?;
+                        }
+                    }
                 }
             }
-            PatternKind::Rhythm { .. }
-            | PatternKind::Euclidean { .. }
-            | PatternKind::Values { .. }
-            | PatternKind::SeededValues { .. } => {
+            NodeBody::Rhythm { .. }
+            | NodeBody::Euclidean { .. }
+            | NodeBody::Values { .. }
+            | NodeBody::SeededValues { .. } => {
                 bail!("Expected Notes material");
             }
         }

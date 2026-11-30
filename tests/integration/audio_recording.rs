@@ -189,7 +189,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     );
     assert_eq!(app.recording.phase, CapturePhase::Idle);
 
-    // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + Part + Placement landed at step 0.
+    // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + trigger Node + Lane Placement at step 0.
     let rec_dir = dir.path().join("samples").join("recordings");
     let wavs: Vec<_> = std::fs::read_dir(&rec_dir)
         .expect("samples/recordings directory must exist")
@@ -225,20 +225,21 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         "recorded WAV must be loaded into live SampleBank"
     );
 
-    // Verify arranged Placement landed on bar 1 (step 0).
-    let part = app
-        .project()
-        .parts
-        .iter()
-        .find(|p| p.instrument == inst.id)
-        .expect("trigger Part must be created for LeadTake");
-    let placement = app
+    // Verify arranged Placement landed on bar 1 (step 0) on LeadTake's lane.
+    let lane = app
         .project()
         .lanes
         .iter()
-        .flat_map(|l| l.placements.iter())
-        .find(|pl| pl.part == part.id)
+        .find(|l| l.instrument == inst.id)
+        .expect("lane must be created for LeadTake");
+    let placement = lane
+        .placements
+        .first()
         .expect("arranged Placement must exist for LeadTake");
+    assert!(
+        app.project().node(placement.node).is_some(),
+        "trigger Node must exist for LeadTake placement"
+    );
     assert_eq!(placement.start_step, 0);
 
     // 5. Offline-render the project and confirm the recorded clip plays back audibly!

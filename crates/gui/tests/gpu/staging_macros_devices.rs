@@ -1,16 +1,16 @@
 use crate::common::{
-    build_snapshot, channel_id_named, instrument_param_addr, part_id_named, pattern_id_named,
+    build_snapshot, channel_id_named, instrument_param_addr, lane_id_named, node_id_named,
     render_checked, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, DevicesTab};
-use cadence_app::{Action, App, DeckKind};
+use cadence_app::{Action, App, BankMode, DeckKind};
 use cadence_core::material::{
-    Boundary, Edit, LanePart, ModulationTarget, Part, Pattern, PatternKind, PhaseMode, Project,
-    ValuePoint, ValueUnit,
+    Boundary, Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
+    ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode, VoiceSlotParam};
 use cadence_core::runtime::{
     AudioDeviceInfo, AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus,
     AudioInputTelemetry, AudioInventory, AudioStreamStatus, CapturePhase, InputMonitorMode,
@@ -39,11 +39,11 @@ fn setup_macro_showcase_app() -> App {
 
     let curve_id = app.project().max_id() + 1;
     app.apply(Action::Edit {
-        edit: Edit::PutPattern {
-            pattern: Pattern {
-                id: curve_id,
-                name: "RiserCurve".into(),
-                kind: PatternKind::Values {
+        edit: Edit::PutNode {
+            node: Node::named(
+                curve_id,
+                "RiserCurve",
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -62,7 +62,7 @@ fn setup_macro_showcase_app() -> App {
                         },
                     ],
                 },
-            },
+            ),
         },
     })
     .unwrap();
@@ -71,7 +71,9 @@ fn setup_macro_showcase_app() -> App {
     let bass_ch = ChannelRef::Channel(channel_id_named(&app, "Bass"));
     let music_ch = ChannelRef::Channel(channel_id_named(&app, "Music"));
     let echo_ch = ChannelRef::Channel(channel_id_named(&app, "Echo"));
-    let energy_id = pattern_id_named(&app, "Energy");
+    let energy_id = node_id_named(&app, "Energy");
+    let lead_lane_id = lane_id_named(&app, "Lead");
+    let section1_id = app.project().sections[1].id;
 
     let bind = |app: &mut App, index: u8, target: ParamAddress, min: f32, max: f32| {
         app.apply(Action::BindMacro {
@@ -119,10 +121,10 @@ fn setup_macro_showcase_app() -> App {
         value: 0.54,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "WashAuto".into(),
-        target: ModulationTarget::Macro { index: 0 },
-        pattern: curve_id,
+        target: ParamAddress::Macro { index: 0 },
+        node: curve_id,
     })
     .unwrap();
 
@@ -179,20 +181,48 @@ fn setup_macro_showcase_app() -> App {
         value: 0.36,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "EchoAuto".into(),
-        target: ModulationTarget::Macro { index: 2 },
-        pattern: energy_id,
+        target: ParamAddress::Macro { index: 2 },
+        node: energy_id,
     })
     .unwrap();
 
     app.apply(Action::RenameMacro {
         index: 3,
-        name: "Kick Snap".into(),
+        name: "Groove & Feel".into(),
     })
     .unwrap();
     bind_inst(&mut app, 3, "Kick", "attack", 0.40, 0.02);
-    bind_inst(&mut app, 3, "Kick", "decay", 0.25, 0.85);
+    bind(
+        &mut app,
+        3,
+        ParamAddress::Lane {
+            lane: lead_lane_id,
+            slot: VoiceSlotParam::Dynamics,
+        },
+        0.45,
+        1.0,
+    );
+    bind(
+        &mut app,
+        3,
+        ParamAddress::Song {
+            slot: ConductorSlotParam::Feel,
+        },
+        0.0,
+        0.35,
+    );
+    bind(
+        &mut app,
+        3,
+        ParamAddress::Section {
+            section: section1_id,
+            slot: ConductorSlotParam::Tempo,
+        },
+        0.25,
+        0.75,
+    );
     app.apply(Action::SetMacro {
         index: 3,
         value: 0.64,
@@ -275,28 +305,22 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let project = Project::demo();
         let snap = build_snapshot(&project, 12);
         let mut app = App::new_in_memory(project, PathBuf::from("live_staging_gpu.json")).unwrap();
-        let drums_id = app
-            .project()
-            .lanes
-            .iter()
-            .find(|l| l.name == "Drums")
-            .expect("Drums lane")
-            .id;
-        let kick_part = part_id_named(&app, "Kick");
-        app.apply(Action::AddLanePart {
+        let drums_id = lane_id_named(&app, "Drums");
+        let pulse_node = node_id_named(&app, "Pulse");
+        app.apply(Action::AddLaunchable {
             lane: drums_id,
-            entry: LanePart {
-                part: kick_part,
+            entry: Launchable {
+                node: pulse_node,
                 phase: PhaseMode::Restart,
                 offset_steps: 0,
             },
         })
         .unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        let kick_lp = app.lane(drums_id).unwrap().parts[0];
+        let kick_launch = app.lane(drums_id).unwrap().launch[0];
         app.apply(Action::Launch {
             lane: drums_id,
-            part: kick_lp,
+            entry: kick_launch,
             at: Some(Boundary::Now),
         })
         .unwrap();
@@ -306,10 +330,10 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         app.open_deck(DeckKind::Arrange).unwrap();
         app.apply(Action::Stage).unwrap();
         let bank_lanes = app.play_bank_lanes();
-        let lane0_part1 = app.lane(bank_lanes[0]).unwrap().parts[1];
+        let lane0_launch1 = app.lane(bank_lanes[0]).unwrap().launch[1];
         app.apply(Action::Launch {
             lane: bank_lanes[0],
-            part: lane0_part1,
+            entry: lane0_launch1,
             at: None,
         })
         .unwrap();
@@ -355,27 +379,29 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         );
         assert_ne!(px_bank, px_stage);
 
-        // 2. Bank 32-slot horizontal scroll window (`◀` and `▶`, compact & zoomed).
+        // 2. Bank 32-slot horizontal scroll window (`◀` and `▶`, compact & zoomed) + Material pointer badges.
         let mut bank_proj = Project::demo();
-        let base_pat = bank_proj.patterns[0].id;
-        let inst0_id = bank_proj.instruments[0].id;
+        let base_node = bank_proj.nodes[0].id;
         let next_start = bank_proj.max_id() + 1;
         for i in 0..22u64 {
-            let pid = next_start + i;
-            bank_proj.parts.push(Part {
-                id: pid,
-                name: format!("Acid {:02}", i + 1),
-                pattern: base_pat,
-                instrument: inst0_id,
-                transpose: (i % 7) as i16,
-                velocity_scale: 1.0,
-                parameter_links: Vec::new(),
-            });
-            if bank_proj.lanes[0].parts.len() < 22 {
-                bank_proj.lanes[0].parts.push(LanePart::new(pid));
+            let nid = next_start + i;
+            bank_proj.nodes.push(Node::named(
+                nid,
+                format!("Acid {:02}", i + 1),
+                NodeBody::Apply {
+                    op: TransformOp::Transpose {
+                        semitones: (i % 7) as i16,
+                    },
+                    bypassed: i == 3,
+                    main: base_node,
+                    side: Vec::new(),
+                },
+            ));
+            if bank_proj.lanes[0].launch.len() < 22 {
+                bank_proj.lanes[0].launch.push(Launchable::new(nid));
             }
         }
-        bank_proj.lanes[0].parts.truncate(22);
+        bank_proj.lanes[0].launch.truncate(22);
         bank_proj.validate().unwrap();
 
         let bank_snap = build_snapshot(&bank_proj, 12);
@@ -398,6 +424,25 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
             0.20,
         );
         assert_ne!(px_compact, px_zoomed);
+
+        bank_app.set_zoomed(false);
+        bank_app.view_state.bank_mode = BankMode::Material;
+        let fv_mat = bank_app.frame_view(&bank_snap, STATUS);
+        let has_ptr_badge = fv_mat.decks.iter().any(|d| match &d.view {
+            DeckView::Bank(b) => b.patterns.iter().any(|p| p.pointer_badge.is_some()),
+            _ => false,
+        });
+        assert!(
+            has_ptr_badge,
+            "Bank Material must expose shared pointer badges"
+        );
+        render_checked(
+            gpu,
+            "stage-05-bank-material-pointers.png",
+            &fv_mat,
+            &dark,
+            0.20,
+        );
     });
 }
 
@@ -530,7 +575,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
         app.apply(Action::LiveValue {
-            target: ModulationTarget::Macro { index: 0 },
+            target: ParamAddress::Macro { index: 0 },
             value: Some(0.35),
         })
         .unwrap();
@@ -540,6 +585,18 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         assert_eq!(fv_live.chrome.live_values, 1);
         let px_live = render_checked(gpu, "macros-05-live-value.png", &fv_live, &dark, 0.25);
         assert_ne!(px_live, px_scroll);
+
+        // 5. Score/Conductor macro target badges (`LANE`, `SONG`, `SEC`, `MOD`) on M4.
+        app.set_macro_slot(3);
+        app.set_zoomed(true);
+        let fv_score = app.frame_view(&snap, STATUS);
+        render_checked(
+            gpu,
+            "macros-06-score-conductor-targets.png",
+            &fv_score,
+            &dark,
+            0.25,
+        );
     });
 }
 

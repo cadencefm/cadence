@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 2,
   "title": "Signal Garden",
   "bpm": 136.0,
   "root_midi": 62,
@@ -13,67 +13,48 @@
     10
   ],
   "bars": 10,
-  "patterns": [
+  "nodes": [
     {
       "id": 1,
       "name": "Motif",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 5,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 1,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 2,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 3,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 4,
             "degree": 8,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           }
         ]
       }
@@ -81,7 +62,7 @@
     {
       "id": 2,
       "name": "Harmony",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "degrees",
         "period": 64,
@@ -109,16 +90,21 @@
     {
       "id": 3,
       "name": "Moving",
-      "kind": {
-        "type": "add_degrees",
-        "notes": 1,
-        "values": 2
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "follow"
+        },
+        "main": 1,
+        "side": [
+          2
+        ]
       }
     },
     {
-      "id": 10,
+      "id": 9,
       "name": "Offbeats",
-      "kind": {
+      "body": {
         "type": "rhythm",
         "steps": [
           false,
@@ -141,127 +127,58 @@
       }
     },
     {
-      "id": 11,
+      "id": 10,
       "name": "Low",
-      "kind": {
-        "type": "notes_from_values",
-        "values": 2,
-        "rhythm": 10,
-        "degree_offset": -14,
-        "velocity": 0.85,
-        "gate": 1.25
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "notes_from_values",
+          "degree_offset": -14,
+          "velocity": 0.85,
+          "gate": 1.25
+        },
+        "main": 2,
+        "side": [
+          9
+        ]
       }
     },
     {
-      "id": 17,
-      "name": "Pulse motif",
-      "kind": {
+      "id": 15,
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 4,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           }
         ]
       }
     },
     {
-      "id": 23,
-      "name": "Spark motif",
-      "kind": {
+      "id": 20,
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 4,
+        "events": [
           {
-            "active": false,
+            "step": 2,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": true,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
-          },
-          {
-            "active": false,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           }
         ]
       }
     },
     {
-      "id": 35,
+      "id": 31,
       "name": "Energy",
-      "kind": {
+      "body": {
         "type": "values",
         "unit": "normalized",
         "period": 128,
@@ -287,9 +204,9 @@
       }
     },
     {
-      "id": 37,
+      "id": 33,
       "name": "Pan",
-      "kind": {
+      "body": {
         "type": "seeded_values",
         "unit": "normalized",
         "period": 16,
@@ -299,371 +216,264 @@
       }
     },
     {
-      "id": 38,
-      "name": "MovingCopy",
-      "kind": {
-        "type": "add_degrees",
-        "notes": 1,
-        "values": 2
+      "id": 34,
+      "name": "MovingPan",
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "control",
+          "target": "pan"
+        },
+        "main": 3,
+        "side": [
+          33
+        ]
       }
     },
     {
-      "id": 39,
+      "id": 35,
+      "name": "MovingCopy",
+      "body": {
+        "type": "apply",
+        "op": {
+          "op": "follow"
+        },
+        "main": 1,
+        "side": [
+          2
+        ]
+      }
+    },
+    {
+      "id": 36,
       "name": "EightBeats",
-      "kind": {
+      "body": {
         "type": "notes",
-        "steps": [
+        "length_steps": 32,
+        "events": [
           {
-            "active": true,
+            "step": 0,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 1,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 2,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 3,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 4,
             "degree": 8,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 5,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 6,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 7,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 8,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 9,
             "degree": 8,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 10,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 11,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 12,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 13,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 14,
             "degree": 8,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 15,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 16,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 17,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 18,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 19,
             "degree": 8,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 20,
             "degree": 1,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 21,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 22,
             "degree": 3,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 23,
             "degree": 7,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 24,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 25,
             "degree": -2,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 26,
             "degree": 2,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 27,
             "degree": 0,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 28,
             "degree": 4,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 29,
             "degree": 5,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 30,
             "degree": -2,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           },
           {
-            "active": true,
+            "step": 31,
             "degree": 2,
             "accidental": 0,
             "velocity": 0.8,
-            "gate": 0.75,
-            "condition": {
-              "turn": 1,
-              "every": 1
-            }
+            "gate": 0.75
           }
         ]
       }
@@ -1029,7 +839,7 @@
       "channel": 5
     },
     {
-      "id": 12,
+      "id": 11,
       "name": "Bass",
       "rack": {
         "zones": [
@@ -1280,10 +1090,10 @@
           }
         ]
       },
-      "channel": 13
+      "channel": 12
     },
     {
-      "id": 19,
+      "id": 17,
       "name": "Pulse sound",
       "rack": {
         "zones": [
@@ -1626,10 +1436,10 @@
           }
         ]
       },
-      "channel": 20
+      "channel": 18
     },
     {
-      "id": 25,
+      "id": 22,
       "name": "Spark sound",
       "rack": {
         "zones": [
@@ -1811,194 +1621,119 @@
           }
         ]
       },
-      "channel": 26
-    }
-  ],
-  "parts": [
-    {
-      "id": 6,
-      "name": "LeadPart",
-      "pattern": 3,
-      "instrument": 4,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": [
-        {
-          "target": {
-            "scope": "module",
-            "zone": 1,
-            "module": 9,
-            "param": "pan"
-          },
-          "pattern": 37
-        }
-      ]
-    },
-    {
-      "id": 14,
-      "name": "BassPart",
-      "pattern": 11,
-      "instrument": 12,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 21,
-      "name": "Pulse",
-      "pattern": 17,
-      "instrument": 19,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
-    },
-    {
-      "id": 27,
-      "name": "Spark",
-      "pattern": 23,
-      "instrument": 25,
-      "transpose": 0,
-      "velocity_scale": 1.0,
-      "parameter_links": []
+      "channel": 23
     }
   ],
   "lanes": [
     {
-      "id": 7,
-      "name": "LeadLane",
-      "parts": [
-        {
-          "part": 6,
-          "phase": "song"
-        }
-      ],
+      "id": 6,
+      "name": "Lead",
+      "instrument": 4,
       "placements": [
         {
-          "id": 8,
-          "part": 6,
+          "id": 7,
+          "node": 34,
           "start_step": 0,
           "length_steps": 64,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         },
         {
-          "id": 9,
-          "part": 6,
+          "id": 8,
+          "node": 34,
           "start_step": 64,
           "length_steps": 64,
           "phase": "song",
-          "offset_steps": 0,
           "exceptions": [
             {
               "step": 63,
-              "value": {
-                "active": true,
-                "degree": 8,
-                "accidental": 0,
-                "velocity": 0.85,
-                "gate": 1.5,
-                "condition": {
-                  "turn": 1,
-                  "every": 1
+              "events": [
+                {
+                  "step": 63,
+                  "degree": 8,
+                  "accidental": 0,
+                  "velocity": 0.85,
+                  "gate": 1.5
                 }
-              }
+              ]
             }
           ]
         }
       ]
     },
     {
-      "id": 15,
-      "name": "BassLane",
-      "parts": [
-        {
-          "part": 14,
-          "phase": "song"
-        }
-      ],
+      "id": 13,
+      "name": "Bass",
+      "instrument": 11,
       "placements": [
         {
-          "id": 16,
-          "part": 14,
+          "id": 14,
+          "node": 10,
           "start_step": 0,
           "length_steps": 128,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         }
       ]
     },
     {
-      "id": 18,
+      "id": 16,
       "name": "Pulse",
-      "parts": [
-        {
-          "part": 21,
-          "phase": "song"
-        }
-      ],
+      "instrument": 17,
       "placements": [
         {
-          "id": 22,
-          "part": 21,
+          "id": 19,
+          "node": 15,
           "start_step": 0,
           "length_steps": 128,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         }
       ]
     },
     {
-      "id": 24,
+      "id": 21,
       "name": "Spark",
-      "parts": [
-        {
-          "part": 27,
-          "phase": "song"
-        }
-      ],
+      "instrument": 22,
       "placements": [
         {
-          "id": 28,
-          "part": 27,
+          "id": 24,
+          "node": 20,
           "start_step": 0,
           "length_steps": 128,
-          "phase": "song",
-          "offset_steps": 0
+          "phase": "song"
         }
       ]
     }
   ],
   "sections": [
     {
-      "id": 40,
+      "id": 37,
       "name": "Seed",
       "length_steps": 64
     },
     {
-      "id": 42,
+      "id": 39,
       "name": "Bloom",
       "length_steps": 64
     },
     {
-      "id": 44,
+      "id": 41,
       "name": "Tail",
       "length_steps": 32
     }
   ],
   "instances": [
     {
-      "id": 41,
-      "section": 40,
+      "id": 38,
+      "section": 37,
       "start_step": 0
     },
     {
-      "id": 43,
-      "section": 42,
+      "id": 40,
+      "section": 39,
       "start_step": 64
     },
     {
-      "id": 45,
-      "section": 44,
+      "id": 42,
+      "section": 41,
       "start_step": 128
     }
   ],
@@ -2017,7 +1752,7 @@
         "kind": "audio",
         "output": {
           "kind": "channel",
-          "id": 29
+          "id": 25
         },
         "strip": {
           "gain": 0.72,
@@ -2026,22 +1761,22 @@
         "inserts": [],
         "sends": [
           {
-            "target": 30,
+            "target": 26,
             "amount": 0.28
           },
           {
-            "target": 32,
+            "target": 28,
             "amount": 0.24
           }
         ]
       },
       {
-        "id": 13,
+        "id": 12,
         "name": "Bass",
         "kind": "audio",
         "output": {
           "kind": "channel",
-          "id": 29
+          "id": 25
         },
         "strip": {
           "gain": 0.92,
@@ -2051,7 +1786,7 @@
         "sends": []
       },
       {
-        "id": 20,
+        "id": 18,
         "name": "Pulse",
         "kind": "audio",
         "output": {
@@ -2065,7 +1800,7 @@
         "sends": []
       },
       {
-        "id": 26,
+        "id": 23,
         "name": "Spark",
         "kind": "audio",
         "output": {
@@ -2079,7 +1814,7 @@
         "sends": []
       },
       {
-        "id": 29,
+        "id": 25,
         "name": "Music",
         "kind": "group",
         "output": {
@@ -2093,7 +1828,7 @@
         "sends": []
       },
       {
-        "id": 30,
+        "id": 26,
         "name": "Echo",
         "kind": "return",
         "output": {
@@ -2105,7 +1840,7 @@
         },
         "inserts": [
           {
-            "id": 31,
+            "id": 27,
             "name": "Delay",
             "bypassed": false,
             "kind": {
@@ -2122,7 +1857,7 @@
         "sends": []
       },
       {
-        "id": 32,
+        "id": 28,
         "name": "Space",
         "kind": "return",
         "output": {
@@ -2134,7 +1869,7 @@
         },
         "inserts": [
           {
-            "id": 33,
+            "id": 29,
             "name": "Reverb",
             "bypassed": false,
             "kind": {
@@ -2156,12 +1891,12 @@
   },
   "ducks": [
     {
-      "id": 34,
+      "id": 30,
       "name": "Breath",
-      "source_part": 21,
+      "source_lane": 16,
       "target": {
         "kind": "channel",
-        "id": 29
+        "id": 25
       },
       "depth": 0.66,
       "recovery_ms": 160.0
@@ -2169,16 +1904,17 @@
   ],
   "modulations": [
     {
-      "id": 36,
+      "id": 32,
       "name": "Contour",
       "target": {
-        "type": "channel_gain",
+        "kind": "channel",
         "channel": {
           "kind": "channel",
-          "id": 29
-        }
+          "id": 25
+        },
+        "param": "gain"
       },
-      "pattern": 35
+      "node": 31
     }
   ],
   "end": "loop"

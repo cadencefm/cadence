@@ -43,17 +43,17 @@ fn snap_view(app: &App) -> cadence_app::view::FrameView {
     app.frame_view(&snap, "Keymap Input Test · 48 kHz")
 }
 
-/// Build a hermetic demo project seeded with every entity kind needed to reach all 27 scopes.
+/// Build a hermetic demo project seeded with every entity kind needed to reach all 26 scopes.
 fn full_scope_app() -> (tempfile::TempDir, App) {
     use cadence_app::workflow::SoundChoice;
-    use cadence_core::material::{PatternKind, ValuePoint, ValueUnit};
+    use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
     use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
     use cadence_core::rack::RackTemplate;
 
     let (dir, mut app) = hermetic_app(Project::demo(), "keymap_scopes.json");
-    app.apply(Action::CreatePattern {
-        name: "ScopeVal".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("ScopeVal".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -70,24 +70,16 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "ScopeRhy".into(),
-        kind: PatternKind::Rhythm {
+    app.apply(Action::CreateNode {
+        name: Some("ScopeRhy".into()),
+        body: NodeBody::Rhythm {
             steps: (0..16).map(|i| i % 2 == 0).collect(),
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "ScopeMini".into(),
-        kind: PatternKind::Mini {
-            code: "c4 e4 g4 ~".into(),
-            steps: 16,
-        },
-    })
-    .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "ScopeEuc".into(),
-        kind: PatternKind::Euclidean {
+    app.apply(Action::CreateNode {
+        name: Some("ScopeEuc".into()),
+        body: NodeBody::Euclidean {
             pulses: 5,
             steps: 16,
             rotation: 0,
@@ -125,50 +117,43 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
 }
 
 #[test]
-fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_scopes() {
+fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_5_non_editable_scopes() {
     let (_dir, mut app) = full_scope_app();
 
     let derived_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| !p.kind.sources().is_empty())
-        .expect("derived pattern")
+        .find(|n| !n.body.sources().is_empty())
+        .expect("derived node")
         .id;
     let notes_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
-        .expect("Motif pattern")
+        .find(|n| n.name_str() == Some("Motif"))
+        .expect("Motif node")
         .id;
     let values_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "ScopeVal")
-        .expect("ScopeVal pattern")
+        .find(|n| n.name_str() == Some("ScopeVal"))
+        .expect("ScopeVal node")
         .id;
     let rhythm_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "ScopeRhy")
-        .expect("ScopeRhy pattern")
-        .id;
-    let mini_id = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "ScopeMini")
-        .expect("ScopeMini pattern")
+        .find(|n| n.name_str() == Some("ScopeRhy"))
+        .expect("ScopeRhy node")
         .id;
     let euc_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "ScopeEuc")
-        .expect("ScopeEuc pattern")
+        .find(|n| n.name_str() == Some("ScopeEuc"))
+        .expect("ScopeEuc node")
         .id;
     let placement_id = app
         .project()
@@ -178,7 +163,7 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_sco
         .next()
         .expect("placement")
         .id;
-    let part_id = app.project().parts[0].id;
+    let lane_id = app.project().lanes[0].id;
     let inst_id = app.project().instruments[0].id;
     let kit_id = app
         .project()
@@ -241,15 +226,14 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_sco
     assert_editable_roundtrip(&mut app, "ArrangePlacements");
 
     // 2-6. PatternNotes, PatternValues, PatternRhythm, PatternDerived, PatternGenerator
-    for (label, pat_id) in [
+    for (label, node_id) in [
         ("PatternNotes", notes_id),
         ("PatternValues", values_id),
         ("PatternRhythm", rhythm_id),
         ("PatternDerived", derived_id),
         ("PatternGenerator", euc_id),
     ] {
-        app.apply(Action::SelectPattern { pattern: pat_id })
-            .unwrap();
+        app.apply(Action::SelectNode { node: node_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         assert_editable_roundtrip(&mut app, label);
     }
@@ -287,9 +271,9 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_sco
     app.open_placement(placement_id).unwrap();
     assert_editable_roundtrip(&mut app, "DetailPlacement");
 
-    // 15. DetailPart
-    app.open_part(part_id).unwrap();
-    assert_editable_roundtrip(&mut app, "DetailPart");
+    // 15. DetailLane
+    app.open_lane(lane_id).unwrap();
+    assert_editable_roundtrip(&mut app, "DetailLane");
 
     // 16. DetailChannel
     app.open_channel(ChannelRef::Master).unwrap();
@@ -312,7 +296,7 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_sco
         assert_editable_roundtrip(&mut app, label);
     }
 
-    // --- All 6 non-editable scopes ---
+    // --- All 5 non-editable scopes ---
     // 1. ArrangeEvaluated: `e` stays in NORMAL with read-only notice
     app.open_deck(DeckKind::Arrange).unwrap();
     app.press_keys(["v", "o"]).unwrap();
@@ -321,16 +305,7 @@ fn normal_to_edit_to_esc_roundtrip_across_all_21_editable_and_6_non_editable_sco
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app.status.contains("read-only"));
 
-    // 2. PatternMini: `e` opens MINI EDITOR (not Mode::Edit)
-    app.apply(Action::SelectPattern { pattern: mini_id })
-        .unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "MINI EDITOR");
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 3. BankMaterial: `e` stays in NORMAL
+    // 2. BankMaterial: `e` stays in NORMAL
     app.open_deck(DeckKind::Bank).unwrap();
     app.set_bank_mode(BankMode::Material);
     app.press_keys(["e"]).unwrap();
@@ -516,12 +491,12 @@ fn global_ctrl_and_ctrl_shift_chords_dispatch_cleanly_and_swallow_unbound_ctrl()
     app.open_deck(DeckKind::Pattern).unwrap();
     let motif = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "Motif")
+        .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: motif }).unwrap();
+    app.apply(Action::SelectNode { node: motif }).unwrap();
     send(&mut app, KeyCode::Char('='), ctrl);
     send(&mut app, KeyCode::Char('+'), cs);
     send(&mut app, KeyCode::Char('-'), ctrl);
@@ -841,7 +816,7 @@ fn composition_graph_edit_macros_digits_and_declarative_overlays_work_end_to_end
 }
 
 #[test]
-fn arrange_fold_edit_section_chain_keys_and_detail_part_reorder_hints_stay_conflict_free() {
+fn arrange_fold_edit_section_chain_keys_and_detail_lane_reorder_hints_stay_conflict_free() {
     let (_dir, mut app) = full_scope_app();
 
     // 1. Arrange Normal hints clarify `r sec/lane`, `d/x/X dup/del/del sec`, `y/p yank/paste`,
@@ -892,23 +867,22 @@ fn arrange_fold_edit_section_chain_keys_and_detail_part_reorder_hints_stay_confl
     app.press_keys(["v", "p"]).unwrap();
 
     // Pattern Notes and Pattern Values Normal hints advertise `y/p yank/paste`.
-    for pat_name in ["Motif", "ScopeVal"] {
-        let pat_id = app
+    for node_name in ["Motif", "ScopeVal"] {
+        let node_id = app
             .project()
-            .patterns
+            .nodes
             .iter()
-            .find(|p| p.name == pat_name)
+            .find(|n| n.name_str() == Some(node_name))
             .unwrap()
             .id;
-        app.apply(Action::SelectPattern { pattern: pat_id })
-            .unwrap();
+        app.apply(Action::SelectNode { node: node_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         let pat_hints = app.hints();
         assert!(
             pat_hints
                 .iter()
                 .any(|(k, d)| k == "y/p" && d == "yank/paste"),
-            "Pattern {pat_name} Normal hints must advertise `y/p yank/paste`, got {pat_hints:?}"
+            "Pattern {node_name} Normal hints must advertise `y/p yank/paste`, got {pat_hints:?}"
         );
     }
     app.open_deck(DeckKind::Arrange).unwrap();
@@ -932,17 +906,17 @@ fn arrange_fold_edit_section_chain_keys_and_detail_part_reorder_hints_stay_confl
     assert_eq!(app.project().bpm, bpm_before);
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. Detail::Part Mode::Edit advertises `J/K` as `reorder chain`.
-    let part_id = app.project().parts[0].id;
-    app.open_part(part_id).unwrap();
+    // 3. Detail::Lane Mode::Edit advertises `J/K` as `reorder chain`.
+    let lane_id = app.project().lanes[0].id;
+    app.open_lane(lane_id).unwrap();
     app.press_keys(["e"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
-    let part_edit_hints = app.hints();
+    let lane_edit_hints = app.hints();
     assert!(
-        part_edit_hints
+        lane_edit_hints
             .iter()
             .any(|(k, d)| k == "J/K" && d == "reorder chain"),
-        "DetailPart Edit hints must advertise `J/K reorder chain`, got {part_edit_hints:?}"
+        "DetailLane Edit hints must advertise `J/K reorder chain`, got {lane_edit_hints:?}"
     );
     app.press_keys(["Esc"]).unwrap();
 }
@@ -954,15 +928,12 @@ fn derived_yank_file_hub_edit_dynamic_picker_digits_and_shortcut_labels_stay_acc
     // 1. PatternDerived Normal hints include `("y", "yank")`.
     let derived_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| !p.kind.sources().is_empty())
-        .expect("derived pattern")
+        .find(|n| !n.body.sources().is_empty())
+        .expect("derived node")
         .id;
-    app.apply(Action::SelectPattern {
-        pattern: derived_id,
-    })
-    .unwrap();
+    app.apply(Action::SelectNode { node: derived_id }).unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
     let derived_hints = app.hints();
     assert!(

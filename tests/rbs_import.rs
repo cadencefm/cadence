@@ -1,9 +1,9 @@
 mod common;
 
 use cadence_core::assets::load_project_samples;
-use cadence_core::material::{Edit, LiveFlags, ModulationTarget, PatternKind, Project, MAX_BARS};
-use cadence_core::mixer::{ChannelKind, ChannelRef, EffectParam};
-use cadence_core::params::{InstrumentParam, ParamAddress, RackParam, ZoneParam};
+use cadence_core::material::{Edit, LiveFlags, NodeBody, Project, TransformOp, MAX_BARS};
+use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectParam};
+use cadence_core::params::{ParamAddress, RackParam, ZoneParam};
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
 use cadence_core::score::ScoreWindow;
@@ -401,10 +401,11 @@ fn delay_track_5_and_compressor_track_8_automate_mid_song() {
     assert!(
         proj.modulations.iter().any(|m| {
             m.name == "Echo Pan"
-                && matches!(
-                    m.target,
-                    ModulationTarget::ChannelPan { channel } if channel == ChannelRef::Channel(echo.id)
-                )
+                && m.target
+                    == ParamAddress::Channel {
+                        channel: ChannelRef::Channel(echo.id),
+                        param: ChannelParam::Pan,
+                    }
         }),
         "varying Delay Track 5 Pan must emit native ChannelPan automation on Echo return"
     );
@@ -466,8 +467,9 @@ fn delay_track_5_echo_pan_automates_stereo_return_bus_across_bars() {
     assert!(proj.modulations.iter().any(|m| {
         m.name == "Echo Pan"
             && m.target
-                == ModulationTarget::ChannelPan {
+                == ParamAddress::Channel {
                     channel: ChannelRef::Channel(echo.id),
+                    param: ChannelParam::Pan,
                 }
     }));
 
@@ -551,16 +553,15 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
         .find(|m| {
             matches!(
                 m.target,
-                ModulationTarget::Effect {
-                    parameter: EffectParam::FilterMode,
+                ParamAddress::Effect {
+                    param: EffectParam::FilterMode,
                     ..
                 }
             )
         })
         .expect("PCF Mode switch must emit EffectParam::FilterMode modulation");
-    let PatternKind::Values { points, .. } = &short_dec.pattern(mode_mod.pattern).unwrap().kind
-    else {
-        panic!("expected Values pattern");
+    let NodeBody::Values { points, .. } = &short_dec.node(mode_mod.node).unwrap().body else {
+        panic!("expected Values node");
     };
     assert!(points.len() >= 2);
     let expected_bp = EffectParam::FilterMode.normalize(FilterMode::BandPass.to_index() as f32);
@@ -570,8 +571,8 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
     assert!(
         short_dec.modulations.iter().any(|m| matches!(
             m.target,
-            ModulationTarget::Effect {
-                parameter: EffectParam::EnvPattern,
+            ParamAddress::Effect {
+                param: EffectParam::EnvPattern,
                 ..
             }
         )),
@@ -692,9 +693,10 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
         let has_zone_param = |zone: u16, param: ZoneParam| {
             proj.modulations.iter().any(|m| {
                 m.target
-                    == ModulationTarget::Instrument {
+                    == ParamAddress::Zone {
                         instrument: inst_id,
-                        parameter: InstrumentParam::Zone { zone, param },
+                        zone,
+                        param,
                     }
             })
         };
@@ -702,9 +704,11 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             proj.modulations.iter().any(|m| {
                 matches!(
                     m.target,
-                    ModulationTarget::Instrument {
+                    ParamAddress::Module {
                         instrument,
-                        parameter: InstrumentParam::Module { zone: z, param: p, .. },
+                        zone: z,
+                        param: p,
+                        ..
                     } if instrument == inst_id && z == zone && p == param
                 )
             })
@@ -748,9 +752,9 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             assert!(
                 !proj.modulations.iter().any(|m| {
                     m.target
-                        == ModulationTarget::Instrument {
+                        == ParamAddress::Rack {
                             instrument: inst_id,
-                            parameter: InstrumentParam::Rack { param: forbidden },
+                            param: forbidden,
                         }
                 }),
                 "{tag} must NOT emit kit-wide {forbidden:?} mis-mapping"
@@ -775,24 +779,33 @@ fn tb303_slide_legato_glides_under_max_shuffle_and_accent_barks_cleanly() {
     rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 0), (0, 3, 45), (0, 4, 100), (0, 7, 115)];
 
     let (proj, _) = import_rbs_bytes(&rbs.build("303Slide"), "303Slide").unwrap();
-    // Base notes pattern must set slide gate > 1.45 so it overlaps even under max swing!
-    let base_steps = proj
-        .patterns
+    // Base notes node (under Swing wrapper when shuffled) must set slide gate > 1.45 so it overlaps even under max swing!
+    let top_303 = proj
+        .nodes
         .iter()
-        .find_map(|p| match &p.kind {
-            PatternKind::Notes { steps } if p.name.starts_with("303A") => Some(steps),
-            _ => None,
-        })
-        .unwrap();
+        .find(|n| n.name_str().is_some_and(|name| name.starts_with("303A")))
+        .expect("303A node");
+    let base_node = match &top_303.body {
+        NodeBody::Apply { main, .. } => proj.node(*main).expect("base Notes node under Swing"),
+        _ => top_303,
+    };
+    let NodeBody::Notes { events, .. } = &base_node.body else {
+        panic!(
+            "expected Notes node for 303A base, got {:?}",
+            base_node.body
+        );
+    };
+    let ev0 = events.iter().find(|e| e.step == 0).expect("step 0 note");
+    let ev1 = events.iter().find(|e| e.step == 1).expect("step 1 note");
     assert!(
-        base_steps[0].gate > 1.45,
+        ev0.gate > 1.45,
         "slid 303 step gate must exceed 1.0 + max_swing, got {}",
-        base_steps[0].gate
+        ev0.gate
     );
     assert!(
-        base_steps[1].gate < 0.55,
+        ev1.gate < 0.55,
         "non-slid 303 step gate must stay < 0.55 to avoid accidental legato, got {}",
-        base_steps[1].gate
+        ev1.gate
     );
     // Verify rendered audio has 0 clips and strong accented bark vs unaccented note.
     let score = proj.compile().unwrap();
@@ -913,12 +926,12 @@ fn build_synthetic_1x_smf(title: &str, bars: u32, loop_on: bool) -> Vec<u8> {
 #[test]
 fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     // 32-bar self-contained Song Mode fixture exercising:
-    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ModulationTarget::Send
+    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ParamAddress::Send
     // - 303A & 303B GainScale fade-in from silent bar 0 to audible bars 4..32
-    // - Transposed 303 Parts (Part.transpose != 0) and >16 bank slots on 303A
+    // - Transposed 303 nodes (TransformOp::Transpose) and >16 launch slots on 303A
     // - Musical form sections (Intro -> Build/Drop -> Breakdown -> Outro, never mechanical "Part N")
     // - Dynamic Echo Time, 808 Comp On, and 303B PCF Mode automations
-    // - TR-909 flam Stack pattern & TR-808 selector polarity (0 = CL/LC, 1 = RS/CP)
+    // - TR-909 flam sub-step notes & TR-808 selector polarity (0 = CL/LC, 1 = RS/CP)
     // - Unbound Macros (macros.is_empty()) and 0 full-scale clips!
     let mut rbs = SyntheticRbs::new(32);
     rbs.mixr[1] = 4; // Comp routed to TR-808 (1=Master, 2=303A, 3=303B, 4=808, 5=909)
@@ -927,8 +940,8 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     rbs.comp[0] = 1; // Comp enabled
     rbs.dely = [1, 3, 1, 80, 64, 0, 0, 0]; // Delay enabled, 3 steps, 16ths, fb=80
 
-    // Populate 18 distinct 303A patterns (0..18), including exact +5 st transposition (pat 1 vs pat 0)
-    // so lane.parts exposes >16 bank slots AND Part.transpose is used.
+    // Populate 18 distinct 303A patterns (0..18), including exact +2 st transposition (pat 1 vs pat 0)
+    // so lane.launch exposes >16 bank slots AND TransformOp::Transpose is used.
     let base_motif: [(usize, u8, u8); 4] =
         [(0, 0, 0x02), (4, 3, 0x00), (8, 7, 0x02), (12, 10, 0x00)];
     for &(step, note, flags) in &base_motif {
@@ -937,7 +950,8 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         rbs.set_303_pat_step(1, 0, step, note + 5, flags); // 303B motif
     }
     for pat in 2..18 {
-        rbs.set_303_pat_step(0, pat, 0, (pat % 12) as u8, 0x02);
+        let oct = if pat >= 12 { 0x04 } else { 0x00 };
+        rbs.set_303_pat_step(0, pat, 0, (pat % 12) as u8, 0x02 | oct);
         rbs.set_303_pat_step(0, pat, (pat % 12) + 2, ((pat * 3) % 12) as u8, 0x00);
     }
     // 808: BD on 4-on-the-floor + Clap/Maracas + Rim/Claves (default selector 0 -> LC/CL/MA)
@@ -997,13 +1011,19 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         .iter()
         .any(|c| c.kind == ChannelKind::Group && c.name == "Drums"));
     assert!(
-        proj.parts.iter().any(|p| p.transpose == 2),
-        "303A pat 1 should derive from pat 0 via Part.transpose = +2"
+        proj.nodes.iter().any(|n| matches!(
+            n.body,
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 2 },
+                ..
+            }
+        )),
+        "303A pat 1 should derive from pat 0 via TransformOp::Transpose(+2)"
     );
     assert!(
-        proj.lanes[0].parts.len() > 16,
-        "303A lane.parts should expose >16 bank slots, got {}",
-        proj.lanes[0].parts.len()
+        proj.lanes[0].launch.len() > 16,
+        "303A lane.launch should expose >16 bank slots, got {}",
+        proj.lanes[0].launch.len()
     );
     assert!(
         !proj.sections.is_empty()
@@ -1018,7 +1038,7 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         "Both 303A & 303B must use unity strip.gain = 1.0 for GainScale fade-in"
     );
 
-    // Echo Send must use standard Channel.sends + ModulationTarget::Send!
+    // Echo Send must use standard Channel.sends + ParamAddress::Send!
     let echo_ch = proj
         .mixer
         .channels
@@ -1035,21 +1055,22 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::Send {
+                == ParamAddress::Send {
                     channel: ChannelRef::Channel(proj.mixer.channels[0].id),
                     target: echo_ch.id,
                 }
         }),
-        "303A Echo Send automation must target ModulationTarget::Send"
+        "303A Echo Send automation must target ParamAddress::Send"
     );
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Time"));
     assert!(proj.modulations.iter().any(|m| m.name == "808 Comp On"));
     assert!(proj.modulations.iter().any(|m| m.name == "303B PCF Mode"));
     assert!(
-        proj.patterns
-            .iter()
-            .any(|pat| matches!(pat.kind, PatternKind::Stack { .. })),
-        "TR-909 flam should materialize a Stack pattern"
+        proj.nodes.iter().any(|n| matches!(
+            &n.body,
+            NodeBody::Notes { events, .. } if events.iter().any(|e| e.offset > 0.0)
+        )),
+        "TR-909 flam should materialize a sub-step NoteEvent inside flat Notes"
     );
     let kit808 = &proj.instruments[2].rack;
     assert!(
@@ -1199,7 +1220,7 @@ fn echo_send_via_channel_sends_and_modulation_target_send_renders_wet_tail() {
         .id;
     assert!(wet_proj.modulations.iter().any(|m| {
         m.target
-            == ModulationTarget::Send {
+            == ParamAddress::Send {
                 channel: ChannelRef::Channel(wet_proj.mixer.channels[0].id),
                 target: echo_id,
             }
@@ -1295,62 +1316,89 @@ fn tb303_deduplicates_exact_duplicates_and_derives_transposed_parts_with_identic
 
     let (proj, _) = import_rbs_bytes(&rbs.build("DedupTrans"), "DedupTrans").unwrap();
 
-    let part_by_name = |name: &str| {
-        proj.parts
+    let node_by_name = |name: &str| {
+        proj.nodes
             .iter()
-            .find(|p| p.name == name)
-            .unwrap_or_else(|| panic!("missing part {name}"))
+            .find(|n| n.name_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing node {name}"))
     };
-    let a1 = part_by_name("303A A1");
-    let a2 = part_by_name("303A A2");
-    let a3 = part_by_name("303A A3");
-    let a4 = part_by_name("303A A4");
-    let b1 = part_by_name("303B A1");
-    let b2 = part_by_name("303B A2");
+    let sheets = proj.sheets();
+    let placed_node = |lane_idx: usize, bar: u64| -> u64 {
+        sheets
+            .at(proj.lanes[lane_idx].id, bar * 16)
+            .and_then(|played| played.as_play())
+            .unwrap_or_else(|| panic!("missing placement on lane {lane_idx} bar {bar}"))
+            .node
+    };
+    let a1 = node_by_name("303A A1");
+    let a2 = node_by_name("303A A2");
+    let a3 = node_by_name("303A A3");
+    let b2 = node_by_name("303B A2");
 
-    // All 5 shuffled 303 parts share ONE Swing pattern; unswung A3 shares its inner base Notes pattern!
-    assert_eq!(a1.pattern, a2.pattern);
-    assert_eq!(a1.pattern, a4.pattern);
-    assert_eq!(a1.pattern, b1.pattern);
-    assert_eq!(a1.pattern, b2.pattern);
-    let PatternKind::Swing { source, .. } = proj.pattern(a1.pattern).unwrap().kind else {
-        panic!("expected Swing pattern for 303A A1");
+    // A1 is the shared Swing wrapper; A4 (bar 3 on 303A) and B1 (bar 0 on 303B) share A1 directly!
+    let NodeBody::Apply {
+        op: TransformOp::Swing { .. },
+        main: base_id,
+        ..
+    } = a1.body
+    else {
+        panic!("expected Swing node for 303A A1, got {:?}", a1.body);
     };
+    assert_eq!(placed_node(0, 0), a1.id);
+    assert_eq!(placed_node(0, 3), a1.id, "303A A4 exact dup must reuse A1");
     assert_eq!(
-        a3.pattern, source,
-        "unshuffled transposed part must directly reference the shared unswung base Notes pattern"
+        placed_node(1, 0),
+        a1.id,
+        "303B A1 cross-device exact dup must reuse 303A A1"
     );
 
-    assert_eq!(a1.transpose, 0);
-    assert_eq!(a2.transpose, 5);
-    assert_eq!(a3.transpose, -5);
-    assert_eq!(a4.transpose, 0);
-    assert_eq!(b1.transpose, 0);
-    assert_eq!(b2.transpose, 7);
+    // Transposed shuffled motifs wrap A1 (Swing); unshuffled A3 wraps the inner base Notes node!
+    assert_eq!(
+        a2.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 5 },
+            bypassed: false,
+            main: a1.id,
+            side: Vec::new(),
+        }
+    );
+    assert_eq!(
+        a3.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: -5 },
+            bypassed: false,
+            main: base_id,
+            side: Vec::new(),
+        }
+    );
+    assert_eq!(
+        b2.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 7 },
+            bypassed: false,
+            main: a1.id,
+            side: Vec::new(),
+        }
+    );
 
-    // Exactly ONE literal 303 Notes pattern across all 6 303A/303B parts!
+    // Exactly ONE literal 303 Notes node across all 6 303A/303B patterns!
     let notes_303_count = proj
-        .patterns
+        .nodes
         .iter()
-        .filter(|p| {
-            matches!(p.kind, PatternKind::Notes { .. })
-                && (p.name.starts_with("303A") || p.name.starts_with("303B"))
+        .filter(|n| {
+            matches!(n.body, NodeBody::Notes { .. })
+                && n.name_str()
+                    .is_some_and(|name| name.starts_with("303A") || name.starts_with("303B"))
         })
         .count();
     assert_eq!(
         notes_303_count, 1,
-        "all 6 duplicate/transposed 303 parts must share 1 base Notes pattern"
+        "all 6 duplicate/transposed 303 motifs must share 1 base Notes node"
     );
 
-    // 808 A1/A2 and 909 A1/A2 share exact duplicate base/Stack patterns too!
-    assert_eq!(
-        part_by_name("808 A1").pattern,
-        part_by_name("808 A2").pattern
-    );
-    assert_eq!(
-        part_by_name("909 A1").pattern,
-        part_by_name("909 A2").pattern
-    );
+    // 808 A1/A2 (bars 0..2 vs 2..4) and 909 A1/A2 share exact duplicate Notes nodes too!
+    assert_eq!(placed_node(2, 0), placed_node(2, 2));
+    assert_eq!(placed_node(3, 0), placed_node(3, 2));
 
     // Verify compiled MIDI pitches, gates, velocities, and swing offsets are 100% exact!
     let score = proj.compile().unwrap();
@@ -1432,22 +1480,70 @@ fn musical_section_detection_tracks_arrangement_form_and_preserves_loop_region()
         vec![0, 4, 12, 16, 28],
         "expected clean musical phrase boundaries without bar-11 micro-blip, got {starts:?} ({names:?})"
     );
-    assert_eq!(names[0], "Intro");
-    assert!(names.contains(&"Break"), "expected Break label: {names:?}");
+    // Identical 4-bar 303A-only spans at bars 0, 12, and 28 deduplicate into ONE reusable `Acid` section!
     assert_eq!(
-        *names.last().unwrap(),
-        "Outro",
-        "expected Outro label: {names:?}"
+        proj.sections.len(),
+        3,
+        "expected 3 deduplicated section definitions (Acid, Drop 1, Drop 2), got {names:?}"
+    );
+    assert_eq!(proj.instances.len(), 5);
+    assert_eq!(names[0], "Acid");
+    assert_eq!(names[2], "Acid");
+    assert_eq!(names[4], "Acid");
+    assert!(
+        names[1].starts_with("Drop") && names[3].starts_with("Drop"),
+        "expected Drop labels for drum entries: {names:?}"
     );
     assert!(
         !names.iter().any(|n| n.starts_with("Part ")),
         "must not emit mechanical Part N labels: {names:?}"
     );
-    // Sections must be contiguous, cover 0..32 bars, and have unique names.
-    let total_steps: u32 = proj.sections.iter().map(|s| s.length_steps).sum();
+    // Section instances must be contiguous, cover 0..32 bars, and unique section definitions must have unique names.
+    let total_steps: u32 = form.iter().map(|(_, s)| s.length_steps).sum();
     assert_eq!(total_steps, 32 * 16);
-    let unique: HashSet<&str> = names.iter().copied().collect();
-    assert_eq!(unique.len(), names.len(), "section names must be unique");
+    for pair in form.windows(2) {
+        let (inst_a, sec_a) = pair[0];
+        let (inst_b, _) = pair[1];
+        assert_eq!(
+            inst_a.start_step + sec_a.length_steps,
+            inst_b.start_step,
+            "section instances must be contiguous"
+        );
+    }
+    let unique_defs: HashSet<&str> = proj.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        unique_defs.len(),
+        proj.sections.len(),
+        "section definition names must be unique"
+    );
+
+    // Distinct non-repeating outer/break spans receive Intro, Break, and Outro labels.
+    let mut distinct = rbs.clone();
+    distinct.set_303_pat_step(0, 2, 0, 5, 0x02);
+    distinct.set_303_pat_step(0, 3, 0, 10, 0x02);
+    distinct.tracks[1] = vec![
+        (0, 0, 1),
+        (0, 1, 0),
+        (12 * 32, 1, 2), // distinct Break pattern
+        (16 * 32, 1, 0),
+        (28 * 32, 1, 3), // distinct Outro pattern
+    ];
+    let (distinct_proj, _) = import_rbs_bytes(&distinct.build("FormLabels"), "FormLabels").unwrap();
+    let distinct_names: Vec<&str> = distinct_proj
+        .form()
+        .iter()
+        .map(|(_, s)| s.name.as_str())
+        .collect();
+    assert_eq!(distinct_names[0], "Intro");
+    assert!(
+        distinct_names.contains(&"Break"),
+        "expected Break label: {distinct_names:?}"
+    );
+    assert_eq!(
+        *distinct_names.last().unwrap(),
+        "Outro",
+        "expected Outro label: {distinct_names:?}"
+    );
 
     // 2. Explicit loop region (`loop_start_bar = 8 .. loop_end_bar = 24`) must be preserved
     //    even on a completely steady arrangement with zero pattern changes!
@@ -1500,14 +1596,15 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("ChannelPans"), "ChannelPans").unwrap();
 
-    // Automated pan channels target ModulationTarget::ChannelPan and center strip.pan = 0.0.
+    // Automated pan channels target ParamAddress::Channel(Pan) and center strip.pan = 0.0.
     for c in [0usize, 2] {
         let ch = &proj.mixer.channels[c];
         assert!(ch.strip.pan.abs() < 1e-6);
         assert!(proj.modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::ChannelPan {
+                == ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch.id),
+                    param: ChannelParam::Pan,
                 }
         }));
     }
@@ -1518,18 +1615,17 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
         let ch_id = proj.mixer.channels[c].id;
         assert!(!proj.modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::ChannelPan {
+                == ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Pan,
                 }
         }));
     }
     // Zero instrument-level pan modulations, and all 4 instrument Racks keep pan = 0.0!
     assert!(!proj.modulations.iter().any(|m| matches!(
         m.target,
-        ModulationTarget::Instrument {
-            parameter: InstrumentParam::Rack {
-                param: RackParam::Pan
-            },
+        ParamAddress::Rack {
+            param: RackParam::Pan,
             ..
         }
     )));
@@ -1565,43 +1661,48 @@ fn bank_launchpad_populates_all_non_empty_slots_up_to_32_without_altering_song_a
     base_rbs.set_303_pat_step(0, 0, 0, 0, 0x02);
     base_rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 10), (64, 1, 0)];
 
-    // Clone and author 20 MORE unplaced non-empty bank slots (total = 22 > 16!) on 303A,
-    // including exact transpositions of A1 and exact duplicates of B3.
+    // Clone and author 20 MORE unplaced non-empty bank slots (total = 22 > 16!) on 303A:
+    // 19 distinct transpositions across two octaves plus 1 exact duplicate of B3 (pat = 7).
     let mut rich_rbs = base_rbs.clone();
-    for pat in 1..=20 {
+    for pat in 1..=21 {
         if pat == 10 {
             continue;
         }
-        // Alternate exact transpositions of A1 (note = pat % 12) and duplicates of B3 (note = 7).
-        let note = if pat % 2 == 0 { (pat % 12) as u8 } else { 7 };
-        rich_rbs.set_303_pat_step(0, pat, 0, note, 0x02);
+        let (note, oct_flag) = if pat >= 12 {
+            ((pat - 12) as u8, 0x04)
+        } else {
+            (pat as u8, 0x00)
+        };
+        rich_rbs.set_303_pat_step(0, pat, 0, note, 0x02 | oct_flag);
     }
-    // Also add slot 21 so total non-empty 303A bank slots == 22.
-    rich_rbs.set_303_pat_step(0, 21, 0, 5, 0x02);
 
     let (base_proj, _) = import_rbs_bytes(&base_rbs.build("BaseBank"), "BaseBank").unwrap();
     let (rich_proj, _) = import_rbs_bytes(&rich_rbs.build("RichBank"), "RichBank").unwrap();
 
-    // Rich project exposes all 22 non-empty 303A bank slots in lane.parts (>16 cap lifted to 32!).
-    assert_eq!(rich_proj.lanes[0].parts.len(), 22);
-    // Song-Mode placed parts appear FIRST in song order: B3 (idx 0), then A1 (idx 1)!
-    let p0 = rich_proj
-        .part(rich_proj.lanes[0].parts[0].part)
+    // Rich project exposes all 21 unique 303A bank nodes in lane.launch (>16 cap lifted to 32,
+    // and exact duplicate pat 7 deduplicates cleanly onto B3!).
+    assert_eq!(rich_proj.lanes[0].launch.len(), 21);
+    // Song-Mode placed nodes appear FIRST in song order: B3 (idx 0), then A1 (idx 1)!
+    let n0 = rich_proj
+        .node(rich_proj.lanes[0].launch[0].node)
         .expect("slot 0");
-    let p1 = rich_proj
-        .part(rich_proj.lanes[0].parts[1].part)
+    let n1 = rich_proj
+        .node(rich_proj.lanes[0].launch[1].node)
         .expect("slot 1");
-    assert_eq!(p0.name, "303A B3");
-    assert_eq!(p1.name, "303A A1");
-    // Unplaced bank patterns share deduplicated/transposed base Notes pattern (all 22 share 1!).
+    assert_eq!(n0.name_str(), Some("303A B3"));
+    assert_eq!(n1.name_str(), Some("303A A1"));
+    // Unplaced bank patterns share deduplicated/transposed base Notes node (all 21 share 1!).
     let notes_303a = rich_proj
-        .patterns
+        .nodes
         .iter()
-        .filter(|p| matches!(p.kind, PatternKind::Notes { .. }) && p.name.starts_with("303A"))
+        .filter(|n| {
+            matches!(n.body, NodeBody::Notes { .. })
+                && n.name_str().is_some_and(|name| name.starts_with("303A"))
+        })
         .count();
     assert_eq!(
         notes_303a, 1,
-        "all 22 single-note transposed/duplicate 303A bank patterns should share 1 base Notes pattern"
+        "all single-note transposed/duplicate 303A bank slots should share 1 base Notes node"
     );
 
     // Unplaced bank slots must NEVER alter Song-Mode placements or compiled schedule events!
@@ -1794,35 +1895,35 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
 }
 
 #[test]
-fn edit_resize_pattern_supports_song_length_values_up_to_max_bars_times_16() {
+fn edit_resize_node_supports_song_length_values_up_to_max_bars_times_16() {
     let mut rbs = SyntheticRbs::new(80);
     rbs.set_303_step(0, 0, 0, 0x02);
     rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 0), (0, 3, 30), (2400, 3, 110)];
     let (mut proj, _) = import_rbs_bytes(&rbs.build("LongValues"), "LongValues").unwrap();
-    let val_pat_id = proj
-        .patterns
+    let val_node_id = proj
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Values { period, .. } if period > 1024))
-        .expect("80-bar song should produce a >1024-step Values automation pattern")
+        .find(|n| matches!(n.body, NodeBody::Values { period, .. } if period > 1024))
+        .expect("80-bar song should produce a >1024-step Values automation node")
         .id;
 
-    // Resizing a Values pattern to 2048 and MAX_BARS * 16 must succeed cleanly!
-    proj.apply(Edit::ResizePattern {
-        pattern: val_pat_id,
+    // Resizing a Values node to 2048 and MAX_BARS * 16 must succeed cleanly!
+    proj.apply(Edit::ResizeNode {
+        node: val_node_id,
         length: 2048,
     })
     .unwrap();
-    proj.apply(Edit::ResizePattern {
-        pattern: val_pat_id,
+    proj.apply(Edit::ResizeNode {
+        node: val_node_id,
         length: MAX_BARS * 16,
     })
     .unwrap();
     let max_period = proj
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.id == val_pat_id)
-        .and_then(|p| match p.kind {
-            PatternKind::Values { period, .. } => Some(period),
+        .find(|n| n.id == val_node_id)
+        .and_then(|n| match n.body {
+            NodeBody::Values { period, .. } => Some(period),
             _ => None,
         })
         .unwrap();
@@ -1830,8 +1931,8 @@ fn edit_resize_pattern_supports_song_length_values_up_to_max_bars_times_16() {
 
     // Exceeding MAX_BARS * 16 must still be rejected!
     assert!(proj
-        .apply(Edit::ResizePattern {
-            pattern: val_pat_id,
+        .apply(Edit::ResizeNode {
+            node: val_node_id,
             length: MAX_BARS * 16 + 1,
         })
         .is_err());
@@ -1877,14 +1978,27 @@ fn tb303_down_octave_notes_exact_midi_and_cross_c2_transposition_sharing() {
         .collect();
     assert_eq!(bar1_midis, vec![27, 33, 38, 39, 41]);
 
-    // Pattern 1 must share Pattern 0's base pattern via Part.transpose = +3 across C2!
-    let p0 = proj.parts.iter().find(|p| p.name == "303A A1").unwrap();
-    let p1 = proj.parts.iter().find(|p| p.name == "303A A2").unwrap();
+    // Pattern 1 must share Pattern 0's base node via TransformOp::Transpose(+3) across C2!
+    let n0 = proj
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("303A A1"))
+        .unwrap();
+    let n1 = proj
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("303A A2"))
+        .unwrap();
     assert_eq!(
-        p0.pattern, p1.pattern,
-        "cross-C2 transposition must share base Pattern"
+        n1.body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 3 },
+            bypassed: false,
+            main: n0.id,
+            side: Vec::new(),
+        },
+        "cross-C2 transposition must wrap base Notes node in TransformOp::Transpose(+3)"
     );
-    assert_eq!(p1.transpose, 3);
 }
 
 #[test]
@@ -1914,8 +2028,8 @@ fn rbs_rising_edge_fx_reactivation_and_peek_header_loop_end() {
         .iter()
         .find(|m| m.name == "303A PCF Freq")
         .expect("rising-edge reactivation must emit 303A PCF Freq automation");
-    let val_bar0 = proj.value_at(freq_mod.pattern, 0.0).unwrap();
-    let val_bar2 = proj.value_at(freq_mod.pattern, 32.0).unwrap();
+    let val_bar0 = proj.value_at(freq_mod.node, 0.0).unwrap();
+    let val_bar2 = proj.value_at(freq_mod.node, 32.0).unwrap();
     assert!(
         val_bar2 > val_bar0 + 0.35,
         "PCF re-activating on 303A at bar 2 must pick up freq=120 ({val_bar2} vs bar0 {val_bar0})"
@@ -1959,27 +2073,30 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ModulationTarget::ChannelGain {
+                == ParamAddress::Channel {
                     channel: ChannelRef::Master,
+                    param: ChannelParam::Gain,
                 }
         }),
-        "Master Level automation must target ChannelGain {{ channel: ChannelRef::Master }}"
+        "Master Level automation must target Channel Gain on Master"
     );
 
-    // 2. Dynamically unmuted 303B emits ChannelGain automation with unity strip.gain; permanently
-    //    muted 808 stays at strip.gain = 0.0 with NO ChannelGain automation.
+    // 2. Dynamically unmuted 303B emits Channel Gain automation with unity strip.gain; permanently
+    //    muted 808 stays at strip.gain = 0.0 with NO Channel Gain automation.
     assert!((proj.mixer.channels[1].strip.gain - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| {
         m.target
-            == ModulationTarget::ChannelGain {
+            == ParamAddress::Channel {
                 channel: ChannelRef::Channel(proj.mixer.channels[1].id),
+                param: ChannelParam::Gain,
             }
     }));
     assert_eq!(proj.mixer.channels[2].strip.gain, 0.0);
     assert!(!proj.modulations.iter().any(|m| {
         m.target
-            == ModulationTarget::ChannelGain {
+            == ParamAddress::Channel {
                 channel: ChannelRef::Channel(proj.mixer.channels[2].id),
+                param: ChannelParam::Gain,
             }
     }));
 
@@ -2259,16 +2376,24 @@ fn dense_drum_steps_over_six_voices_stack_without_dropping_any_hits_and_bpm_scal
     rbs.bpm_millis = 180_000;
     let (proj_180, _) = import_rbs_bytes(&rbs.build("DenseDrums180"), "DenseDrums180").unwrap();
 
-    // Dense 808 A1 uses Stack; normal 808 A2 stays flat Notes!
-    let p808_a1 = proj_90.parts.iter().find(|p| p.name == "808 A1").unwrap();
-    let p808_a2 = proj_90.parts.iter().find(|p| p.name == "808 A2").unwrap();
+    // Both dense 9-voice 808 A1 and 3-voice 808 A2 stay flat NodeBody::Notes (no Stack overflow needed!).
+    let n808_a1 = proj_90
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("808 A1"))
+        .unwrap();
+    let n808_a2 = proj_90
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("808 A2"))
+        .unwrap();
     assert!(matches!(
-        proj_90.pattern(p808_a1.pattern).unwrap().kind,
-        PatternKind::Stack { .. }
+        &n808_a1.body,
+        NodeBody::Notes { events, .. } if events.iter().filter(|e| e.step == 0).count() == 9
     ));
     assert!(matches!(
-        proj_90.pattern(p808_a2.pattern).unwrap().kind,
-        PatternKind::Notes { .. }
+        &n808_a2.body,
+        NodeBody::Notes { events, .. } if events.iter().filter(|e| e.step == 0).count() == 3
     ));
 
     let collect_midis = |score: &ScoreWindow, inst_idx: u8, step: u64| -> HashSet<u8> {

@@ -102,7 +102,7 @@ impl App {
             GraphMode::Composition => GraphMode::Signal,
         };
         self.status = match self.view_state.graph_mode {
-            GraphMode::Signal => "Signal Graph · sound from parts to the master",
+            GraphMode::Signal => "Signal Graph · sound from lanes to the master",
             GraphMode::Composition => {
                 "Composition Graph · music from sources through transforms to lanes"
             }
@@ -152,20 +152,8 @@ impl App {
         use crate::view::CompositionTarget;
         let target = self.selected_composition_target()?;
         Some(match target {
-            CompositionTarget::Pattern(id) => self.select_pattern(id).map(|()| Outcome::default()),
-            CompositionTarget::Part(id) => {
-                self.push_back();
-                self.selected_part = Some(id);
-                self.show_detail(Detail::Part(id));
-                Ok(Outcome::default())
-            }
-            CompositionTarget::Lane(id) => {
-                self.push_back();
-                self.selected_lane = Some(id);
-                self.show_workspace(Workspace::Arrange);
-                self.select_at_cursor();
-                Ok(Outcome::default())
-            }
+            CompositionTarget::Node(id) => self.select_node(id).map(|()| Outcome::default()),
+            CompositionTarget::Lane(id) => self.open_lane(id).map(|()| Outcome::default()),
             CompositionTarget::Instrument(id) => {
                 self.open_instrument(id).map(|()| Outcome::default())
             }
@@ -177,8 +165,8 @@ impl App {
         use crate::view::CompositionTarget;
         let target = self.selected_composition_target()?;
         Some(match target {
-            CompositionTarget::Part(id) => self.begin_wrap(ChainSite::Part(id)),
-            CompositionTarget::Pattern(id) => match self.sole_reader_site(id) {
+            CompositionTarget::Lane(id) => self.lane_add_transform(id),
+            CompositionTarget::Node(id) => match self.sole_reader_site(id) {
                 Ok(site) => self.begin_wrap(site),
                 Err(why) => {
                     self.status = why;
@@ -186,7 +174,7 @@ impl App {
                 }
             },
             _ => {
-                self.status = "Add a transform on a part or a pattern".into();
+                self.status = "Add a transform on a lane or a node".into();
                 Ok(Outcome::default())
             }
         })
@@ -197,18 +185,15 @@ impl App {
         use crate::view::CompositionTarget;
         let target = self.selected_composition_target()?;
         Some(match target {
-            CompositionTarget::Part(id) => self.apply(Action::Unwrap {
-                site: ChainSite::Part(id),
-            }),
-            CompositionTarget::Pattern(id) => match self.sole_reader_site(id) {
-                Ok(site) => self.apply(Action::Unwrap { site }),
+            CompositionTarget::Node(id) => match self.sole_reader_site(id) {
+                Ok(site) => self.apply(Action::Unwrap { site, stage: id }),
                 Err(why) => {
                     self.status = why;
                     Ok(Outcome::default())
                 }
             },
             _ => {
-                self.status = "Remove a transform on a part or a pattern".into();
+                self.status = "Select a transform node to unwrap".into();
                 Ok(Outcome::default())
             }
         })
@@ -219,10 +204,10 @@ impl App {
         use crate::view::CompositionTarget;
         let target = self.selected_composition_target()?;
         Some(match target {
-            CompositionTarget::Pattern(id) => {
+            CompositionTarget::Node(id) => {
                 Draft::edit(self.doc.project(), id).and_then(|draft| self.begin_authoring(draft))
             }
-            CompositionTarget::Part(id) => self.begin_workflow(WorkflowKind::RenamePart(id)),
+            CompositionTarget::Lane(id) => self.begin_workflow(WorkflowKind::RenameLane(id)),
             _ => return None,
         })
     }
@@ -231,15 +216,8 @@ impl App {
     pub(super) fn signal_graph_open_target(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_graph_target()?;
         let res = match target {
-            crate::view::GraphTarget::Pattern(id) => {
-                self.select_pattern(id).map(|()| Outcome::default())
-            }
-            crate::view::GraphTarget::Part(id) => {
-                self.push_back();
-                self.selected_part = Some(id);
-                self.show_detail(Detail::Part(id));
-                Ok(Outcome::default())
-            }
+            crate::view::GraphTarget::Node(id) => self.select_node(id).map(|()| Outcome::default()),
+            crate::view::GraphTarget::Lane(id) => self.open_lane(id).map(|()| Outcome::default()),
             crate::view::GraphTarget::Macro(index) => {
                 self.view_state.macro_cursor = usize::from(index);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
@@ -326,30 +304,27 @@ impl App {
     }
 
     pub(crate) fn sync_bank_part_selection(&mut self) {
-        let (lane_id, part_entry) = {
+        let (lane_id, inst_id, launch_entry) = {
             let lanes = &self.doc.project().lanes;
             if lanes.is_empty() {
                 return;
             }
             self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lanes.len() - 1);
             let lane = &lanes[self.view_state.bank_lane_idx];
-            let entry = if lane.parts.is_empty() {
+            let entry = if lane.launch.is_empty() {
                 self.view_state.bank_part_idx = 0;
                 None
             } else {
                 self.view_state.bank_part_idx =
-                    self.view_state.bank_part_idx.min(lane.parts.len() - 1);
-                Some(lane.parts[self.view_state.bank_part_idx])
+                    self.view_state.bank_part_idx.min(lane.launch.len() - 1);
+                Some(lane.launch[self.view_state.bank_part_idx])
             };
-            (lane.id, entry)
+            (lane.id, lane.instrument, entry)
         };
         self.selected_lane = Some(lane_id);
-        if let Some(lp) = part_entry {
-            self.selected_part = Some(lp.part);
-            if let Some((pat, inst)) = self.part(lp.part).map(|p| (p.pattern, p.instrument)) {
-                self.selected_pattern = Some(pat);
-                self.selected_instrument = Some(inst);
-            }
+        self.selected_instrument = Some(inst_id);
+        if let Some(entry) = launch_entry {
+            self.selected_node = Some(entry.node);
             if self.scope != EditScope::Definition {
                 self.scope = EditScope::Definition;
             }
@@ -364,10 +339,10 @@ impl App {
         };
         self.status = match self.view_state.bank_mode {
             BankMode::Parts => {
-                "Bank · Parts launchpad (hjkl move · Enter launch · v material)".into()
+                "Bank · Launchpad (hjkl lane/slot · Enter launch · v material)".into()
             }
             BankMode::Material => {
-                "Bank · Material library (j/k select · Enter open · v parts)".into()
+                "Bank · Material library (j/k select · Enter open · v launch)".into()
             }
         };
     }
@@ -381,14 +356,14 @@ impl App {
         }
     }
 
-    fn bank_parts_active_lane(&mut self) -> Option<(Id, Vec<LanePart>)> {
+    fn bank_parts_active_lane(&mut self) -> Option<(Id, Id, Vec<Launchable>)> {
         if self.bank_parts_empty_notice() {
             return None;
         }
         let lane_count = self.doc.project().lanes.len();
         self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
         let lane = &self.doc.project().lanes[self.view_state.bank_lane_idx];
-        Some((lane.id, lane.parts.clone()))
+        Some((lane.id, lane.instrument, lane.launch.clone()))
     }
 
     pub(super) fn bank_parts_step_lane(&mut self, delta: isize) {
@@ -408,11 +383,11 @@ impl App {
     }
 
     pub(super) fn bank_parts_step_part(&mut self, delta: isize) {
-        let Some((_, parts)) = self.bank_parts_active_lane() else {
+        let Some((_, _, slots)) = self.bank_parts_active_lane() else {
             return;
         };
         if delta > 0 {
-            if !parts.is_empty() && self.view_state.bank_part_idx + 1 < parts.len() {
+            if !slots.is_empty() && self.view_state.bank_part_idx + 1 < slots.len() {
                 self.view_state.bank_part_idx += 1;
             }
         } else if delta < 0 {
@@ -422,22 +397,25 @@ impl App {
     }
 
     pub(super) fn bank_parts_launch(&mut self, immediate: bool) -> Result<Outcome> {
-        let Some((lane_id, parts)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(&lp) = parts.get(
-            self.view_state
-                .bank_part_idx
-                .min(parts.len().saturating_sub(1)),
-        ) {
+        if let Some(entry) = slots
+            .get(
+                self.view_state
+                    .bank_part_idx
+                    .min(slots.len().saturating_sub(1)),
+            )
+            .cloned()
+        {
             let at = immediate.then_some(cadence_core::material::Boundary::Now);
             self.apply(Action::Launch {
                 lane: lane_id,
-                part: lp,
+                entry,
                 at,
             })
         } else {
-            self.status = "No parts on this lane · press a or n to add".into();
+            self.status = "No launch slots on this lane · press a or n to add".into();
             Ok(Outcome::default())
         }
     }
@@ -449,73 +427,71 @@ impl App {
         let lane_count = self.doc.project().lanes.len();
         self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
         let lane_id = self.doc.project().lanes[self.view_state.bank_lane_idx].id;
-        self.open_bank_add_part_picker(lane_id)
+        self.open_bank_add_launchable_picker(lane_id)
     }
 
     pub(super) fn bank_parts_edit_part(&mut self) -> Result<Outcome> {
-        let Some((lane_id, parts)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(&lp) = parts.get(
+        if let Some(entry) = slots.get(
             self.view_state
                 .bank_part_idx
-                .min(parts.len().saturating_sub(1)),
+                .min(slots.len().saturating_sub(1)),
         ) {
-            self.begin_workflow(WorkflowKind::EditLanePart {
+            self.begin_workflow(WorkflowKind::EditLaunchable {
                 lane: lane_id,
-                part: lp.part,
+                node: entry.node,
             })
         } else {
-            self.status = "No part on this lane · press a to add".into();
+            self.status = "No launch slot on this lane · press a to add".into();
             Ok(Outcome::default())
         }
     }
 
     pub(super) fn bank_parts_drop_part(&mut self) -> Result<Outcome> {
-        let Some((lane_id, parts)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(&lp) = parts.get(
+        if let Some(entry) = slots.get(
             self.view_state
                 .bank_part_idx
-                .min(parts.len().saturating_sub(1)),
+                .min(slots.len().saturating_sub(1)),
         ) {
-            let res = self.apply(Action::DropLanePart {
+            let res = self.apply(Action::DropLaunchable {
                 lane: lane_id,
-                part: lp.part,
+                node: entry.node,
             });
             if res.is_ok() {
                 self.sync_bank_part_selection();
             }
             res
         } else {
-            self.status = "No part selected on this lane to drop".into();
+            self.status = "No launch slot selected on this lane to drop".into();
             Ok(Outcome::default())
         }
     }
 
     pub(super) fn bank_parts_audition_part(&mut self) -> Result<Outcome> {
-        let Some((_, parts)) = self.bank_parts_active_lane() else {
+        let Some((_, inst_id, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(&lp) = parts.get(
+        if let Some(entry) = slots.get(
             self.view_state
                 .bank_part_idx
-                .min(parts.len().saturating_sub(1)),
+                .min(slots.len().saturating_sub(1)),
         ) {
-            if let Some(part) = self.part(lp.part) {
-                let pat = part.pattern;
-                if self.audition_pattern() == Some(pat) {
-                    return self.stop_audition();
-                }
-                return self.start_audition(pat, None);
+            let node = entry.node;
+            if self.audition_node() == Some(node) {
+                return self.stop_audition();
             }
+            return self.start_audition_on(node, inst_id, None);
         }
         Ok(Outcome::default())
     }
 
     pub(super) fn bank_parts_release_lane(&mut self) -> Result<Outcome> {
-        let Some((lane_id, _)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
         self.apply(Action::Release {
@@ -525,7 +501,7 @@ impl App {
     }
 
     pub(super) fn bank_parts_toggle_mute(&mut self) -> Result<Outcome> {
-        let Some((lane_id, _)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
         self.apply(Action::SetLaneMuted {
@@ -535,7 +511,7 @@ impl App {
     }
 
     pub(super) fn bank_parts_toggle_solo(&mut self) -> Result<Outcome> {
-        let Some((lane_id, _)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
         self.apply(Action::SetLaneSolo {

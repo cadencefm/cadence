@@ -31,5 +31,28 @@ use cadence_core::runtime::{AudioSnapshot, ChannelMeter, SampleBank, TransportIn
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::{ScoreWindow, MAX_INSTRUMENTS};
 
+/// Resolve the effective tempo in BPM at absolute transport step `abs_step`,
+/// using `ScoreWindow::bpm_at` for mapped slots and falling back to `score.bpm`.
+#[inline]
+pub(super) fn bpm_for_step(score: &ScoreWindow, abs_step: u64) -> f64 {
+    let raw = match score.step_slot(abs_step) {
+        Some(slot) => score.bpm_at(slot),
+        None => score.bpm,
+    };
+    if raw.is_finite() && raw >= 1.0 {
+        raw
+    } else if score.bpm.is_finite() && score.bpm >= 1.0 {
+        score.bpm
+    } else {
+        120.0
+    }
+}
+
+/// Duration in seconds of one 16th-note step at `bpm` BPM.
+#[inline]
+pub(super) fn step_seconds_for_bpm(bpm: f64) -> f64 {
+    60.0 / (bpm.max(1.0) * 4.0)
+}
+
 #[cfg(test)]
 mod tests;

@@ -36,11 +36,26 @@ pub(super) enum Purpose {
         placement: Id,
         what: Replace,
     },
-    ReplacePart {
-        part: Id,
-        what: Replace,
+    ReplaceLaneInstrument {
+        lane: Id,
     },
-    BankAddLanePart {
+    PlacementContext {
+        placement: Id,
+        choices: Vec<ContextMode>,
+    },
+    PinSectionValue {
+        section: Id,
+        targets: Vec<ParamAddress>,
+    },
+    PinInstanceValue {
+        instance: Id,
+        targets: Vec<ParamAddress>,
+    },
+    SectionConductorSlot {
+        slot: ConductorSlotParam,
+        sections: Vec<Id>,
+    },
+    BankAddLaunchable {
         lane: Id,
     },
     LaunchCycle,
@@ -148,7 +163,10 @@ impl Purpose {
             | Self::RackRepatchCable { .. }
             | Self::RackSelectCable { .. } => "Cables unchanged",
             Self::RackAddModule { .. } => "No module added",
-            Self::BankAddLanePart { .. } => "No part added to lane",
+            Self::BankAddLaunchable { .. } => "No launchable added to lane",
+            Self::PlacementContext { .. } => "Placement context unchanged",
+            Self::PinSectionValue { .. } | Self::PinInstanceValue { .. } => "No value pinned",
+            Self::SectionConductorSlot { .. } => "Section conductor unchanged",
             Self::MacroBindTarget { .. } => "No binding added",
             Self::LinkMenu { .. } => "Links unchanged",
             Self::MixerAdd { .. } | Self::GraphAdd => "Nothing added",
@@ -163,16 +181,16 @@ impl Purpose {
             Self::RackAddZone { .. } | Self::RackZonePreset { .. } => "Zones unchanged",
             Self::SliceToKit { .. } => "Slice to Rack Kit cancelled",
             Self::SampleEdit { .. } => "Sample edit cancelled",
-            Self::Replace { .. } | Self::ReplacePart { .. } => "Nothing replaced",
+            Self::Replace { .. } | Self::ReplaceLaneInstrument { .. } => "Nothing replaced",
         }
     }
 
-    fn supports_audition(&self) -> bool {
+    pub(crate) fn supports_audition(&self) -> bool {
         matches!(
             self,
             Self::Replace { .. }
-                | Self::ReplacePart { .. }
-                | Self::BankAddLanePart { .. }
+                | Self::ReplaceLaneInstrument { .. }
+                | Self::BankAddLaunchable { .. }
                 | Self::LaunchCycle
                 | Self::FilterEnvSource { .. }
         )
@@ -220,33 +238,37 @@ impl Picker {
 }
 
 impl App {
-    /// Items for a replace picker. Patterns are listed by their relation to `current`:
+    /// Items for a replace picker. Nodes are listed by their relation to `current`:
     /// the current one, then what derives from it, then what it is made of, then the rest.
     fn replace_picker_items(&self, what: Replace, current: Id) -> Vec<(Id, String, String)> {
         match what {
-            Replace::Pattern => {
+            Replace::Node => {
                 let project = self.doc.project();
-                let current_name = project.pattern(current).map_or("", |p| p.name.as_str());
+                let counts = project.pointer_counts();
+                let current_name = project
+                    .node(current)
+                    .map_or_else(String::new, Node::display_name);
                 let mut ranked: Vec<(u8, (Id, String, String))> = project
-                    .patterns
+                    .nodes
                     .iter()
-                    .filter(|p| {
-                        project
-                            .pattern_type(p.id)
-                            .is_ok_and(|t| t == PatternType::Notes)
+                    .filter(|n| {
+                        (n.is_named()
+                            || counts.get(&n.id).copied().unwrap_or(0) >= 2
+                            || n.id == current)
+                            && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
                     })
-                    .map(|p| {
-                        let (rank, relation) = if p.id == current {
+                    .map(|n| {
+                        let (rank, relation) = if n.id == current {
                             (0, String::new())
-                        } else if project.derives_from(p.id, current) {
+                        } else if project.derives_from(n.id, current) {
                             (1, format!(" · from {current_name}"))
-                        } else if project.derives_from(current, p.id) {
+                        } else if project.derives_from(current, n.id) {
                             (2, " · source".to_string())
                         } else {
                             (3, String::new())
                         };
-                        let detail = format!("{}{relation}", p.kind.summary());
-                        (rank, (p.id, p.name.clone(), detail))
+                        let detail = format!("{}{relation}", n.body.summary());
+                        (rank, (n.id, n.display_name(), detail))
                     })
                     .collect();
                 ranked.sort_by_key(|(rank, _)| *rank);
@@ -268,16 +290,12 @@ impl App {
 
     pub(super) fn open_replace(&mut self, placement: Id, what: Replace) -> Result<Outcome> {
         let (lane, p) = self.placement(placement).context("Placement missing")?;
-        let part = self.part(p.part).context("Part missing")?;
-        let bar = p.start_step / 16 + 1;
+        let bar = p.start_step.max(0) / 16 + 1;
         let (title, current) = match what {
-            Replace::Pattern => (
-                format!("REPLACE PATTERN · {} · bar {bar}", lane.name),
-                part.pattern,
-            ),
+            Replace::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
             Replace::Instrument => (
                 format!("REPLACE SOUND · {} · bar {bar}", lane.name),
-                part.instrument,
+                lane.instrument,
             ),
         };
         let items = self.replace_picker_items(what, current);
@@ -297,24 +315,18 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn open_replace_part(&mut self, part_id: Id, what: Replace) -> Result<Outcome> {
-        let part = self.part(part_id).context("Part missing")?;
-        let part_name = part.name.clone();
-        let (title, current) = match what {
-            Replace::Pattern => (format!("REBIND PATTERN · {part_name}"), part.pattern),
-            Replace::Instrument => (format!("REBIND SOUND · {part_name}"), part.instrument),
-        };
-        let items = self.replace_picker_items(what, current);
+    pub(super) fn open_replace_lane_instrument(&mut self, lane_id: Id) -> Result<Outcome> {
+        let lane = self.lane(lane_id).context("Lane missing")?;
+        let lane_name = lane.name.clone();
+        let current = lane.instrument;
+        let items = self.replace_picker_items(Replace::Instrument, current);
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current)
             .unwrap_or(0);
         self.open_picker(Picker {
-            purpose: Purpose::ReplacePart {
-                part: part_id,
-                what,
-            },
-            title,
+            purpose: Purpose::ReplaceLaneInstrument { lane: lane_id },
+            title: format!("REBIND SOUND · {lane_name}"),
             items,
             current: Some(current),
             query: String::new(),
@@ -324,34 +336,205 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn open_bank_add_part_picker(&mut self, lane: Id) -> Result<Outcome> {
+    pub(crate) fn open_placement_context_picker(&mut self, placement: Id) -> Result<Outcome> {
+        let block = self.block(placement).context("Placement missing")?;
+        let home = block.home;
+        let (lane, p) = self.placement(placement).context("Placement missing")?;
+        let lane_name = lane.name.clone();
+        let current_mode = p.context;
+        let choices = self.context_mode_candidates(home);
+        let items: Vec<(Id, String, String)> = choices
+            .iter()
+            .enumerate()
+            .map(|(idx, &mode)| {
+                let label = self.format_context_mode(mode);
+                let detail = match mode {
+                    ContextMode::Follow => {
+                        "Follows surrounding section or song harmony, key, tempo & feel".into()
+                    }
+                    ContextMode::Own => {
+                        "Uses its owning section's harmony, key, tempo & feel".into()
+                    }
+                    ContextMode::Instance(_) => {
+                        "Always resolves against this section instance's context".into()
+                    }
+                };
+                (idx as Id, label, detail)
+            })
+            .collect();
+        let current_idx = choices.iter().position(|&m| m == current_mode).unwrap_or(0);
+        self.open_picker(Picker {
+            purpose: Purpose::PlacementContext { placement, choices },
+            title: format!("PLACEMENT CONTEXT · {lane_name}"),
+            items,
+            current: Some(current_idx as Id),
+            query: String::new(),
+            searching: false,
+            cursor: current_idx,
+        });
+        self.status = "Placement context · j/k select · Enter applies · Esc cancels".into();
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_pin_section_value_picker(&mut self, section: Id) -> Result<Outcome> {
+        let sec = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?;
+        let sec_name = sec.name.clone();
+        let existing: Vec<(ParamAddress, f32)> = sec.values.clone();
+        let all = self.all_bindable_macro_targets();
+        ensure!(
+            !all.is_empty(),
+            "No parameters available to pin in this project yet"
+        );
+        let mut targets = Vec::with_capacity(all.len());
+        let mut items = Vec::with_capacity(all.len());
+        for (addr, name, cur) in all {
+            let detail = match existing.iter().find(|(a, _)| *a == addr) {
+                Some((_, v)) => format!("{} · [pinned]", self.format_param(addr, *v)),
+                None => cur,
+            };
+            let idx = targets.len() as Id;
+            targets.push(addr);
+            items.push((idx, name, detail));
+        }
+        self.open_picker(Picker {
+            purpose: Purpose::PinSectionValue { section, targets },
+            title: format!("PIN VALUE ON SECTION · {sec_name}"),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        self.status =
+            format!("Pin parameter on '{sec_name}' · / search · Enter enters value · Esc cancels");
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_pin_instance_value_picker(&mut self, instance: Id) -> Result<Outcome> {
+        let project = self.doc.project();
+        let inst = project
+            .instance(instance)
+            .context("Section instance missing")?;
+        let sec_name = project
+            .section(inst.section)
+            .map_or("Section", |s| s.name.as_str())
+            .to_string();
+        let bar = inst.start_step / 16 + 1;
+        let existing: Vec<(ParamAddress, f32)> = inst.values.clone();
+        let all = self.all_bindable_macro_targets();
+        ensure!(
+            !all.is_empty(),
+            "No parameters available to pin in this project yet"
+        );
+        let mut targets = Vec::with_capacity(all.len());
+        let mut items = Vec::with_capacity(all.len());
+        for (addr, name, cur) in all {
+            let detail = match existing.iter().find(|(a, _)| *a == addr) {
+                Some((_, v)) => format!("{} · [pinned]", self.format_param(addr, *v)),
+                None => cur,
+            };
+            let idx = targets.len() as Id;
+            targets.push(addr);
+            items.push((idx, name, detail));
+        }
+        self.open_picker(Picker {
+            purpose: Purpose::PinInstanceValue { instance, targets },
+            title: format!("PIN VALUE ON {sec_name} @ BAR {bar}"),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        self.status = format!(
+            "Pin parameter on '{sec_name}' @ bar {bar} · / search · Enter enters value · Esc cancels"
+        );
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_section_conductor_slot_picker(
+        &mut self,
+        slot: ConductorSlotParam,
+    ) -> Result<Outcome> {
+        let sections: Vec<Id> = self.doc.project().sections.iter().map(|s| s.id).collect();
+        ensure!(
+            !sections.is_empty(),
+            "Create a section before setting section {}",
+            slot.label().to_lowercase()
+        );
+        if sections.len() == 1 {
+            return self.begin_param_value_input(
+                ParamAddress::Section {
+                    section: sections[0],
+                    slot,
+                },
+                String::new(),
+            );
+        }
+        let items: Vec<(Id, String, String)> = sections
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &sid)| {
+                let sec = self.doc.project().section(sid)?;
+                let cur = match slot {
+                    ConductorSlotParam::Tempo => sec.conductor.tempo.map_or_else(
+                        || "Inherited (song)".into(),
+                        |t| slot.format_native(t as f32),
+                    ),
+                    ConductorSlotParam::Feel => sec
+                        .conductor
+                        .feel
+                        .map_or_else(|| "Inherited (song)".into(), |f| slot.format_native(f)),
+                };
+                Some((idx as Id, sec.name.clone(), cur))
+            })
+            .collect();
+        self.open_picker(Picker {
+            purpose: Purpose::SectionConductorSlot { slot, sections },
+            title: format!("SET SECTION {}", slot.label().to_ascii_uppercase()),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        self.status = format!(
+            "Choose section for {} · Enter sets value · Esc cancels",
+            slot.label()
+        );
+        Ok(Outcome::default())
+    }
+
+    pub(super) fn open_bank_add_launchable_picker(&mut self, lane: Id) -> Result<Outcome> {
         let lane_obj = self.lane(lane).context("Lane missing")?;
         ensure!(
-            lane_obj.parts.len() < cadence_core::material::MAX_LANE_PARTS,
-            "Lane '{}' already has {} launchpad parts",
+            lane_obj.launch.len() < cadence_core::material::MAX_LANE_LAUNCHABLES,
+            "Lane '{}' already has {} launchable slots",
             lane_obj.name,
-            cadence_core::material::MAX_LANE_PARTS
+            cadence_core::material::MAX_LANE_LAUNCHABLES
         );
         let lane_name = lane_obj.name.clone();
-        let existing: HashSet<Id> = lane_obj.parts.iter().map(|e| e.part).collect();
-        // Parts that are not placed or launchable anywhere come first and say so.
+        let existing: HashSet<Id> = lane_obj.launch.iter().map(|e| e.node).collect();
         let project = self.doc.project();
-        let mut candidates: Vec<(bool, (Id, String, String))> = project
-            .parts
-            .iter()
-            .filter(|part| !existing.contains(&part.id))
-            .map(|part| {
-                let pat = self.pattern(part.pattern).map_or("?", |p| p.name.as_str());
-                let inst = self
-                    .instrument(part.instrument)
-                    .map_or("?", |i| i.name.as_str());
-                let in_use = project.part_in_use(part.id);
+        let mut candidates: Vec<(bool, (Id, String, String))> = self
+            .visible_nodes()
+            .into_iter()
+            .filter(|n| {
+                !existing.contains(&n.id)
+                    && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
+            })
+            .map(|n| {
+                let in_use = !project.consumers(n.id).is_empty();
                 let detail = if in_use {
-                    format!("{pat} → {inst}")
+                    n.body.summary()
                 } else {
-                    format!("{pat} → {inst} · unused")
+                    format!("{} · unused", n.body.summary())
                 };
-                (in_use, (part.id, part.name.clone(), detail))
+                (in_use, (n.id, n.display_name(), detail))
             })
             .collect();
         candidates.sort_by_key(|(in_use, _)| *in_use);
@@ -359,12 +542,12 @@ impl App {
             candidates.into_iter().map(|(_, item)| item).collect();
         items.push((
             0,
-            "[+] Create new Part…".into(),
-            format!("Create a new Part and add it to {lane_name}"),
+            "[+] Configure Launch Slot…".into(),
+            format!("Open form to pick a node and custom phase/label for {lane_name}"),
         ));
         self.open_picker(Picker {
-            purpose: Purpose::BankAddLanePart { lane },
-            title: format!("ADD PART TO LANE · {lane_name}"),
+            purpose: Purpose::BankAddLaunchable { lane },
+            title: format!("ADD LAUNCH SLOT · {lane_name}"),
             items,
             current: None,
             query: String::new(),
@@ -376,24 +559,22 @@ impl App {
 
     pub(super) fn open_cycle_boundary_picker(&mut self) -> Result<Outcome> {
         let items: Vec<(Id, String, String)> = self
-            .doc
-            .project()
-            .patterns
-            .iter()
-            .map(|p| {
+            .visible_nodes()
+            .into_iter()
+            .map(|n| {
                 (
-                    p.id,
-                    p.name.clone(),
-                    format!("{} · {} steps", p.kind.summary(), self.pattern_period(p.id)),
+                    n.id,
+                    n.display_name(),
+                    format!("{} · {} steps", n.body.summary(), self.node_period(n.id)),
                 )
             })
             .collect();
         ensure!(
             !items.is_empty(),
-            "Create a pattern before selecting a Cycle launch boundary"
+            "Create a node before selecting a Cycle launch boundary"
         );
         let current = match self.doc.project().timing.launch {
-            cadence_core::material::Boundary::Cycle { pattern } => Some(pattern),
+            cadence_core::material::Boundary::Cycle { node } => Some(node),
             _ => None,
         };
         let cursor = current
@@ -401,7 +582,7 @@ impl App {
             .unwrap_or(0);
         self.open_picker(Picker {
             purpose: Purpose::LaunchCycle,
-            title: "LAUNCH QUANTIZE · CYCLE PATTERN".into(),
+            title: "LAUNCH QUANTIZE · CYCLE NODE".into(),
             items,
             current,
             query: String::new(),
@@ -413,7 +594,7 @@ impl App {
 
     pub(super) fn open_filter_env_source_picker(&mut self, device: Id) -> Result<Outcome> {
         let (_, dev) = self.effect(device).context("Effect missing")?;
-        let current_pat = match dev.kind {
+        let current_node = match dev.kind {
             cadence_core::mixer::EffectKind::Filter(fp) => fp.env_pattern_id,
             _ => bail!("Only Filter effects support a rhythmic envelope source"),
         };
@@ -428,18 +609,18 @@ impl App {
             )
         };
         let mut items: Vec<(Id, String, String)> = vec![(0, "Groove Bank".into(), bank_desc)];
-        for pid in self.filter_env_pattern_candidates() {
-            if let Some(pat) = self.pattern(pid) {
-                let period = self.pattern_period(pid);
+        for nid in self.filter_env_node_candidates() {
+            if let Some(node) = self.node(nid) {
+                let period = self.node_period(nid);
                 let detail = if period > 64 {
-                    format!("{} · {period} steps (64-step window)", pat.kind.summary())
+                    format!("{} · {period} steps (64-step window)", node.body.summary())
                 } else {
-                    format!("{} · {period} steps", pat.kind.summary())
+                    format!("{} · {period} steps", node.body.summary())
                 };
-                items.push((pid, pat.name.clone(), detail));
+                items.push((nid, node.display_name(), detail));
             }
         }
-        let current = Some(current_pat.unwrap_or(0));
+        let current = Some(current_node.unwrap_or(0));
         let cursor = current
             .and_then(|cid| items.iter().position(|(id, _, _)| *id == cid))
             .unwrap_or(0);
@@ -1076,12 +1257,13 @@ impl App {
             (
                 1,
                 "Add Modulation…".into(),
-                "Connect a Values pattern to any Rack, Effect, Channel, or Macro target (m)".into(),
+                "Connect a Values curve to any Rack, Effect, Channel, Macro, or Score target (m)"
+                    .into(),
             ),
             (
                 2,
                 "Add Sidechain Duck…".into(),
-                "Trigger gain ducking on a channel from a Part (d)".into(),
+                "Trigger gain ducking on a channel from a Lane (d)".into(),
             ),
         ];
         let choose = quick_digit_choose_hint(items.len());
@@ -1123,7 +1305,7 @@ impl App {
         items.push((
             2,
             "Add Sidechain Duck…".into(),
-            format!("Configure part-triggered ducking on {ch_name}"),
+            format!("Configure lane-triggered ducking on {ch_name}"),
         ));
         items.push((
             3,
@@ -1526,15 +1708,15 @@ impl App {
                 "Toggle lane solo".into(),
             );
             if let Some(lane) = self.doc.project().lanes.get(lane_index) {
-                for (part_index, lp) in lane.parts.iter().enumerate() {
-                    let pname = self.part(lp.part).map_or("Part", |p| p.name.as_str());
+                for (slot_index, launch) in lane.launch.iter().enumerate() {
+                    let nname = self.lane_launch_label(lane.id, launch.node);
                     push_target(
-                        MidiTarget::LaunchLanePart {
+                        MidiTarget::LaunchLaneSlot {
                             lane_index,
-                            part_index,
+                            slot_index,
                         },
-                        format!("Launch {lane_name} · {pname}"),
-                        format!("Lane {} · Part slot {}", lane_index + 1, part_index + 1),
+                        format!("Launch {lane_name} · {nname}"),
+                        format!("Lane {} · Launch slot {}", lane_index + 1, slot_index + 1),
                     );
                 }
             }
@@ -1762,17 +1944,6 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            GraphCable::ParamLink { part, index, .. } => {
-                self.push_back();
-                self.selected_part = Some(part);
-                self.show_detail(Detail::Part(part));
-                if let Some(pos) = self.control_descriptors().iter().position(|c| {
-                    matches!(c.target, ControlTarget::PartParamLink { part: p, index: i, .. } if p == part && i == index)
-                }) {
-                    self.control_cursor = pos;
-                }
-                Ok(Outcome::default())
-            }
         }
     }
 
@@ -1791,6 +1962,12 @@ impl App {
 
     pub(crate) fn picker_visible_count(&self) -> usize {
         self.modal.picker().map_or(0, |p| p.visible().len())
+    }
+
+    pub(crate) fn picker_supports_audition(&self) -> bool {
+        self.modal
+            .picker()
+            .is_some_and(|p| p.purpose.supports_audition())
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
@@ -1899,39 +2076,41 @@ impl App {
                 };
                 match picker.purpose {
                     Purpose::Replace {
-                        what: Replace::Pattern,
-                        ..
-                    }
-                    | Purpose::ReplacePart {
-                        what: Replace::Pattern,
+                        what: Replace::Node,
                         ..
                     } => return self.start_audition(chosen_id, None),
                     Purpose::Replace {
                         placement,
                         what: Replace::Instrument,
                     } => {
-                        let pattern = self
+                        let node = self
                             .placement(placement)
-                            .and_then(|(_, p)| self.part(p.part))
-                            .map(|part| part.pattern)
-                            .context("Placement pattern missing")?;
-                        return self.start_audition_on(pattern, chosen_id, None);
+                            .map(|(_, p)| p.node)
+                            .context("Placement node missing")?;
+                        return self.start_audition_on(node, chosen_id, None);
                     }
-                    Purpose::ReplacePart {
-                        part,
-                        what: Replace::Instrument,
-                    } => {
-                        let pattern = self
-                            .part(part)
-                            .map(|p| p.pattern)
-                            .context("Part pattern missing")?;
-                        return self.start_audition_on(pattern, chosen_id, None);
+                    Purpose::ReplaceLaneInstrument { lane } => {
+                        let node = self
+                            .selected_placement
+                            .and_then(|pid| self.placement(pid))
+                            .filter(|(l, _)| l.id == lane)
+                            .map(|(_, p)| p.node)
+                            .or_else(|| {
+                                self.lane(lane).and_then(|l| {
+                                    l.placements
+                                        .first()
+                                        .map(|p| p.node)
+                                        .or_else(|| l.launch.first().map(|e| e.node))
+                                })
+                            });
+                        if let Some(node) = node {
+                            return self.start_audition_on(node, chosen_id, None);
+                        }
                     }
-                    Purpose::BankAddLanePart { .. } => {
+                    Purpose::BankAddLaunchable { lane } => {
                         if chosen_id != 0 {
-                            if let Some(part) = self.part(chosen_id) {
-                                let (pat, inst) = (part.pattern, part.instrument);
-                                return self.start_audition_on(pat, inst, None);
+                            if let Some(inst) = self.lane(lane).map(|l| l.instrument) {
+                                return self.start_audition_on(chosen_id, inst, None);
                             }
                         }
                     }
@@ -1940,13 +2119,17 @@ impl App {
                             && self
                                 .doc
                                 .project()
-                                .pattern_type(chosen_id)
-                                .is_ok_and(|t| t == PatternType::Notes)
+                                .node_type(chosen_id)
+                                .is_ok_and(|t| t == NodeType::Notes)
                         {
                             return self.start_audition(chosen_id, None);
                         }
                     }
-                    Purpose::GraphRouteChannel { .. }
+                    Purpose::PlacementContext { .. }
+                    | Purpose::PinSectionValue { .. }
+                    | Purpose::PinInstanceValue { .. }
+                    | Purpose::SectionConductorSlot { .. }
+                    | Purpose::GraphRouteChannel { .. }
                     | Purpose::GraphRouteInstrument { .. }
                     | Purpose::GraphEditCable { .. }
                     | Purpose::GraphDeleteCable { .. }
@@ -2013,26 +2196,63 @@ impl App {
             Purpose::Replace { placement, what } => {
                 self.replace_on_placement(placement, what, chosen)?
             }
-            Purpose::ReplacePart { part, what } => self.replace_on_part(part, what, chosen)?,
-            Purpose::BankAddLanePart { lane } => {
+            Purpose::ReplaceLaneInstrument { lane } => {
+                self.replace_lane_instrument(lane, chosen)?
+            }
+            Purpose::PlacementContext { placement, choices } => {
+                let mode = *choices
+                    .get(chosen as usize)
+                    .context("Context mode choice missing")?;
+                self.apply(Action::UpdatePlacement {
+                    placement,
+                    node: None,
+                    start_step: None,
+                    length_steps: None,
+                    phase: None,
+                    offset_steps: None,
+                    context: Some(mode),
+                    voice: None,
+                })?
+            }
+            Purpose::PinSectionValue { section, targets } => {
+                let address = *targets
+                    .get(chosen as usize)
+                    .context("Target parameter missing")?;
+                self.begin_section_value_input(section, address, String::new())?
+            }
+            Purpose::PinInstanceValue { instance, targets } => {
+                let address = *targets
+                    .get(chosen as usize)
+                    .context("Target parameter missing")?;
+                self.begin_instance_value_input(instance, address, String::new())?
+            }
+            Purpose::SectionConductorSlot { slot, sections } => {
+                let section = *sections
+                    .get(chosen as usize)
+                    .context("Section choice missing")?;
+                self.begin_param_value_input(
+                    ParamAddress::Section { section, slot },
+                    String::new(),
+                )?
+            }
+            Purpose::BankAddLaunchable { lane } => {
                 if chosen == 0 {
                     let mut ctx = self.workflow_context();
                     ctx.lane = Some(lane);
-                    ctx.add_part_to_lane = Some(lane);
-                    self.begin_workflow_with_context(WorkflowKind::Part, ctx)?
+                    self.begin_workflow_with_context(WorkflowKind::AddLaunchable(lane), ctx)?
                 } else {
-                    let res = self.apply(Action::AddLanePart {
+                    let res = self.apply(Action::AddLaunchable {
                         lane,
-                        entry: cadence_core::material::LanePart::new(chosen),
+                        entry: Launchable::new(chosen),
                     })?;
                     if let Some(lane_idx) =
                         self.doc.project().lanes.iter().position(|l| l.id == lane)
                     {
                         self.view_state.bank_lane_idx = lane_idx;
                         if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
-                            .parts
+                            .launch
                             .iter()
-                            .position(|e| e.part == chosen)
+                            .position(|e| e.node == chosen)
                         {
                             self.view_state.bank_part_idx = slot_idx;
                         }
@@ -2041,8 +2261,9 @@ impl App {
                     res
                 }
             }
-            Purpose::LaunchCycle => self
-                .set_launch_boundary(cadence_core::material::Boundary::Cycle { pattern: chosen })?,
+            Purpose::LaunchCycle => {
+                self.set_launch_boundary(cadence_core::material::Boundary::Cycle { node: chosen })?
+            }
             Purpose::FilterEnvSource { device } => {
                 let next = (chosen != 0).then_some(chosen);
                 self.set_filter_env_source(device, next)?
@@ -2291,7 +2512,7 @@ impl App {
                     zone,
                     module,
                     replace_existing: false,
-                    create_pattern: true,
+                    create_node: true,
                     choke_group: Some(1),
                     kit_name: None,
                 })?,
@@ -2300,7 +2521,7 @@ impl App {
                     zone,
                     module,
                     replace_existing: false,
-                    create_pattern: false,
+                    create_node: false,
                     choke_group: Some(1),
                     kit_name: None,
                 })?,
@@ -2309,7 +2530,7 @@ impl App {
                     zone,
                     module,
                     replace_existing: true,
-                    create_pattern: false,
+                    create_node: false,
                     choke_group: Some(1),
                     kit_name: None,
                 })?,

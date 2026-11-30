@@ -11,9 +11,9 @@ use cadence_app::{
     Action, App, ControlTarget, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MemoryHostIo, RackTab,
 };
-use cadence_core::material::{Edit, Exception, PatternKind, Project};
+use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{ChannelRef, EffectKind, EffectParam};
-use cadence_core::music::Step;
+use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::ParamAddress;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::runtime::AudioSnapshot;
@@ -41,10 +41,9 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     let lane0_id = app.project().lanes[0].id;
     let orig = app.project().lanes[0].placements.last().unwrap().clone();
     let mut with_exc = orig.clone();
-    with_exc.exceptions.push(Exception {
-        step: 0,
-        value: Step::default(),
-    });
+    with_exc
+        .exceptions
+        .push(StepChange::events(0, vec![NoteEvent::degree(0, 1)]));
     app.apply(Action::Edit {
         edit: Edit::PutPlacement {
             lane: lane0_id,
@@ -66,7 +65,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     assert_eq!(placements.len(), count_before + 1);
     let dup = placements.last().expect("duplicated placement");
     assert_ne!(dup.id, with_exc.id);
-    assert_eq!(dup.part, with_exc.part);
+    assert_eq!(dup.node, with_exc.node);
     assert_eq!(
         dup.start_step,
         with_exc.start_step + with_exc.length_steps as i32
@@ -511,13 +510,13 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
 fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     let mut app = demo_app();
 
-    // 1. PatternKind::Rhythm dedicated hints branch (`Enter/x` toggle hit, NOT Notes `voice`/`pitch`).
+    // 1. NodeBody::Rhythm dedicated hints branch (`Enter/x` toggle hit, NOT Notes `voice`/`pitch`).
     let rhythm_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| matches!(p.kind, PatternKind::Rhythm { .. }))
-        .map(|p| p.id)
+        .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
+        .map(|n| n.id)
         .unwrap_or_else(|| {
             app.press_keys(["g", "p"]).unwrap();
             app.press_keys([
@@ -528,10 +527,9 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
                 cadence_app::KeyStep::stroke("Enter"),
             ])
             .unwrap();
-            app.selected_pattern.unwrap()
+            app.selected_node.unwrap()
         });
-    app.apply(Action::SelectPattern { pattern: rhythm_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
     let rhy_hints = app.hints();
     assert!(
         rhy_hints
@@ -556,7 +554,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k == "Esc" && d == "discard"));
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. `e edit` and `& links` cues on Detail::Effect, Detail::Part, and Rack Panel/Patchbay/Zones.
+    // 3. `e edit` and `& links` cues on Detail::Effect, Detail::Lane, and Rack Panel/Patchbay/Zones.
     let delay_id = app
         .project()
         .mixer
@@ -573,8 +571,8 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .iter()
         .any(|(k, d)| k.contains('&') && d.contains("links")));
 
-    let part0 = app.project().parts[0].id;
-    app.open_part(part0).unwrap();
+    let lane0 = app.project().lanes[0].id;
+    app.open_lane(lane0).unwrap();
     assert!(app.hints().iter().any(|(k, d)| k == "e" && d == "edit"));
     assert!(app
         .hints()
@@ -597,19 +595,16 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         );
     }
 
-    // 4. F/f/I/X cues on Derived, Mini, and Euclidean patterns.
+    // 4. F/f/I/X cues on Derived and Euclidean nodes.
     app.press_keys(["g", "p"]).unwrap();
     let derived_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| !p.kind.sources().is_empty())
-        .expect("derived pattern in demo")
+        .find(|n| !n.body.sources().is_empty())
+        .expect("derived node in demo")
         .id;
-    app.apply(Action::SelectPattern {
-        pattern: derived_id,
-    })
-    .unwrap();
+    app.apply(Action::SelectNode { node: derived_id }).unwrap();
     assert!(app
         .hints()
         .iter()

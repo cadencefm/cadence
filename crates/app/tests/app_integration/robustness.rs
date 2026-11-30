@@ -7,7 +7,7 @@ use cadence_app::{load_project, Action, App, RackTab};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::MidiMessage;
 use cadence_core::{
-    material::{Edit, PatternKind, Project},
+    material::{Edit, NodeBody, NodeValue, Project},
     take::Take,
 };
 use std::fs;
@@ -41,24 +41,23 @@ fn midi_messages_never_panic_including_out_of_range_program_changes() {
 }
 
 #[test]
-fn pinned_placement_with_focused_derived_pattern_ignores_x() {
+fn pinned_placement_with_focused_derived_node_ignores_x() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let placements_before: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     // Open a placement and pin its Placement deck
     app.press_keys(["g", "a", "Enter", "z", "p"]).unwrap();
-    // Open a derived pattern (Moving = id 4 in demo) and select its second source with `j`
+    // Open a derived node (Moving lead = id 4 in demo) and select its second source with `j`
     let derived = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| !p.kind.sources().is_empty())
+        .find(|n| !n.body.sources().is_empty())
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: derived })
-        .unwrap();
+    app.apply(Action::SelectNode { node: derived }).unwrap();
     app.press_keys(["j"]).unwrap();
-    // Pressing `x` on the derived pattern must NOT delete the pinned Placement
+    // Pressing `x` on the derived node must NOT delete the pinned Placement
     app.press_keys(["x"]).unwrap();
     let placements_after: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     assert_eq!(placements_before, placements_after);
@@ -308,14 +307,14 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
 
     // Out-of-range normalized value edits are rejected cleanly without panicking.
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
-    let val_pat = app
+    let val_node = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| {
+        .find(|n| {
             matches!(
-                p.kind,
-                PatternKind::Values {
+                n.body,
+                NodeBody::Values {
                     unit: cadence_core::material::ValueUnit::Normalized,
                     ..
                 }
@@ -326,7 +325,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
     assert!(app
         .apply(Action::Edit {
             edit: Edit::SetValue {
-                pattern: val_pat,
+                node: val_node,
                 step: 0,
                 value: Some(1.5),
             },
@@ -335,7 +334,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
     assert!(app
         .apply(Action::Edit {
             edit: Edit::SetValue {
-                pattern: val_pat,
+                node: val_node,
                 step: 0,
                 value: Some(-0.2),
             },
@@ -348,14 +347,14 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
 fn edit_mode_normalized_value_nudges_clamp_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
-    let val_pat = app
+    let val_node = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| {
+        .find(|n| {
             matches!(
-                p.kind,
-                PatternKind::Values {
+                n.body,
+                NodeBody::Values {
                     unit: cadence_core::material::ValueUnit::Normalized,
                     ..
                 }
@@ -363,10 +362,9 @@ fn edit_mode_normalized_value_nudges_clamp_cleanly() {
         })
         .unwrap()
         .id;
-    app.apply(Action::SelectPattern { pattern: val_pat })
-        .unwrap();
+    app.apply(Action::SelectNode { node: val_node }).unwrap();
     let initial = match app.current_value(0).unwrap() {
-        cadence_core::material::PatternValue::Value(v) => v,
+        NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
     app.set_edit_mode(true).unwrap();
@@ -374,7 +372,7 @@ fn edit_mode_normalized_value_nudges_clamp_cleanly() {
         app.press_keys(["k"]).unwrap();
     }
     let high = match app.current_value(0).unwrap() {
-        cadence_core::material::PatternValue::Value(v) => v,
+        NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
     assert!(
@@ -389,7 +387,7 @@ fn edit_mode_normalized_value_nudges_clamp_cleanly() {
         app.press_keys(["j"]).unwrap();
     }
     let low = match app.current_value(0).unwrap() {
-        cadence_core::material::PatternValue::Value(v) => v,
+        NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
     assert!(
@@ -402,7 +400,7 @@ fn edit_mode_normalized_value_nudges_clamp_cleanly() {
 #[test]
 fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     use cadence_core::{
-        music::Step,
+        music::NoteEvent,
         params::{apply_rack_modulation, InstrumentParam},
         rack::{ModuleKind, ModuleParam, RackPatch},
     };
@@ -438,19 +436,13 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     assert!((rack.read_param_normalized(decay_p, 1000).unwrap() - 1.0).abs() < 1e-5);
     assert!((rack.read_param_normalized(release_p, 1000).unwrap() - 1.0).abs() < 1e-5);
 
-    // Step never persists compiler provenance and rejects it on deserialize
-    let mut step = Step {
-        active: true,
-        source_part: Some(42),
-        ..Step::default()
-    };
-    let json = serde_json::to_string(&step).unwrap();
-    assert!(!json.contains("source_part"));
-    step.source_part = None;
-    let parsed: Step = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed, step);
-    let bad_json = r#"{"active":true,"degree":1,"velocity":0.8,"gate":0.75,"source_part":42}"#;
-    assert!(serde_json::from_str::<Step>(bad_json).is_err());
+    // NoteEvent round-trips cleanly and rejects unknown provenance fields on deserialize
+    let event = NoteEvent::degree(0, 1);
+    let json = serde_json::to_string(&event).unwrap();
+    let parsed: NoteEvent = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, event);
+    let bad_json = r#"{"step":0,"degree":1,"velocity":0.8,"gate":0.75,"unknown_provenance":42}"#;
+    assert!(serde_json::from_str::<NoteEvent>(bad_json).is_err());
 
     // Held parameter nudges (Press + Repeat...) coalesce into ONE undo step
     let dir = tempfile::tempdir().unwrap();
@@ -580,14 +572,23 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Coalesced undo for PartTranspose, PartVelocity, and ModuleParam::LoopMode.
-    let part_id = app.project().parts[0].id;
-    let init_tr = app.part(part_id).unwrap().transpose;
-    app.open_part(part_id).unwrap();
+    // 2. Coalesced undo for Lane Transpose, Lane Dynamics, and ModuleParam::LoopMode.
+    use cadence_core::params::VoiceSlotParam;
+    let lane_id = app.project().lanes[0].id;
+    let init_tr = app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0);
+    app.open_lane(lane_id).unwrap();
     let tr_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::PartTranspose(_)))
+        .position(|c| {
+            matches!(
+                c.target,
+                ControlTarget::Param(ParamAddress::Lane {
+                    lane,
+                    slot: VoiceSlotParam::Transpose,
+                }) if lane == lane_id
+            )
+        })
         .unwrap();
     app.control_cursor = tr_row;
     app.press_keys(["e"]).unwrap();
@@ -605,21 +606,32 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         ))
         .unwrap();
     }
-    assert_eq!(app.part(part_id).unwrap().transpose, init_tr + 4);
+    assert_eq!(
+        app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0),
+        init_tr + 4
+    );
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.part(part_id).unwrap().transpose,
+        app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0),
         init_tr,
-        "4 repeat PartTranspose nudges must coalesce into 1 undo step"
+        "4 repeat Lane Transpose nudges must coalesce into 1 undo step"
     );
 
-    let init_vel = app.part(part_id).unwrap().velocity_scale;
-    let vel_row = app
+    let init_dyn = app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0);
+    let dyn_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::PartVelocity(_)))
+        .position(|c| {
+            matches!(
+                c.target,
+                ControlTarget::Param(ParamAddress::Lane {
+                    lane,
+                    slot: VoiceSlotParam::Dynamics,
+                }) if lane == lane_id
+            )
+        })
         .unwrap();
-    app.control_cursor = vel_row;
+    app.control_cursor = dyn_row;
     app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('h'),
         KeyModifiers::NONE,
@@ -634,9 +646,9 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         ))
         .unwrap();
     }
-    assert!(app.part(part_id).unwrap().velocity_scale < init_vel - 0.02);
+    assert!(app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0) < init_dyn - 0.02);
     app.apply(Action::Undo).unwrap();
-    assert!((app.part(part_id).unwrap().velocity_scale - init_vel).abs() < 1e-4);
+    assert!((app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0) - init_dyn).abs() < 1e-4);
     app.press_keys(["Esc"]).unwrap();
 
     app.apply(Action::CreateInstrument {

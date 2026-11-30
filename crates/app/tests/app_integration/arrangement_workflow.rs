@@ -7,86 +7,102 @@ use cadence_core::{
     arrangement_view::EventKey,
     follow::FollowMode,
     material::{
-        Edit, Exception, Id, InstrumentInstance, Key, Lane, LanePart, Part, Pattern, PatternKind,
-        PatternValue, PhaseMode, Placement, Project, ValuePoint, ValueUnit,
+        ContextMode, Edit, Id, InstrumentInstance, Key, Lane, Launchable, Node, NodeBody,
+        NodeValue, PhaseMode, Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
     mixer::{Channel, ChannelKind},
-    music::{named_scale, ChordTone, Pitch, Step},
+    music::{named_scale, ChordTone, NoteEvent, Pitch, StepChange},
     params::ValueMode,
     rack::{RackPatch, RackTemplate},
     sampler::SampleLibrary,
 };
 
-fn step(degree: i16, gate: f32) -> Step {
-    Step {
-        active: true,
-        pitch: Pitch::degree(degree + 1),
-        velocity: 0.8,
-        gate,
-        ..Step::default()
-    }
+fn step(degree: i16, gate: f32) -> Option<NoteEvent> {
+    Some(NoteEvent::degree(0, degree + 1).with_gate(gate))
 }
-fn step_deg(degree: i16) -> Step {
+fn step_deg(degree: i16) -> Option<NoteEvent> {
     step(degree, 0.75)
 }
-fn step_midi(midi: u8) -> Step {
-    Step {
-        active: true,
-        pitch: Pitch::Midi(midi),
-        ..Step::default()
-    }
+fn step_midi(midi: u8) -> Option<NoteEvent> {
+    Some(NoteEvent::midi(0, midi))
 }
-fn placed_synth(app: &mut App, name: &str, notes: Vec<Step>) {
-    app.apply(Action::PlacedPart {
+fn rest() -> Option<NoteEvent> {
+    None
+}
+fn slots_to_events(slots: Vec<Option<NoteEvent>>) -> (u32, Vec<NoteEvent>) {
+    let length_steps = slots.len().max(1) as u32;
+    let events = slots
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, ev)| {
+            ev.map(|mut e| {
+                e.step = idx as u32;
+                e
+            })
+        })
+        .collect();
+    (length_steps, events)
+}
+fn placed_synth(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
+    let (length_steps, events) = slots_to_events(notes);
+    app.apply(Action::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes,
+        length_steps,
+        events,
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 }
-fn placed_kit(app: &mut App, name: &str, notes: Vec<Step>) {
-    app.apply(Action::PlacedPart {
+fn placed_kit(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
+    let (length_steps, events) = slots_to_events(notes);
+    app.apply(Action::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Kit)),
-        notes,
+        length_steps,
+        events,
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 }
-fn placed_on_inst(app: &mut App, name: &str, instrument: Id, notes: Vec<Step>) {
-    app.apply(Action::PlacedPart {
+fn placed_on_inst(app: &mut App, name: &str, instrument: Id, notes: Vec<Option<NoteEvent>>) {
+    let (length_steps, events) = slots_to_events(notes);
+    app.apply(Action::PlacedLane {
         name: name.into(),
         sound: PlacedSound::Instrument(instrument),
-        notes,
+        length_steps,
+        events,
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 }
 fn project() -> Project {
     let mut p = Project::empty();
     p.bars = 8;
-    p.patterns = vec![
-        Pattern {
-            id: 1,
-            name: "Motif".into(),
-            kind: PatternKind::Notes {
-                steps: [0, 2, 4, 7, 6].into_iter().map(|d| step(d, 0.75)).collect(),
+    let (motif_len, motif_events) =
+        slots_to_events([0, 2, 4, 7, 6].into_iter().map(|d| step(d, 0.75)).collect());
+    p.nodes = vec![
+        Node::named(
+            1,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: motif_len,
+                events: motif_events,
             },
-        },
-        Pattern {
-            id: 2,
-            name: "Harmony".into(),
-            kind: PatternKind::Values {
+        ),
+        Node::named(
+            2,
+            "Harmony",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 64,
                 mode: ValueMode::Hold,
@@ -95,19 +111,19 @@ fn project() -> Project {
                     .map(|(step, value)| ValuePoint { step, value })
                     .collect(),
             },
-        },
-        Pattern {
-            id: 3,
-            name: "Moving".into(),
-            kind: PatternKind::AddDegrees {
-                notes: 1,
-                values: 2,
+        ),
+        Node::named(
+            3,
+            "Moving",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: 1,
+                side: vec![2],
             },
-        },
+        ),
     ];
-    for (channel, instrument, part, lane, placement, pattern) in
-        [(20, 21, 22, 23, 24, 3), (30, 31, 32, 33, 34, 1)]
-    {
+    for (channel, instrument, lane, placement, node) in [(20, 21, 23, 24, 3), (30, 31, 33, 34, 1)] {
         p.mixer.channels.push(Channel::new(
             channel,
             ChannelKind::Audio,
@@ -119,16 +135,16 @@ fn project() -> Project {
             channel,
             rack: RackPatch::default_synth(),
         });
-        p.parts
-            .push(Part::new(part, format!("Part{part}"), pattern, instrument));
         p.lanes.push(Lane {
             id: lane,
             name: format!("Lane{lane}"),
-            parts: vec![LanePart::new(part)],
-            placements: vec![Placement::new(placement, part, 0, 128)],
+            instrument,
+            voice: VoiceSlots::default(),
+            launch: vec![Launchable::new(node)],
+            placements: vec![Placement::new(placement, node, 0, 128)],
         });
     }
-    p.parts[0].transpose = 12;
+    p.lanes[0].voice.transpose = Some(12);
     let place = &mut p.lanes[0].placements[0];
     place.start_step = 16;
     place.length_steps = 48;
@@ -203,10 +219,10 @@ fn view_menu_commands_and_typed_queries_are_observational() {
 #[test]
 fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
     let mut p = project();
-    let PatternKind::Notes { steps } = &mut p.patterns[0].kind else {
+    let NodeBody::Notes { events, .. } = &mut p.nodes[0].body else {
         panic!()
     };
-    steps[0].chord = vec![
+    events[0].chord = vec![
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 3,
@@ -280,10 +296,10 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     select(&mut a, key(43, 0));
     a.press_keys(["Enter"]).unwrap();
     let inspector = a.arrangement_inspection().unwrap();
-    assert_eq!(inspector.event.unwrap().midi, 81); // A4 plus binding octave.
+    assert_eq!(inspector.event.unwrap().midi, 81); // A4 plus lane voice octave.
     assert_eq!(
         (
-            inspector.sources[0].pattern,
+            inspector.sources[0].node,
             inspector.sources[0].step,
             inspector.sources[0].period
         ),
@@ -293,14 +309,14 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     let selected = a.arrangement_inspection().unwrap();
     assert_eq!(
         (
-            selected.sources[selected.selected].pattern,
+            selected.sources[selected.selected].node,
             selected.sources[selected.selected].step
         ),
         (1, 4)
     );
     a.press_keys(["s"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.selected_pattern, a.cursor, a.scope),
+        (a.workspace(), a.selected_node, a.cursor, a.scope),
         (Workspace::Pattern, Some(1), 4, EditScope::Definition)
     );
     assert_eq!(a.arrange_ui.step, 43);
@@ -309,7 +325,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     assert_eq!(a.arrangement_inspection().unwrap().selected, 1);
     assert_eq!(a.arrange_ui.event, Some(key(43, 0)));
     a.press_keys(["j", "Enter"]).unwrap();
-    assert_eq!((a.selected_pattern, a.cursor), (Some(2), 24));
+    assert_eq!((a.selected_node, a.cursor), (Some(2), 24));
     a.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(
         (a.workspace(), a.focus()),
@@ -321,17 +337,17 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
 }
 
 #[test]
-fn local_follow_uses_occurrence_coordinates_and_pre_binding_note_values() {
+fn local_follow_uses_occurrence_coordinates_and_pre_voice_note_values() {
     let mut p = project();
-    p.lanes[0].placements[0].exceptions.push(Exception {
+    p.lanes[0].placements[0].exceptions.push(StepChange {
         step: 27,
-        value: step(0, 3.0),
+        events: vec![NoteEvent::degree(27, 1).with_gate(3.0)],
     });
     let mut a = app(p);
     select(&mut a, key(43, 0));
     a.press_keys(["Enter"]).unwrap();
     let v = a.arrangement_inspection().unwrap();
-    assert_eq!(v.event.unwrap().midi, 74); // D4 local intent plus binding +12.
+    assert_eq!(v.event.unwrap().midi, 74); // D4 local intent plus lane voice +12.
     assert!(v
         .sources
         .iter()
@@ -339,11 +355,11 @@ fn local_follow_uses_occurrence_coordinates_and_pre_binding_note_values() {
     a.press_keys(["o"]).unwrap();
     assert_eq!(a.scope, EditScope::Placement(24));
     assert_eq!(a.cursor, 27);
-    let PatternValue::Notes(note) = a.current_value(a.cursor).unwrap() else {
+    let NodeValue::Notes(notes) = a.current_value(a.cursor).unwrap() else {
         panic!()
     };
     assert_eq!(
-        note.pitch,
+        notes[0].pitch,
         cadence_core::music::Pitch::degree(1),
         "local editor stores D4 intent, not the octave-shifted event"
     );
@@ -362,31 +378,20 @@ fn local_follow_uses_occurrence_coordinates_and_pre_binding_note_values() {
 #[test]
 fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
     let mut p = project();
-    p.parts[0].pattern = 1;
-    p.parts[0].transpose = 0;
-    p.patterns[0].kind = PatternKind::Notes {
-        steps: (0..16)
-            .map(|s| {
-                if s == 15 {
-                    step(0, 8.0)
-                } else {
-                    Step::default()
-                }
-            })
-            .collect(),
+    p.lanes[0].voice.transpose = None;
+    p.nodes[0].body = NodeBody::Notes {
+        length_steps: 16,
+        events: vec![NoteEvent::degree(15, 1).with_gate(8.0)],
     };
-    p.patterns.push(Pattern {
-        id: 5,
-        name: "Silence".into(),
-        kind: PatternKind::Notes {
-            steps: vec![Step::default(); 16],
+    p.nodes.push(Node::named(
+        5,
+        "Silence",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: Vec::new(),
         },
-    });
-    p.parts.push(Part::new(26, "Quiet", 5, 21));
-    p.lanes[0].placements = vec![
-        Placement::new(24, 22, 0, 16),
-        Placement::new(25, 26, 16, 16),
-    ];
+    ));
+    p.lanes[0].placements = vec![Placement::new(24, 1, 0, 16), Placement::new(25, 5, 16, 16)];
     let mut a = app(p);
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Roll,
@@ -505,13 +510,13 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         "Kick",
         vec![
             step_midi(36),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
             step_midi(36),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
         ],
     );
     let kit = app.project().instruments[0].id;
@@ -520,13 +525,13 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         "Bass",
         vec![
             step_deg(0),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
             step_deg(0),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
         ],
     );
     let (instruments, channels) = (
@@ -535,20 +540,20 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     );
     let revision = app.revision();
 
-    // `PlacedSound::Instrument(kit)` shares the existing kit and gives the part its own lane.
+    // `PlacedSound::Instrument(kit)` shares the existing kit and gives the lane its own row.
     placed_on_inst(
         &mut app,
         "Hats",
         kit,
         vec![
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
             step_midi(42),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
             step_midi(42),
-            Step::default(),
+            rest(),
         ],
     );
     assert_eq!(app.revision(), revision + 1, "one transaction");
@@ -556,9 +561,9 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     assert_eq!(app.project().mixer.channels.len(), channels);
     let hats = app
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "Hats")
+        .find(|l| l.name == "Hats")
         .unwrap();
     assert_eq!(hats.instrument, kit);
     // The new lane sits directly below the lane it shares the kit with, above Bass, and
@@ -589,24 +594,25 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     // Both lanes reach the kit over the same bars.
     let score = app.project().compile().unwrap();
     let kit_index = score.instrument_index(kit).unwrap();
-    let parts_heard = |score: &cadence_core::score::ScoreWindow| {
-        let mut parts: Vec<_> = (0..8_u64)
+    let lanes_heard = |score: &cadence_core::score::ScoreWindow| {
+        let mut lanes: Vec<_> = (0..8_u64)
             .flat_map(|step| score.step_events(step).to_vec())
             .filter(|event| usize::from(event.inst_idx) == kit_index)
-            .filter_map(|event| event.part_id)
+            .filter_map(|event| event.lane_id)
             .collect();
-        parts.sort_unstable();
-        parts.dedup();
-        parts
+        lanes.sort_unstable();
+        lanes.dedup();
+        lanes
     };
-    assert_eq!(parts_heard(&score).len(), 2);
+    assert_eq!(lanes_heard(&score).len(), 2);
 
     // The same thing through the typed action, as the control socket sends it.
     let request: Request = serde_json::from_str(&format!(
-        r#"{{"id":"p","action":{{"op":"placed_part","name":"Clap",
+        r#"{{"id":"p","action":{{"op":"placed_lane","name":"Clap",
             "sound":{{"instrument":{kit}}},
-            "notes":[{{"active":true,"degree":1,"accidental":0,"velocity":0.8,"gate":0.75,
-                       "condition":{{"turn":1,"every":1}}}}]}}}}"#
+            "length_steps":1,
+            "events":[{{"step":0,"degree":1,"accidental":0,"velocity":0.8,"gate":0.75,
+                        "condition":{{"turn":1,"every":1}}}}]}}}}"#
     ))
     .unwrap();
     app.apply(request.action).unwrap();
@@ -619,29 +625,30 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     assert_eq!(names, ["Kick", "Hats", "Clap", "Bass"]);
     assert_eq!(app.project().instruments.len(), instruments);
 
-    // A new sound is still written the way it always was.
+    // A new sound is written with `PlacedSound::New`.
     let request: Request = serde_json::from_str(
-        r#"{"id":"n","action":{"op":"placed_part","name":"Bass","sound":{"template":"synth"},
-            "notes":[]}}"#,
+        r#"{"id":"n","action":{"op":"placed_lane","name":"Bass","sound":{"template":"synth"},
+            "length_steps":4,"events":[]}}"#,
     )
     .unwrap();
     assert!(matches!(
         request.action,
-        Action::PlacedPart {
+        Action::PlacedLane {
             sound: PlacedSound::New(_),
             ..
         }
     ));
 
     let missing = app
-        .apply(Action::PlacedPart {
+        .apply(Action::PlacedLane {
             name: "Ride".into(),
             sound: PlacedSound::Instrument(9999),
-            notes: vec![step_deg(0)],
+            length_steps: 1,
+            events: vec![NoteEvent::degree(0, 1)],
             start_step: 0,
-            length_steps: None,
-            transpose: None,
-            velocity_scale: None,
+            duration_steps: None,
+            phase: PhaseMode::Song,
+            voice: VoiceSlots::default(),
         })
         .unwrap_err();
     assert!(
@@ -683,7 +690,7 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
         edit: Edit::SetException {
             placement,
             step: 2,
-            value: Some(step(3, 0.5)),
+            events: Some(vec![NoteEvent::degree(2, 4).with_gate(0.5)]),
         },
     })
     .unwrap();
@@ -695,34 +702,33 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
         edit: Edit::SetException {
             placement,
             step: 2,
-            value: None,
+            events: None,
         },
     })
     .unwrap();
     assert_eq!(
         app.status,
-        format!("{} step 3 follows its pattern again", lane.name)
+        format!("{} step 3 follows its node again", lane.name)
     );
 }
 
 #[test]
-fn the_add_part_picker_lists_parts_nothing_uses_first() {
+fn the_add_launchable_picker_lists_unused_nodes_first() {
     let mut app = demo_app();
-    let pattern = app.project().patterns[0].id;
-    let instrument = app.project().instruments[0].id;
-    app.apply(Action::CreatePart {
-        name: "Spare".into(),
-        pattern,
-        instrument,
-        transpose: None,
-        velocity_scale: None,
+    app.apply(Action::CreateNode {
+        name: Some("Spare".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1)],
+        },
     })
     .unwrap();
-    let spare = app.project().parts.last().unwrap().id;
-    assert!(!app.project().part_in_use(spare));
-    assert!(app
+    let spare = app.project().nodes.last().unwrap().id;
+    assert!(app.project().consumers(spare).is_empty());
+    assert!(!app
         .project()
-        .part_in_use(app.project().lanes[0].placements[0].part));
+        .consumers(app.project().lanes[0].placements[0].node)
+        .is_empty());
 
     app.press_keys(["g", "b", "a"]).unwrap();
     let picker = app.picker_view().unwrap();
@@ -750,13 +756,13 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
         "Kick",
         vec![
             step_midi(36),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
             step_midi(36),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
         ],
     );
     let kit = app.project().instruments[0].id;
@@ -765,41 +771,41 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
         "Lead",
         vec![
             step_deg(0),
-            Step::default(),
+            rest(),
             step_deg(2),
-            Step::default(),
+            rest(),
             step_deg(4),
-            Step::default(),
-            Step::default(),
-            Step::default(),
+            rest(),
+            rest(),
+            rest(),
         ],
     );
-    let steps = |app: &App, name: &str| {
-        let pattern = app
+    let lane_note = |app: &App, lane_name: &str, step_idx: u32| -> NoteEvent {
+        let lane = app
             .project()
-            .patterns
+            .lanes
             .iter()
-            .find(|p| p.name == name)
+            .find(|l| l.name == lane_name)
             .unwrap();
-        match &pattern.kind {
-            PatternKind::Notes { steps } => steps.clone(),
+        let node = app.project().node(lane.placements[0].node).unwrap();
+        match &node.body {
+            NodeBody::Notes { events, .. } => {
+                events.iter().find(|e| e.step == step_idx).cloned().unwrap()
+            }
             other => panic!("expected notes, got {other:?}"),
         }
     };
-    assert_eq!(steps(&app, "Kick motif")[0].pitch, Pitch::Midi(36));
+    assert_eq!(lane_note(&app, "Kick", 0).pitch, Pitch::Midi(36));
     assert_eq!(
-        steps(&app, "Lead motif")[0].pitch,
+        lane_note(&app, "Lead", 0).pitch,
         Pitch::degree(1),
         "a note for a pitched instrument is a degree of the key"
     );
-    let sounding = |app: &App, name: &str| {
+    let sounding = |app: &App, lane_name: &str| {
         let project = app.project();
-        project.midi_of(steps(app, name)[0].pitch)
+        project.midi_of(lane_note(app, lane_name, 0).pitch)
     };
-    assert_eq!(
-        (sounding(&app, "Kick motif"), sounding(&app, "Lead motif")),
-        (36, 62)
-    );
+    assert_eq!((sounding(&app, "Kick"), sounding(&app, "Lead")), (36, 62));
 
     // The key moves the melody and leaves the kick on its pad.
     app.apply(Action::SetKey {
@@ -807,20 +813,28 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
-    assert_eq!(
-        (sounding(&app, "Kick motif"), sounding(&app, "Lead motif")),
-        (36, 64)
-    );
+    assert_eq!((sounding(&app, "Kick"), sounding(&app, "Lead")), (36, 64));
 
-    // Fixed MIDI notes and scale degrees coexist in the same pattern.
-    app.apply(Action::CreatePattern {
-        name: "Mixed".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step_midi(33), step_deg(0)],
+    // Fixed MIDI notes and scale degrees coexist in the same node.
+    app.apply(Action::CreateNode {
+        name: Some("Mixed".into()),
+        body: NodeBody::Notes {
+            length_steps: 2,
+            events: vec![NoteEvent::midi(0, 33), NoteEvent::degree(1, 1)],
         },
     })
     .unwrap();
-    let mixed = steps(&app, "Mixed");
+    let mixed = match &app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.name_str() == Some("Mixed"))
+        .unwrap()
+        .body
+    {
+        NodeBody::Notes { events, .. } => events.clone(),
+        other => panic!("expected notes, got {other:?}"),
+    };
     assert_eq!(mixed[0].pitch, Pitch::Midi(33));
     assert_eq!(mixed[1].pitch, Pitch::degree(1));
 
@@ -829,14 +843,9 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
         &mut app,
         "Hats",
         kit,
-        vec![
-            Step::default(),
-            Step::default(),
-            step_midi(42),
-            Step::default(),
-        ],
+        vec![rest(), rest(), step_midi(42), rest()],
     );
-    assert_eq!(steps(&app, "Hats motif")[2].pitch, Pitch::Midi(42));
+    assert_eq!(lane_note(&app, "Hats", 2).pitch, Pitch::Midi(42));
 }
 
 #[test]
@@ -845,52 +854,50 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     placed_kit(
         &mut app,
         "Kick",
-        vec![
-            step_midi(36),
-            Step::default(),
-            Step::default(),
-            Step::default(),
-        ],
+        vec![step_midi(36), rest(), rest(), rest()],
     );
-    let pat_id = app.project().patterns[0].id;
-    app.apply(Action::SelectPattern { pattern: pat_id })
-        .unwrap();
-    let first = |app: &App| match &app.project().patterns[0].kind {
-        PatternKind::Notes { steps } => steps.clone(),
-        other => panic!("expected notes, got {other:?}"),
+    let node_id = app.project().nodes[0].id;
+    app.apply(Action::SelectNode { node: node_id }).unwrap();
+    let note_at = |app: &App, step_idx: u32| -> NoteEvent {
+        match &app.project().node(node_id).unwrap().body {
+            NodeBody::Notes { events, .. } => {
+                events.iter().find(|e| e.step == step_idx).cloned().unwrap()
+            }
+            other => panic!("expected notes, got {other:?}"),
+        }
     };
 
     app.press_keys(["e", "k"]).unwrap();
-    assert_eq!(first(&app)[0].pitch, Pitch::Midi(37), "one semitone up");
+    assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(37), "one semitone up");
     assert!(app.status.contains("=C♯2"), "{}", app.status);
     app.press_keys(["K"]).unwrap();
-    assert_eq!(first(&app)[0].pitch, Pitch::Midi(49), "an octave up");
+    assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(49), "an octave up");
     app.press_keys(["["]).unwrap();
-    assert_eq!(first(&app)[0].pitch, Pitch::Midi(48));
+    assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(48));
 
     // A new note on an empty step starts on the kit's first pad, and a stacked voice takes
     // the next key up.
     app.press_keys(["Esc", "l", "e", "o"]).unwrap();
     let kit_low = app.project().instruments[0].rack.lowest_key().unwrap();
-    assert_eq!(first(&app)[1].pitch, Pitch::Midi(kit_low));
+    assert_eq!(note_at(&app, 1).pitch, Pitch::Midi(kit_low));
     app.press_keys(["o"]).unwrap();
-    assert_eq!(first(&app)[1].chord[0].pitch, Pitch::Midi(kit_low + 1));
+    assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Step insert: a piano key writes a fixed note for a kit, a digit still writes a degree.
     app.press_keys(["Esc", "l", "i"]).unwrap();
     app.press_keys(["z"]).unwrap();
-    assert!(matches!(first(&app)[2].pitch, Pitch::Midi(_)));
+    assert!(matches!(note_at(&app, 2).pitch, Pitch::Midi(_)));
     app.press_keys(["3", "Esc"]).unwrap();
-    assert_eq!(first(&app)[3].pitch, Pitch::degree(3));
+    assert_eq!(note_at(&app, 3).pitch, Pitch::degree(3));
 }
 
 #[test]
 fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 2 }).unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Harmony".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 32,
             mode: ValueMode::Hold,
@@ -907,21 +914,17 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
         },
     })
     .unwrap();
-    let harmony_id = app.selected_pattern.unwrap();
+    let harmony_id = app.selected_node.unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    let lead_part = app.project().parts[0].id;
-    let lead_pat = app.project().parts[0].pattern;
+    let lead_lane = app.project().lanes[0].id;
+    let lead_node = app.project().lanes[0].placements[0].node;
     placed_synth(&mut app, "Bass", vec![step_deg(0); 4]);
-    let bass_part = app.project().parts[1].id;
+    let bass_lane = app.project().lanes[1].id;
+    let bass_pl = app.project().lanes[1].placements[0].id;
     placed_kit(
         &mut app,
         "Kick",
-        vec![
-            step_midi(36),
-            Step::default(),
-            step_midi(36),
-            Step::default(),
-        ],
+        vec![step_midi(36), rest(), step_midi(36), rest()],
     );
 
     let heard = |app: &App, lane: usize, step: u64| -> Vec<(f32, u8)> {
@@ -947,9 +950,9 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     };
     let tonic = heard(&app, 0, 16)[0].1;
 
-    // One action and every lane follows: no transform is wired into any part.
+    // One action and every lane follows: no transform is wired into any chain.
     app.apply(Action::SetSongHarmony {
-        pattern: Some(harmony_id),
+        node: Some(harmony_id),
     })
     .unwrap();
     assert_eq!(app.status, "Every lane follows Harmony");
@@ -961,7 +964,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     );
     assert_eq!(heard(&app, 1, 16)[0].1, tonic + 5, "so is the bass");
     assert_eq!(heard(&app, 2, 16)[0].1, 36, "the kick stays on its pad");
-    assert_eq!(app.project().patterns.len(), 4, "nothing was derived");
+    assert_eq!(app.project().nodes.len(), 4, "nothing was derived");
 
     // Swing is set once, on the song.
     app.apply(Action::SetSongFeel { amount: Some(0.20) })
@@ -971,13 +974,13 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     assert!((heard(&app, 1, 1)[0].0 - 0.2).abs() < 1e-4);
     assert!(heard(&app, 0, 0)[0].0.abs() < 1e-4);
 
-    // The chrome and the Part deck say where it comes from.
+    // The chrome and the Lane deck say where it comes from.
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     assert_eq!(
         frame.chrome.song_context.as_deref(),
         Some("follows Harmony · swing 20%")
     );
-    app.open_part(lead_part).unwrap();
+    app.open_lane(lead_lane).unwrap();
     let inherited: Vec<_> = app
         .control_descriptors()
         .into_iter()
@@ -994,17 +997,15 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
 
     // A lane with a swing of its own keeps it; it still follows the harmony.
     app.apply(Action::Wrap {
-        site: ChainSite::Part(bass_part),
-        kind: PatternKind::Swing {
-            source: 0,
-            amount: 0.05,
-        },
+        site: ChainSite::Placement(bass_pl),
+        transform: TransformOp::Swing { amount: 0.05 },
+        side: Vec::new(),
         name: None,
     })
     .unwrap();
     assert!((heard(&app, 1, 1)[0].0 - 0.05).abs() < 1e-4);
     assert_eq!(heard(&app, 1, 16)[0].1, tonic + 5);
-    app.open_part(bass_part).unwrap();
+    app.open_lane(bass_lane).unwrap();
     assert!(app
         .control_descriptors()
         .iter()
@@ -1012,7 +1013,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
 
     // Both are single undo steps, and both can be switched off.
     app.apply(Action::SetSongFeel { amount: None }).unwrap();
-    app.apply(Action::SetSongHarmony { pattern: None }).unwrap();
+    app.apply(Action::SetSongHarmony { node: None }).unwrap();
     assert_eq!(heard(&app, 0, 16)[0].1, tonic);
     assert!(heard(&app, 0, 1)[0].0.abs() < 1e-4);
     app.apply(Action::Undo).unwrap();
@@ -1020,22 +1021,22 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
 
     let wrong = app
         .apply(Action::SetSongHarmony {
-            pattern: Some(lead_pat),
+            node: Some(lead_node),
         })
         .unwrap_err();
     assert!(wrong.to_string().contains("degree curve"), "{wrong}");
     let too_much = app
         .apply(Action::SetSongFeel { amount: Some(0.60) })
         .unwrap_err();
-    assert!(too_much.to_string().contains("0–45%"), "{too_much}");
+    assert!(too_much.to_string().contains("0..=0.45"), "{too_much}");
 }
 
 #[test]
 fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Verse".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Verse".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -1046,9 +1047,9 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Chorus".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Chorus".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -1102,9 +1103,9 @@ fn a_section_can_set_its_own_key_and_harmony() {
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Lift".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Lift".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -1121,9 +1122,9 @@ fn a_section_can_set_its_own_key_and_harmony() {
         },
     })
     .unwrap();
-    let lift_id = app.selected_pattern.unwrap();
+    let lift_id = app.selected_node.unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    let lead_pat = app.project().parts[0].pattern;
+    let lead_node = app.project().lanes[0].placements[0].node;
     app.apply(Action::CreateSection {
         name: "Verse".into(),
         start_step: 0,
@@ -1195,7 +1196,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
     })
     .unwrap();
     let refrain = &app.project().sections[1];
-    assert!(refrain.key.is_some() && refrain.harmony.is_some());
+    assert!(refrain.conductor.key.is_some() && refrain.conductor.harmony.is_some());
 
     app.apply(Action::SetSectionKey {
         section: chorus,
@@ -1211,7 +1212,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
     let wrong = app
         .apply(Action::SetSectionHarmony {
             section: chorus,
-            harmony: Some(lead_pat),
+            harmony: Some(lead_node),
         })
         .unwrap_err();
     assert!(wrong.to_string().contains("degree curve"), "{wrong}");
@@ -1227,9 +1228,9 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Harmony".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Harmony".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 64,
             mode: ValueMode::Hold,
@@ -1246,20 +1247,21 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         },
     })
     .unwrap();
-    let harmony_id = app.selected_pattern.unwrap();
+    let harmony_id = app.selected_node.unwrap();
     app.apply(Action::SetSongHarmony {
-        pattern: Some(harmony_id),
+        node: Some(harmony_id),
     })
     .unwrap();
-    placed_synth(&mut app, "Lead", vec![Step::default(); 16]);
-    let lead_part = app.project().parts[0].id;
-    let lead_pat = app.project().parts[0].pattern;
-    app.apply(Action::UpdatePart {
-        part: lead_part,
-        pattern: None,
+    placed_synth(&mut app, "Lead", vec![rest(); 16]);
+    let lead_lane = app.project().lanes[0].id;
+    let lead_node = app.project().lanes[0].placements[0].node;
+    app.apply(Action::UpdateLane {
+        lane: lead_lane,
         instrument: None,
-        transpose: Some(12),
-        velocity_scale: None,
+        voice: Some(VoiceSlots {
+            transpose: Some(12),
+            ..Default::default()
+        }),
     })
     .unwrap();
     app.apply(Action::CreateSection {
@@ -1277,12 +1279,11 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         }),
     })
     .unwrap();
-    app.apply(Action::SelectPattern { pattern: lead_pat })
-        .unwrap();
+    app.apply(Action::SelectNode { node: lead_node }).unwrap();
     app.toggle_midi_record();
 
     // Play A4 (MIDI 69) at three places: under the plain song, under the harmony, and in
-    // the chorus key. Each time the part is heard an octave up.
+    // the chorus key. Each time the lane is heard an octave up.
     let heard_at = |app: &App, step: u64| -> Vec<u8> {
         app.project()
             .compile()
@@ -1292,7 +1293,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
             .map(|event| event.midi)
             .collect()
     };
-    for (step, pattern_step) in [(2_u64, 2_usize), (19, 3), (37, 5)] {
+    for (step, pattern_step) in [(2_u64, 2_u32), (19, 3), (37, 5)] {
         app.observe_transport(step, step + 1, true, false);
         app.handle_midi(MidiMessage::NoteOn {
             channel: 0,
@@ -1310,20 +1311,19 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
             [69],
             "step {step} plays back the A that was played"
         );
-        let written = match &app
-            .project()
-            .patterns
-            .iter()
-            .find(|p| p.name == "Lead motif")
-            .unwrap()
-            .kind
-        {
-            PatternKind::Notes { steps } => steps[pattern_step].pitch,
+        let written = match &app.project().node(lead_node).unwrap().body {
+            NodeBody::Notes { events, .. } => {
+                events
+                    .iter()
+                    .find(|e| e.step == pattern_step)
+                    .unwrap()
+                    .pitch
+            }
             other => panic!("expected notes, got {other:?}"),
         };
         assert!(
             matches!(written, Pitch::Degree { .. }),
-            "a pitched part records degrees"
+            "a pitched lane records degrees"
         );
     }
 
@@ -1336,15 +1336,8 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         velocity: 100,
     })
     .unwrap();
-    let written = match &app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Lead motif")
-        .unwrap()
-        .kind
-    {
-        PatternKind::Notes { steps } => steps[8].pitch,
+    let written = match &app.project().node(lead_node).unwrap().body {
+        NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 8).unwrap().pitch,
         other => panic!("expected notes, got {other:?}"),
     };
     assert_eq!(written, Pitch::degree(1));
@@ -1589,7 +1582,7 @@ fn arrange_blocks(app: &App, lane: usize) -> Vec<(String, u32, u32, Option<Strin
                     .iter()
                     .map(|block| {
                         (
-                            block.part_name.clone(),
+                            block.node_name.clone(),
                             block.start_step / 16 + 1,
                             block.length_steps / 16,
                             block.section.clone(),
@@ -1642,8 +1635,8 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     assert_eq!(
         arrange_blocks(&app, 0),
         [
-            ("Lead".to_string(), 1, 2, Some("Verse".to_string())),
-            ("Lead".to_string(), 3, 6, None)
+            ("Notes".to_string(), 1, 2, Some("Verse".to_string())),
+            ("Notes".to_string(), 3, 6, None)
         ]
     );
     assert!(app.status.contains("on 2 lanes"), "{}", app.status);
@@ -1675,10 +1668,10 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     assert_eq!(
         arrange_blocks(&app, 0),
         [
-            ("Lead".to_string(), 1, 2, Some("Verse".to_string())),
-            ("Lead".to_string(), 3, 2, None),
-            ("Lead".to_string(), 5, 2, Some("Verse".to_string())),
-            ("Lead".to_string(), 7, 2, None)
+            ("Notes".to_string(), 1, 2, Some("Verse".to_string())),
+            ("Notes".to_string(), 3, 2, None),
+            ("Notes".to_string(), 5, 2, Some("Verse".to_string())),
+            ("Notes".to_string(), 7, 2, None)
         ]
     );
 
@@ -1690,13 +1683,10 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         Some(app.project().sections[0].items[0].id())
     );
     assert_eq!(
-        app.selected_part,
-        app.project()
-            .parts
-            .iter()
-            .find(|p| p.name == "Lead")
-            .map(|p| p.id)
+        app.selected_node,
+        app.project().sections[0].items[0].as_play().map(|p| p.node)
     );
+    assert_eq!(app.selected_lane, Some(app.project().lanes[0].id));
     // Enter opens the block's own detail, as it does for a placement of the song, and
     // says whose block it is.
     app.press_keys(["Enter"]).unwrap();
@@ -1792,28 +1782,20 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
         start_step: 64,
     })
     .unwrap();
-    // A second part that the Lead lane can launch. Its own lane stays empty.
-    placed_synth(
-        &mut app,
-        "Fill",
-        vec![step_deg(9), Step::default(), step_deg(9), Step::default()],
-    );
-    let fill_placement = app.project().lanes[1].placements[0].id;
-    app.apply(Action::DeletePlacement {
-        placement: fill_placement,
+    // A second Notes node that the Lead lane can launch.
+    let lane = app.project().lanes[0].id;
+    app.apply(Action::CreateNode {
+        name: Some("Fill".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 10), NoteEvent::degree(2, 10)],
+        },
     })
     .unwrap();
-    let lane = app.project().lanes[0].id;
-    let fill = app
-        .project()
-        .parts
-        .iter()
-        .find(|p| p.name == "Fill")
-        .unwrap()
-        .id;
-    app.apply(Action::AddLanePart {
+    let fill = app.selected_node.unwrap();
+    app.apply(Action::AddLaunchable {
         lane,
-        entry: LanePart::new(fill),
+        entry: Launchable::new(fill),
     })
     .unwrap();
     let song_before = app.project().lanes[0].placements.clone();
@@ -1831,7 +1813,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Launch {
         lane,
-        part: LanePart::new(fill),
+        entry: Launchable::new(fill),
         at: Some(cadence_core::material::Boundary::Now),
     })
     .unwrap();
@@ -1842,7 +1824,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     assert_eq!(
         (
             own(&app)[0].lane(),
-            own(&app)[0].as_play().unwrap().part,
+            own(&app)[0].as_play().unwrap().node,
             own(&app)[0].start_step()
         ),
         (lane, fill, 0)
@@ -2201,6 +2183,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         lead_inst,
         [7, 6, 5, 4].into_iter().map(step_deg).collect(),
     );
+    let answer_node = app.project().lanes[1].placements[0].node;
     app.apply(Action::CreateSection {
         name: "Verse".into(),
         start_step: 0,
@@ -2316,21 +2299,25 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     // Action::UpdatePlacement reaches a section block by its ID too.
     app.apply(Action::UpdatePlacement {
         placement: block,
+        node: None,
         start_step: None,
         length_steps: Some(32),
-        part: None,
         phase: None,
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
     assert_eq!(item(&app).length_steps, 32);
     app.apply(Action::UpdatePlacement {
         placement: block,
+        node: None,
         start_step: None,
         length_steps: None,
-        part: None,
         phase: Some(PhaseMode::Section),
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
 
@@ -2370,28 +2357,23 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         "{overlap}"
     );
 
-    // The copy can play another part: the choice is the section's.
-    let answer = app
-        .project()
-        .parts
-        .iter()
-        .find(|part| part.name == "Answer")
-        .unwrap()
-        .id;
+    // The copy can play another node: the choice is the section's.
     let copy = app.selected_placement.expect("the pasted copy");
     app.apply(Action::UpdatePlacement {
         placement: copy,
+        node: Some(answer_node),
         start_step: None,
         length_steps: None,
-        part: Some(answer),
         phase: None,
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
     assert!(verse(&app)
         .items
         .iter()
-        .any(|item| item.id() == copy && item.as_play().is_some_and(|p| p.part == answer)));
+        .any(|item| item.id() == copy && item.as_play().is_some_and(|p| p.node == answer_node)));
     assert_eq!(heard(&app, 0), heard(&app, 64));
 }
 
@@ -2452,9 +2434,9 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // The Pattern deck does not call the pattern unused: it is placed, by the Verse.
-    let pattern = app.project().parts[0].pattern;
-    app.apply(Action::SelectPattern { pattern }).unwrap();
+    // The Pattern deck does not call the node unused: it is placed, by the Verse.
+    let node = app.project().sections[0].items[0].as_play().unwrap().node;
+    app.apply(Action::SelectNode { node }).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let status = frame
         .decks
@@ -2474,34 +2456,22 @@ fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
 
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 12 }).unwrap();
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Preset("init".into())),
-        notes: vec![
-            Step {
-                active: true,
-                pitch: Pitch::degree(0),
-                ..Step::default()
-            },
-            Step::default(),
-            Step {
-                active: true,
-                pitch: Pitch::degree(2),
-                ..Step::default()
-            },
-            Step::default(),
-        ],
+        length_steps: 4,
+        events: vec![NoteEvent::degree(0, 0), NoteEvent::degree(2, 2)],
         start_step: 0,
-        length_steps: Some(64),
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: Some(64),
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 
-    // Create a harmony pattern and wire song harmony/feel/end-rule via typed Actions.
-    app.apply(Action::CreatePattern {
-        name: "Prog".into(),
-        kind: PatternKind::Values {
+    // Create a harmony node and wire song harmony/feel/end-rule via typed Actions.
+    app.apply(Action::CreateNode {
+        name: Some("Prog".into()),
+        body: NodeBody::Values {
             period: 32,
             unit: ValueUnit::Degrees,
             mode: ValueMode::Hold,
@@ -2518,11 +2488,9 @@ fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
         },
     })
     .unwrap();
-    let prog = app.selected_pattern.unwrap();
-    app.apply(Action::SetSongHarmony {
-        pattern: Some(prog),
-    })
-    .unwrap();
+    let prog = app.selected_node.unwrap();
+    app.apply(Action::SetSongHarmony { node: Some(prog) })
+        .unwrap();
     app.apply(Action::SetSongFeel { amount: Some(0.15) })
         .unwrap();
     app.apply(Action::SetEndRule {
@@ -2637,11 +2605,13 @@ fn placement_scope_row_and_typed_section_actions_work_without_ex_commands() {
     };
     app.apply(Action::UpdatePlacement {
         placement: own_id,
+        node: None,
         start_step: None,
         length_steps: Some(32),
-        part: None,
         phase: Some(PhaseMode::Restart),
         offset_steps: Some(4),
+        context: None,
+        voice: None,
     })
     .unwrap();
     let ov_pl = app.project().instances[1].overrides[0].as_play().unwrap();
@@ -2708,20 +2678,22 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     let song_pl_id = app.project().lanes[0].placements[0].id;
     app.apply(Action::UpdatePlacement {
         placement: song_pl_id,
+        node: None,
         start_step: Some(64),
         length_steps: Some(32),
-        part: None,
         phase: None,
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
 
-    // Detail::Placement breadcrumb for a Play block uses part + lane names, not raw ID.
+    // Detail::Placement breadcrumb for a Play block uses node + lane names, not raw ID.
     let play_item_id = app.project().sections[0].items[0].id();
     app.set_arrange_cursor(Some(lead_lane), 0);
     app.detail = Detail::Placement(play_item_id);
     assert!(
-        app.chain().contains("Placement · Lead (Lead)"),
+        app.chain().contains("Placement · Notes (Lead)"),
         "breadcrumb: {}",
         app.chain()
     );
@@ -2795,7 +2767,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         arr.lanes[0]
             .placements
             .iter()
-            .any(|b| b.id == silence_id && b.part_name == "Silence"),
+            .any(|b| b.id == silence_id && b.node_name == "Silence"),
         "Arrange view must expose Silence block"
     );
 
@@ -2901,11 +2873,16 @@ fn own_section_block_preserves_negative_pickup_and_edit_mode_slides_into_pickup(
         "Lead",
         [0, 2, 4, 6].into_iter().map(step_deg).collect(),
     );
-    placed_synth(&mut app, "Alt", [7].into_iter().map(step_deg).collect());
     let lead_lane = app.project().lanes[0].id;
-    let alt_part = app.project().parts[1].id;
-    let alt_lane = app.project().lanes[1].id;
-    app.apply(Action::DeleteLane { lane: alt_lane }).unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Alt".into()),
+        body: NodeBody::Notes {
+            length_steps: 1,
+            events: vec![NoteEvent::degree(0, 8)],
+        },
+    })
+    .unwrap();
+    let alt_node = app.selected_node.unwrap();
 
     // Place Chorus (32 steps) at bar 2 (step 16) and bar 4 (step 48).
     app.apply(Action::CreateSection {
@@ -2975,11 +2952,13 @@ fn own_section_block_preserves_negative_pickup_and_edit_mode_slides_into_pickup(
     // pickup bleed at 44..48!), while inst 1 still plays Lead from step 12..44.
     app.apply(Action::UpdatePlacement {
         placement: owned_id,
+        node: Some(alt_node),
         start_step: None,
         length_steps: None,
-        part: Some(alt_part),
         phase: None,
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
     let score_after = app.project().compile().unwrap();
@@ -3119,85 +3098,91 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let part_id = app.project().parts[0].id;
-    let motif_id = app.project().parts[0].pattern;
+    let lead_lane = app.project().lanes[0].id;
+    let pl_id = app.project().lanes[0].placements[0].id;
+    let motif_id = app.project().lanes[0].placements[0].node;
     let inst_id = app.project().instruments[0].id;
-    let site = ChainSite::Part(part_id);
+    let site = ChainSite::Placement(pl_id);
 
     // Wrap Motif -> Transpose (+2 st) -> Shift (1 step).
     app.apply(Action::Wrap {
         site,
-        kind: PatternKind::Transpose {
-            source: motif_id,
-            semitones: 2,
-        },
+        transform: TransformOp::Transpose { semitones: 2 },
+        side: Vec::new(),
         name: Some("Up".into()),
     })
     .unwrap();
-    let up_id = app.project().part(part_id).unwrap().pattern;
+    let up_id = app.project().lanes[0].placements[0].node;
     app.apply(Action::Wrap {
         site,
-        kind: PatternKind::Shift {
-            source: up_id,
-            steps: 1,
-        },
+        transform: TransformOp::Shift { steps: 1 },
+        side: Vec::new(),
         name: Some("Slide".into()),
     })
     .unwrap();
-    let slide_id = app.project().part(part_id).unwrap().pattern;
-    assert_eq!(app.project().part(part_id).unwrap().pattern, slide_id);
+    let slide_id = app.project().lanes[0].placements[0].node;
+    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
 
-    // Chain order is source-first: [Motif (0), Up (1), Slide (2)].
-    // Swap index 1 (Up) forward (+1) with index 2 (Slide): new order is Motif -> Slide -> Up.
+    // Chain order is source-first: [Motif, Up, Slide].
+    // Move Up later (+1) past Slide: new order is Motif -> Slide -> Up.
     app.apply(Action::ReorderChain {
         site,
-        index: 1,
-        delta: 1,
+        stage: up_id,
+        direction: 1,
     })
     .unwrap();
-    assert_eq!(app.project().part(part_id).unwrap().pattern, up_id);
+    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
     assert!(matches!(
-        app.project().pattern(up_id).unwrap().kind,
-        PatternKind::Transpose { source, .. } if source == slide_id
+        app.project().node(up_id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { .. },
+            main,
+            ..
+        } if main == slide_id
     ));
     assert!(matches!(
-        app.project().pattern(slide_id).unwrap().kind,
-        PatternKind::Shift { source, .. } if source == motif_id
+        app.project().node(slide_id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shift { .. },
+            main,
+            ..
+        } if main == motif_id
     ));
 
     // Undo restores original order Motif -> Up -> Slide cleanly.
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().part(part_id).unwrap().pattern, slide_id);
+    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
     assert!(matches!(
-        app.project().pattern(slide_id).unwrap().kind,
-        PatternKind::Shift { source, .. } if source == up_id
+        app.project().node(slide_id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shift { .. },
+            main,
+            ..
+        } if main == up_id
     ));
 
-    // Swapping from the other direction (index 2, delta -1) produces the same swapped order.
+    // Swapping from the other direction (Slide, direction -1) produces the same swapped order.
     app.apply(Action::ReorderChain {
         site,
-        index: 2,
-        delta: -1,
+        stage: slide_id,
+        direction: -1,
     })
     .unwrap();
-    assert_eq!(app.project().part(part_id).unwrap().pattern, up_id);
+    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
     app.apply(Action::Undo).unwrap();
 
-    // Shared transform refusal: a second part reading `up_id` gives it 2 readers.
-    app.apply(Action::CreatePart {
-        name: "Mirror".into(),
-        pattern: up_id,
-        instrument: inst_id,
-        transpose: Some(0),
-        velocity_scale: Some(1.0),
+    // Shared transform refusal: adding `up_id` to launch slots gives it 2 readers.
+    app.apply(Action::AddLaunchable {
+        lane: lead_lane,
+        entry: Launchable::new(up_id),
     })
     .unwrap();
     let before_shared = app.project().clone();
     let err = app
         .apply(Action::ReorderChain {
             site,
-            index: 1,
-            delta: 1,
+            stage: up_id,
+            direction: 1,
         })
         .expect_err("reordering across a shared transform must fail cleanly");
     assert!(
@@ -3207,19 +3192,19 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     );
     assert_eq!(app.project(), &before_shared);
 
-    // Incompatible type refusal: chain is [Vals (0), Comb (1), CombUp (2)]; moving CombUp earlier
+    // Incompatible type refusal: chain is [Vals, Comb, CombUp]; moving CombUp earlier
     // below NotesFromValues cannot work because NotesFromValues expects Values, not Notes!
-    app.apply(Action::CreatePattern {
-        name: "Rhy".into(),
-        kind: PatternKind::Rhythm {
+    app.apply(Action::CreateNode {
+        name: Some("Rhy".into()),
+        body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
         },
     })
     .unwrap();
-    let rhy_id = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Vals".into(),
-        kind: PatternKind::Values {
+    let rhy_id = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Vals".into()),
+        body: NodeBody::Values {
             period: 4,
             unit: ValueUnit::Degrees,
             mode: ValueMode::Hold,
@@ -3236,44 +3221,55 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         },
     })
     .unwrap();
-    let vals_id = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Comb".into(),
-        kind: PatternKind::NotesFromValues {
-            values: vals_id,
-            rhythm: rhy_id,
-            degree_offset: 0,
-            velocity: 0.8,
-            gate: 0.75,
+    let vals_id = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Comb".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::NotesFromValues {
+                degree_offset: 0,
+                velocity: 0.8,
+                gate: 0.75,
+            },
+            bypassed: false,
+            main: vals_id,
+            side: vec![rhy_id],
         },
     })
     .unwrap();
-    let comb_id = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePart {
-        name: "CombPart".into(),
-        pattern: comb_id,
+    let comb_id = app.selected_node.unwrap();
+    app.apply(Action::CreateLane {
+        name: "CombLane".into(),
         instrument: inst_id,
-        transpose: Some(0),
-        velocity_scale: Some(1.0),
     })
     .unwrap();
-    let comb_part = app.project().parts.last().unwrap().id;
-    let comb_site = ChainSite::Part(comb_part);
+    let comb_lane = app.project().lanes.last().unwrap().id;
+    app.apply(Action::PlaceNode {
+        lane: comb_lane,
+        node: comb_id,
+        start_step: 0,
+        length_steps: 16,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    let comb_pl = app.project().lane(comb_lane).unwrap().placements[0].id;
+    let comb_site = ChainSite::Placement(comb_pl);
     app.apply(Action::Wrap {
         site: comb_site,
-        kind: PatternKind::Transpose {
-            source: comb_id,
-            semitones: 3,
-        },
+        transform: TransformOp::Transpose { semitones: 3 },
+        side: Vec::new(),
         name: Some("CombUp".into()),
     })
     .unwrap();
+    let comb_up_id = app.project().lane(comb_lane).unwrap().placements[0].node;
     let before_incompat = app.project().clone();
     assert!(
         app.apply(Action::ReorderChain {
             site: comb_site,
-            index: 2,
-            delta: -1,
+            stage: comb_up_id,
+            direction: -1,
         })
         .is_err(),
         "swapping Transpose below NotesFromValues must be rejected as type-incompatible"
@@ -3290,52 +3286,51 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     placed_synth(
         &mut app,
         "Lead",
-        vec![step_deg(0), Step::default(), step_deg(4), step_deg(2)],
+        vec![step_deg(0), rest(), step_deg(4), step_deg(2)],
     );
     placed_synth(&mut app, "Hats", vec![step_deg(0); 4]);
-    let lead_pat = app.project().parts[0].pattern;
-    let hats_part = app.project().parts[1].id;
-    let hats_pat = app.project().parts[1].pattern;
+    let lead_node = app.project().lanes[0].placements[0].node;
+    let hats_pl = app.project().lanes[1].placements[0].id;
 
-    // 1. ExtractRhythm & ExtractContour actions create valid patterns, select them, and undo/redo cleanly.
+    // 1. ExtractRhythm & ExtractContour actions create valid nodes, select them, and undo/redo cleanly.
     app.apply(Action::ExtractRhythm {
-        pattern: lead_pat,
+        source: lead_node,
         name: None,
     })
     .unwrap();
-    let rhy_id = app.selected_pattern.expect("extracted rhythm selected");
+    let rhy_id = app.selected_node.expect("extracted rhythm selected");
     assert_eq!(
-        app.project().pattern(rhy_id).unwrap().kind,
-        PatternKind::Rhythm {
+        app.project().node(rhy_id).unwrap().body,
+        NodeBody::Rhythm {
             steps: vec![true, false, true, true],
         }
     );
-    let rhy_name_1 = app.project().pattern(rhy_id).unwrap().name.clone();
+    let rhy_name_1 = app.project().node(rhy_id).unwrap().display_name();
     app.apply(Action::ExtractRhythm {
-        pattern: lead_pat,
+        source: lead_node,
         name: None,
     })
     .unwrap();
-    let rhy_id_2 = app.selected_pattern.unwrap();
+    let rhy_id_2 = app.selected_node.unwrap();
     assert_ne!(
-        app.project().pattern(rhy_id_2).unwrap().name,
+        app.project().node(rhy_id_2).unwrap().display_name(),
         rhy_name_1,
         "repeated auto-named extraction must pick a unique name"
     );
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().pattern(rhy_id_2).is_none());
+    assert!(app.project().node(rhy_id_2).is_none());
 
     app.apply(Action::ExtractContour {
-        pattern: lead_pat,
+        source: lead_node,
         name: Some("Lead Contour".into()),
     })
     .unwrap();
-    let contour_id = app.selected_pattern.expect("extracted contour selected");
-    let contour = app.project().pattern(contour_id).unwrap();
-    assert_eq!(contour.name, "Lead Contour");
+    let contour_id = app.selected_node.expect("extracted contour selected");
+    let contour = app.project().node(contour_id).unwrap();
+    assert_eq!(contour.name_str(), Some("Lead Contour"));
     assert!(matches!(
-        &contour.kind,
-        PatternKind::Values {
+        &contour.body,
+        NodeBody::Values {
             period: 4,
             unit: ValueUnit::Degrees,
             mode: ValueMode::Hold,
@@ -3343,19 +3338,19 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         } if points.len() == 3
     ));
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().pattern(contour_id).is_none());
+    assert!(app.project().node(contour_id).is_none());
     app.apply(Action::Redo).unwrap();
-    assert!(app.project().pattern(contour_id).is_some());
+    assert!(app.project().node(contour_id).is_some());
 
     // 2. Capture at bar 9 (step 128): strictly periodic Lead normalizes offset_steps 128 -> 0,
     // while Chance-wrapped Hats preserves exact offset_steps == 128.
     app.apply(Action::Wrap {
-        site: ChainSite::Part(hats_part),
-        kind: PatternKind::Chance {
-            source: hats_pat,
+        site: ChainSite::Placement(hats_pl),
+        transform: TransformOp::Chance {
             probability: 0.75,
             seed: 1,
         },
+        side: Vec::new(),
         name: Some("HatsChance".into()),
     })
     .unwrap();
@@ -3376,24 +3371,26 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     let hats_item = chorus.items[1].as_play().unwrap();
     assert_eq!(
         lead_item.offset_steps, 0,
-        "periodic 4-step pattern captured at step 128 normalizes 128 % 4 -> 0"
+        "periodic 4-step node captured at step 128 normalizes 128 % 4 -> 0"
     );
     assert_eq!(
         hats_item.offset_steps, 128,
-        "Chance pattern preserves exact time-hashed offset_steps == 128"
+        "Chance node preserves exact time-hashed offset_steps == 128"
     );
 
     // 3. Detail::Placement normalizes displayed section-clock Offset modulo period for periodic
-    // patterns (10 % 4 -> +2 steps) while keeping non-periodic Chance exact (+128 steps).
+    // nodes (10 % 4 -> +2 steps) while keeping non-periodic Chance exact (+128 steps).
     let lead_item_id = lead_item.id;
     let hats_item_id = hats_item.id;
     app.apply(Action::UpdatePlacement {
         placement: lead_item_id,
+        node: None,
         start_step: None,
         length_steps: None,
-        part: None,
         phase: Some(PhaseMode::Section),
         offset_steps: Some(10),
+        context: None,
+        voice: None,
     })
     .unwrap();
     let offset_display = |app: &mut App, id: Id| -> String {
@@ -3421,7 +3418,6 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
     let lead_lane = app.project().lanes[0].id;
-    let lead_part = app.project().parts[0].id;
 
     // Create a 4-bar section `Verse` at bar 1 and place a second instance at bar 5.
     app.apply(Action::CreateSection {
@@ -3510,10 +3506,13 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
 
     // 4. `w` opens the transform wrap authoring draft directly from Arrange without switching decks!
     app.set_arrange_cursor(Some(lead_lane), 0);
-    let pat_before = app.project().part(lead_part).unwrap().pattern;
+    let node_before = app.project().section(verse_id).unwrap().items[0]
+        .as_play()
+        .unwrap()
+        .node;
     app.press_keys(["w"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
-    // Choose Transpose (`t`), set semitones to `+5`, accept -> wraps Lead's chain in place!
+    // Choose Transpose (`t`), set semitones to `+5`, accept -> wraps the block's chain in place!
     app.press_keys([
         cadence_app::KeyStep::stroke("t"),
         cadence_app::KeyStep::text("5"),
@@ -3522,14 +3521,18 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
-    let pat_after = app.project().part(lead_part).unwrap().pattern;
-    assert_ne!(pat_after, pat_before);
+    let node_after = app.project().section(verse_id).unwrap().items[0]
+        .as_play()
+        .unwrap()
+        .node;
+    assert_ne!(node_after, node_before);
     assert!(matches!(
-        app.project().pattern(pat_after).unwrap().kind,
-        PatternKind::Transpose {
-            source,
-            semitones: 5
-        } if source == pat_before
+        app.project().node(node_after).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 5 },
+            main,
+            ..
+        } if main == node_before
     ));
 
     // 5. `D` in Arrange Edit detaches the covering section instance back into Song placements.
@@ -3555,22 +3558,12 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    placed_kit(&mut app, "Kick", vec![step_midi(36), Step::default()]);
+    placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
     let kit_id = app.project().instruments[0].id;
     let kit_name = app.project().instrument(kit_id).unwrap().name.clone();
     placed_synth(&mut app, "Bass", vec![step_deg(0), step_deg(2)]);
-    placed_on_inst(
-        &mut app,
-        "Hats",
-        kit_id,
-        vec![Step::default(), step_midi(42)],
-    );
-    placed_on_inst(
-        &mut app,
-        "Clap",
-        kit_id,
-        vec![Step::default(), step_midi(39)],
-    );
+    placed_on_inst(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
+    placed_on_inst(&mut app, "Clap", kit_id, vec![rest(), step_midi(39)]);
 
     // Lanes are [Kick, Hats, Clap, Bass] (3 lanes share `kit_id`, Bass is standalone).
     let kick_lane = app.project().lanes[0].id;
@@ -3706,7 +3699,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 }
 
 #[test]
-fn detail_part_edit_mode_j_k_reorders_chain_and_refuses_shared_transforms() {
+fn detail_lane_edit_mode_j_k_reorders_chain_and_refuses_shared_transforms() {
     use cadence_app::ControlTarget;
 
     let mut app = empty_app();
@@ -3715,85 +3708,91 @@ fn detail_part_edit_mode_j_k_reorders_chain_and_refuses_shared_transforms() {
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let part_id = app.project().parts[0].id;
-    let motif_id = app.project().parts[0].pattern;
+    let lane_id = app.project().lanes[0].id;
+    let pl_id = app.project().lanes[0].placements[0].id;
+    let motif_id = app.project().lanes[0].placements[0].node;
     let inst_id = app.project().instruments[0].id;
-    let site = ChainSite::Part(part_id);
+    let site = ChainSite::Placement(pl_id);
 
     app.apply(Action::Wrap {
         site,
-        kind: PatternKind::Transpose {
-            source: motif_id,
-            semitones: 2,
-        },
+        transform: TransformOp::Transpose { semitones: 2 },
+        side: Vec::new(),
         name: Some("Up".into()),
     })
     .unwrap();
-    let up_id = app.project().part(part_id).unwrap().pattern;
+    let up_id = app.project().lanes[0].placements[0].node;
     app.apply(Action::Wrap {
         site,
-        kind: PatternKind::Shift {
-            source: up_id,
-            steps: 1,
-        },
+        transform: TransformOp::Shift { steps: 1 },
+        side: Vec::new(),
         name: Some("Slide".into()),
     })
     .unwrap();
-    let slide_id = app.project().part(part_id).unwrap().pattern;
+    let slide_id = app.project().lanes[0].placements[0].node;
 
-    app.open_part(part_id).unwrap();
+    app.open_lane(lane_id).unwrap();
     // Move control cursor onto the `Up` chain row (chain order: [Motif, Up, Slide]).
     let up_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::Chain { pattern, .. } if pattern == up_id))
+        .position(|c| matches!(c.target, ControlTarget::Chain { node, .. } if node == up_id))
         .expect("Up chain row");
     app.select_control(up_row);
 
     // Enter Mode::Edit and press `J` (Shift+j) to move `Up` down past `Slide` -> [Motif, Slide, Up].
     app.press_keys(["e", "J"]).unwrap();
-    assert_eq!(app.project().part(part_id).unwrap().pattern, up_id);
+    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
     assert_eq!(
         app.project().chain(up_id),
         vec![motif_id, slide_id, up_id],
-        "`J` in DetailPart Edit must move Up later in chain"
+        "`J` in Detail::Lane Edit must move Up later in chain"
     );
     // Selection must track the moved `Up` row!
     assert!(
         matches!(
             app.control_descriptors()[app.control_cursor].target,
-            ControlTarget::Chain { pattern, .. } if pattern == up_id
+            ControlTarget::Chain { node, .. } if node == up_id
         ),
         "control_cursor must track moved Up row"
     );
 
     // Press `K` (Shift+k) to move `Up` back up above `Slide` -> [Motif, Up, Slide].
     app.press_keys(["K"]).unwrap();
-    assert_eq!(app.project().part(part_id).unwrap().pattern, slide_id);
+    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
     assert_eq!(
         app.project().chain(slide_id),
         vec![motif_id, up_id, slide_id]
     );
     assert!(matches!(
         app.control_descriptors()[app.control_cursor].target,
-        ControlTarget::Chain { pattern, .. } if pattern == up_id
+        ControlTarget::Chain { node, .. } if node == up_id
     ));
 
-    // Share `up_id` with a second part, return to `part_id` on `up_id` in Edit mode:
+    // Share `up_id` with a second lane placement, return to `lane_id` on `up_id` in Edit mode:
     // `J` refuses cleanly without mutating the project.
-    app.apply(Action::CreatePart {
+    app.apply(Action::CreateLane {
         name: "Mirror".into(),
-        pattern: up_id,
         instrument: inst_id,
-        transpose: Some(0),
-        velocity_scale: Some(1.0),
     })
     .unwrap();
-    app.open_part(part_id).unwrap();
+    let mirror_lane = app.project().lanes.last().unwrap().id;
+    app.apply(Action::PlaceNode {
+        lane: mirror_lane,
+        node: up_id,
+        start_step: 0,
+        length_steps: 16,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    app.open_lane(lane_id).unwrap();
     let up_row_shared = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::Chain { pattern, .. } if pattern == up_id))
+        .position(|c| matches!(c.target, ControlTarget::Chain { node, .. } if node == up_id))
         .expect("Up chain row");
     app.select_control(up_row_shared);
     app.press_keys(["e"]).unwrap();
@@ -3815,9 +3814,9 @@ fn edit_section_draft_edits_section_harmony_field() {
 
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 8 }).unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Lift Chords".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Lift Chords".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 32,
             mode: ValueMode::Hold,
@@ -3834,7 +3833,7 @@ fn edit_section_draft_edits_section_harmony_field() {
         },
     })
     .unwrap();
-    let lift_id = app.selected_pattern.unwrap();
+    let lift_id = app.selected_node.unwrap();
 
     app.apply(Action::CreateSection {
         name: "Chorus".into(),
@@ -3843,9 +3842,12 @@ fn edit_section_draft_edits_section_harmony_field() {
     })
     .unwrap();
     let chorus_id = app.project().sections[0].id;
-    assert_eq!(app.project().section(chorus_id).unwrap().harmony, None);
+    assert_eq!(
+        app.project().section(chorus_id).unwrap().conductor.harmony,
+        None
+    );
 
-    // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Harmony field as 4th step.
+    // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
     app.open_deck(DeckKind::Arrange).unwrap();
     app.arrange_ui.step = 0;
     app.press_keys(["r"]).unwrap();
@@ -3858,14 +3860,14 @@ fn edit_section_draft_edits_section_harmony_field() {
         wf_view.fields
     );
 
-    // Accept Name, Start, Duration, then move down (`j`) to "Lift Chords" and Enter to submit!
-    app.press_keys(["Enter", "Enter", "Enter", "j", "Enter"])
+    // Accept Name, Start, Duration, Key, then move down (`j`) to "Lift Chords" and Ctrl+Enter to submit!
+    app.press_keys(["Enter", "Enter", "Enter", "Enter", "j", "Ctrl+Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert_eq!(
-        app.project().section(chorus_id).unwrap().harmony,
+        app.project().section(chorus_id).unwrap().conductor.harmony,
         Some(lift_id),
-        "EDIT SECTION draft must persist chosen Degrees pattern on Section.harmony"
+        "EDIT SECTION draft must persist chosen Degrees node on Section.conductor.harmony"
     );
     let snap = AudioSnapshot::default();
     let frame = app.frame_view(&snap, "ready");
@@ -3883,31 +3885,29 @@ fn edit_section_draft_edits_section_harmony_field() {
     );
 
     // Re-open EDIT SECTION (`r`) and clear harmony back to None (`n` shortcut) cleanly.
-    app.press_keys(["r", "Enter", "Enter", "Enter", "n"])
+    app.press_keys(["r", "Enter", "Enter", "Enter", "Enter", "n", "Ctrl+Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
-    assert_eq!(app.project().section(chorus_id).unwrap().harmony, None);
+    assert_eq!(
+        app.project().section(chorus_id).unwrap().conductor.harmony,
+        None
+    );
 }
 
 #[test]
 fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 8 }).unwrap();
-    placed_kit(&mut app, "Kick", vec![step_midi(36), Step::default()]);
+    placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
     let kit_id = app.project().instruments[0].id;
-    placed_on_inst(
-        &mut app,
-        "Hats",
-        kit_id,
-        vec![Step::default(), step_midi(42)],
-    );
+    placed_on_inst(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
     placed_synth(
         &mut app,
         "Lead",
-        vec![step_deg(0), Step::default(), step_deg(4), step_deg(2)],
+        vec![step_deg(0), rest(), step_deg(4), step_deg(2)],
     );
     let lead_lane = app.project().lanes[2].id;
-    let lead_pat = app.project().parts[2].pattern;
+    let lead_node = app.project().lanes[2].placements[0].node;
     let kick_lane = app.project().lanes[0].id;
 
     app.apply(Action::CreateSection {
@@ -3969,9 +3969,9 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     app.press_keys(["Esc"]).unwrap();
 
     app.open_deck(DeckKind::Bank).unwrap();
-    app.apply(Action::AddLanePart {
+    app.apply(Action::AddLaunchable {
         lane: lead_lane,
-        entry: LanePart::new(app.project().parts[2].id),
+        entry: Launchable::new(lead_node),
     })
     .unwrap();
     app.view_state.bank_lane_idx = 2;
@@ -3980,46 +3980,37 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(Action::SelectPattern { pattern: lead_pat })
-        .unwrap();
+    app.apply(Action::SelectNode { node: lead_node }).unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
-    // 4. Extract Rhythm from Pattern & Extract Contour from Pattern via Palette.
-    app.apply(Action::SelectPattern { pattern: lead_pat })
-        .unwrap();
+    // 4. Extract Rhythm from Node & Extract Contour from Node via Palette.
+    app.apply(Action::SelectNode { node: lead_node }).unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
-    let pats_before = app.project().patterns.len();
+    let nodes_before = app.project().nodes.len();
     run_palette(
         &mut app,
-        "Extract Rhythm from Pattern",
-        "Extract Rhythm from Pattern",
+        "Extract Rhythm from Node",
+        "Extract Rhythm from Node",
     );
-    assert_eq!(app.project().patterns.len(), pats_before + 1);
+    assert_eq!(app.project().nodes.len(), nodes_before + 1);
     assert!(matches!(
-        app.project()
-            .pattern(app.selected_pattern.unwrap())
-            .unwrap()
-            .kind,
-        PatternKind::Rhythm { .. }
+        app.project().node(app.selected_node.unwrap()).unwrap().body,
+        NodeBody::Rhythm { .. }
     ));
 
-    app.apply(Action::SelectPattern { pattern: lead_pat })
-        .unwrap();
+    app.apply(Action::SelectNode { node: lead_node }).unwrap();
     run_palette(
         &mut app,
-        "Extract Contour from Pattern",
-        "Extract Contour from Pattern",
+        "Extract Contour from Node",
+        "Extract Contour from Node",
     );
-    assert_eq!(app.project().patterns.len(), pats_before + 2);
+    assert_eq!(app.project().nodes.len(), nodes_before + 2);
     assert!(matches!(
-        app.project()
-            .pattern(app.selected_pattern.unwrap())
-            .unwrap()
-            .kind,
-        PatternKind::Values {
+        app.project().node(app.selected_node.unwrap()).unwrap().body,
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             ..
         }
@@ -4065,7 +4056,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // Opening `np` immediately defaults to full 16-bar song (Start: 1, Duration: 16).
     app.press_keys(["n", "p"]).unwrap();
-    let view = app.authoring_view().expect("NEW PLACED PART draft");
+    let view = app.authoring_view().expect("NEW PLACED LANE draft");
     let start_val = view
         .fields
         .iter()
@@ -4098,7 +4089,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 }
 
 #[test]
-fn new_placed_part_supports_shared_kit_defaults_new_notes_filters_kits_and_leads_create_menu() {
+fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads_create_menu() {
     use cadence_app::drafts::DraftField;
     use cadence_core::presets::{InstrumentPreset, PresetCatalog};
     use cadence_core::rack::RackPatch;
@@ -4121,24 +4112,23 @@ fn new_placed_part_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         fx_dir,
     ]));
 
-    // 1. `p Placed part` is #1 in the `n` Create Menu, so `n` + `Enter` opens `NEW PLACED PART`.
+    // 1. `p Placed lane` is #1 in the `n` Create Menu, so `n` + `Enter` opens `NEW PLACED LANE`.
     app.press_keys(["n"]).unwrap();
     let menu = app.authoring_view().expect("Create menu");
     assert_eq!(menu.selected, Some(0));
     assert_eq!(menu.candidates[0].key, Some('p'));
-    assert_eq!(menu.candidates[0].label, "Placed part");
+    assert_eq!(menu.candidates[0].label, "Placed lane");
     app.press_keys(["Enter"]).unwrap();
-    let draft_view = app.authoring_view().expect("NEW PLACED PART opened");
-    assert_eq!(draft_view.title, "NEW PLACED PART");
+    let draft_view = app.authoring_view().expect("NEW PLACED LANE opened");
+    assert_eq!(draft_view.title, "NEW PLACED LANE");
 
     // 2. Create 1st lane (`Kick`) using a Kit preset (`TR-909 Synth`) and verify KitSource filtering.
     app.press_keys([
         cadence_app::KeyStep::text("Kick"),
-        cadence_app::KeyStep::stroke("Enter"), // Name -> Pattern (+ New Notes)
-        cadence_app::KeyStep::stroke("Enter"), // Pattern -> PatternName ("Kick motif")
-        cadence_app::KeyStep::stroke("Enter"), // PatternName -> PatternLength (16)
-        cadence_app::KeyStep::stroke("Enter"), // PatternLength -> Instrument (+ New)
-        cadence_app::KeyStep::stroke("Enter"), // Instrument -> InstrumentName ("Kick sound")
+        cadence_app::KeyStep::stroke("Enter"), // Name -> Node (+ New Notes (inline))
+        cadence_app::KeyStep::stroke("Enter"), // Node -> NodeLength (16)
+        cadence_app::KeyStep::stroke("Enter"), // NodeLength -> Instrument (+ New)
+        cadence_app::KeyStep::stroke("Enter"), // Instrument -> InstrumentName ("Kick")
         cadence_app::KeyStep::stroke("Enter"), // InstrumentName -> InstrumentKind
         cadence_app::KeyStep::stroke("d"),     // Kit / Multi-Zone -> KitSource
     ])
@@ -4169,39 +4159,35 @@ fn new_placed_part_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
     // Leave step insert back to Normal before creating the second lane.
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. Open `np` again with `Kick motif` already present: Note material MUST default to `+ New Notes`!
+    // 3. Open `np` again with Kick's node already present: Note material MUST default to `+ New Notes (inline)`!
     app.press_keys(["n", "p"]).unwrap();
-    let second_view = app.authoring_view().expect("2nd NEW PLACED PART");
-    let pattern_field = second_view
+    let second_view = app.authoring_view().expect("2nd NEW PLACED LANE");
+    let node_field = second_view
         .fields
         .iter()
         .find(|f| f.label == "Note material")
         .expect("Note material field");
-    assert_eq!(pattern_field.value, "+ New Notes");
+    assert_eq!(node_field.value, "+ New Notes (inline)");
 
     // Create 2nd lane (`Hats`) sharing the existing Kit across overlapping bars 1..=16.
     app.press_keys([
         cadence_app::KeyStep::text("Hats"),
-        cadence_app::KeyStep::stroke("Enter"), // Name -> Pattern (+ New Notes)
-        cadence_app::KeyStep::stroke("Enter"), // Pattern -> PatternName ("Hats motif")
-        cadence_app::KeyStep::stroke("Enter"), // PatternName -> PatternLength (16)
-        cadence_app::KeyStep::stroke("Enter"), // PatternLength -> Instrument (+ New)
-        cadence_app::KeyStep::stroke("k"),     // Pick existing Kit ("Kick sound")
+        cadence_app::KeyStep::stroke("Enter"), // Name -> Node (+ New Notes (inline))
+        cadence_app::KeyStep::stroke("Enter"), // Node -> NodeLength (16)
+        cadence_app::KeyStep::stroke("Enter"), // NodeLength -> Instrument (+ New)
+        cadence_app::KeyStep::stroke("k"),     // Pick existing Kit ("Kick")
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
     assert_eq!(app.project().lanes.len(), 2);
     assert_eq!(app.project().lanes[1].name, "Hats");
     assert_eq!(app.project().instruments.len(), 1);
-    let hats_placement = &app.project().lanes[1].placements[0];
+    let hats_lane = &app.project().lanes[1];
+    assert_eq!(hats_lane.instrument, kit_inst_id);
+    let hats_placement = &hats_lane.placements[0];
     assert_eq!(hats_placement.start_step, 0);
     assert_eq!(hats_placement.length_steps, 256);
-    let hats_part = app.project().part(hats_placement.part).unwrap();
-    assert_eq!(hats_part.instrument, kit_inst_id);
-    assert_eq!(
-        app.project().pattern(hats_part.pattern).unwrap().name,
-        "Hats motif"
-    );
+    assert_eq!(app.project().node(hats_placement.node).unwrap().name, None);
     app.project().validate().unwrap();
 }
 
@@ -4211,7 +4197,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
 
     let mut app = empty_app();
 
-    // 1. Workflow (`NEW PLACED PART`): footer & mode hints advertise `Ctrl+Enter commit`.
+    // 1. Workflow (`NEW PLACED LANE`): footer & mode hints advertise `Ctrl+Enter commit`.
     app.press_keys(["n", "p"]).unwrap();
     let view = app.authoring_view().expect("workflow view");
     assert!(view.hints.contains(&("Ctrl+Enter", "commit")));
@@ -4228,7 +4214,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     assert!(err_view.error.is_some());
     assert!(app.project().lanes.is_empty());
 
-    // Valid name + Ctrl+Enter from field 1 commits the entire 6-object PlacedPart graph at once!
+    // Valid name + Ctrl+Enter from field 1 commits the entire PlacedLane graph at once!
     app.press_keys([
         cadence_app::KeyStep::text("Bass"),
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
@@ -4237,20 +4223,20 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     assert!(!app.is_authoring());
     assert_eq!(app.project().lanes.len(), 1);
     assert_eq!(app.project().lanes[0].name, "Bass");
-    assert_eq!(app.project().parts[0].name, "Bass");
-    assert_eq!(app.project().patterns[0].name, "Bass motif");
-    assert_eq!(app.project().instruments[0].name, "Bass sound");
+    assert_eq!(app.project().nodes.len(), 1);
+    assert_eq!(app.project().nodes[0].name, None);
+    assert_eq!(app.project().instruments[0].name, "Bass");
     app.press_keys(["Esc"]).unwrap(); // exit Step Insert
 
-    // 2. Authoring (`NEW PATTERN` via `nn`): empty name stops on `Name`, valid name commits in one chord!
+    // 2. Authoring (`NEW NODE` via `nn`): clearing prefilled name stops on `Name`, valid name commits in one chord!
     app.press_keys(["n", "n"]).unwrap();
-    let pat_view = app.authoring_view().expect("pattern authoring view");
-    assert!(pat_view.hints.contains(&("Ctrl+Enter", "commit")));
-    app.press_keys(["Ctrl+Enter"]).unwrap();
+    let node_view = app.authoring_view().expect("node authoring view");
+    assert!(node_view.hints.contains(&("Ctrl+Enter", "commit")));
+    app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
     assert!(app.is_authoring());
-    let pat_err = app.authoring_view().expect("pattern draft stays open");
-    assert_eq!(pat_err.field, DraftField::Name);
-    assert!(pat_err.error.is_some());
+    let node_err = app.authoring_view().expect("node draft stays open");
+    assert_eq!(node_err.field, DraftField::Name);
+    assert!(node_err.error.is_some());
 
     app.press_keys([
         cadence_app::KeyStep::text("ArpLine"),
@@ -4258,7 +4244,11 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     ])
     .unwrap();
     assert!(!app.is_authoring());
-    assert!(app.project().patterns.iter().any(|p| p.name == "ArpLine"));
+    assert!(app
+        .project()
+        .nodes
+        .iter()
+        .any(|n| n.name_str() == Some("ArpLine")));
 }
 
 #[test]
@@ -4404,7 +4394,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     };
     assert_eq!(
         placement_title(&app),
-        "PLACEMENT Lead · Lead · B08.4 (pickup -4s · every Chorus)"
+        "PLACEMENT Notes · Lead · B08.4 (pickup -4s · every Chorus)"
     );
     assert_eq!(
         starts_display(&app),
@@ -4423,7 +4413,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(app.project().sections[0].items[0].start_step(), -16);
     assert_eq!(
         placement_title(&app),
-        "PLACEMENT Lead · Lead · B08 (pickup -16s · every Chorus)"
+        "PLACEMENT Notes · Lead · B08 (pickup -16s · every Chorus)"
     );
     assert_eq!(
         starts_display(&app),
@@ -4445,7 +4435,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(app.project().sections[0].items[0].start_step(), 0);
     assert_eq!(
         placement_title(&app),
-        "PLACEMENT Lead · Lead · B09 · every Chorus"
+        "PLACEMENT Notes · Lead · B09 · every Chorus"
     );
     assert_eq!(starts_display(&app), "bar 9 · step 1 (Chorus bar 1)");
 
@@ -4464,7 +4454,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     app.press_keys(["e", "h", "Esc"]).unwrap();
     assert_eq!(
         placement_title(&app),
-        "PLACEMENT Lead · Lead · B08.4 (pickup -4s · this Chorus's own)"
+        "PLACEMENT Notes · Lead · B08.4 (pickup -4s · this Chorus's own)"
     );
     assert_eq!(
         starts_display(&app),
@@ -4476,7 +4466,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         placement: song_pl_id,
     })
     .unwrap();
-    assert_eq!(placement_title(&app), "PLACEMENT Lead · Lead · B01");
+    assert_eq!(placement_title(&app), "PLACEMENT Notes · Lead · B01");
     assert_eq!(starts_display(&app), "bar 1 · step 1");
 
     // Duplicate (`d`) and yank/paste (`y`, `p`) on a section block succeed into tail territory
@@ -4488,11 +4478,13 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     // Shrink Chorus item to 4 bars at bars 13..=16 (local 64..128), then duplicate into bars 17..=20 (tail!).
     app.apply(Action::UpdatePlacement {
         placement: sec_item_id,
+        node: None,
         start_step: Some(192),
         length_steps: Some(64),
-        part: None,
         phase: None,
         offset_steps: None,
+        context: None,
+        voice: None,
     })
     .unwrap();
     app.set_arrange_cursor(Some(lead_lane), 192);
@@ -4588,7 +4580,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
 
 #[test]
 fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
-    use cadence_core::material::{InstrumentInstance, Lane, Part, Pattern, PatternKind, Placement};
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, VoiceSlots};
     use cadence_core::mixer::{Channel, ChannelKind};
     use cadence_core::music::Pitch;
     use cadence_core::rack::{RackPatch, RackZone};
@@ -4617,27 +4609,21 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
             ..RackPatch::default_synth()
         },
     });
-    project.patterns.push(Pattern {
-        id: 3,
-        name: "Beat".into(),
-        kind: PatternKind::Notes {
-            steps: vec![Step::default(); 16],
+    project.nodes.push(Node::named(
+        3,
+        "Beat",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: Vec::new(),
         },
-    });
-    project.parts.push(Part {
-        id: 4,
-        name: "Beat".into(),
-        pattern: 3,
-        instrument: 2,
-        transpose: 0,
-        velocity_scale: 1.0,
-        parameter_links: Vec::new(),
-    });
+    ));
     project.lanes.push(Lane {
         id: 5,
         name: "Drums".into(),
-        parts: Vec::new(),
-        placements: vec![Placement::new(6, 4, 0, 16)],
+        instrument: 2,
+        voice: VoiceSlots::default(),
+        launch: Vec::new(),
+        placements: vec![Placement::new(6, 3, 0, 16)],
     });
 
     let mut app = App::new_in_memory(project, "unnamed-kit.json".into()).unwrap();
@@ -4649,13 +4635,13 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
     assert_eq!(app.note_octave(), 2);
     app.press_keys(["Esc"]).unwrap();
 
-    // Entering Step Insert on the kit pattern writes fixed Pitch::Midi(36), not a scale degree.
+    // Entering Step Insert on the kit node writes fixed Pitch::Midi(36), not a scale degree.
     app.press_keys(["g", "p", "i", "z", "Esc"]).unwrap();
-    let PatternKind::Notes { steps } = &app.project().pattern(3).unwrap().kind else {
-        panic!("expected Notes pattern");
+    let NodeBody::Notes { events, .. } = &app.project().node(3).unwrap().body else {
+        panic!("expected Notes node");
     };
-    assert!(steps[0].active);
-    assert_eq!(steps[0].pitch, Pitch::Midi(36));
+    let step0 = events.iter().find(|e| e.step == 0).expect("step 0 note");
+    assert_eq!(step0.pitch, Pitch::Midi(36));
 }
 
 #[test]
@@ -4673,33 +4659,24 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     placed_synth(
         &mut app,
         "Lead",
-        vec![step_deg(0), Step::default(), step_deg(2), Step::default()],
+        vec![step_deg(0), rest(), step_deg(2), rest()],
     );
     let lead_lane = app.project().lanes[0].id;
-    let lead_inst = app.project().instruments[0].id;
-    let main_part = app.project().parts[0].id;
+    let main_node = app.project().lanes[0].placements[0].node;
 
-    // Create an alternate Hook part on the same instrument for live launching.
-    app.apply(Action::CreatePattern {
-        name: "Hook Motif".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step_deg(7), Step::default(), step_deg(4), Step::default()],
+    // Create an alternate Hook node for live launching on Lead.
+    app.apply(Action::CreateNode {
+        name: Some("Hook".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 8), NoteEvent::degree(2, 5)],
         },
     })
     .unwrap();
-    let hook_pattern = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePart {
-        name: "Hook".into(),
-        pattern: hook_pattern,
-        instrument: lead_inst,
-        transpose: None,
-        velocity_scale: None,
-    })
-    .unwrap();
-    let hook_part = app.project().parts.last().unwrap().id;
-    app.apply(Action::AddLanePart {
+    let hook_node = app.selected_node.unwrap();
+    app.apply(Action::AddLaunchable {
         lane: lead_lane,
-        entry: LanePart::new(hook_part),
+        entry: Launchable::new(hook_node),
     })
     .unwrap();
 
@@ -4713,7 +4690,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     app.advance(81);
     app.apply(Action::Launch {
         lane: lead_lane,
-        part: LanePart::new(hook_part),
+        entry: Launchable::new(hook_node),
         at: None,
     })
     .unwrap();
@@ -4764,21 +4741,29 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     assert_eq!(
         placements
             .iter()
-            .map(|p| (p.part, p.start_step, p.length_steps, p.offset_steps))
+            .map(|p| (p.node, p.start_step, p.length_steps, p.offset_steps))
             .collect::<Vec<_>>(),
         vec![
-            (main_part, 0, 32, 0),
-            (hook_part, 32, 48, 0),
-            (main_part, 80, 432, 0),
+            (main_node, 0, 32, 0),
+            (hook_node, 32, 48, 0),
+            (main_node, 80, 432, 0),
         ],
         "kept take range must align to exact song bar boundaries B03..=B05 with zero offset drift"
     );
 
     let score = app.project().compile().unwrap();
-    assert_eq!(score.step_events(0)[0].part_id, Some(main_part));
-    assert_eq!(score.step_events(32)[0].part_id, Some(hook_part));
-    assert_eq!(score.step_events(64)[0].part_id, Some(hook_part));
-    assert_eq!(score.step_events(80)[0].part_id, Some(main_part));
+    let origin_node_at = |step: u32| -> Id {
+        score
+            .provenance
+            .iter()
+            .find(|o| o.lane == lead_lane && o.song_step == step)
+            .expect("provenance at step")
+            .node
+    };
+    assert_eq!(origin_node_at(0), main_node);
+    assert_eq!(origin_node_at(32), hook_node);
+    assert_eq!(origin_node_at(64), hook_node);
+    assert_eq!(origin_node_at(80), main_node);
 
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bars, 32);
@@ -4795,40 +4780,31 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
     placed_synth(
         &mut app,
         "Lead",
-        vec![step_deg(0), Step::default(), step_deg(4), Step::default()],
+        vec![step_deg(0), rest(), step_deg(4), rest()],
     );
     placed_synth(
         &mut app,
         "Bass",
-        vec![step_deg(0), Step::default(), step_deg(2), Step::default()],
+        vec![step_deg(0), rest(), step_deg(2), rest()],
     );
     let lead_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[1].id;
-    let lead_inst = app.project().instruments[0].id;
     let lead_ch = app.project().instruments[0].channel;
     let bass_ch = app.project().instruments[1].channel;
 
-    // Second part on Lead and two sections (Verse 0..64, Chorus 64..128).
-    app.apply(Action::CreatePattern {
-        name: "Lead Alt".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step_deg(7), Step::default(), step_deg(5), Step::default()],
+    // Second launchable node on Lead and two sections (Verse 0..64, Chorus 64..128).
+    app.apply(Action::CreateNode {
+        name: Some("Lead Alt".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 8), NoteEvent::degree(2, 6)],
         },
     })
     .unwrap();
-    let alt_pat = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePart {
-        name: "LeadAlt".into(),
-        pattern: alt_pat,
-        instrument: lead_inst,
-        transpose: None,
-        velocity_scale: None,
-    })
-    .unwrap();
-    let alt_part = app.project().parts.last().unwrap().id;
-    app.apply(Action::AddLanePart {
+    let alt_node = app.selected_node.unwrap();
+    app.apply(Action::AddLaunchable {
         lane: lead_lane,
-        entry: LanePart::new(alt_part),
+        entry: Launchable::new(alt_node),
     })
     .unwrap();
     app.apply(Action::CreateSection {
@@ -4853,7 +4829,7 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
     // Queue a bar-boundary lane launch, section jump, and lane mute (all waiting for step 16).
     app.apply(Action::Launch {
         lane: lead_lane,
-        part: LanePart::new(alt_part),
+        entry: Launchable::new(alt_node),
         at: None,
     })
     .unwrap();

@@ -159,7 +159,7 @@ impl App {
         let seg =
             cadence_core::timeline::Segment::new(at, (bar * 16) as u64, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
-        self.live.enqueue(
+        let pending_id = self.live.enqueue(
             at,
             cadence_core::live::Change::Timeline { segment: seg },
             label.clone(),
@@ -167,7 +167,7 @@ impl App {
         let landed = self.live.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
-        self.status = self.describe_landing(&label);
+        self.status = self.describe_landing(&label, pending_id);
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -261,23 +261,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{PatternType, Project};
+    use cadence_core::material::{NodeType, Project};
 
     #[test]
     fn apply_cue_bar_exits_solo_audition_symmetrically_with_cue_song() {
         let project = Project::demo();
-        let note_pat = project
-            .patterns
+        let note_node = project
+            .nodes
             .iter()
-            .find(|p| project.pattern_type(p.id).ok() == Some(PatternType::Notes))
-            .expect("demo note pattern")
+            .find(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
+            .expect("demo note node")
             .id;
 
         let mut via_cue_bar =
             App::new_in_memory(project.clone(), "cue-bar-audition.json".into()).unwrap();
         via_cue_bar
             .apply(Action::Audition {
-                pattern: note_pat,
+                node: note_node,
                 length: None,
             })
             .unwrap();
@@ -309,7 +309,7 @@ mod tests {
             App::new_in_memory(project, "cue-song-audition.json".into()).unwrap();
         via_cue_song
             .apply(Action::Audition {
-                pattern: note_pat,
+                node: note_node,
                 length: None,
             })
             .unwrap();

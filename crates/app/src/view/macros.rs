@@ -13,11 +13,16 @@ pub enum MacroTargetKind {
     Effect,
     Channel,
     Send,
+    Macro,
+    Node,
+    Lane,
+    Song,
+    Section,
 }
 
 impl MacroTargetKind {
     /// All macro target kinds in canonical display order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Rack,
         Self::Zone,
         Self::Module,
@@ -25,6 +30,11 @@ impl MacroTargetKind {
         Self::Effect,
         Self::Channel,
         Self::Send,
+        Self::Macro,
+        Self::Node,
+        Self::Lane,
+        Self::Song,
+        Self::Section,
     ];
 
     /// Short uppercase badge label rendered in the Macros deck and parameter prompts.
@@ -37,6 +47,11 @@ impl MacroTargetKind {
             Self::Effect => "FX",
             Self::Channel => "CH",
             Self::Send => "SEND",
+            Self::Macro => "MACRO",
+            Self::Node => "NODE",
+            Self::Lane => "LANE",
+            Self::Song => "SONG",
+            Self::Section => "SEC",
         }
     }
 }
@@ -64,7 +79,8 @@ pub struct MacroSlotView {
     pub configured: bool,
     pub name: String,
     pub value: f32,
-    /// Live evaluated macro position (`0.0..=1.0`) when automated via `ModulationTarget::Macro`.
+    /// Live evaluated macro position (`0.0..=1.0`) when driven by a live value, modulation,
+    /// or section value on `ParamAddress::Macro`.
     pub effective_value: Option<f32>,
     pub mod_pattern_name: Option<String>,
     /// True when a live value is heard in place of the curve.

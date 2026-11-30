@@ -1,34 +1,35 @@
 //! Composition Graph: the Graph deck's second view (`v`).
 //!
-//! Where the Signal Graph follows sound from parts to the master, this view follows music
+//! Where the Signal Graph follows sound from lanes to the master, this view follows music
 //! from where it is written to where it is played. Columns run left to right: `SOURCES`,
-//! one `STAGE` per level of transforms, `PARTS`, `LANES` and `INSTRUMENTS`. A cable is a
-//! main input, a side input, a per-note control, a part on a lane, or a lane on an
-//! instrument. Rows follow lane order, so each lane's chain reads across the deck.
+//! one `STAGE` per level of visible transforms, `LANES`, and `INSTRUMENTS`. Named or shared
+//! (`>= 2` pointers) nodes occupy first-class cards, while unnamed single-consumer nodes
+//! collapse compactly inline inside their consumer while preserving both main and side wires.
 use super::graph::connected_path;
 use crate::{App, ChainSite};
-use cadence_core::material::{Id, InstanceAt, Lane, Pattern, Project, Sheet, Sheets};
+use cadence_core::material::{
+    ContextMode, Id, InstanceAt, Lane, Node, NodeBody, Project, Sheet, Sheets, TransformOp,
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompositionTarget {
-    Pattern(Id),
-    Part(Id),
+    Node(Id),
     Lane(Id),
     Instrument(Id),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompositionEdgeKind {
-    /// What a transform passes through, or the pattern a part plays.
+    /// What a transform passes through as its main input.
     Main,
-    /// A side input: a harmony, a mask, a velocity curve, an alternative.
+    /// A side input: a harmony (including song/section harmony), a mask, a shape, an alternative.
     Side,
-    /// A per-note control curve on a part.
+    /// A per-note control curve (`TransformOp::Control`).
     Control,
-    /// A part placed on a lane, or launchable from it.
+    /// A node placed on a lane, or launchable from it.
     Placed,
-    /// An instrument that a lane's parts play.
+    /// An instrument that a lane plays.
     Sound,
 }
 
@@ -38,11 +39,15 @@ pub struct CompositionNode {
     pub name: String,
     pub badge: String,
     pub detail: String,
+    /// Compact inline unnamed single-consumer steps collapsed into this consumer (source -> consumer).
+    pub inline_chain: Vec<String>,
     pub color_index: usize,
     /// True while the node is part of what is sounding at the playhead.
     pub sounding: bool,
-    /// True for material that nothing reads and for parts on no lane.
+    /// True for named material with 0 pointers or instruments on no lane.
     pub unused: bool,
+    /// True for a bypassed `NodeBody::Apply` transform card.
+    pub bypassed: bool,
     pub selected: bool,
     pub in_path: bool,
 }
@@ -73,21 +78,243 @@ pub struct CompositionDeckView {
     pub selected_summary: String,
 }
 
-/// The parts a lane plays on the song (in time order across all sheets), followed by any
-/// other parts placed on its sheets or launchable from it.
-fn lane_parts(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> Vec<Id> {
-    let mut parts = Vec::new();
-    for part in sheets
-        .lane(lane.id)
-        .iter()
-        .filter_map(|played| played.as_play().map(|placement| placement.part))
-        .chain(project.lane_parts(lane))
-    {
-        if !parts.contains(&part) {
-            parts.push(part);
+/// First-class visibility rule: named nodes or shared nodes with `>= 2` pointers.
+pub(super) fn is_visible_node(project: &Project, pointers: &HashMap<Id, usize>, id: Id) -> bool {
+    project
+        .node(id)
+        .is_some_and(|node| node.is_named() || pointers.get(&id).copied().unwrap_or(0) >= 2)
+}
+
+/// Compact label for one unnamed single-consumer node collapsed inline.
+fn inline_node_label(node: &Node) -> String {
+    match &node.body {
+        NodeBody::Apply { op, bypassed, .. } => {
+            if *bypassed && op.can_bypass() {
+                format!("{} (byp)", op.summary())
+            } else {
+                op.summary()
+            }
+        }
+        NodeBody::Variation { changes, .. } => {
+            if changes.is_empty() {
+                "Variation".into()
+            } else {
+                format!("Variation ({} Δ)", changes.len())
+            }
+        }
+        _ => node.body.summary(),
+    }
+}
+
+/// Result of resolving an input `start_id` through any unnamed single-consumer inline chain.
+#[derive(Default)]
+pub(super) struct InlineWalk {
+    /// Nearest visible main-chain ancestor reached through inline `main`/`base` links.
+    pub(super) main_visible: Option<Id>,
+    /// Visible side/control inputs encountered on inline nodes along the chain: `(visible_id, is_control)`.
+    pub(super) side_visible: Vec<(Id, bool)>,
+    /// Compact labels for inline nodes along the main chain, ordered upstream -> downstream.
+    pub(super) inline_steps: Vec<String>,
+}
+
+/// Collect every visible node reachable through an unnamed side subtree.
+fn collect_visible_in_subtree(
+    project: &Project,
+    pointers: &HashMap<Id, usize>,
+    id: Id,
+    is_control: bool,
+    seen: &mut HashSet<Id>,
+    out: &mut Vec<(Id, bool)>,
+) {
+    if !seen.insert(id) {
+        return;
+    }
+    if is_visible_node(project, pointers, id) {
+        if !out.contains(&(id, is_control)) {
+            out.push((id, is_control));
+        }
+        return;
+    }
+    let Some(node) = project.node(id) else {
+        return;
+    };
+    match &node.body {
+        NodeBody::Apply { op, main, side, .. } => {
+            collect_visible_in_subtree(project, pointers, *main, is_control, seen, out);
+            let child_ctrl = is_control || matches!(op, TransformOp::Control { .. });
+            for &s in side {
+                collect_visible_in_subtree(project, pointers, s, child_ctrl, seen, out);
+            }
+        }
+        NodeBody::Variation { base, .. } => {
+            collect_visible_in_subtree(project, pointers, *base, is_control, seen, out);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn walk_inline_input(
+    project: &Project,
+    pointers: &HashMap<Id, usize>,
+    start_id: Id,
+) -> InlineWalk {
+    let mut walk = InlineWalk::default();
+    if is_visible_node(project, pointers, start_id) {
+        walk.main_visible = Some(start_id);
+        return walk;
+    }
+
+    let mut visited = HashSet::new();
+    let mut reversed_steps: Vec<String> = Vec::new();
+    let mut current = Some(start_id);
+    while let Some(id) = current {
+        if !visited.insert(id) {
+            break;
+        }
+        if is_visible_node(project, pointers, id) {
+            walk.main_visible = Some(id);
+            break;
+        }
+        let Some(node) = project.node(id) else {
+            break;
+        };
+        reversed_steps.push(inline_node_label(node));
+        match &node.body {
+            NodeBody::Apply { op, main, side, .. } => {
+                let is_control = matches!(op, TransformOp::Control { .. });
+                for &s in side {
+                    let mut sub_seen = HashSet::new();
+                    collect_visible_in_subtree(
+                        project,
+                        pointers,
+                        s,
+                        is_control,
+                        &mut sub_seen,
+                        &mut walk.side_visible,
+                    );
+                }
+                current = Some(*main);
+            }
+            NodeBody::Variation { base, .. } => {
+                current = Some(*base);
+            }
+            _ => {
+                current = None;
+            }
         }
     }
-    parts
+    reversed_steps.reverse();
+    walk.inline_steps = reversed_steps;
+    walk
+}
+
+/// All visible upstream node inputs of a visible node `id`, collapsing any intervening inline nodes.
+pub(super) fn visible_upstream_inputs(
+    project: &Project,
+    pointers: &HashMap<Id, usize>,
+    id: Id,
+) -> (Vec<(Id, CompositionEdgeKind)>, Vec<String>) {
+    let Some(node) = project.node(id) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut inputs: Vec<(Id, CompositionEdgeKind)> = Vec::new();
+    let mut inline_steps: Vec<String> = Vec::new();
+    let mut push_input = |src: Id, kind: CompositionEdgeKind| {
+        if src != id && !inputs.contains(&(src, kind)) {
+            inputs.push((src, kind));
+        }
+    };
+    match &node.body {
+        NodeBody::Apply { op, main, side, .. } => {
+            let main_walk = walk_inline_input(project, pointers, *main);
+            if let Some(src) = main_walk.main_visible {
+                push_input(src, CompositionEdgeKind::Main);
+            }
+            for (s, is_ctrl) in main_walk.side_visible {
+                push_input(
+                    s,
+                    if is_ctrl {
+                        CompositionEdgeKind::Control
+                    } else {
+                        CompositionEdgeKind::Side
+                    },
+                );
+            }
+            inline_steps.extend(main_walk.inline_steps);
+
+            let is_ctrl = matches!(op, TransformOp::Control { .. });
+            let side_kind = if is_ctrl {
+                CompositionEdgeKind::Control
+            } else {
+                CompositionEdgeKind::Side
+            };
+            for &s in side {
+                let side_walk = walk_inline_input(project, pointers, s);
+                if let Some(src) = side_walk.main_visible {
+                    push_input(src, side_kind);
+                }
+                for (nested, nested_ctrl) in side_walk.side_visible {
+                    push_input(
+                        nested,
+                        if is_ctrl || nested_ctrl {
+                            CompositionEdgeKind::Control
+                        } else {
+                            CompositionEdgeKind::Side
+                        },
+                    );
+                }
+            }
+        }
+        NodeBody::Variation { base, .. } => {
+            let main_walk = walk_inline_input(project, pointers, *base);
+            if let Some(src) = main_walk.main_visible {
+                push_input(src, CompositionEdgeKind::Main);
+            }
+            for (s, is_ctrl) in main_walk.side_visible {
+                push_input(
+                    s,
+                    if is_ctrl {
+                        CompositionEdgeKind::Control
+                    } else {
+                        CompositionEdgeKind::Side
+                    },
+                );
+            }
+            inline_steps.extend(main_walk.inline_steps);
+        }
+        _ => {}
+    }
+    (inputs, inline_steps)
+}
+
+/// All distinct nodes a lane plays on the song (in time order across sheets), followed by any
+/// other nodes placed on its sheets or launchable from it.
+pub(super) fn lane_nodes(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> Vec<Id> {
+    let mut nodes = Vec::new();
+    let mut push = |id: Id| {
+        if !nodes.contains(&id) {
+            nodes.push(id);
+        }
+    };
+    for played in sheets.lane(lane.id) {
+        if let Some(placement) = played.as_play() {
+            push(placement.node);
+        }
+    }
+    for placement in &lane.placements {
+        push(placement.node);
+    }
+    for item in project.sheet_items() {
+        if item.lane() == lane.id {
+            if let Some(placement) = item.as_play() {
+                push(placement.node);
+            }
+        }
+    }
+    for entry in &lane.launch {
+        push(entry.node);
+    }
+    nodes
 }
 
 /// Number of distinct audible placements (Song placements and Section/Instance `Play` items)
@@ -108,9 +335,15 @@ fn lane_placed_count(sheets: &Sheets<'_>, lane_id: Id) -> usize {
     seen.len()
 }
 
-/// How many transforms deep a pattern sits: 0 for a source, otherwise one more than its
-/// deepest input, so every cable runs left to right.
-fn stage(project: &Project, id: Id, memo: &mut HashMap<Id, usize>, guard: &mut Vec<Id>) -> usize {
+/// Stage depth of a visible node: 0 when it has no visible upstream inputs, otherwise one more
+/// than its deepest visible upstream input so every cable runs left to right with no empty stages.
+fn visible_stage(
+    project: &Project,
+    pointers: &HashMap<Id, usize>,
+    id: Id,
+    memo: &mut HashMap<Id, usize>,
+    guard: &mut Vec<Id>,
+) -> usize {
     if let Some(&known) = memo.get(&id) {
         return known;
     }
@@ -118,121 +351,234 @@ fn stage(project: &Project, id: Id, memo: &mut HashMap<Id, usize>, guard: &mut V
         return 0;
     }
     guard.push(id);
-    let depth = project.pattern(id).map_or(0, |pattern| {
-        pattern
-            .kind
-            .sources()
-            .into_iter()
-            .map(|source| stage(project, source, memo, guard) + 1)
-            .max()
-            .unwrap_or(0)
-    });
+    let (inputs, _) = visible_upstream_inputs(project, pointers, id);
+    let depth = inputs
+        .into_iter()
+        .map(|(src, _)| visible_stage(project, pointers, src, memo, guard) + 1)
+        .max()
+        .unwrap_or(0);
     guard.pop();
     memo.insert(id, depth);
     depth
 }
 
 /// What is sounding on each lane at `step`: its live override, otherwise what plays on
-/// the lane's sheets (`Instance > Section > Song`), along with the owning section instance
-/// when the sounding block belongs to a section or instance sheet.
-fn sounding_parts(app: &App, sheets: &Sheets<'_>, step: u64) -> Vec<(Id, Id, Option<InstanceAt>)> {
+/// the lane's sheets (`Instance > Section > Song`), along with its `ContextMode` and owning
+/// section instance when the sounding block belongs to a section or instance sheet.
+fn sounding_lanes(
+    app: &App,
+    sheets: &Sheets<'_>,
+    step: u64,
+) -> Vec<(Id, Id, Id, ContextMode, Option<InstanceAt>)> {
     let project = app.project();
     project
         .lanes
         .iter()
         .filter_map(|lane| {
-            let (part, owner) = app
+            let (node, context, owner) = app
                 .live
                 .lane_state(lane.id)
-                .map(|state| (state.part.part, None))
+                .map(|state| (state.entry.node, ContextMode::Follow, None))
                 .or_else(|| {
                     let played = sheets.at(lane.id, step)?;
                     let placement = played.as_play()?;
-                    Some((placement.part, played.instance))
+                    Some((placement.node, placement.context, played.instance))
                 })?;
-            Some((lane.id, part, owner))
+            Some((lane.id, lane.instrument, node, context, owner))
         })
         .collect()
 }
 
-impl App {
-    /// The Composition Graph's columns: sources, one column per stage of transforms, parts,
-    /// lanes and instruments. Rows follow lane order; what no lane reaches comes last.
-    pub(crate) fn composition_columns(&self) -> Vec<Vec<CompositionTarget>> {
-        let sheets = self.project().sheets();
-        self.composition_columns_with(&sheets)
+/// Collect the harmony curves (song, section, and/or instance) governing `lane` across all of its
+/// audible degree-note placements (including uncaptured Song placements overlapping sections) and
+/// launchable nodes.
+fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> Vec<Id> {
+    let mut harmonies = Vec::new();
+    let mut push = |id: Id| {
+        if !harmonies.contains(&id) {
+            harmonies.push(id);
+        }
+    };
+
+    let mut any_audible_placement = false;
+    for played in sheets.lane(lane.id) {
+        let Some(placement) = played.as_play() else {
+            continue;
+        };
+        any_audible_placement = true;
+        if !(project.inheritance(placement.node).harmony
+            && project.plays_degree_notes(placement.node))
+        {
+            continue;
+        }
+        let from = played.from;
+        let until = played.until;
+        if until <= from {
+            continue;
+        }
+        match placement.context {
+            ContextMode::Own if played.instance.is_some() => {
+                let at = played.instance.unwrap();
+                let conductor_harm = project
+                    .instance(at.id)
+                    .and_then(|i| i.conductor.harmony)
+                    .or_else(|| {
+                        project
+                            .section(at.section)
+                            .and_then(|s| s.conductor.harmony)
+                    });
+                if let Some(h) = conductor_harm.or(project.harmony) {
+                    push(h);
+                }
+            }
+            ContextMode::Instance(inst_id) if project.instance(inst_id).is_some() => {
+                let inst = project.instance(inst_id).unwrap();
+                let conductor_harm = inst.conductor.harmony.or_else(|| {
+                    project
+                        .section(inst.section)
+                        .and_then(|s| s.conductor.harmony)
+                });
+                if let Some(h) = conductor_harm.or(project.harmony) {
+                    push(h);
+                }
+            }
+            _ => {
+                // Follow by time (also applies to Song-sheet Own or dangling Instance anchor):
+                // wire every overlapping section/instance harmony AND fall through to song harmony
+                // if any step of `[from, until)` is not covered by a section/instance harmony.
+                let mut covered_by_section_harmony = 0u32;
+                for (inst, sec) in project.placed_sections() {
+                    let inst_start = inst.start_step;
+                    let inst_end = inst_start.saturating_add(sec.length_steps);
+                    let ov_start = from.max(inst_start);
+                    let ov_end = until.min(inst_end);
+                    if ov_start >= ov_end {
+                        continue;
+                    }
+                    if let Some(h) = inst.conductor.harmony.or(sec.conductor.harmony) {
+                        push(h);
+                        covered_by_section_harmony =
+                            covered_by_section_harmony.saturating_add(ov_end - ov_start);
+                    }
+                }
+                if covered_by_section_harmony < (until - from) {
+                    if let Some(h) = project.harmony {
+                        push(h);
+                    }
+                }
+            }
+        }
     }
 
-    fn composition_columns_with(&self, sheets: &Sheets<'_>) -> Vec<Vec<CompositionTarget>> {
+    // Launchable degree-note nodes on lanes with no placements (or when song harmony is exposed
+    // on parts of the timeline) can inherit song harmony when launched live.
+    if let Some(song_harm) = project.harmony {
+        if !any_audible_placement
+            && lane.launch.iter().any(|entry| {
+                project.inheritance(entry.node).harmony && project.plays_degree_notes(entry.node)
+            })
+        {
+            let song_steps = project.arrangement_steps() as u32;
+            let section_harm_steps: u32 = project
+                .placed_sections()
+                .filter(|(inst, sec)| inst.conductor.harmony.or(sec.conductor.harmony).is_some())
+                .map(|(inst, sec)| {
+                    let end = inst.start_step.saturating_add(sec.length_steps);
+                    end.min(song_steps).saturating_sub(inst.start_step)
+                })
+                .sum();
+            if section_harm_steps < song_steps {
+                push(song_harm);
+            }
+        }
+    }
+
+    harmonies
+}
+
+impl App {
+    /// The Composition Graph's columns: visible sources (`SOURCES`), one column per stage of
+    /// visible transforms (`STAGE 1..N`), `LANES`, and `INSTRUMENTS`. Rows follow lane order;
+    /// what no lane reaches comes last.
+    pub(crate) fn composition_columns(&self) -> Vec<Vec<CompositionTarget>> {
+        let sheets = self.project().sheets();
+        let pointers = self.project().pointer_counts();
+        self.composition_columns_with(&sheets, &pointers)
+    }
+
+    fn composition_columns_with(
+        &self,
+        sheets: &Sheets<'_>,
+        pointers: &HashMap<Id, usize>,
+    ) -> Vec<Vec<CompositionTarget>> {
         let project = self.project();
-        let mut memo = HashMap::new();
-        let stages = project
-            .patterns
+        let visible_ids: Vec<Id> = project
+            .nodes
             .iter()
-            .map(|pattern| stage(project, pattern.id, &mut memo, &mut Vec::new()))
+            .filter(|n| is_visible_node(project, pointers, n.id))
+            .map(|n| n.id)
+            .collect();
+
+        let mut memo = HashMap::new();
+        let stages = visible_ids
+            .iter()
+            .map(|&id| visible_stage(project, pointers, id, &mut memo, &mut Vec::new()))
             .max()
             .unwrap_or(0);
-        let mut patterns: Vec<Vec<CompositionTarget>> = vec![Vec::new(); stages + 1];
+        let mut node_cols: Vec<Vec<CompositionTarget>> = vec![Vec::new(); stages + 1];
         let mut seen = HashSet::new();
-        // Depth-first from each pattern, main input first, so a chain's rows line up.
-        fn visit(
+
+        // Depth-first from each visible node, main input first, so a lane's chain lines up.
+        fn visit_visible(
             project: &Project,
+            pointers: &HashMap<Id, usize>,
             id: Id,
             memo: &HashMap<Id, usize>,
             seen: &mut HashSet<Id>,
             out: &mut [Vec<CompositionTarget>],
         ) {
-            if !seen.insert(id) {
+            if !is_visible_node(project, pointers, id) || !seen.insert(id) {
                 return;
             }
-            let Some(pattern) = project.pattern(id) else {
-                return;
-            };
-            out[memo.get(&id).copied().unwrap_or(0)].push(CompositionTarget::Pattern(id));
-            for source in pattern.kind.sources() {
-                visit(project, source, memo, seen, out);
+            out[memo.get(&id).copied().unwrap_or(0)].push(CompositionTarget::Node(id));
+            let (inputs, _) = visible_upstream_inputs(project, pointers, id);
+            for (src, _) in inputs {
+                visit_visible(project, pointers, src, memo, seen, out);
             }
         }
-        let mut parts = Vec::new();
+
         let mut instruments = Vec::new();
-        let reach_part = |part_id: Id,
-                          parts: &mut Vec<CompositionTarget>,
-                          instruments: &mut Vec<CompositionTarget>,
-                          seen: &mut HashSet<Id>,
-                          patterns: &mut [Vec<CompositionTarget>]| {
-            let target = CompositionTarget::Part(part_id);
-            if parts.contains(&target) {
-                return;
-            }
-            let Some(part) = project.part(part_id) else {
-                return;
-            };
-            parts.push(target);
-            visit(project, part.pattern, &memo, seen, patterns);
-            for link in &part.parameter_links {
-                visit(project, link.pattern, &memo, seen, patterns);
-            }
-            let instrument = CompositionTarget::Instrument(part.instrument);
-            if !instruments.contains(&instrument) {
-                instruments.push(instrument);
-            }
-        };
         for lane in &project.lanes {
-            for part in lane_parts(project, sheets, lane) {
-                reach_part(part, &mut parts, &mut instruments, &mut seen, &mut patterns);
+            for node_id in lane_nodes(project, sheets, lane) {
+                let walk = walk_inline_input(project, pointers, node_id);
+                if let Some(src) = walk.main_visible {
+                    visit_visible(project, pointers, src, &memo, &mut seen, &mut node_cols);
+                }
+                for (side_src, _) in walk.side_visible {
+                    visit_visible(
+                        project,
+                        pointers,
+                        side_src,
+                        &memo,
+                        &mut seen,
+                        &mut node_cols,
+                    );
+                }
+            }
+            for harm in lane_harmony_sources(project, sheets, lane) {
+                let walk = walk_inline_input(project, pointers, harm);
+                if let Some(src) = walk.main_visible {
+                    visit_visible(project, pointers, src, &memo, &mut seen, &mut node_cols);
+                }
+            }
+            let inst_target = CompositionTarget::Instrument(lane.instrument);
+            if project.instrument(lane.instrument).is_some() && !instruments.contains(&inst_target)
+            {
+                instruments.push(inst_target);
             }
         }
-        for part in &project.parts {
-            reach_part(
-                part.id,
-                &mut parts,
-                &mut instruments,
-                &mut seen,
-                &mut patterns,
-            );
-        }
-        for pattern in &project.patterns {
-            visit(project, pattern.id, &memo, &mut seen, &mut patterns);
+        for &id in &visible_ids {
+            visit_visible(project, pointers, id, &memo, &mut seen, &mut node_cols);
         }
         for instrument in &project.instruments {
             let target = CompositionTarget::Instrument(instrument.id);
@@ -240,13 +586,14 @@ impl App {
                 instruments.push(target);
             }
         }
-        let lanes = project
+        let lanes: Vec<CompositionTarget> = project
             .lanes
             .iter()
             .map(|lane| CompositionTarget::Lane(lane.id))
             .collect();
-        let mut columns = patterns;
-        columns.extend([parts, lanes, instruments]);
+
+        let mut columns = node_cols;
+        columns.extend([lanes, instruments]);
         columns
     }
 
@@ -264,34 +611,50 @@ impl App {
         Some(rows[self.view_state.composition_row.min(rows.len() - 1)])
     }
 
-    /// Where a transform can be added above `pattern`, or the transform removed: the one
-    /// thing that reads it as its main input. `Err` says why there is no single place.
-    pub(crate) fn sole_reader_site(&self, pattern: Id) -> Result<ChainSite, String> {
+    /// Where a transform can be added above `node`, or the transform removed: the one
+    /// placement, launch slot, or node that reads it as its main input. `Err` says why there
+    /// is no single place.
+    pub(crate) fn sole_reader_site(&self, node: Id) -> Result<ChainSite, String> {
         let project = self.project();
         let name = project
-            .pattern(pattern)
-            .map_or_else(|| format!("pattern {pattern}"), |p| p.name.clone());
-        let mut sites: Vec<ChainSite> = project
-            .parts
-            .iter()
-            .filter(|part| part.pattern == pattern)
-            .map(|part| ChainSite::Part(part.id))
-            .collect();
-        sites.extend(
-            project
-                .patterns
-                .iter()
-                .filter(|reader| reader.kind.main_source() == Some(pattern))
-                .map(|reader| ChainSite::Pattern(reader.id)),
-        );
+            .node(node)
+            .map_or_else(|| format!("node {node}"), Node::display_name);
+        let mut sites: Vec<ChainSite> = Vec::new();
+        for lane in &project.lanes {
+            for placement in &lane.placements {
+                if placement.node == node {
+                    sites.push(ChainSite::Placement(placement.id));
+                }
+            }
+            for (slot, entry) in lane.launch.iter().enumerate() {
+                if entry.node == node {
+                    sites.push(ChainSite::Launch {
+                        lane: lane.id,
+                        slot,
+                    });
+                }
+            }
+        }
+        for item in project.sheet_items() {
+            if let Some(placement) = item.as_play() {
+                if placement.node == node {
+                    sites.push(ChainSite::Placement(placement.id));
+                }
+            }
+        }
+        for reader in &project.nodes {
+            if reader.body.main_source() == Some(node) {
+                sites.push(ChainSite::Node(reader.id));
+            }
+        }
         match sites.as_slice() {
             [site] => Ok(*site),
-            [] if project.consumers(pattern).is_empty() => Err(format!("Nothing reads {name} yet")),
+            [] if project.consumers(node).is_empty() => Err(format!("Nothing reads {name} yet")),
             [] => Err(format!(
                 "{name} is only a side input; change it from the transform that reads it"
             )),
             many => Err(format!(
-                "{} things read {name}; do this from the part or the pattern that should change",
+                "{} things read {name}; do this from the placement, launch slot, or node that should change",
                 many.len()
             )),
         }
@@ -300,11 +663,12 @@ impl App {
     pub(super) fn build_composition_view(&self) -> CompositionDeckView {
         let project = self.project();
         let sheets = project.sheets();
-        let raw_columns = self.composition_columns_with(&sheets);
-        let stages = raw_columns.len().saturating_sub(4);
+        let pointers = project.pointer_counts();
+        let raw_columns = self.composition_columns_with(&sheets, &pointers);
+        let stages = raw_columns.len().saturating_sub(3);
         let mut titles = vec!["SOURCES".to_string()];
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
-        titles.extend(["PARTS".into(), "LANES".into(), "INSTRUMENTS".into()]);
+        titles.extend(["LANES".into(), "INSTRUMENTS".into()]);
 
         let mut selected_col = self
             .view_state
@@ -343,135 +707,128 @@ impl App {
                     raw_edges.push((from, to, kind));
                 }
             };
-        for pattern in &project.patterns {
-            let to = CompositionTarget::Pattern(pattern.id);
-            for (index, source) in pattern.kind.sources().into_iter().enumerate() {
-                let kind = if index == 0 {
-                    CompositionEdgeKind::Main
-                } else {
-                    CompositionEdgeKind::Side
-                };
-                push_edge(CompositionTarget::Pattern(source), to, kind);
-            }
-        }
-        for part in &project.parts {
-            let to = CompositionTarget::Part(part.id);
-            push_edge(
-                CompositionTarget::Pattern(part.pattern),
-                to,
-                CompositionEdgeKind::Main,
-            );
-            for link in &part.parameter_links {
-                push_edge(
-                    CompositionTarget::Pattern(link.pattern),
-                    to,
-                    CompositionEdgeKind::Control,
-                );
-            }
-        }
-        // The song harmony reaches every part that plays degree notes and does not follow a
-        // harmony of its own.
-        if let Some(harmony) = project.harmony {
-            for part in &project.parts {
-                if project.inheritance(part.pattern).harmony
-                    && project.plays_degree_notes(part.pattern)
-                {
-                    push_edge(
-                        CompositionTarget::Pattern(harmony),
-                        CompositionTarget::Part(part.id),
-                        CompositionEdgeKind::Side,
-                    );
-                }
-            }
-        }
-        // Each section harmony reaches every degree-note part played in that section's items
-        // or any of its instances' overrides that inherits harmony.
-        for section in &project.sections {
-            let Some(harmony) = section.harmony else {
+
+        let mut inline_chains: HashMap<CompositionTarget, Vec<String>> = HashMap::new();
+
+        // Visible node -> visible node wires (collapsing any inline unnamed transforms between them).
+        for node in &project.nodes {
+            if !is_visible_node(project, &pointers, node.id) {
                 continue;
-            };
-            let section_parts = section
-                .items
-                .iter()
-                .chain(
-                    project
-                        .instances
-                        .iter()
-                        .filter(|instance| instance.section == section.id)
-                        .flat_map(|instance| instance.overrides.iter()),
-                )
-                .filter_map(|item| item.as_play().map(|placement| placement.part));
-            for part_id in section_parts {
-                let Some(part) = project.part(part_id) else {
-                    continue;
-                };
-                if project.inheritance(part.pattern).harmony
-                    && project.plays_degree_notes(part.pattern)
-                {
-                    push_edge(
-                        CompositionTarget::Pattern(harmony),
-                        CompositionTarget::Part(part.id),
-                        CompositionEdgeKind::Side,
-                    );
-                }
+            }
+            let to = CompositionTarget::Node(node.id);
+            let (inputs, inline_steps) = visible_upstream_inputs(project, &pointers, node.id);
+            for (src, kind) in inputs {
+                push_edge(CompositionTarget::Node(src), to, kind);
+            }
+            if !inline_steps.is_empty() {
+                inline_chains.insert(to, inline_steps);
             }
         }
+
+        // Visible nodes & harmony -> lanes -> instruments.
         for lane in &project.lanes {
             let to = CompositionTarget::Lane(lane.id);
-            let mut instruments = Vec::new();
-            for part in lane_parts(project, &sheets, lane) {
-                push_edge(
-                    CompositionTarget::Part(part),
-                    to,
-                    CompositionEdgeKind::Placed,
-                );
-                if let Some(instrument) = project.part(part).map(|p| p.instrument) {
-                    if !instruments.contains(&instrument) {
-                        instruments.push(instrument);
+            let mut lane_inline: Vec<String> = Vec::new();
+            for node_id in lane_nodes(project, &sheets, lane) {
+                let walk = walk_inline_input(project, &pointers, node_id);
+                if let Some(src) = walk.main_visible {
+                    push_edge(
+                        CompositionTarget::Node(src),
+                        to,
+                        CompositionEdgeKind::Placed,
+                    );
+                }
+                for (side_src, is_ctrl) in walk.side_visible {
+                    push_edge(
+                        CompositionTarget::Node(side_src),
+                        to,
+                        if is_ctrl {
+                            CompositionEdgeKind::Control
+                        } else {
+                            CompositionEdgeKind::Side
+                        },
+                    );
+                }
+                if !walk.inline_steps.is_empty() {
+                    let summary = walk.inline_steps.join(" |> ");
+                    if !lane_inline.contains(&summary) {
+                        lane_inline.push(summary);
                     }
                 }
             }
-            for instrument in instruments {
+            if !lane_inline.is_empty() {
+                inline_chains.insert(to, lane_inline);
+            }
+
+            // Song, section, and instance harmonies reach every lane whose audible placements
+            // inherit harmony (including uncaptured Song placements running under a section).
+            for harm_id in lane_harmony_sources(project, &sheets, lane) {
+                let walk = walk_inline_input(project, &pointers, harm_id);
+                if let Some(src) = walk.main_visible {
+                    push_edge(CompositionTarget::Node(src), to, CompositionEdgeKind::Side);
+                }
+                for (side_src, _) in walk.side_visible {
+                    push_edge(
+                        CompositionTarget::Node(side_src),
+                        to,
+                        CompositionEdgeKind::Side,
+                    );
+                }
+            }
+
+            if project.instrument(lane.instrument).is_some() {
                 push_edge(
                     to,
-                    CompositionTarget::Instrument(instrument),
+                    CompositionTarget::Instrument(lane.instrument),
                     CompositionEdgeKind::Sound,
                 );
             }
         }
 
-        let readers = project.reader_counts();
         let colors = self.composition_colors(&sheets);
         let unreached = project.lanes.len();
         let color = |target: CompositionTarget| colors.get(&target).copied().unwrap_or(unreached);
         let pairs: Vec<_> = raw_edges.iter().map(|&(from, to, _)| (from, to)).collect();
         let path = selected.map_or_else(HashSet::new, |target| connected_path(target, &pairs));
 
-        // What is sounding at the playhead, traced back through every active input.
+        // What is sounding at the playhead, traced back through every active input (walking
+        // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
         if self.transport.playing {
             let heard = self.song_step_heard();
-            for (lane, part_id, owner) in sounding_parts(self, &sheets, heard) {
-                let Some(part) = project.part(part_id) else {
-                    continue;
-                };
-                sounding.insert(CompositionTarget::Lane(lane));
-                sounding.insert(CompositionTarget::Instrument(part.instrument));
-                sounding.insert(CompositionTarget::Part(part_id));
+            for (lane_id, inst_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
+            {
+                sounding.insert(CompositionTarget::Lane(lane_id));
+                sounding.insert(CompositionTarget::Instrument(inst_id));
 
-                let mut pending = vec![part.pattern];
-                pending.extend(part.parameter_links.iter().map(|link| link.pattern));
-                if project.inheritance(part.pattern).harmony
-                    && project.plays_degree_notes(part.pattern)
-                {
-                    if let Some((harmony, _)) = project.harmony_for(heard, owner) {
+                let mut pending = vec![node_id];
+                if project.inheritance(node_id).harmony && project.plays_degree_notes(node_id) {
+                    let conductor_owner = project.conductor_owner(heard, context, owner);
+                    if let Some((harmony, _)) = project.harmony_for(heard, conductor_owner) {
                         pending.push(harmony);
                     }
                 }
-                while let Some(pattern_id) = pending.pop() {
-                    if sounding.insert(CompositionTarget::Pattern(pattern_id)) {
-                        if let Some(pattern) = project.pattern(pattern_id) {
-                            pending.extend(pattern.kind.sources());
+                let mut seen_nodes = HashSet::new();
+                while let Some(curr) = pending.pop() {
+                    if !seen_nodes.insert(curr) {
+                        continue;
+                    }
+                    sounding.insert(CompositionTarget::Node(curr));
+                    if let Some(node) = project.node(curr) {
+                        match &node.body {
+                            NodeBody::Apply {
+                                op,
+                                bypassed,
+                                main,
+                                side,
+                            } => {
+                                pending.push(*main);
+                                if !(*bypassed && op.can_bypass()) {
+                                    pending.extend_from_slice(side);
+                                }
+                            }
+                            NodeBody::Variation { base, .. } => pending.push(*base),
+                            _ => {}
                         }
                     }
                 }
@@ -505,16 +862,19 @@ impl App {
                     .iter()
                     .enumerate()
                     .map(|(row, &target)| {
-                        let (name, badge, detail, unused) =
-                            self.describe_composition_node(target, &readers, &sheets);
+                        let inline = inline_chains.get(&target).cloned().unwrap_or_default();
+                        let (name, badge, detail, unused, bypassed) =
+                            self.describe_composition_node(target, &pointers, &sheets, &inline);
                         CompositionNode {
                             target,
                             name,
                             badge,
                             detail,
+                            inline_chain: inline,
                             color_index: color(target),
                             sounding: sounding.contains(&target),
                             unused,
+                            bypassed,
                             selected: col == selected_col && row == selected_row,
                             in_path: path.contains(&target),
                         }
@@ -529,112 +889,101 @@ impl App {
             selected_col,
             selected_row,
             selected_summary: selected.map_or_else(String::new, |target| {
-                self.composition_summary(target, &readers, &sheets)
+                let inline = inline_chains.get(&target).cloned().unwrap_or_default();
+                self.composition_summary(target, &pointers, &sheets, &inline)
             }),
         }
     }
 
     /// The colour of every node: the lane it first appears on, walking lanes top to bottom
-    /// and each part's chain through all of its inputs, so a lane's chain reads as one
-    /// colour across the deck. What no lane reaches takes the colour after the last lane.
+    /// and each lane's chains through all inputs (including inline nodes), so a lane's chain
+    /// reads as one colour across the deck. What no lane reaches takes the colour after the last lane.
     fn composition_colors(&self, sheets: &Sheets<'_>) -> HashMap<CompositionTarget, usize> {
         let project = self.project();
         let mut colors = HashMap::new();
         for (index, lane) in project.lanes.iter().enumerate() {
             colors.insert(CompositionTarget::Lane(lane.id), index);
-            for part_id in lane_parts(project, sheets, lane) {
-                let Some(part) = project.part(part_id) else {
-                    continue;
-                };
-                // A part on several lanes keeps the colour of the first.
-                if colors.contains_key(&CompositionTarget::Part(part_id)) {
+            colors
+                .entry(CompositionTarget::Instrument(lane.instrument))
+                .or_insert(index);
+            let mut pending = lane_nodes(project, sheets, lane);
+            let mut visited = HashSet::new();
+            while let Some(node_id) = pending.pop() {
+                if !visited.insert(node_id) {
                     continue;
                 }
-                colors.insert(CompositionTarget::Part(part_id), index);
                 colors
-                    .entry(CompositionTarget::Instrument(part.instrument))
+                    .entry(CompositionTarget::Node(node_id))
                     .or_insert(index);
-                let mut pending: Vec<Id> = vec![part.pattern];
-                pending.extend(part.parameter_links.iter().map(|link| link.pattern));
-                while let Some(pattern) = pending.pop() {
-                    if colors.contains_key(&CompositionTarget::Pattern(pattern)) {
-                        continue;
-                    }
-                    colors.insert(CompositionTarget::Pattern(pattern), index);
-                    if let Some(found) = project.pattern(pattern) {
-                        pending.extend(found.kind.sources());
-                    }
+                if let Some(found) = project.node(node_id) {
+                    pending.extend(found.body.sources());
                 }
             }
         }
         colors
     }
 
-    /// A node's name, badge, detail line and whether nothing uses it.
+    /// A node's name, badge, detail line, unused state, and bypassed flag.
     fn describe_composition_node(
         &self,
         target: CompositionTarget,
-        readers: &HashMap<Id, usize>,
+        pointers: &HashMap<Id, usize>,
         sheets: &Sheets<'_>,
-    ) -> (String, String, String, bool) {
+        inline_chain: &[String],
+    ) -> (String, String, String, bool, bool) {
         let project = self.project();
         match target {
-            CompositionTarget::Pattern(id) => {
-                let Some(pattern) = project.pattern(id) else {
-                    return (format!("Pattern {id}"), String::new(), String::new(), true);
+            CompositionTarget::Node(id) => {
+                let Some(node) = project.node(id) else {
+                    return (
+                        format!("Node {id}"),
+                        String::new(),
+                        String::new(),
+                        true,
+                        false,
+                    );
                 };
-                let readers = readers.get(&id).copied().unwrap_or(0);
-                let detail = pattern_detail(self, pattern, readers);
-                (
-                    pattern.name.clone(),
-                    pattern.kind.label().to_uppercase(),
-                    detail,
-                    readers == 0,
-                )
-            }
-            CompositionTarget::Part(id) => {
-                let Some(part) = project.part(id) else {
-                    return (format!("Part {id}"), String::new(), String::new(), true);
-                };
-                let live = project.lanes.iter().any(|lane| {
-                    self.live
-                        .lane_state(lane.id)
-                        .is_some_and(|s| s.part.part == id)
-                });
-                let mut settings = Vec::new();
-                if part.transpose != 0 {
-                    settings.push(format!("{:+}st", part.transpose));
+                let ptrs = pointers.get(&id).copied().unwrap_or(0);
+                let bypassed = matches!(
+                    &node.body,
+                    NodeBody::Apply {
+                        op,
+                        bypassed: true,
+                        ..
+                    } if op.can_bypass()
+                );
+                let mut badge = node.body.label().to_uppercase();
+                if bypassed {
+                    badge.push_str(" · BYP");
                 }
-                if (part.velocity_scale - 1.0).abs() > f32::EPSILON {
-                    settings.push(format!("{:.0}%", part.velocity_scale * 100.0));
-                }
-                let in_use = project.part_in_use(id);
-                if !in_use {
-                    settings.push("on no lane".into());
-                }
-                (
-                    part.name.clone(),
-                    if live { "LIVE" } else { "PART" }.into(),
-                    settings.join(" · "),
-                    !in_use,
-                )
+                let detail = node_detail(self, node, ptrs, bypassed, inline_chain);
+                (node.display_name(), badge, detail, ptrs == 0, bypassed)
             }
             CompositionTarget::Lane(id) => {
                 let Some(lane) = project.lane(id) else {
-                    return (format!("Lane {id}"), String::new(), String::new(), true);
+                    return (
+                        format!("Lane {id}"),
+                        String::new(),
+                        String::new(),
+                        true,
+                        false,
+                    );
                 };
+                let live = self.live.lane_state(id).is_some();
                 let badge = if self.flags().lane_muted(id) {
                     "MUTED"
+                } else if live {
+                    "LIVE"
                 } else {
                     "LANE"
                 };
                 let placed = lane_placed_count(sheets, id);
-                (
-                    lane.name.clone(),
-                    badge.into(),
-                    format!("{} placed · {} launch", placed, lane.parts.len()),
-                    false,
-                )
+                let mut detail = format!("{placed} placed · {} launch", lane.launch.len());
+                if !inline_chain.is_empty() {
+                    detail.push_str(" · ");
+                    detail.push_str(&inline_chain.join(" · "));
+                }
+                (lane.name.clone(), badge.into(), detail, false, false)
             }
             CompositionTarget::Instrument(id) => {
                 let Some(instrument) = project.instrument(id) else {
@@ -643,12 +992,13 @@ impl App {
                         String::new(),
                         String::new(),
                         true,
+                        false,
                     );
                 };
                 let lanes = project
                     .lanes
                     .iter()
-                    .filter(|lane| project.lane_plays(lane, id))
+                    .filter(|lane| lane.instrument == id)
                     .count();
                 (
                     instrument.name.clone(),
@@ -664,6 +1014,7 @@ impl App {
                         n => format!("{n} lanes"),
                     },
                     lanes == 0,
+                    false,
                 )
             }
         }
@@ -672,28 +1023,25 @@ impl App {
     fn composition_summary(
         &self,
         target: CompositionTarget,
-        readers: &HashMap<Id, usize>,
+        pointers: &HashMap<Id, usize>,
         sheets: &Sheets<'_>,
+        inline_chain: &[String],
     ) -> String {
         let project = self.project();
-        let (name, _, detail, _) = self.describe_composition_node(target, readers, sheets);
+        let (name, _, detail, _, bypassed) =
+            self.describe_composition_node(target, pointers, sheets, inline_chain);
         match target {
-            CompositionTarget::Pattern(id) => project.pattern(id).map_or(name.clone(), |p| {
+            CompositionTarget::Node(id) => project.node(id).map_or(name.clone(), |node| {
+                let byp = if bypassed { " · bypassed" } else { "" };
+                let inline = if inline_chain.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · via {}", inline_chain.join(" |> "))
+                };
                 format!(
-                    "{name} · {} · {} steps",
-                    p.kind.summary(),
-                    self.pattern_period(id)
-                )
-            }),
-            CompositionTarget::Part(id) => project.part(id).map_or(name.clone(), |part| {
-                format!(
-                    "{name} plays {} on {}",
-                    project
-                        .pattern(part.pattern)
-                        .map_or("?", |p| p.name.as_str()),
-                    project
-                        .instrument(part.instrument)
-                        .map_or("?", |i| i.name.as_str())
+                    "{name} · {} · {} steps{byp}{inline}",
+                    node.body.summary(),
+                    self.node_period(id)
                 )
             }),
             CompositionTarget::Lane(_) | CompositionTarget::Instrument(_) => {
@@ -703,28 +1051,48 @@ impl App {
     }
 }
 
-/// A pattern card's detail line: a transform's settings, a source's length, and how many
-/// things read it when that is not one.
-fn pattern_detail(app: &App, pattern: &Pattern, readers: usize) -> String {
-    let settings = pattern.kind.summary();
-    let label = pattern.kind.label();
+/// A visible node card's detail line: transform settings or source length, harmony roles,
+/// bypassed indicator, inline collapsed transforms, and pointer count when != 1.
+fn node_detail(
+    app: &App,
+    node: &Node,
+    pointers: usize,
+    bypassed: bool,
+    inline_chain: &[String],
+) -> String {
+    let settings = node.body.summary();
+    let label = node.body.label();
     let mut detail = match settings.strip_prefix(label).map(str::trim) {
         Some(rest) if !rest.is_empty() => rest.to_string(),
-        _ => format!("{} steps", app.pattern_period(pattern.id)),
+        _ => format!("{} steps", app.node_period(node.id)),
     };
+    if bypassed {
+        detail.push_str(" · bypassed");
+    }
+    if !inline_chain.is_empty() {
+        detail.push_str(&format!(" · via {}", inline_chain.join(" |> ")));
+    }
     let project = app.project();
-    if project.harmony == Some(pattern.id) {
+    if project.harmony == Some(node.id) {
         detail.push_str(" · song harmony");
     }
     for section in &project.sections {
-        if section.harmony == Some(pattern.id) {
+        if section.conductor.harmony == Some(node.id) {
             detail.push_str(&format!(" · {} harmony", section.name));
         }
     }
-    match readers {
+    for instance in &project.instances {
+        if instance.conductor.harmony == Some(node.id) {
+            let sec_name = project
+                .section(instance.section)
+                .map_or("instance", |s| s.name.as_str());
+            detail.push_str(&format!(" · {sec_name}‡ harmony"));
+        }
+    }
+    match pointers {
         0 => detail.push_str(" · unused"),
         1 => {}
-        n => detail.push_str(&format!(" · {n} readers")),
+        n => detail.push_str(&format!(" · {n} pointers")),
     }
     detail
 }
@@ -732,42 +1100,29 @@ fn pattern_detail(app: &App, pattern: &Pattern, readers: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drafts::SoundChoice;
-    use crate::{load_project, Action, PlacedSound};
+    use crate::Action;
     use cadence_core::material::{
-        Item, Part, PatternKind, PhaseMode, Placement, Section, SectionInstance, ValuePoint,
-        ValueUnit,
+        InstrumentInstance, Item, Launchable, PhaseMode, Placement, Section, SectionInstance,
+        ValuePoint, ValueUnit,
     };
-    use cadence_core::music::{Pitch, Step};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::music::NoteEvent;
     use cadence_core::params::ValueMode;
-    use cadence_core::rack::RackTemplate;
-    use std::path::Path;
+    use cadence_core::rack::RackPatch;
 
-    fn degree_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+    fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
         degrees
             .iter()
-            .map(|deg| match deg {
-                Some(d) => Step {
-                    active: true,
-                    pitch: Pitch::degree(*d),
-                    ..Step::default()
-                },
-                None => Step::default(),
-            })
+            .enumerate()
+            .filter_map(|(step, deg)| deg.map(|d| NoteEvent::degree(step as u32, d)))
             .collect()
     }
 
-    fn midi_steps(notes: &[Option<u8>]) -> Vec<Step> {
+    fn midi_events(notes: &[Option<u8>]) -> Vec<NoteEvent> {
         notes
             .iter()
-            .map(|midi| match midi {
-                Some(m) => Step {
-                    active: true,
-                    pitch: Pitch::Midi(*m),
-                    ..Step::default()
-                },
-                None => Step::default(),
-            })
+            .enumerate()
+            .filter_map(|(step, midi)| midi.map(|m| NoteEvent::midi(step as u32, m)))
             .collect()
     }
 
@@ -798,65 +1153,199 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn shared_ground_composition_graph_counts_section_placements_and_wires_section_harmony() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shared-ground/project.json");
-        let project = load_project(&path).expect("load shared-ground fixture");
-        let app = App::new_in_memory(project, path).expect("init app");
-        let view = app.build_composition_view();
-
-        let lanes_col = view
-            .columns
-            .iter()
-            .find(|c| c.title == "LANES")
-            .expect("LANES column");
-        assert_eq!(lanes_col.nodes.len(), 6);
-        for lane in &lanes_col.nodes {
-            assert!(
-                !lane.detail.starts_with("0 placed"),
-                "section-driven lane '{}' must not report 0 placed: {}",
-                lane.name,
-                lane.detail
-            );
-            assert_eq!(
-                lane.detail, "4 placed · 1 launch",
-                "lane '{}' plays in 2 Verse + 2 Chorus instances",
-                lane.name
-            );
-        }
-
-        // Chorus's section harmony (`Lift`) connects via deduplicated `Side` wires to every
-        // degree-note part played in Chorus (Bass, Pad, Lead), excluding fixed-MIDI kit parts.
-        let lift_targets: Vec<&str> = side_targets_from(&view, "Lift")
-            .into_iter()
-            .map(|n| n.name.as_str())
-            .collect();
-        assert_eq!(lift_targets, vec!["Bass", "Pad", "Lead"]);
-
-        // Song harmony (`Progression`) reaches Bass, Pad, Lead; `Answer` feeds Lead's Every alt.
-        let prog_targets: Vec<&str> = side_targets_from(&view, "Progression")
-            .into_iter()
-            .map(|n| n.name.as_str())
-            .collect();
-        assert_eq!(prog_targets, vec!["Bass", "Pad", "Lead"]);
-        let total_side = view
-            .edges
-            .iter()
-            .filter(|e| e.kind == CompositionEdgeKind::Side)
-            .count();
-        assert_eq!(total_side, 7);
+    fn add_lane_with_inst(project: &mut Project, alloc: &mut impl FnMut() -> Id, name: &str) -> Id {
+        let ch_id = alloc();
+        project
+            .mixer
+            .channels
+            .push(Channel::new(ch_id, ChannelKind::Audio, name));
+        let inst_id = alloc();
+        project.instruments.push(InstrumentInstance {
+            id: inst_id,
+            name: format!("{name} Inst"),
+            rack: RackPatch::default_synth(),
+            channel: ch_id,
+        });
+        let lane_id = alloc();
+        project.lanes.push(Lane::new(lane_id, name, inst_id));
+        lane_id
     }
 
     #[test]
-    fn composition_graph_sounding_and_section_harmony_follow_sheets_overrides_and_silence() {
-        let mut app = App::new_in_memory(Project::empty(), "comp-sheets.json".into()).unwrap();
-        app.apply(Action::SetBars { bars: 12 }).unwrap();
+    fn composition_graph_omits_parts_column_folds_inline_nodes_and_marks_bypassed() {
+        let mut project = Project::empty();
+        project.bars = 8;
+        let mut next_id = 1u64;
+        let mut alloc = || {
+            let id = next_id;
+            next_id += 1;
+            id
+        };
 
-        // Song harmony and Section harmony curves.
-        app.apply(Action::CreatePattern {
-            name: "SongHarm".into(),
-            kind: PatternKind::Values {
+        let lead_lane = add_lane_with_inst(&mut project, &mut alloc, "Lead");
+        let bass_lane = add_lane_with_inst(&mut project, &mut alloc, "Bass");
+
+        // Named source `Motif` -> unnamed 1-pointer `Transpose +5` -> unnamed 1-pointer `Control cutoff`
+        // (with named side curve `Sweep`) -> placed on `Lead`.
+        let motif_id = alloc();
+        project.nodes.push(Node::named(
+            motif_id,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(1), None, Some(3), None]),
+            },
+        ));
+        let sweep_id = alloc();
+        project.nodes.push(Node::named(
+            sweep_id,
+            "Sweep",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Ramp,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.5,
+                }],
+            },
+        ));
+        let inline_shift_id = alloc();
+        project.nodes.push(Node::new(
+            inline_shift_id,
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 5 },
+                bypassed: false,
+                main: motif_id,
+                side: Vec::new(),
+            },
+        ));
+        let inline_ctrl_id = alloc();
+        project.nodes.push(Node::new(
+            inline_ctrl_id,
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: inline_shift_id,
+                side: vec![sweep_id],
+            },
+        ));
+        project.lanes[0]
+            .placements
+            .push(Placement::new(alloc(), inline_ctrl_id, 0, 64));
+
+        // Named bypassed transform `MutedShift` on `Bass`.
+        let bass_src_id = alloc();
+        project.nodes.push(Node::named(
+            bass_src_id,
+            "BassCell",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(1), None, None, None]),
+            },
+        ));
+        let bypassed_id = alloc();
+        project.nodes.push(Node::named(
+            bypassed_id,
+            "MutedShift",
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: -12 },
+                bypassed: true,
+                main: bass_src_id,
+                side: Vec::new(),
+            },
+        ));
+        project.lanes[1]
+            .placements
+            .push(Placement::new(alloc(), bypassed_id, 0, 64));
+
+        let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
+        let view = app.build_composition_view();
+
+        let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "INSTRUMENTS"]);
+        assert!(!titles.contains(&"PARTS"));
+
+        // Unnamed 1-pointer transforms must NOT appear as top-level graph cards.
+        let all_targets: Vec<CompositionTarget> = view
+            .columns
+            .iter()
+            .flat_map(|c| c.nodes.iter().map(|n| n.target))
+            .collect();
+        assert!(!all_targets.contains(&CompositionTarget::Node(inline_shift_id)));
+        assert!(!all_targets.contains(&CompositionTarget::Node(inline_ctrl_id)));
+        assert!(all_targets.contains(&CompositionTarget::Node(motif_id)));
+        assert!(all_targets.contains(&CompositionTarget::Node(sweep_id)));
+
+        // Lead lane surfaces its collapsed inline chain and receives BOTH Motif (Placed) and Sweep (Control).
+        let lanes_col = view.columns.iter().find(|c| c.title == "LANES").unwrap();
+        let lead_node = lanes_col
+            .nodes
+            .iter()
+            .find(|n| n.target == CompositionTarget::Lane(lead_lane))
+            .unwrap();
+        assert!(
+            lead_node
+                .inline_chain
+                .iter()
+                .any(|s| s.contains("Transpose +5 st") && s.contains("Control cutoff")),
+            "expected inline chain summary on Lead lane, got: {:?}",
+            lead_node.inline_chain
+        );
+        let has_edge =
+            |from: CompositionTarget, to: CompositionTarget, kind: CompositionEdgeKind| {
+                view.edges.iter().any(|e| {
+                    view.columns[e.from_col].nodes[e.from_row].target == from
+                        && view.columns[e.to_col].nodes[e.to_row].target == to
+                        && e.kind == kind
+                })
+            };
+        assert!(has_edge(
+            CompositionTarget::Node(motif_id),
+            CompositionTarget::Lane(lead_lane),
+            CompositionEdgeKind::Placed
+        ));
+        assert!(has_edge(
+            CompositionTarget::Node(sweep_id),
+            CompositionTarget::Lane(lead_lane),
+            CompositionEdgeKind::Control
+        ));
+
+        // Bypassed named transform surfaces `bypassed = true` and bypass indicators in badge/detail.
+        let stage1 = view.columns.iter().find(|c| c.title == "STAGE 1").unwrap();
+        let byp_node = stage1
+            .nodes
+            .iter()
+            .find(|n| n.target == CompositionTarget::Node(bypassed_id))
+            .unwrap();
+        assert!(byp_node.bypassed);
+        assert!(byp_node.badge.contains("BYP"));
+        assert!(byp_node.detail.contains("bypassed"));
+        assert!(has_edge(
+            CompositionTarget::Node(bypassed_id),
+            CompositionTarget::Lane(bass_lane),
+            CompositionEdgeKind::Placed
+        ));
+    }
+
+    #[test]
+    fn composition_graph_wires_section_harmony_for_captured_and_uncaptured_song_placements() {
+        let mut project = Project::empty();
+        project.bars = 12;
+        let mut next_id = 1u64;
+        let mut alloc = || {
+            let id = next_id;
+            next_id += 1;
+            id
+        };
+
+        let song_harm = alloc();
+        project.nodes.push(Node::named(
+            song_harm,
+            "SongHarm",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 32,
                 mode: ValueMode::Hold,
@@ -865,17 +1354,14 @@ mod tests {
                     value: 0.0,
                 }],
             },
-        })
-        .unwrap();
-        let song_harm = app.selected_pattern.unwrap();
-        app.apply(Action::SetSongHarmony {
-            pattern: Some(song_harm),
-        })
-        .unwrap();
+        ));
+        project.harmony = Some(song_harm);
 
-        app.apply(Action::CreatePattern {
-            name: "SecHarm".into(),
-            kind: PatternKind::Values {
+        let sec_harm = alloc();
+        project.nodes.push(Node::named(
+            sec_harm,
+            "SecHarm",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 32,
                 mode: ValueMode::Hold,
@@ -884,67 +1370,54 @@ mod tests {
                     value: 3.0,
                 }],
             },
-        })
-        .unwrap();
-        let sec_harm = app.selected_pattern.unwrap();
+        ));
 
-        // Lead lane with Song placement (bars 1-2), then captured into section / overridden.
-        app.apply(Action::PlacedPart {
-            name: "LeadA".into(),
-            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-            notes: degree_steps(&[Some(1), None, Some(3), None]),
-            start_step: 0,
-            length_steps: Some(32),
-            transpose: None,
-            velocity_scale: None,
-        })
-        .unwrap();
-        let lead_lane = app.project().lanes[0].id;
-        let lead_inst = app.project().instruments[0].id;
-        let lead_a_part = app.project().parts[0].id;
+        let lead_lane = add_lane_with_inst(&mut project, &mut alloc, "Lead");
+        let arp_lane = add_lane_with_inst(&mut project, &mut alloc, "Arp");
+        let kick_lane = add_lane_with_inst(&mut project, &mut alloc, "Kick");
+        let solo_lane = add_lane_with_inst(&mut project, &mut alloc, "Solo");
 
-        // Drum lane (fixed MIDI notes) — must not receive harmony wires.
-        app.apply(Action::PlacedPart {
-            name: "Kick".into(),
-            sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-            notes: midi_steps(&[Some(36), None, None, None]),
-            start_step: 0,
-            length_steps: Some(32),
-            transpose: None,
-            velocity_scale: None,
-        })
-        .unwrap();
-        let kick_lane = app.project().lanes[1].id;
-        let kick_part = app.project().parts[1].id;
-
-        // Second degree-note part `LeadB` used only as an instance override, plus `OwnHarmPart`
-        // whose `AddDegrees` overrides inherited harmony (must not receive `SecHarm` wire).
-        let mut project = app.project().clone();
-        let mut next_id = project.max_id() + 1;
-        let mut alloc = || {
-            let id = next_id;
-            next_id += 1;
-            id
-        };
-
-        let lead_b_pat = alloc();
-        project.patterns.push(Pattern {
-            id: lead_b_pat,
-            name: "LeadB motif".into(),
-            kind: PatternKind::Notes {
-                steps: degree_steps(&[Some(5), None, Some(7), None]),
+        let lead_a = alloc();
+        project.nodes.push(Node::named(
+            lead_a,
+            "LeadA",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(1), None, Some(3), None]),
             },
-        });
-        let lead_b_part = alloc();
-        project
-            .parts
-            .push(Part::new(lead_b_part, "LeadB", lead_b_pat, lead_inst));
-
+        ));
+        let lead_b = alloc();
+        project.nodes.push(Node::named(
+            lead_b,
+            "LeadB",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(5), None, Some(7), None]),
+            },
+        ));
+        let arp_motif = alloc();
+        project.nodes.push(Node::named(
+            arp_motif,
+            "ArpMotif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(1), Some(3), Some(5), Some(7)]),
+            },
+        ));
+        let kick_motif = alloc();
+        project.nodes.push(Node::named(
+            kick_motif,
+            "KickMotif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: midi_events(&[Some(36), None, None, None]),
+            },
+        ));
         let own_harm_src = alloc();
-        project.patterns.push(Pattern {
-            id: own_harm_src,
-            name: "OwnHarm curve".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            own_harm_src,
+            "OwnHarm",
+            NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -953,44 +1426,59 @@ mod tests {
                     value: 2.0,
                 }],
             },
-        });
-        let own_notes = alloc();
-        project.patterns.push(Pattern {
-            id: own_notes,
-            name: "Solo motif".into(),
-            kind: PatternKind::Notes {
-                steps: degree_steps(&[Some(1), Some(2), Some(3), Some(5)]),
+        ));
+        let solo_notes = alloc();
+        project.nodes.push(Node::named(
+            solo_notes,
+            "SoloNotes",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: degree_events(&[Some(1), Some(2), Some(3), Some(5)]),
             },
-        });
-        let own_add = alloc();
-        project.patterns.push(Pattern {
-            id: own_add,
-            name: "Solo degrees".into(),
-            kind: PatternKind::AddDegrees {
-                notes: own_notes,
-                values: own_harm_src,
+        ));
+        let solo_follow = alloc();
+        project.nodes.push(Node::named(
+            solo_follow,
+            "SoloFollow",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: solo_notes,
+                side: vec![own_harm_src],
             },
-        });
-        let solo_part = alloc();
-        project
-            .parts
-            .push(Part::new(solo_part, "Solo", own_add, lead_inst));
-        let solo_lane_id = alloc();
-        project.lanes.push(Lane::new(solo_lane_id, "Solo"));
+        ));
 
-        // Section `Chorus` (32 steps, harmony = SecHarm): plays LeadA, Kick, and Solo.
+        // Lead has 1 Song placement (0..32) + 1 launchable.
+        project.lanes[0]
+            .placements
+            .push(Placement::new(alloc(), lead_a, 0, 32));
+        project.lanes[0].launch.push(Launchable::new(lead_a));
+
+        // Arp has an UNCAPTURED Song placement (0..64) spanning into Chorus (32..64)!
+        project.lanes[1]
+            .placements
+            .push(Placement::new(alloc(), arp_motif, 0, 64));
+
+        // Kick has a Song placement (0..64) with fixed MIDI notes — never inherits harmony.
+        project.lanes[2]
+            .placements
+            .push(Placement::new(alloc(), kick_motif, 0, 64));
+
+        // Section `Chorus` (32 steps, conductor.harmony = SecHarm): plays LeadA, Kick, and SoloFollow.
         let chorus_id = alloc();
         let mut chorus = Section::new(chorus_id, "Chorus", 32);
-        chorus.harmony = Some(sec_harm);
+        chorus.conductor.harmony = Some(sec_harm);
         chorus.items.push(Item::Play {
             lane: lead_lane,
             placement: Placement {
                 id: alloc(),
-                part: lead_a_part,
+                node: lead_a,
                 start_step: 0,
                 length_steps: 32,
                 phase: PhaseMode::Section,
                 offset_steps: 0,
+                context: ContextMode::Follow,
+                voice: Default::default(),
                 exceptions: Vec::new(),
             },
         });
@@ -998,30 +1486,34 @@ mod tests {
             lane: kick_lane,
             placement: Placement {
                 id: alloc(),
-                part: kick_part,
+                node: kick_motif,
                 start_step: 0,
                 length_steps: 32,
                 phase: PhaseMode::Section,
                 offset_steps: 0,
+                context: ContextMode::Follow,
+                voice: Default::default(),
                 exceptions: Vec::new(),
             },
         });
         chorus.items.push(Item::Play {
-            lane: solo_lane_id,
+            lane: solo_lane,
             placement: Placement {
                 id: alloc(),
-                part: solo_part,
+                node: solo_follow,
                 start_step: 0,
                 length_steps: 32,
                 phase: PhaseMode::Section,
                 offset_steps: 0,
+                context: ContextMode::Follow,
+                voice: Default::default(),
                 exceptions: Vec::new(),
             },
         });
         project.sections.push(chorus);
 
-        // Two instances of Chorus: instance 1 @ step 32 (plays LeadA), instance 2 @ step 64
-        // (overrides Lead lane with LeadB!).
+        // Two instances of Chorus: instance 1 @ step 32 (LeadA + uncaptured Arp), instance 2 @ step 64
+        // (overrides Lead lane with LeadB).
         project
             .instances
             .push(SectionInstance::new(alloc(), chorus_id, 32));
@@ -1030,11 +1522,13 @@ mod tests {
             lane: lead_lane,
             placement: Placement {
                 id: alloc(),
-                part: lead_b_part,
+                node: lead_b,
                 start_step: 0,
                 length_steps: 32,
                 phase: PhaseMode::Section,
                 offset_steps: 0,
+                context: ContextMode::Follow,
+                voice: Default::default(),
                 exceptions: Vec::new(),
             },
         });
@@ -1057,8 +1551,6 @@ mod tests {
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
         let view = app.build_composition_view();
 
-        // Lead lane has 1 Song placement + Chorus inst 1 (LeadA) + Chorus inst 2 override (LeadB);
-        // Break's Item::Silence does not add to placed count.
         let lead_lane_node = view
             .columns
             .iter()
@@ -1070,13 +1562,21 @@ mod tests {
             .unwrap();
         assert_eq!(lead_lane_node.detail, "3 placed · 1 launch");
 
-        // SecHarm connects via deduplicated `Side` edges to LeadA (from Chorus.items) and LeadB
-        // (from Chorus instance 2's override), excluding fixed-MIDI Kick and OwnHarm Solo.
+        // SecHarm connects via `Side` wires to BOTH captured `Lead` AND uncaptured Song-sheet `Arp`
+        // running under Chorus, excluding fixed-MIDI `Kick` and Follow-overridden `Solo`!
         let sec_targets: Vec<&str> = side_targets_from(&view, "SecHarm")
             .into_iter()
             .map(|n| n.name.as_str())
             .collect();
-        assert_eq!(sec_targets, vec!["LeadA", "LeadB"]);
+        assert_eq!(sec_targets, vec!["Lead", "Arp"]);
+        let _ = arp_lane;
+
+        // SongHarm reaches Lead (bars 1-2) and Arp (bars 1-2), excluding Kick and Solo.
+        let song_targets: Vec<&str> = side_targets_from(&view, "SongHarm")
+            .into_iter()
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(song_targets, vec!["Lead", "Arp"]);
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
@@ -1091,32 +1591,32 @@ mod tests {
 
         app.apply(Action::Play { playing: true }).unwrap();
         // Step 0: Song placement (LeadA + SongHarm sounding; SecHarm & LeadB quiet).
-        assert!(is_sounding(&app, CompositionTarget::Part(lead_a_part)));
-        assert!(is_sounding(&app, CompositionTarget::Pattern(song_harm)));
-        assert!(!is_sounding(&app, CompositionTarget::Pattern(sec_harm)));
-        assert!(!is_sounding(&app, CompositionTarget::Part(lead_b_part)));
+        assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
+        assert!(is_sounding(&app, CompositionTarget::Node(song_harm)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(sec_harm)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
-        // Step 32 (`advance(33)` sets heard step = 32): Chorus instance 1 (section-driven
-        // LeadA + SecHarm sounding; SongHarm quiet).
+        // Step 32 (`advance(33)` sets heard step = 32): Chorus instance 1 (LeadA + Arp + SecHarm).
         app.advance(33);
         assert_eq!(app.song_step_heard(), 32);
-        assert!(is_sounding(&app, CompositionTarget::Part(lead_a_part)));
-        assert!(is_sounding(&app, CompositionTarget::Pattern(sec_harm)));
-        assert!(!is_sounding(&app, CompositionTarget::Pattern(song_harm)));
-        assert!(!is_sounding(&app, CompositionTarget::Part(lead_b_part)));
+        assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
+        assert!(is_sounding(&app, CompositionTarget::Node(arp_motif)));
+        assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(song_harm)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
-        // Step 64: Chorus instance 2 override (LeadB + SecHarm sounding; LeadA quiet).
+        // Step 64: Chorus instance 2 override (LeadB + SecHarm; LeadA quiet).
         app.advance(32);
         assert_eq!(app.song_step_heard(), 64);
-        assert!(is_sounding(&app, CompositionTarget::Part(lead_b_part)));
-        assert!(is_sounding(&app, CompositionTarget::Pattern(sec_harm)));
-        assert!(!is_sounding(&app, CompositionTarget::Part(lead_a_part)));
+        assert!(is_sounding(&app, CompositionTarget::Node(lead_b)));
+        assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
 
-        // Step 96: Break (Item::Silence on Lead lane — Lead lane & parts quiet).
+        // Step 96: Break (Item::Silence on Lead lane — Lead lane & nodes quiet).
         app.advance(32);
         assert_eq!(app.song_step_heard(), 96);
         assert!(!is_sounding(&app, CompositionTarget::Lane(lead_lane)));
-        assert!(!is_sounding(&app, CompositionTarget::Part(lead_a_part)));
-        assert!(!is_sounding(&app, CompositionTarget::Part(lead_b_part)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
+        assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
     }
 }

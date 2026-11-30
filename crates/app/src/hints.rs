@@ -33,6 +33,7 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             (",/. </>", "vel"),
             ("[/]", "accid"),
             ("c/C", "cond"),
+            ("p/t", "prob/retrig"),
             ("o/m", "chord/mute"),
             ("x/X", "del"),
             ("w/b {/}", "note/bar"),
@@ -109,11 +110,11 @@ pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'s
             ("Bksp", "reset"),
             ("Esc", "normal"),
         ],
-        NormalScope::DetailPart => vec![
+        NormalScope::DetailLane | NormalScope::DetailPlacement => vec![
             ("h/l H/L", "adjust"),
             ("j/k", "row"),
             ("J/K", "reorder chain"),
-            ("w/b", "group"),
+            ("w/b", "group/byp"),
             ("Enter", "open/exact"),
             ("Bksp", "reset"),
             ("u/U", "undo/redo"),
@@ -143,28 +144,32 @@ pub(crate) fn normal_hints_for_scope(
             ("e", "edit"),
             ("Enter", "open/exact"),
             ("r", "replace"),
-            ("f/o", "fork/local"),
-            ("x/X", "del/clear exc"),
+            if flags.on_chain {
+                ("d/x/b", "wrap/unwrap/byp")
+            } else {
+                ("d", "wrap")
+            },
+            ("f/v/o", "fork/vary/local"),
+            ("X", "clear exc"),
             ("A", "audition"),
             ("Esc", "back"),
         ],
-        NormalScope::DetailPart => vec![
+        NormalScope::DetailLane => vec![
             ("j/k", "field"),
             ("e", "edit"),
             ("Enter", "open/exact"),
             if flags.on_chain {
-                ("d/x", "add/remove transform")
+                ("d/x/b", "wrap/unwrap/byp")
             } else {
-                ("d", "add transform")
+                ("d", "wrap")
             },
-            ("a", "add link"),
             ("&", "links"),
             if flags.on_chain {
                 ("r", "edit")
             } else {
                 ("r", "rebind/rename")
             },
-            ("X", "delete part"),
+            ("X", "delete lane"),
             ("A", "audition"),
             ("Esc", "back"),
         ],
@@ -301,17 +306,6 @@ pub(crate) fn normal_hints_for_scope(
             ]);
             hints
         }
-        NormalScope::PatternMini => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("w/b", "event"),
-            ("e/Enter", "mini editor"),
-            ("r/d", "edit/derive"),
-            ("F/f/I/X", "frz/fork/insp/del"),
-            ("=/-", "zoom"),
-            ("y", "yank"),
-            ("A", "audition"),
-        ],
         NormalScope::PatternGenerator => {
             let mut hints = vec![("h/l", "step"), ("{/}", "bar"), ("w/b", "event")];
             if flags.pattern_nudgable {
@@ -427,10 +421,10 @@ pub(crate) fn normal_hints_for_scope(
             ("v", "view"),
         ],
         NormalScope::BankParts => vec![
-            ("hjkl", "lane/part"),
+            ("hjkl", "lane/slot"),
             ("Enter/Shift+Enter", "launch/now"),
             ("e", "reorder"),
-            ("a", "add part"),
+            ("a", "add slot"),
             ("r", "phase"),
             ("X", "drop"),
             ("x", "release"),
@@ -444,7 +438,7 @@ pub(crate) fn normal_hints_for_scope(
             ("I/X", "inspect/del"),
             ("A", "audition"),
             ("/", "find"),
-            ("v", "parts"),
+            ("v", "launch"),
             ("n", "new"),
         ],
         NormalScope::Mixer => vec![
@@ -579,18 +573,18 @@ pub(crate) fn file_hub_save_hints() -> Vec<(&'static str, &'static str)> {
 pub const TUTORIAL: &[(&str, &str, &str)] = &[
     (
         "1 · Material before sound",
-        "Open the Pattern deck (gp) to inspect and sculpt notes, rhythms, values, or mini-notation independent of any lane or instrument.",
+        "Open the Pattern deck (gp) to inspect and sculpt notes, rhythms, and value curves independent of any lane or instrument.",
         "Open Pattern Deck",
     ),
     (
-        "2 · Author reusable patterns",
-        "Press n (or choose New Pattern in the Action Palette) to create Note, Rhythm, Value, Euclidean, or Mini patterns.",
-        "New Pattern",
+        "2 · Author reusable nodes",
+        "Press n (or choose New Node in the Action Palette) to create Notes, Rhythm, Values, or Euclidean material nodes.",
+        "New Node",
     ),
     (
         "3 · Retain the relationship",
-        "Press d to derive a pattern from existing material (add harmony, mask rhythm, swing, arp, transpose) without expanding variants.",
-        "Derive Pattern",
+        "Press d to derive or wrap a node (follow harmony, mask rhythm, swing, arp, transpose, velocity, control) without expanding variants.",
+        "Derive Node",
     ),
     (
         "4 · Give a sound a destination",
@@ -598,24 +592,24 @@ pub const TUTORIAL: &[(&str, &str, &str)] = &[
         "New Instrument",
     ),
     (
-        "5 · Join material to sound",
-        "Press nb to bind a pattern to an instrument as a Part while keeping both identities independent.",
-        "New Part",
-    ),
-    (
-        "6 · Place a performance",
-        "Press nl to add an arrangement Lane for sequencing placements and live launches.",
+        "5 · Bind a lane to an instrument",
+        "Press nl to add an arrangement Lane with its instrument, voice slots, placements, and launch slots.",
         "New Lane",
     ),
     (
-        "7 · Schedule it on the timeline",
-        "Press no to place a Part onto a Lane with an explicit Song or Restart clock.",
-        "Place Part on Arrangement",
+        "6 · Schedule material on the timeline",
+        "Press no to place a Node onto a Lane with an explicit Song or Restart clock and harmonic context.",
+        "Place Node on Arrangement",
+    ),
+    (
+        "7 · Create a placed lane in one step",
+        "Press np to create a Node, Instrument, Lane, and Arrangement placement together.",
+        "New Placed Lane",
     ),
     (
         "8 · Listen and inspect",
-        "Space plays the song. Press I to reveal pattern source dependencies and consumers.",
-        "Inspect Pattern Dependencies",
+        "Space plays the song. Press I to reveal node source dependencies and consumers.",
+        "Inspect Node Dependencies",
     ),
     (
         "9 · Shape song properties",
@@ -624,8 +618,8 @@ pub const TUTORIAL: &[(&str, &str, &str)] = &[
     ),
     (
         "10 · Save the relationships",
-        "The project stores definitions, parts, and placements—not expanded phrase banks. Press Ctrl+s or open File Hub (gf).",
-        "Save Project",
+        "The project stores nodes, transforms, lanes, and placements—not expanded phrase banks. Press Ctrl+s or open File Hub (gf).",
+        "Save Project / Save As / Bundle",
     ),
 ];
 
@@ -648,7 +642,6 @@ impl App {
                 "SONG PROPS · EDIT"
             }
             Mode::SongProperties => "SONG PROPS",
-            Mode::MiniEditor => "MINI EDITOR",
             Mode::ValueInput => "VALUE ENTRY",
             Mode::Interpolation => "INTERPOLATION",
             Mode::Palette => "PALETTE",
@@ -680,13 +673,16 @@ impl App {
             } else {
                 "back"
             };
-            return vec![
+            let mut items = vec![
                 (choose, "choose".into()),
                 ("j/k".into(), "move".into()),
                 ("/".into(), "filter".into()),
-                ("A".into(), "audition".into()),
-                ("Esc".into(), esc.into()),
             ];
+            if self.picker_supports_audition() {
+                items.push(("A".into(), "audition".into()));
+            }
+            items.push(("Esc".into(), esc.into()));
+            return items;
         }
         let pairs = match &self.input.mode {
             Mode::Stage => vec![
@@ -729,9 +725,9 @@ impl App {
                 hints
             }
             Mode::Create => vec![
-                ("p", "placed part"),
-                ("n/r/d/v/s/g/m/e/a", "pattern/derive"),
-                ("i/b/l/o/t", "song objects"),
+                ("p", "placed lane"),
+                ("n/r/d/v/s/g/e/a", "node/derive"),
+                ("i/l/o/t", "song objects"),
                 ("c/f/w/u/y", "ch/fx/send/duck/mod"),
                 ("j/k", "select"),
                 ("Esc", "cancel"),
@@ -855,12 +851,6 @@ impl App {
                 song_props_overlay_hints(true)
             }
             Mode::SongProperties => song_props_overlay_hints(false),
-            Mode::MiniEditor => vec![
-                ("type", "mini code"),
-                ("Enter", "commit when valid"),
-                ("Ctrl+u", "clear"),
-                ("Esc", "cancel"),
-            ],
             Mode::ValueInput => vec![
                 ("Enter", "commit value"),
                 ("Esc", "cancel"),
@@ -1055,8 +1045,8 @@ impl App {
                     visual_take: self.takes.visual_anchor.is_some(),
                     take_armed: self.takes.armed,
                     pattern_nudgable: self
-                        .selected_pattern_object()
-                        .is_some_and(|p| p.kind.nudged(1, false).is_some()),
+                        .selected_node_object()
+                        .is_some_and(|n| n.body.nudged(1, false).is_some()),
                 };
                 normal_hints_for_scope(self.normal_scope(), flags)
             }
@@ -1102,14 +1092,12 @@ mod tests {
         // 2. Exceeding 10 lanes (11 lanes): surfaces `Tab bank` in Jam hints + JamHudView.
         let mut project_lanes = Project::demo();
         let mut next_id = project_lanes.max_id() + 1;
+        let inst_id = project_lanes.instruments[0].id;
         while project_lanes.lanes.len() < 11 {
             let n = project_lanes.lanes.len() + 1;
-            project_lanes.lanes.push(Lane {
-                id: next_id,
-                name: format!("Extra Lane {n}"),
-                parts: Vec::new(),
-                placements: Vec::new(),
-            });
+            project_lanes
+                .lanes
+                .push(Lane::new(next_id, format!("Extra Lane {n}"), inst_id));
             next_id += 1;
         }
         let mut app_lanes = App::new_in_memory(project_lanes, path.clone()).unwrap();
@@ -1153,12 +1141,11 @@ mod tests {
             project_secs
                 .sections
                 .push(Section::new(next_id, format!("Sec {n}"), 16));
-            project_secs.instances.push(SectionInstance {
-                id: next_id + 1,
-                section: next_id,
-                start_step: song_end + (n as u32 - 3) * 16,
-                overrides: Vec::new(),
-            });
+            project_secs.instances.push(SectionInstance::new(
+                next_id + 1,
+                next_id,
+                song_end + (n as u32 - 3) * 16,
+            ));
             project_secs.bars += 1;
             next_id += 2;
         }
@@ -1180,5 +1167,31 @@ mod tests {
         assert_eq!(hud_sec2.sections.len(), 1);
         assert_eq!(hud_sec2.sections[0].0, '1');
         assert_eq!(hud_sec2.sections[0].1, "Sec 11");
+    }
+
+    #[test]
+    fn pick_mode_audition_hint_is_gated_by_picker_purpose() {
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pick-hint.json")).unwrap();
+        let lane_id = app.project().lanes[0].id;
+        let pl_id = app.project().lanes[0].placements[0].id;
+
+        // Context picker does NOT support audition -> no ("A", "audition") hint.
+        app.open_placement_context_picker(pl_id).unwrap();
+        assert_eq!(app.input.mode, Mode::Pick);
+        assert!(
+            !app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
+            "Placement context picker must not advertise audition"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+
+        // Replace lane instrument picker DOES support audition -> ("A", "audition") shown.
+        app.open_replace_lane_instrument(lane_id).unwrap();
+        assert_eq!(app.input.mode, Mode::Pick);
+        assert!(
+            app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
+            "Instrument picker must advertise audition"
+        );
     }
 }

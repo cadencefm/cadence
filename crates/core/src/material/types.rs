@@ -1,25 +1,30 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
-use super::{LanePart, LiveTiming, MacroControl, STEPS_PER_BAR};
+use super::{LiveTiming, MacroControl, STEPS_PER_BAR};
 use crate::mixer::{
-    Channel, ChannelRef, ChannelSend, Duck, EffectDevice, EffectKind, EffectParam, MasterChannel,
+    Channel, ChannelRef, ChannelSend, Duck, EffectDevice, EffectKind, MasterChannel,
 };
-use crate::music::{EndRule, Step};
-use crate::params::{InstrumentParam, ParamAddress, ValueMode};
+use crate::music::{EndRule, NoteEvent, StepChange};
+use crate::params::{
+    AddressClass, ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
+};
 use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
 pub(super) const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 2;
 pub const MAX_BARS: usize = 2048;
-pub const MAX_PATTERNS: usize = 2048;
+pub const MAX_NODES: usize = 4096;
 pub const MAX_LITERAL_STEPS: usize = 1024;
 pub const MAX_INSTRUMENTS: usize = 16;
-pub const MAX_LANES: usize = 16;
+pub const MAX_LANES: usize = 32;
+pub const MAX_LANE_LAUNCHABLES: usize = 32;
+pub const MAX_LAUNCHABLES: usize = 512;
 pub const MAX_PLACEMENTS: usize = 4096;
 pub const MAX_DEPTH: usize = 32;
-pub const MAX_PARTS: usize = 1024;
 pub const MAX_LINKS: usize = 16;
 pub const MAX_GLOBAL_MODULATIONS: usize = 256;
 pub const MAX_SECTIONS: usize = 256;
@@ -27,15 +32,19 @@ pub const MAX_SECTIONS: usize = 256;
 pub const MAX_SECTION_INSTANCES: usize = 1024;
 pub const MAX_TRANSACTION_EDITS: usize = 16_384;
 
-/// Bounds of the scalar derivation parameters, shared by validation and direct adjustment.
-pub const TIME_SCALE_FACTOR: std::ops::RangeInclusive<u16> = 1..=16;
-pub const SWING_AMOUNT: std::ops::RangeInclusive<f32> = 0.0..=0.45;
-pub const RATCHET_COUNT: std::ops::RangeInclusive<u8> = 1..=8;
-pub const CHANCE_PROBABILITY: std::ops::RangeInclusive<f32> = 0.0..=1.0;
-pub const EVERY_INTERVAL: std::ops::RangeInclusive<u16> = 2..=64;
-pub const ARP_RATE: std::ops::RangeInclusive<u8> = 1..=4;
-pub const TRANSPOSE_SEMITONES: std::ops::RangeInclusive<i16> = -96..=96;
-pub const DEGREE_OFFSET: std::ops::RangeInclusive<i16> = -63..=63;
+/// Bounds of scalar transform, voice, and conductor parameters shared by validation,
+/// `ParamAddress` normalization, and direct nudging.
+pub const TIME_SCALE_FACTOR: RangeInclusive<u16> = 1..=16;
+pub const SWING_AMOUNT: RangeInclusive<f32> = 0.0..=0.45;
+pub const RATCHET_COUNT: RangeInclusive<u8> = 1..=8;
+pub const CHANCE_PROBABILITY: RangeInclusive<f32> = 0.0..=1.0;
+pub const EVERY_INTERVAL: RangeInclusive<u16> = 2..=64;
+pub const ARP_RATE: RangeInclusive<u8> = 1..=4;
+pub const TRANSPOSE_SEMITONES: RangeInclusive<i16> = -96..=96;
+pub const DEGREE_OFFSET: RangeInclusive<i16> = -63..=63;
+pub const VELOCITY_SCALE: RangeInclusive<f32> = 0.0..=2.0;
+pub const TEMPO_BPM: RangeInclusive<f64> = 20.0..=300.0;
+pub const SHIFT_STEPS: RangeInclusive<i32> = -64..=64;
 
 pub type Id = u64;
 
@@ -49,17 +58,16 @@ pub struct Project {
     pub scale: Vec<i8>,
     pub bars: usize,
     /// The harmony every lane follows: a degree curve added to degree notes where they
-    /// enter a chain, read at the song step they sound at. A chain that follows a harmony
-    /// of its own (`AddDegrees`) does not also take this one.
+    /// enter a chain, read at the song step they sound at. A chain that contains
+    /// `TransformOp::Follow` does not also take this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harmony: Option<Id>,
     /// The feel every lane plays with: swing on the song's 16th grid, applied after the
-    /// chain. A chain with a swing of its own does not also take this one.
+    /// chain. A chain with `TransformOp::Swing` does not also take this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
-    pub patterns: Vec<Pattern>,
+    pub nodes: Vec<Node>,
     pub instruments: Vec<InstrumentInstance>,
-    pub parts: Vec<Part>,
     pub lanes: Vec<Lane>,
     /// The sections the song is built from, each defined once.
     pub sections: Vec<Section>,
@@ -103,12 +111,48 @@ impl MixerGraph {
     }
 }
 
+/// One addressable musical node in the shared material graph: a source (`Notes`, `Rhythm`,
+/// `Values`, `SeededValues`, `Euclidean`), a transform (`Apply`), or a `Variation`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Pattern {
+pub struct Node {
     pub id: Id,
-    pub name: String,
-    pub kind: PatternKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub body: NodeBody,
+}
+
+impl Node {
+    pub fn new(id: Id, body: NodeBody) -> Self {
+        Self {
+            id,
+            name: None,
+            body,
+        }
+    }
+
+    pub fn named(id: Id, name: impl Into<String>, body: NodeBody) -> Self {
+        Self {
+            id,
+            name: Some(name.into()),
+            body,
+        }
+    }
+
+    pub fn name_str(&self) -> Option<&str> {
+        self.name.as_deref().filter(|n| !n.trim().is_empty())
+    }
+
+    pub fn is_named(&self) -> bool {
+        self.name_str().is_some()
+    }
+
+    pub fn display_name(&self) -> String {
+        match self.name_str() {
+            Some(name) => name.to_string(),
+            None => self.body.summary(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +179,8 @@ pub enum ArpMode {
 }
 
 impl ArpMode {
+    pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::UpDown, Self::Random];
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "up" | "u" => Some(Self::Up),
@@ -144,6 +190,7 @@ impl ArpMode {
             _ => None,
         }
     }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Up => "up",
@@ -152,23 +199,84 @@ impl ArpMode {
             Self::Random => "random",
         }
     }
+
+    pub fn cycle(self, delta: i32) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0) as isize;
+        let len = Self::ALL.len() as isize;
+        Self::ALL[(idx + delta as isize).rem_euclid(len) as usize]
+    }
 }
 
+/// Transform operation applied inside [`NodeBody::Apply`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransformOp {
+    /// Shifts degree-pitched notes by a side degree curve (`main: Notes`, `side[0]: Values(Degrees)`).
+    Follow,
+    /// Passes `main` notes only where `side[0]` (`Rhythm | Notes`) is active.
+    Mask,
+    /// Chromatically transposes degree-pitched notes by `semitones` (`-96..=96`).
+    Transpose { semitones: i16 },
+    /// Multiplies note velocity by constant `scale` (`0.0..=2.0`).
+    Velocity { scale: f32 },
+    /// Shapes velocity (`side[0]: Values(Normalized)`) and optional gate (`side[1]: Values(Normalized)`).
+    Shape,
+    /// Attaches a per-note control lock named `target` from `side[0]: Values(Normalized)`.
+    Control { target: String },
+    /// Generates notes from `main: Values(Degrees)` gated by `side[0]: Rhythm | Notes`.
+    NotesFromValues {
+        degree_offset: i16,
+        velocity: f32,
+        gate: f32,
+    },
+    /// Scales timing by rational ratio `num / den` (`1..=16`).
+    TimeScale { num: u16, den: u16 },
+    /// Delays odd 16th steps by `amount` (`0.0..=0.45`).
+    Swing { amount: f32 },
+    /// Subdivides every hit into `count` (`1..=8`) evenly spaced sub-step retriggers.
+    Ratchet { count: u8 },
+    /// Rotates/shifts any node in time by `steps` 16th-steps.
+    Shift { steps: i32 },
+    /// Plays any node backwards over its natural period.
+    Reverse,
+    /// Deterministic per-hit probability gate (`0.0..=1.0`).
+    Chance { probability: f32, seed: u32 },
+    /// Plays `main` normally and switches to `side[0]` every `interval`-th cycle (`2..=64`).
+    Every { interval: u16 },
+    /// Arpeggiates held chord notes at `rate` (`1..=4`) sub-step notes per step.
+    Arp { mode: ArpMode, rate: u8 },
+    /// Folds out-of-range degree pitches by octaves into `[low_midi, high_midi]`.
+    RangeFold { low_midi: u8, high_midi: u8 },
+    /// Sequences `main` followed by `side[..]` end-to-end (all same type).
+    Concat,
+    /// Layers `main` and `side[..]` simultaneously (all same `Notes` or `Rhythm` type).
+    Stack,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Definition body of a [`Node`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum PatternKind {
+pub enum NodeBody {
+    /// Sparse list of authored [`NoteEvent`]s over `length_steps` 16th-steps.
     Notes {
-        steps: Vec<Step>,
+        length_steps: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<NoteEvent>,
     },
-    Rhythm {
-        steps: Vec<bool>,
-    },
+    /// Literal boolean rhythm trigger grid (`1..=MAX_LITERAL_STEPS`).
+    Rhythm { steps: Vec<bool> },
+    /// Breakpoint value curve (`Hold` or `Ramp`) over `period` steps.
     Values {
         unit: ValueUnit,
         period: u32,
         mode: ValueMode,
         points: Vec<ValuePoint>,
     },
+    /// Deterministic seeded pseudo-random value source over `period` steps.
     SeededValues {
         unit: ValueUnit,
         period: u32,
@@ -176,105 +284,32 @@ pub enum PatternKind {
         min: f32,
         max: f32,
     },
-    /// Strudel/Tidal-inspired inline mini-notation over `steps` sixteenth-steps per cycle.
-    Mini {
-        code: String,
-        steps: u16,
-    },
-    /// Euclidean rhythm `E(pulses, steps, rotation)`.
+    /// Bjorklund / Bresenham Euclidean rhythm `E(pulses, steps, rotation)`.
     Euclidean {
         pulses: u16,
         steps: u16,
         rotation: i16,
     },
-    AddDegrees {
-        notes: Id,
-        values: Id,
+    /// Retained transform over one `main` input node and zero or more `side` input nodes.
+    Apply {
+        op: TransformOp,
+        #[serde(default, skip_serializing_if = "is_false")]
+        bypassed: bool,
+        main: Id,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        side: Vec<Id>,
     },
-    Mask {
-        notes: Id,
-        rhythm: Id,
-    },
-    Transpose {
-        source: Id,
-        semitones: i16,
-    },
-    NotesFromValues {
-        values: Id,
-        rhythm: Id,
-        degree_offset: i16,
-        velocity: f32,
-        gate: f32,
-    },
-    /// Time-scaling (`num > den` = fast / triplets / subdivisions, `num < den` = slow).
-    TimeScale {
-        source: Id,
-        num: u16,
-        den: u16,
-    },
-    /// Sub-step 16th-note swing (`amount` in `0.0..=0.45`; delays odd 16th steps cleanly).
-    Swing {
-        source: Id,
-        amount: f32,
-    },
-    /// Subdivides every active hit into `count` (1..=8) evenly-spaced sub-step retriggers.
-    Ratchet {
-        source: Id,
-        count: u8,
-    },
-    /// Rotates/shifts any pattern in time by `steps` sixteenth-steps.
-    Shift {
-        source: Id,
-        steps: i32,
-    },
-    /// Plays any pattern backwards over its natural period.
-    Reverse {
-        source: Id,
-    },
-    /// Deterministic per-hit probability gate using pure `det_hash(seed, id, time, salt)`.
-    Chance {
-        source: Id,
-        probability: f32,
-        seed: u32,
-    },
-    /// Plays `base` normally and switches to `alt` every `interval`-th cycle (bar/period turnaround).
-    Every {
-        interval: u16,
+    /// Sparse per-step variation over a `base` node, replacing only steps in `changes`.
+    Variation {
         base: Id,
-        alt: Id,
-    },
-    /// Arpeggiates held chord notes of `source` at `rate` (1..=4) sub-step notes per step.
-    Arp {
-        source: Id,
-        mode: ArpMode,
-        rate: u8,
-    },
-    /// Folds out-of-range notes by octaves into `[low_midi, high_midi]`.
-    RangeFold {
-        source: Id,
-        low_midi: u8,
-        high_midi: u8,
-    },
-    /// Sequences multiple patterns end-to-end (`parts[0]` then `parts[1]` then ...).
-    Concat {
-        parts: Vec<Id>,
-    },
-    /// Layers multiple patterns simultaneously (merging sub-step events sorted by offset).
-    Stack {
-        parts: Vec<Id>,
-    },
-    /// Shapes velocity (and optionally gate) of `source` using normalized `Values` patterns.
-    Shape {
-        source: Id,
-        velocity: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        gate: Option<Id>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<StepChange>,
     },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", content = "unit", rename_all = "snake_case")]
-pub enum PatternType {
+pub enum NodeType {
     Notes,
     Rhythm,
     Values(ValueUnit),
@@ -282,10 +317,28 @@ pub enum PatternType {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum PatternValue {
-    Notes(Step),
+pub enum NodeValue {
+    Notes(Vec<NoteEvent>),
     Rhythm(bool),
     Value(f32),
+}
+
+impl NodeValue {
+    pub fn notes(&self) -> Option<&[NoteEvent]> {
+        if let Self::Notes(events) = self {
+            Some(events.as_slice())
+        } else {
+            None
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        match self {
+            Self::Notes(events) => !events.is_empty(),
+            Self::Rhythm(active) => *active,
+            Self::Value(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,27 +350,7 @@ pub struct InstrumentInstance {
     pub channel: Id,
 }
 
-/// Per-note values sampled in the placement's clock and captured at onset.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ParameterLink {
-    pub target: InstrumentParam,
-    pub pattern: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Part {
-    pub id: Id,
-    pub name: String,
-    pub pattern: Id,
-    pub instrument: Id,
-    pub transpose: i16,
-    pub velocity_scale: f32,
-    pub parameter_links: Vec<ParameterLink>,
-}
-
-/// The clock a placement or launch slot reads its pattern on.
+/// The clock a placement or launch slot reads its node on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PhaseMode {
@@ -355,40 +388,6 @@ impl std::str::FromStr for PhaseMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Exception {
-    pub step: u32,
-    pub value: Step,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Placement {
-    pub id: Id,
-    pub part: Id,
-    /// Start step in its sheet's clock: non-negative on the song (`Lane.placements`),
-    /// signed inside a section or instance (negative for pickups).
-    pub start_step: i32,
-    pub length_steps: u32,
-    #[serde(default)]
-    pub phase: PhaseMode,
-    #[serde(default, skip_serializing_if = "offset_is_zero")]
-    pub offset_steps: i32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exceptions: Vec<Exception>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Lane {
-    pub id: Id,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub parts: Vec<LanePart>,
-    pub placements: Vec<Placement>,
-}
-
 /// A key: a root note and the scale built on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -397,43 +396,207 @@ pub struct Key {
     pub scale: Vec<i8>,
 }
 
-/// A named stretch of music, defined once and placed on the song as instances. A section
-/// can set the key and the harmony; every lane hears them by time inside each instance,
-/// whatever it is playing.
+/// Optional conductor-level context overrides carried by a [`Section`] or [`SectionInstance`].
+/// Conductor slots resolve by time (`Song -> Section -> Instance`, nearest wins).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConductorSlots {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harmony: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<f32>,
+}
+
+impl ConductorSlots {
+    pub fn is_empty(&self) -> bool {
+        self.key.is_none() && self.harmony.is_none() && self.tempo.is_none() && self.feel.is_none()
+    }
+
+    pub fn get_slot(&self, slot: ConductorSlotParam) -> Option<f32> {
+        match slot {
+            ConductorSlotParam::Tempo => self.tempo.map(|bpm| bpm as f32),
+            ConductorSlotParam::Feel => self.feel,
+        }
+    }
+
+    pub fn set_slot(&mut self, slot: ConductorSlotParam, value: Option<f32>) -> Result<()> {
+        if let Some(v) = value {
+            slot.validate_native(v)?;
+        }
+        match slot {
+            ConductorSlotParam::Tempo => self.tempo = value.map(f64::from),
+            ConductorSlotParam::Feel => self.feel = value,
+        }
+        Ok(())
+    }
+}
+
+/// Optional voice-level context carried by a [`Lane`] or [`Placement`].
+/// `transpose` adds (`lane + placement`), `dynamics` multiplies (`lane * placement`),
+/// and `feel` overrides the conductor feel (`placement -> lane -> conductor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceSlots {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transpose: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamics: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<f32>,
+}
+
+impl VoiceSlots {
+    pub fn is_empty(&self) -> bool {
+        self.transpose.is_none() && self.dynamics.is_none() && self.feel.is_none()
+    }
+
+    pub fn get_slot(&self, slot: VoiceSlotParam) -> Option<f32> {
+        match slot {
+            VoiceSlotParam::Transpose => self.transpose.map(f32::from),
+            VoiceSlotParam::Dynamics => self.dynamics,
+            VoiceSlotParam::Feel => self.feel,
+        }
+    }
+
+    pub fn set_slot(&mut self, slot: VoiceSlotParam, value: Option<f32>) -> Result<()> {
+        if let Some(v) = value {
+            slot.validate_native(v)?;
+        }
+        match slot {
+            VoiceSlotParam::Transpose => self.transpose = value.map(|v| v.round() as i16),
+            VoiceSlotParam::Dynamics => self.dynamics = value,
+            VoiceSlotParam::Feel => self.feel = value,
+        }
+        Ok(())
+    }
+}
+
+/// How a [`Placement`] resolves Conductor context (`key`, `harmony`, and `feel`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(
+    tag = "mode",
+    content = "instance",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ContextMode {
+    /// Read the conductor at each event's own song step (default on the Song sheet).
+    #[default]
+    Follow,
+    /// Read the conductor from the section instance the item belongs to, across its whole span
+    /// including pickups and tails (default in a Section or SectionInstance override).
+    Own,
+    /// Anchor conductor resolution to a specific section instance ID.
+    Instance(Id),
+}
+
+impl ContextMode {
+    pub fn is_follow(&self) -> bool {
+        matches!(self, Self::Follow)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Follow => "Follow",
+            Self::Own => "Own",
+            Self::Instance(_) => "Instance",
+        }
+    }
+}
+
+/// A launchable node slot on a [`Lane`]: a node ID with its phase clock and offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launchable {
+    pub node: Id,
+    #[serde(default)]
+    pub phase: PhaseMode,
+    #[serde(default, skip_serializing_if = "offset_is_zero")]
+    pub offset_steps: i32,
+}
+
+impl Launchable {
+    pub fn new(node: Id) -> Self {
+        Self {
+            node,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub id: Id,
+    pub node: Id,
+    /// Start step in its sheet's clock: non-negative on the song (`Lane.placements`),
+    /// signed inside a section or instance (negative for pickups).
+    pub start_step: i32,
+    pub length_steps: u32,
+    #[serde(default)]
+    pub phase: PhaseMode,
+    #[serde(default, skip_serializing_if = "offset_is_zero")]
+    pub offset_steps: i32,
+    #[serde(default, skip_serializing_if = "ContextMode::is_follow")]
+    pub context: ContextMode,
+    #[serde(default, skip_serializing_if = "VoiceSlots::is_empty")]
+    pub voice: VoiceSlots,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<StepChange>,
+}
+
+/// One voice line in the arrangement: names its instrument, carries voice context slots,
+/// launchable nodes, and song-sheet placements.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lane {
+    pub id: Id,
+    pub name: String,
+    pub instrument: Id,
+    #[serde(default, skip_serializing_if = "VoiceSlots::is_empty")]
+    pub voice: VoiceSlots,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch: Vec<Launchable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placements: Vec<Placement>,
+}
+
+/// A named stretch of music, defined once and placed on the song as instances.
+/// Carries conductor context, pinned section parameter values, and lane items.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
     pub id: Id,
     pub name: String,
     pub length_steps: u32,
-    /// The key inside this section. Without one the song's key applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<Key>,
-    /// The harmony every lane follows inside this section, read from each instance's
-    /// first step. Without one the song's harmony applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harmony: Option<Id>,
-    /// What the section plays or silences, lane by lane. In every instance an item covers
-    /// whatever the song has on that lane under it.
+    #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
+    pub conductor: ConductorSlots,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<(ParamAddress, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
 }
 
 impl Section {
-    /// A section that sets nothing of its own and plays nothing of its own.
+    /// A section that sets no conductor overrides, no section values, and plays no items.
     pub fn new(id: Id, name: impl Into<String>, length_steps: u32) -> Self {
         Self {
             id,
             name: name.into(),
             length_steps,
-            key: None,
-            harmony: None,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
             items: Vec::new(),
         }
     }
 }
 
-/// One entry on a section or instance sheet: either a placed part or explicit silence
+/// One entry on a section or instance sheet: either a placed node or explicit silence
 /// that covers lower sheets on its lane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -507,7 +670,7 @@ impl Item {
     }
 
     /// The placement this item makes in an instance that starts at `instance_start`,
-    /// or `None` when this item is explicit silence.
+    /// or `None` when this item is explicit silence. Preserves `context` and `voice`.
     pub fn placed(&self, instance_start: u32) -> Option<Placement> {
         let Self::Play { placement, .. } = self else {
             return None;
@@ -522,17 +685,19 @@ impl Item {
         };
         Some(Placement {
             id: placement.id,
-            part: placement.part,
+            node: placement.node,
             start_step: origin + placement.start_step,
             length_steps: placement.length_steps,
             phase,
             offset_steps,
+            context: placement.context,
+            voice: placement.voice,
             exceptions: placement.exceptions.clone(),
         })
     }
 
     /// The `Play` item that plays, in an instance starting at `instance_start`, what
-    /// `placement` plays on the song there.
+    /// `placement` plays on the song there. Preserves `context` and `voice`.
     pub fn from_placed(lane: Id, placement: &Placement, instance_start: u32) -> Self {
         let origin = instance_start as i32;
         let start_step = placement.start_step - origin;
@@ -546,11 +711,13 @@ impl Item {
             lane,
             placement: Placement {
                 id: placement.id,
-                part: placement.part,
+                node: placement.node,
                 start_step,
                 length_steps: placement.length_steps,
                 phase,
                 offset_steps,
+                context: placement.context,
+                voice: placement.voice,
                 exceptions: placement.exceptions.clone(),
             },
         }
@@ -578,64 +745,44 @@ impl Item {
     }
 }
 
-/// One placing of a section on the song.
+/// One placing of a section on the song, with optional instance-local conductor,
+/// section-value, and item overrides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SectionInstance {
     pub id: Id,
     pub section: Id,
     pub start_step: u32,
-    /// What this instance plays or silences differently from its section, in the instance's
-    /// own time: on its lane and for its span an override covers the section's items and the song.
+    #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
+    pub conductor: ConductorSlots,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<(ParamAddress, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Item>,
 }
 
 impl SectionInstance {
-    /// An instance that plays its section as it is.
+    /// An instance that plays its section as defined.
     pub fn new(id: Id, section: Id, start_step: u32) -> Self {
         Self {
             id,
             section,
             start_step,
+            conductor: ConductorSlots::default(),
+            values: Vec::new(),
             overrides: Vec::new(),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ModulationTarget {
-    Instrument {
-        instrument: Id,
-        parameter: InstrumentParam,
-    },
-    Effect {
-        device: Id,
-        parameter: EffectParam,
-    },
-    ChannelGain {
-        channel: ChannelRef,
-    },
-    ChannelPan {
-        channel: ChannelRef,
-    },
-    Send {
-        channel: ChannelRef,
-        target: Id,
-    },
-    Macro {
-        index: u8,
-    },
-}
-
+/// Global value-curve modulation driving any automatable [`ParamAddress`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Modulation {
     pub id: Id,
     pub name: String,
-    pub target: ModulationTarget,
-    pub pattern: Id,
+    pub target: ParamAddress,
+    pub node: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -643,8 +790,7 @@ pub struct EventOrigin {
     pub song_step: u32,
     pub lane: Id,
     pub placement: Id,
-    pub part: Id,
-    pub pattern: Id,
+    pub node: Id,
     pub instrument: Id,
     pub pattern_time: i64,
     pub local_exception: bool,
@@ -653,7 +799,7 @@ pub struct EventOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PreviewStep {
     pub time: i64,
-    pub value: PatternValue,
+    pub value: NodeValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -667,11 +813,11 @@ pub struct Consumer {
 pub struct PlacementSample {
     pub lane: Id,
     pub placement: Id,
-    pub part: Id,
+    pub node: Id,
     pub instrument: Id,
     pub song_step: u32,
     pub pattern_time: i64,
-    pub value: Step,
+    pub events: Vec<NoteEvent>,
     pub eligible: bool,
     pub local_exception: bool,
 }
@@ -681,42 +827,60 @@ pub struct PlacementSample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
-    PutPattern {
-        pattern: Pattern,
+    PutNode {
+        node: Node,
     },
-    RemovePattern {
+    RemoveNode {
         id: Id,
     },
+    RenameNode {
+        id: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     SetNote {
-        pattern: Id,
-        step: usize,
-        value: Step,
+        node: Id,
+        step: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<NoteEvent>,
     },
     SetRhythm {
-        pattern: Id,
+        node: Id,
         step: usize,
         active: bool,
     },
     SetValue {
-        pattern: Id,
+        node: Id,
         step: u32,
         value: Option<f32>,
     },
-    ResizePattern {
-        pattern: Id,
+    ResizeNode {
+        node: Id,
         length: usize,
     },
-    ForkPattern {
+    ForkNode {
         source: Id,
         id: Id,
-        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
-    FreezePattern {
+    FreezeNode {
         source: Id,
         id: Id,
-        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         start: i64,
         length: usize,
+    },
+    SetVariationStep {
+        node: Id,
+        step: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        events: Option<Vec<NoteEvent>>,
+    },
+    SetNodeBypass {
+        node: Id,
+        bypassed: bool,
     },
     CreateInstrument {
         instrument: InstrumentInstance,
@@ -792,12 +956,6 @@ pub enum Edit {
     RemoveInstrument {
         id: Id,
     },
-    PutPart {
-        part: Part,
-    },
-    RemovePart {
-        id: Id,
-    },
     PutLane {
         lane: Lane,
     },
@@ -808,13 +966,13 @@ pub enum Edit {
         lane: Id,
         target_index: usize,
     },
-    AddLanePart {
+    AddLaunchable {
         lane: Id,
-        entry: LanePart,
+        entry: Launchable,
     },
-    DropLanePart {
+    DropLaunchable {
         lane: Id,
-        part: Id,
+        node: Id,
     },
     PutPlacement {
         lane: Id,
@@ -826,7 +984,8 @@ pub enum Edit {
     SetException {
         placement: Id,
         step: u32,
-        value: Option<Step>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        events: Option<Vec<NoteEvent>>,
     },
     PutSection {
         section: Section,
@@ -835,12 +994,24 @@ pub enum Edit {
     RemoveSection {
         id: Id,
     },
-    /// Place a section on the song, or move an instance.
+    /// Place a section on the song, or move/update an instance.
     PutInstance {
         instance: SectionInstance,
     },
     RemoveInstance {
         id: Id,
+    },
+    SetSectionValue {
+        section: Id,
+        address: ParamAddress,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
+    },
+    SetInstanceValue {
+        instance: Id,
+        address: ParamAddress,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f32>,
     },
     CreateChannel {
         channel: Channel,
@@ -907,7 +1078,7 @@ pub enum Edit {
     /// Set or clear the harmony every lane follows.
     SetHarmony {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pattern: Option<Id>,
+        node: Option<Id>,
     },
     /// Set or clear the feel every lane plays with.
     SetFeel {
@@ -938,79 +1109,92 @@ pub enum Edit {
     },
 }
 
-impl PatternKind {
+impl TransformOp {
+    /// True when bypassing this transform preserves its output type and static period
+    /// (every transform except `NotesFromValues`, `TimeScale`, `Every`, `Concat`, and `Stack`).
+    pub fn can_bypass(&self) -> bool {
+        !matches!(
+            self,
+            Self::NotesFromValues { .. }
+                | Self::TimeScale { .. }
+                | Self::Every { .. }
+                | Self::Concat
+                | Self::Stack
+        )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Notes { .. } => "Notes",
-            Self::Rhythm { .. } => "Rhythm",
-            Self::Values { .. } => "Values",
-            Self::SeededValues { .. } => "Seeded values",
-            Self::Mini { .. } => "Mini",
-            Self::Euclidean { .. } => "Euclidean",
-            Self::AddDegrees { .. } => "Degree add",
-            Self::Mask { .. } => "Mask",
+            Self::Follow => "Follow",
+            Self::Mask => "Mask",
             Self::Transpose { .. } => "Transpose",
+            Self::Velocity { .. } => "Velocity",
+            Self::Shape => "Shape",
+            Self::Control { .. } => "Control",
             Self::NotesFromValues { .. } => "Notes from values",
             Self::TimeScale { .. } => "Time scale",
             Self::Swing { .. } => "Swing",
             Self::Ratchet { .. } => "Ratchet",
             Self::Shift { .. } => "Shift",
-            Self::Reverse { .. } => "Reverse",
+            Self::Reverse => "Reverse",
             Self::Chance { .. } => "Chance",
             Self::Every { .. } => "Every",
             Self::Arp { .. } => "Arp",
             Self::RangeFold { .. } => "Range fold",
-            Self::Concat { .. } => "Concat",
-            Self::Stack { .. } => "Stack",
-            Self::Shape { .. } => "Shape",
+            Self::Concat => "Concat",
+            Self::Stack => "Stack",
         }
     }
-    /// The kind label followed by its scalar parameters, such as `Chance 30%` or `Time scale ×3`.
+
+    /// Transform label followed by its primary parameters, such as `Chance 30%` or `Time scale ×3`.
     pub fn summary(&self) -> String {
         let label = self.label();
         match self {
-            Self::Transpose { semitones, .. } => format!("{label} {semitones:+} st"),
-            Self::TimeScale { num, den, .. } if *den == 1 => format!("{label} ×{num}"),
-            Self::TimeScale { num, den, .. } => format!("{label} ×{num}/{den}"),
-            Self::Swing { amount, .. } => format!("{label} {}%", percent(*amount)),
-            Self::Ratchet { count, .. } => format!("{label} ×{count}"),
-            Self::Shift { steps, .. } => format!("{label} {steps:+}"),
+            Self::Transpose { semitones } => format!("{label} {semitones:+} st"),
+            Self::Velocity { scale } => format!("{label} {}%", percent(*scale)),
+            Self::Control { target } if !target.trim().is_empty() => format!("{label} {target}"),
+            Self::NotesFromValues { degree_offset, .. } if *degree_offset != 0 => {
+                format!("{label} {degree_offset:+}")
+            }
+            Self::TimeScale { num, den } if *den == 1 => format!("{label} ×{num}"),
+            Self::TimeScale { num, den } => format!("{label} ×{num}/{den}"),
+            Self::Swing { amount } => format!("{label} {}%", percent(*amount)),
+            Self::Ratchet { count } => format!("{label} ×{count}"),
+            Self::Shift { steps } => format!("{label} {steps:+}"),
             Self::Chance { probability, .. } => format!("{label} {}%", percent(*probability)),
-            Self::Every { interval, .. } => format!("{label} {interval}"),
-            Self::Arp { mode, rate, .. } => format!("{label} {} ×{rate}", mode.label()),
+            Self::Every { interval } => format!("{label} {interval}"),
+            Self::Arp { mode, rate } => format!("{label} {} ×{rate}", mode.label()),
             Self::RangeFold {
                 low_midi,
                 high_midi,
-                ..
             } => format!(
                 "{label} {}–{}",
                 crate::music::note_name(*low_midi),
                 crate::music::note_name(*high_midi)
             ),
-            Self::NotesFromValues { degree_offset, .. } if *degree_offset != 0 => {
-                format!("{label} {degree_offset:+}")
-            }
-            Self::Euclidean {
-                pulses,
-                steps,
-                rotation,
-            } if *rotation != 0 => format!("{label} {pulses}/{steps} {rotation:+}"),
-            Self::Euclidean { pulses, steps, .. } => format!("{label} {pulses}/{steps}"),
             _ => label.to_string(),
         }
     }
 
-    /// The same kind with its primary scalar parameter moved `direction` fine or coarse
-    /// increments and held inside its bounds. `None` when the kind has no such parameter.
+    /// The same transform with its primary scalar parameter moved `direction` fine or coarse
+    /// increments inside its bounds. `None` when the transform has no scalar nudge parameter.
     pub fn nudged(&self, direction: i32, coarse: bool) -> Option<Self> {
         let mut next = self.clone();
         match &mut next {
-            Self::Transpose { semitones, .. } => {
+            Self::Transpose { semitones } => {
                 *semitones = step_int(
                     *semitones,
                     direction,
                     if coarse { 12 } else { 1 },
                     &TRANSPOSE_SEMITONES,
+                );
+            }
+            Self::Velocity { scale } => {
+                *scale = step_unit(
+                    *scale,
+                    direction,
+                    if coarse { 0.20 } else { 0.05 },
+                    &VELOCITY_SCALE,
                 );
             }
             Self::TimeScale { num, .. } => {
@@ -1021,7 +1205,7 @@ impl PatternKind {
                     &TIME_SCALE_FACTOR,
                 );
             }
-            Self::Swing { amount, .. } => {
+            Self::Swing { amount } => {
                 *amount = step_unit(
                     *amount,
                     direction,
@@ -1029,7 +1213,7 @@ impl PatternKind {
                     &SWING_AMOUNT,
                 );
             }
-            Self::Ratchet { count, .. } => {
+            Self::Ratchet { count } => {
                 *count = step_int(
                     *count,
                     direction,
@@ -1037,8 +1221,8 @@ impl PatternKind {
                     &RATCHET_COUNT,
                 );
             }
-            Self::Shift { steps, .. } => {
-                *steps = steps.saturating_add(direction.saturating_mul(if coarse { 4 } else { 1 }));
+            Self::Shift { steps } => {
+                *steps = step_int(*steps, direction, if coarse { 4 } else { 1 }, &SHIFT_STEPS);
             }
             Self::Chance { probability, .. } => {
                 *probability = step_unit(
@@ -1048,7 +1232,7 @@ impl PatternKind {
                     &CHANCE_PROBABILITY,
                 );
             }
-            Self::Every { interval, .. } => {
+            Self::Every { interval } => {
                 *interval = step_int(
                     *interval,
                     direction,
@@ -1065,264 +1249,422 @@ impl PatternKind {
                     &DEGREE_OFFSET,
                 );
             }
-            Self::Euclidean { pulses, steps, .. } => {
-                *pulses = step_int(
-                    *pulses,
-                    direction,
-                    if coarse { 4 } else { 1 },
-                    &(0..=*steps),
-                );
-            }
             _ => return None,
         }
         Some(next)
     }
 
+    /// Automatable [`NodeParam`]s exposed by this transform.
+    pub fn supported_params(&self) -> &'static [NodeParam] {
+        match self {
+            Self::Transpose { .. } => &[NodeParam::Transpose],
+            Self::Velocity { .. } => &[NodeParam::Velocity],
+            Self::Swing { .. } => &[NodeParam::SwingAmount],
+            Self::Ratchet { .. } => &[NodeParam::RatchetCount],
+            Self::Shift { .. } => &[NodeParam::ShiftSteps],
+            Self::Chance { .. } => &[NodeParam::ChanceProb],
+            Self::Arp { .. } => &[NodeParam::ArpRate],
+            Self::RangeFold { .. } => &[NodeParam::RangeLow, NodeParam::RangeHigh],
+            Self::NotesFromValues { .. } => &[
+                NodeParam::DegreeOffset,
+                NodeParam::NotesVel,
+                NodeParam::NotesGate,
+            ],
+            Self::Follow
+            | Self::Mask
+            | Self::Shape
+            | Self::Control { .. }
+            | Self::TimeScale { .. }
+            | Self::Reverse
+            | Self::Every { .. }
+            | Self::Concat
+            | Self::Stack => &[],
+        }
+    }
+
+    /// Primary automatable [`NodeParam`] of this transform, if any.
+    pub fn primary_node_param(&self) -> Option<NodeParam> {
+        self.supported_params().first().copied()
+    }
+
+    /// Read a native-unit parameter value from this transform.
+    pub fn read_param(&self, param: NodeParam) -> Option<f32> {
+        match (self, param) {
+            (Self::Transpose { semitones }, NodeParam::Transpose) => Some(f32::from(*semitones)),
+            (Self::Velocity { scale }, NodeParam::Velocity) => Some(*scale),
+            (Self::Swing { amount }, NodeParam::SwingAmount) => Some(*amount),
+            (Self::Ratchet { count }, NodeParam::RatchetCount) => Some(f32::from(*count)),
+            (Self::Shift { steps }, NodeParam::ShiftSteps) => Some(*steps as f32),
+            (Self::Chance { probability, .. }, NodeParam::ChanceProb) => Some(*probability),
+            (Self::Arp { rate, .. }, NodeParam::ArpRate) => Some(f32::from(*rate)),
+            (Self::RangeFold { low_midi, .. }, NodeParam::RangeLow) => Some(f32::from(*low_midi)),
+            (Self::RangeFold { high_midi, .. }, NodeParam::RangeHigh) => {
+                Some(f32::from(*high_midi))
+            }
+            (Self::NotesFromValues { degree_offset, .. }, NodeParam::DegreeOffset) => {
+                Some(f32::from(*degree_offset))
+            }
+            (Self::NotesFromValues { velocity, .. }, NodeParam::NotesVel) => Some(*velocity),
+            (Self::NotesFromValues { gate, .. }, NodeParam::NotesGate) => Some(*gate),
+            _ => None,
+        }
+    }
+
+    /// Write a validated native-unit parameter value onto this transform.
+    pub fn write_param(&mut self, param: NodeParam, value: f32) -> Result<()> {
+        param.validate_native(value)?;
+        match (self, param) {
+            (Self::Transpose { semitones }, NodeParam::Transpose) => {
+                *semitones = value.round() as i16;
+            }
+            (Self::Velocity { scale }, NodeParam::Velocity) => {
+                *scale = value;
+            }
+            (Self::Swing { amount }, NodeParam::SwingAmount) => {
+                *amount = value;
+            }
+            (Self::Ratchet { count }, NodeParam::RatchetCount) => {
+                *count = value.round() as u8;
+            }
+            (Self::Shift { steps }, NodeParam::ShiftSteps) => {
+                *steps = value.round() as i32;
+            }
+            (Self::Chance { probability, .. }, NodeParam::ChanceProb) => {
+                *probability = value;
+            }
+            (Self::Arp { rate, .. }, NodeParam::ArpRate) => {
+                *rate = value.round() as u8;
+            }
+            (Self::RangeFold { low_midi, .. }, NodeParam::RangeLow) => {
+                *low_midi = value.round() as u8;
+            }
+            (Self::RangeFold { high_midi, .. }, NodeParam::RangeHigh) => {
+                *high_midi = value.round() as u8;
+            }
+            (Self::NotesFromValues { degree_offset, .. }, NodeParam::DegreeOffset) => {
+                *degree_offset = value.round() as i16;
+            }
+            (Self::NotesFromValues { velocity, .. }, NodeParam::NotesVel) => {
+                *velocity = value;
+            }
+            (Self::NotesFromValues { gate, .. }, NodeParam::NotesGate) => {
+                *gate = value;
+            }
+            (op, _) => {
+                bail!(
+                    "Transform '{}' does not support parameter {}",
+                    op.label(),
+                    param.label()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NodeBody {
+    pub fn is_source(&self) -> bool {
+        !matches!(self, Self::Apply { .. } | Self::Variation { .. })
+    }
+
+    pub fn is_literal(&self) -> bool {
+        matches!(
+            self,
+            Self::Notes { .. } | Self::Rhythm { .. } | Self::Values { .. } | Self::Euclidean { .. }
+        )
+    }
+
+    pub fn can_bypass(&self) -> bool {
+        matches!(self, Self::Apply { op, .. } if op.can_bypass())
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        matches!(self, Self::Apply { bypassed: true, .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Notes { .. } => "Notes",
+            Self::Rhythm { .. } => "Rhythm",
+            Self::Values { .. } => "Values",
+            Self::SeededValues { .. } => "Seeded values",
+            Self::Euclidean { .. } => "Euclidean",
+            Self::Apply { op, .. } => op.label(),
+            Self::Variation { .. } => "Variation",
+        }
+    }
+
+    /// Node label followed by its primary parameters, such as `Chance 30%` or `Euclidean 3/8`.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Euclidean {
+                pulses,
+                steps,
+                rotation,
+            } if *rotation != 0 => format!("Euclidean {pulses}/{steps} {rotation:+}"),
+            Self::Euclidean { pulses, steps, .. } => format!("Euclidean {pulses}/{steps}"),
+            Self::Apply { op, .. } => op.summary(),
+            Self::Variation { changes, .. } if !changes.is_empty() => {
+                format!("Variation ({})", changes.len())
+            }
+            _ => self.label().to_string(),
+        }
+    }
+
+    pub fn nudged(&self, direction: i32, coarse: bool) -> Option<Self> {
+        match self {
+            Self::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => op.nudged(direction, coarse).map(|next_op| Self::Apply {
+                op: next_op,
+                bypassed: *bypassed,
+                main: *main,
+                side: side.clone(),
+            }),
+            Self::Euclidean {
+                pulses,
+                steps,
+                rotation,
+            } => Some(Self::Euclidean {
+                pulses: step_int(
+                    *pulses,
+                    direction,
+                    if coarse { 4 } else { 1 },
+                    &(0..=*steps),
+                ),
+                steps: *steps,
+                rotation: *rotation,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn supported_params(&self) -> &'static [NodeParam] {
+        match self {
+            Self::Apply { op, .. } => op.supported_params(),
+            _ => &[],
+        }
+    }
+
+    pub fn primary_node_param(&self) -> Option<NodeParam> {
+        match self {
+            Self::Apply { op, .. } => op.primary_node_param(),
+            _ => None,
+        }
+    }
+
+    pub fn read_param(&self, param: NodeParam) -> Option<f32> {
+        match self {
+            Self::Apply { op, .. } => op.read_param(param),
+            _ => None,
+        }
+    }
+
+    pub fn write_param(&mut self, param: NodeParam, value: f32) -> Result<()> {
+        match self {
+            Self::Apply { op, .. } => op.write_param(param, value),
+            other => bail!(
+                "Node '{}' does not support parameter {}",
+                other.label(),
+                param.label()
+            ),
+        }
+    }
+
+    /// All upstream node IDs read by this node (`main` first, then `side` inputs, or `[base]`).
     pub fn sources(&self) -> Vec<Id> {
         match self {
-            Self::AddDegrees { notes, values } => vec![*notes, *values],
-            Self::Mask { notes, rhythm } => vec![*notes, *rhythm],
-            Self::Transpose { source, .. }
-            | Self::TimeScale { source, .. }
-            | Self::Swing { source, .. }
-            | Self::Ratchet { source, .. }
-            | Self::Shift { source, .. }
-            | Self::Reverse { source }
-            | Self::Chance { source, .. }
-            | Self::Arp { source, .. }
-            | Self::RangeFold { source, .. } => vec![*source],
-            Self::NotesFromValues { values, rhythm, .. } => vec![*values, *rhythm],
-            Self::Every { base, alt, .. } => vec![*base, *alt],
-            Self::Concat { parts } | Self::Stack { parts } => parts.clone(),
-            Self::Shape {
-                source,
-                velocity,
-                gate,
-            } => {
-                let mut v = vec![*source, *velocity];
-                if let Some(g) = gate {
-                    v.push(*g);
-                }
-                v
+            Self::Apply { main, side, .. } => {
+                let mut out = Vec::with_capacity(1 + side.len());
+                out.push(*main);
+                out.extend_from_slice(side);
+                out
             }
+            Self::Variation { base, .. } => vec![*base],
             _ => Vec::new(),
         }
     }
-    /// The input a derived kind passes through: the notes of a mask, the base of an every,
-    /// the first part of a concat or stack. `None` for a kind with no inputs.
+
+    /// The primary upstream node this node passes through (`main` for `Apply`, `base` for `Variation`).
     pub fn main_source(&self) -> Option<Id> {
-        self.sources().first().copied()
-    }
-    /// The same kind reading its main input from `source`. `None` for a kind with no inputs.
-    pub fn with_main_source(&self, source: Id) -> Option<Self> {
-        let mut next = self.clone();
-        match &mut next {
-            Self::AddDegrees { notes: main, .. }
-            | Self::Mask { notes: main, .. }
-            | Self::NotesFromValues { values: main, .. }
-            | Self::Every { base: main, .. }
-            | Self::Transpose { source: main, .. }
-            | Self::TimeScale { source: main, .. }
-            | Self::Swing { source: main, .. }
-            | Self::Ratchet { source: main, .. }
-            | Self::Shift { source: main, .. }
-            | Self::Reverse { source: main }
-            | Self::Chance { source: main, .. }
-            | Self::Arp { source: main, .. }
-            | Self::RangeFold { source: main, .. }
-            | Self::Shape { source: main, .. } => *main = source,
-            Self::Concat { parts } | Self::Stack { parts } => *parts.first_mut()? = source,
-            Self::Notes { .. }
-            | Self::Rhythm { .. }
-            | Self::Values { .. }
-            | Self::SeededValues { .. }
-            | Self::Mini { .. }
-            | Self::Euclidean { .. } => return None,
+        match self {
+            Self::Apply { main, .. } => Some(*main),
+            Self::Variation { base, .. } => Some(*base),
+            _ => None,
         }
-        Some(next)
     }
+
+    /// Side-input node IDs for `Apply`, empty for sources and variations.
+    pub fn side_sources(&self) -> &[Id] {
+        match self {
+            Self::Apply { side, .. } => side.as_slice(),
+            _ => &[],
+        }
+    }
+
+    /// The same node body reading its main input from `source`. `None` for source nodes.
+    pub fn with_main_source(&self, source: Id) -> Option<Self> {
+        match self {
+            Self::Apply {
+                op, bypassed, side, ..
+            } => Some(Self::Apply {
+                op: op.clone(),
+                bypassed: *bypassed,
+                main: source,
+                side: side.clone(),
+            }),
+            Self::Variation { changes, .. } => Some(Self::Variation {
+                base: source,
+                changes: changes.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Upstream node IDs paired with their human-readable role labels.
     pub fn source_roles(&self) -> Vec<(Id, &'static str)> {
         match self {
-            Self::AddDegrees { notes, values } => vec![(*notes, "Notes"), (*values, "Degrees")],
-            Self::Mask { notes, rhythm } => vec![(*notes, "Notes"), (*rhythm, "Mask")],
-            Self::Transpose { source, .. } => vec![(*source, "Transposed source")],
-            Self::NotesFromValues { values, rhythm, .. } => {
-                vec![(*values, "Degrees"), (*rhythm, "Rhythm")]
-            }
-            Self::TimeScale { source, .. } => vec![(*source, "Time-scaled")],
-            Self::Swing { source, .. } => vec![(*source, "Swung")],
-            Self::Ratchet { source, .. } => vec![(*source, "Ratcheted")],
-            Self::Shift { source, .. } => vec![(*source, "Shifted")],
-            Self::Reverse { source } => vec![(*source, "Reversed")],
-            Self::Chance { source, .. } => vec![(*source, "Chance")],
-            Self::Every { base, alt, .. } => vec![(*base, "Base"), (*alt, "Every alt")],
-            Self::Arp { source, .. } => vec![(*source, "Arp chord")],
-            Self::RangeFold { source, .. } => vec![(*source, "Folded")],
-            Self::Concat { parts } => parts.iter().map(|&id| (id, "Concat")).collect(),
-            Self::Stack { parts } => parts.iter().map(|&id| (id, "Stack")).collect(),
-            Self::Shape {
-                source,
-                velocity,
-                gate,
-            } => {
-                let mut v = vec![(*source, "Notes"), (*velocity, "Velocity")];
-                if let Some(g) = gate {
-                    v.push((*g, "Gate"));
+            Self::Variation { base, .. } => vec![(*base, "Base")],
+            Self::Apply { op, main, side, .. } => {
+                let mut out = Vec::with_capacity(1 + side.len());
+                match op {
+                    TransformOp::Follow => {
+                        out.push((*main, "Notes"));
+                        if let Some(&harmony) = side.first() {
+                            out.push((harmony, "Degrees"));
+                        }
+                    }
+                    TransformOp::Mask => {
+                        out.push((*main, "Notes"));
+                        if let Some(&mask) = side.first() {
+                            out.push((mask, "Mask"));
+                        }
+                    }
+                    TransformOp::Transpose { .. } => out.push((*main, "Transposed")),
+                    TransformOp::Velocity { .. } => out.push((*main, "Velocity")),
+                    TransformOp::Shape => {
+                        out.push((*main, "Notes"));
+                        if let Some(&vel) = side.first() {
+                            out.push((vel, "Velocity"));
+                        }
+                        if let Some(&gate) = side.get(1) {
+                            out.push((gate, "Gate"));
+                        }
+                    }
+                    TransformOp::Control { .. } => {
+                        out.push((*main, "Notes"));
+                        if let Some(&ctrl) = side.first() {
+                            out.push((ctrl, "Control"));
+                        }
+                    }
+                    TransformOp::NotesFromValues { .. } => {
+                        out.push((*main, "Degrees"));
+                        if let Some(&rhythm) = side.first() {
+                            out.push((rhythm, "Rhythm"));
+                        }
+                    }
+                    TransformOp::TimeScale { .. } => out.push((*main, "Time-scaled")),
+                    TransformOp::Swing { .. } => out.push((*main, "Swung")),
+                    TransformOp::Ratchet { .. } => out.push((*main, "Ratcheted")),
+                    TransformOp::Shift { .. } => out.push((*main, "Shifted")),
+                    TransformOp::Reverse => out.push((*main, "Reversed")),
+                    TransformOp::Chance { .. } => out.push((*main, "Chance")),
+                    TransformOp::Every { .. } => {
+                        out.push((*main, "Base"));
+                        if let Some(&alt) = side.first() {
+                            out.push((alt, "Every alt"));
+                        }
+                    }
+                    TransformOp::Arp { .. } => out.push((*main, "Arp chord")),
+                    TransformOp::RangeFold { .. } => out.push((*main, "Folded")),
+                    TransformOp::Concat => {
+                        out.push((*main, "Concat"));
+                        for &id in side {
+                            out.push((id, "Concat"));
+                        }
+                    }
+                    TransformOp::Stack => {
+                        out.push((*main, "Stack"));
+                        for &id in side {
+                            out.push((id, "Stack"));
+                        }
+                    }
                 }
-                v
+                out
             }
             _ => Vec::new(),
         }
     }
+
     pub fn remap_sources(&self, mut map: impl FnMut(Id) -> Id) -> Self {
         match self {
-            Self::AddDegrees { notes, values } => Self::AddDegrees {
-                notes: map(*notes),
-                values: map(*values),
+            Self::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => Self::Apply {
+                op: op.clone(),
+                bypassed: *bypassed,
+                main: map(*main),
+                side: side.iter().map(|&id| map(id)).collect(),
             },
-            Self::Mask { notes, rhythm } => Self::Mask {
-                notes: map(*notes),
-                rhythm: map(*rhythm),
-            },
-            Self::Transpose { source, semitones } => Self::Transpose {
-                source: map(*source),
-                semitones: *semitones,
-            },
-            Self::NotesFromValues {
-                values,
-                rhythm,
-                degree_offset,
-                velocity,
-                gate,
-            } => Self::NotesFromValues {
-                values: map(*values),
-                rhythm: map(*rhythm),
-                degree_offset: *degree_offset,
-                velocity: *velocity,
-                gate: *gate,
-            },
-            Self::TimeScale { source, num, den } => Self::TimeScale {
-                source: map(*source),
-                num: *num,
-                den: *den,
-            },
-            Self::Swing { source, amount } => Self::Swing {
-                source: map(*source),
-                amount: *amount,
-            },
-            Self::Ratchet { source, count } => Self::Ratchet {
-                source: map(*source),
-                count: *count,
-            },
-            Self::Shift { source, steps } => Self::Shift {
-                source: map(*source),
-                steps: *steps,
-            },
-            Self::Reverse { source } => Self::Reverse {
-                source: map(*source),
-            },
-            Self::Chance {
-                source,
-                probability,
-                seed,
-            } => Self::Chance {
-                source: map(*source),
-                probability: *probability,
-                seed: *seed,
-            },
-            Self::Every {
-                interval,
-                base,
-                alt,
-            } => Self::Every {
-                interval: *interval,
+            Self::Variation { base, changes } => Self::Variation {
                 base: map(*base),
-                alt: map(*alt),
-            },
-            Self::Arp { source, mode, rate } => Self::Arp {
-                source: map(*source),
-                mode: *mode,
-                rate: *rate,
-            },
-            Self::RangeFold {
-                source,
-                low_midi,
-                high_midi,
-            } => Self::RangeFold {
-                source: map(*source),
-                low_midi: *low_midi,
-                high_midi: *high_midi,
-            },
-            Self::Concat { parts } => Self::Concat {
-                parts: parts.iter().map(|&id| map(id)).collect(),
-            },
-            Self::Stack { parts } => Self::Stack {
-                parts: parts.iter().map(|&id| map(id)).collect(),
-            },
-            Self::Shape {
-                source,
-                velocity,
-                gate,
-            } => Self::Shape {
-                source: map(*source),
-                velocity: map(*velocity),
-                gate: gate.map(&mut map),
+                changes: changes.clone(),
             },
             other => other.clone(),
         }
     }
 }
-impl PatternValue {
-    pub fn notes(&self) -> Option<&Step> {
-        if let Self::Notes(step) = self {
-            Some(step)
-        } else {
-            None
-        }
-    }
-    pub fn active(&self) -> bool {
-        match self {
-            Self::Notes(step) => step.active,
-            Self::Rhythm(active) => *active,
-            Self::Value(_) => false,
-        }
-    }
-}
-impl Part {
-    pub fn new(id: Id, name: impl Into<String>, pattern: Id, instrument: Id) -> Self {
-        Self {
-            id,
-            name: name.into(),
-            pattern,
-            instrument,
-            transpose: 0,
-            velocity_scale: 1.0,
-            parameter_links: Vec::new(),
-        }
-    }
-}
+
 impl Lane {
-    pub fn new(id: Id, name: impl Into<String>) -> Self {
+    pub fn new(id: Id, name: impl Into<String>, instrument: Id) -> Self {
         Self {
             id,
             name: name.into(),
-            parts: Vec::new(),
+            instrument,
+            voice: VoiceSlots::default(),
+            launch: Vec::new(),
             placements: Vec::new(),
         }
     }
 }
+
 impl Placement {
-    pub fn new(id: Id, part: Id, start_step: i32, length_steps: u32) -> Self {
+    /// Placement on the song sheet (`PhaseMode::Song`, `ContextMode::Follow`).
+    pub fn new(id: Id, node: Id, start_step: i32, length_steps: u32) -> Self {
         Self {
             id,
-            part,
+            node,
             start_step,
             length_steps,
             phase: PhaseMode::Song,
             offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         }
     }
+
+    /// Placement inside a section or instance override (`PhaseMode::Section`, `ContextMode::Own`).
+    pub fn in_section(id: Id, node: Id, start_step: i32, length_steps: u32) -> Self {
+        Self {
+            id,
+            node,
+            start_step,
+            length_steps,
+            phase: PhaseMode::Section,
+            offset_steps: 0,
+            context: ContextMode::Own,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        }
+    }
+
     pub fn pattern_time(&self, song_step: i64) -> i64 {
         let base = match self.phase {
             PhaseMode::Song | PhaseMode::Section => song_step,
@@ -1330,32 +1672,46 @@ impl Placement {
         };
         base + i64::from(self.offset_steps)
     }
+
     pub fn end_step(&self) -> Option<i32> {
         i32::try_from(self.length_steps)
             .ok()
             .and_then(|len| self.start_step.checked_add(len))
     }
-    /// The part of this placement from `skip` steps in, `length` steps long, sounding as
-    /// it did inside the whole.
+
+    /// The sub-span of this placement starting `skip` steps in, `length` steps long,
+    /// sounding identically to the corresponding portion of the original placement.
     pub fn trimmed(&self, skip: u32, length: u32) -> Placement {
-        let mut part = self.clone();
-        part.start_step += skip as i32;
-        part.length_steps = length;
-        if part.phase == PhaseMode::Restart {
-            part.offset_steps += skip as i32;
+        let mut trimmed = self.clone();
+        trimmed.start_step += skip as i32;
+        trimmed.length_steps = length;
+        if trimmed.phase == PhaseMode::Restart {
+            trimmed.offset_steps += skip as i32;
         }
-        part.exceptions = self
+        trimmed.exceptions = self
             .exceptions
             .iter()
             .filter(|o| (skip..skip + length).contains(&o.step))
-            .map(|o| Exception {
-                step: o.step - skip,
-                value: o.value.clone(),
+            .map(|o| {
+                let step = o.step - skip;
+                StepChange {
+                    step,
+                    events: o
+                        .events
+                        .iter()
+                        .cloned()
+                        .map(|mut ev| {
+                            ev.step = step;
+                            ev
+                        })
+                        .collect(),
+                }
             })
             .collect();
-        part
+        trimmed
     }
 }
+
 impl Default for Project {
     fn default() -> Self {
         Self::empty()
@@ -1366,33 +1722,51 @@ impl Project {
     pub fn arrangement_steps(&self) -> usize {
         self.bars * STEPS_PER_BAR
     }
+
     pub fn step_seconds(&self) -> f64 {
         15.0 / self.bpm
     }
-    pub fn pattern(&self, id: Id) -> Option<&Pattern> {
-        self.patterns.iter().find(|x| x.id == id)
+
+    pub fn node(&self, id: Id) -> Option<&Node> {
+        self.nodes.iter().find(|x| x.id == id)
     }
-    pub fn pattern_mut(&mut self, id: Id) -> Option<&mut Pattern> {
-        self.patterns.iter_mut().find(|x| x.id == id)
+
+    pub fn node_mut(&mut self, id: Id) -> Option<&mut Node> {
+        self.nodes.iter_mut().find(|x| x.id == id)
     }
+
     pub fn instrument(&self, id: Id) -> Option<&InstrumentInstance> {
         self.instruments.iter().find(|x| x.id == id)
     }
+
     pub fn instrument_mut(&mut self, id: Id) -> Option<&mut InstrumentInstance> {
         self.instruments.iter_mut().find(|x| x.id == id)
     }
-    pub fn part(&self, id: Id) -> Option<&Part> {
-        self.parts.iter().find(|x| x.id == id)
-    }
-    pub fn part_mut(&mut self, id: Id) -> Option<&mut Part> {
-        self.parts.iter_mut().find(|x| x.id == id)
-    }
+
     pub fn lane(&self, id: Id) -> Option<&Lane> {
         self.lanes.iter().find(|x| x.id == id)
     }
+
     pub fn lane_mut(&mut self, id: Id) -> Option<&mut Lane> {
         self.lanes.iter_mut().find(|x| x.id == id)
     }
+
+    pub fn section(&self, id: Id) -> Option<&Section> {
+        self.sections.iter().find(|x| x.id == id)
+    }
+
+    pub fn section_mut(&mut self, id: Id) -> Option<&mut Section> {
+        self.sections.iter_mut().find(|x| x.id == id)
+    }
+
+    pub fn instance(&self, id: Id) -> Option<&SectionInstance> {
+        self.instances.iter().find(|x| x.id == id)
+    }
+
+    pub fn instance_mut(&mut self, id: Id) -> Option<&mut SectionInstance> {
+        self.instances.iter_mut().find(|x| x.id == id)
+    }
+
     pub fn placement(&self, id: Id) -> Option<(&Lane, &Placement)> {
         self.lanes.iter().find_map(|lane| {
             lane.placements
@@ -1401,15 +1775,17 @@ impl Project {
                 .map(|p| (lane, p))
         })
     }
+
     /// The placement of the song with `id`.
     pub fn placement_mut(&mut self, id: Id) -> Option<&mut Placement> {
         self.lanes
             .iter_mut()
             .find_map(|lane| lane.placements.iter_mut().find(|p| p.id == id))
     }
-    /// The length and the local exceptions of the placement with `id`, on whichever sheet
+
+    /// The length and local exceptions of the placement with `id`, on whichever sheet
     /// holds it: the song, a section, or an instance.
-    pub fn exceptions_mut(&mut self, id: Id) -> Option<(u32, &mut Vec<Exception>)> {
+    pub fn exceptions_mut(&mut self, id: Id) -> Option<(u32, &mut Vec<StepChange>)> {
         let on_the_song = self
             .lanes
             .iter_mut()
@@ -1433,12 +1809,15 @@ impl Project {
             .find(|(found, _, _)| *found == id)
             .map(|(_, length, exceptions)| (length, exceptions))
     }
+
     pub fn channel(&self, id: Id) -> Option<&Channel> {
         self.mixer.channels.iter().find(|x| x.id == id)
     }
+
     pub fn channel_mut(&mut self, id: Id) -> Option<&mut Channel> {
         self.mixer.channels.iter_mut().find(|x| x.id == id)
     }
+
     /// Iterate over every mixer insert effect device across all channels and Master.
     pub fn all_inserts(&self) -> impl Iterator<Item = &EffectDevice> {
         self.mixer.all_inserts()
@@ -1469,27 +1848,50 @@ impl Project {
                     .map(|d| (ChannelRef::Master, d))
             })
     }
+
     pub fn device_mut(&mut self, id: Id) -> Option<&mut EffectDevice> {
         self.all_inserts_mut().find(|d| d.id == id)
     }
+
     pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
         match channel {
             ChannelRef::Master => Some("Master"),
             ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
         }
     }
+
     pub fn macro_control(&self, index: u8) -> Option<&MacroControl> {
         self.macros.iter().find(|m| m.index == index)
     }
+
     pub fn macro_control_mut(&mut self, index: u8) -> Option<&mut MacroControl> {
         self.macros.iter_mut().find(|m| m.index == index)
     }
+
+    /// Effective dispatch class of `address` in this project.
+    /// A `ParamAddress::Macro` classifies as `Score` if any of its bindings targets a
+    /// `Score` address, and `Sound` otherwise.
+    pub fn address_class(&self, address: ParamAddress) -> AddressClass {
+        if let ParamAddress::Macro { index } = address {
+            if let Some(mac) = self.macro_control(index) {
+                if mac
+                    .bindings
+                    .iter()
+                    .any(|b| b.target.static_class() == AddressClass::Score)
+                {
+                    return AddressClass::Score;
+                }
+            }
+            return AddressClass::Sound;
+        }
+        address.static_class()
+    }
+
     pub fn max_id(&self) -> Id {
-        self.patterns
+        self.nodes
             .iter()
             .map(|x| x.id)
             .chain(self.instruments.iter().map(|x| x.id))
-            .chain(self.parts.iter().map(|x| x.id))
             .chain(self.lanes.iter().map(|x| x.id))
             .chain(
                 self.lanes
@@ -1523,7 +1925,7 @@ fn percent(amount: f32) -> i32 {
 }
 
 /// Move an integer parameter `direction * size` and hold it inside `bounds`.
-fn step_int<T>(value: T, direction: i32, size: i32, bounds: &std::ops::RangeInclusive<T>) -> T
+fn step_int<T>(value: T, direction: i32, size: i32, bounds: &RangeInclusive<T>) -> T
 where
     T: Copy + TryFrom<i64> + Into<i64>,
 {
@@ -1534,7 +1936,166 @@ where
 }
 
 /// Move a unit-range parameter `direction * size`, rounded to whole percent, inside `bounds`.
-fn step_unit(value: f32, direction: i32, size: f32, bounds: &std::ops::RangeInclusive<f32>) -> f32 {
+fn step_unit(value: f32, direction: i32, size: f32, bounds: &RangeInclusive<f32>) -> f32 {
     let moved = value + direction as f32 * size;
     ((moved * 100.0).round() / 100.0).clamp(*bounds.start(), *bounds.end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::music::Pitch;
+
+    #[test]
+    fn transform_op_bypass_rules_and_param_read_write_match_spec() {
+        assert!(!TransformOp::NotesFromValues {
+            degree_offset: 0,
+            velocity: 0.8,
+            gate: 0.75,
+        }
+        .can_bypass());
+        assert!(!TransformOp::TimeScale { num: 3, den: 2 }.can_bypass());
+        assert!(!TransformOp::Every { interval: 4 }.can_bypass());
+        assert!(!TransformOp::Concat.can_bypass());
+        assert!(!TransformOp::Stack.can_bypass());
+
+        for op in [
+            TransformOp::Follow,
+            TransformOp::Mask,
+            TransformOp::Transpose { semitones: 12 },
+            TransformOp::Velocity { scale: 0.6 },
+            TransformOp::Shape,
+            TransformOp::Control {
+                target: "cutoff".into(),
+            },
+            TransformOp::Swing { amount: 0.18 },
+            TransformOp::Ratchet { count: 2 },
+            TransformOp::Shift { steps: 1 },
+            TransformOp::Reverse,
+            TransformOp::Chance {
+                probability: 0.5,
+                seed: 7,
+            },
+            TransformOp::Arp {
+                mode: ArpMode::Up,
+                rate: 2,
+            },
+            TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 48,
+            },
+        ] {
+            assert!(op.can_bypass(), "{} must be bypassable", op.label());
+        }
+
+        let mut vel = TransformOp::Velocity { scale: 0.8 };
+        assert_eq!(vel.primary_node_param(), Some(NodeParam::Velocity));
+        assert_eq!(vel.read_param(NodeParam::Velocity), Some(0.8));
+        vel.write_param(NodeParam::Velocity, 1.5).unwrap();
+        assert_eq!(vel.read_param(NodeParam::Velocity), Some(1.5));
+        assert!(vel.write_param(NodeParam::Velocity, 2.5).is_err());
+        assert!(vel.write_param(NodeParam::SwingAmount, 0.2).is_err());
+
+        let mut fold = TransformOp::RangeFold {
+            low_midi: 36,
+            high_midi: 48,
+        };
+        fold.write_param(NodeParam::RangeLow, 40.0).unwrap();
+        fold.write_param(NodeParam::RangeHigh, 60.0).unwrap();
+        assert_eq!(fold.read_param(NodeParam::RangeLow), Some(40.0));
+        assert_eq!(fold.read_param(NodeParam::RangeHigh), Some(60.0));
+
+        let mut nfv = TransformOp::NotesFromValues {
+            degree_offset: 0,
+            velocity: 0.8,
+            gate: 0.75,
+        };
+        nfv.write_param(NodeParam::DegreeOffset, -7.0).unwrap();
+        nfv.write_param(NodeParam::NotesVel, 0.9).unwrap();
+        nfv.write_param(NodeParam::NotesGate, 2.0).unwrap();
+        assert_eq!(nfv.read_param(NodeParam::DegreeOffset), Some(-7.0));
+        assert_eq!(nfv.read_param(NodeParam::NotesVel), Some(0.9));
+        assert_eq!(nfv.read_param(NodeParam::NotesGate), Some(2.0));
+    }
+
+    #[test]
+    fn item_placed_and_from_placed_preserve_context_voice_and_exceptions() {
+        let mut p = Placement::in_section(10, 5, -4, 20);
+        p.voice = VoiceSlots {
+            transpose: Some(-12),
+            dynamics: Some(0.8),
+            feel: Some(0.0),
+        };
+        p.exceptions = vec![StepChange::events(
+            2,
+            vec![NoteEvent::note(2, Pitch::degree(5))],
+        )];
+        let item = Item::Play {
+            lane: 1,
+            placement: p.clone(),
+        };
+        let laid = item.placed(64).unwrap();
+        assert_eq!(laid.start_step, 60);
+        assert_eq!(laid.node, 5);
+        assert_eq!(laid.context, ContextMode::Own);
+        assert_eq!(laid.voice, p.voice);
+        assert_eq!(laid.exceptions, p.exceptions);
+
+        let roundtripped = Item::from_placed(1, &laid, 64);
+        assert_eq!(roundtripped, item);
+
+        let trimmed = laid.trimmed(2, 10);
+        assert_eq!(trimmed.start_step, 62);
+        assert_eq!(trimmed.length_steps, 10);
+        assert_eq!(trimmed.context, ContextMode::Own);
+        assert_eq!(trimmed.voice, p.voice);
+        assert_eq!(trimmed.exceptions.len(), 1);
+        assert_eq!(trimmed.exceptions[0].step, 0);
+        assert_eq!(trimmed.exceptions[0].events[0].step, 0);
+    }
+
+    #[test]
+    fn node_conductor_voice_section_and_edit_roundtrip_json() {
+        let node = Node::new(
+            7,
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 1,
+                side: vec![2],
+            },
+        );
+        assert!(!node.is_named());
+        assert_eq!(node.display_name(), "Control cutoff");
+        let node_json = serde_json::to_string(&node).unwrap();
+        assert!(!node_json.contains("name"));
+        assert!(!node_json.contains("bypassed"));
+        assert_eq!(serde_json::from_str::<Node>(&node_json).unwrap(), node);
+
+        let mut sec = Section::new(30, "Chorus", 64);
+        sec.conductor.tempo = Some(128.0);
+        sec.conductor.feel = Some(0.0);
+        sec.values.push((
+            ParamAddress::Node {
+                node: 7,
+                param: NodeParam::ArpRate,
+            },
+            2.0,
+        ));
+        let sec_json = serde_json::to_string(&sec).unwrap();
+        assert_eq!(serde_json::from_str::<Section>(&sec_json).unwrap(), sec);
+
+        let edit = Edit::SetSectionValue {
+            section: 30,
+            address: ParamAddress::Lane {
+                lane: 3,
+                slot: VoiceSlotParam::Dynamics,
+            },
+            value: Some(0.75),
+        };
+        let edit_json = serde_json::to_string(&edit).unwrap();
+        assert_eq!(serde_json::from_str::<Edit>(&edit_json).unwrap(), edit);
+    }
 }

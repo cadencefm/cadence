@@ -2,17 +2,17 @@
 use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
-    workflow::SoundChoice, Action, App, ControlTarget, DeckKind, Detail, EditScope, Focus,
-    PlacedSound, RackTab, Request, Workspace,
+    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
+    Focus, PlacedSound, RackTab, Request, Workspace,
 };
 use cadence_core::{
     material::{
-        Edit, ModulationTarget, PatternKind, PatternValue, PhaseMode, Project, ValuePoint,
-        ValueUnit,
+        ContextMode, Edit, NodeBody, NodeValue, PhaseMode, Project, TransformOp, ValuePoint,
+        ValueUnit, VoiceSlots,
     },
     mixer::{ChannelKind, ChannelRef, EffectParam},
-    music::{Pitch, Step},
-    params::{InstrumentParam, ParamAddress, ValueMode},
+    music::{NoteEvent, Pitch, StepCondition},
+    params::{resolve_control_for_rack, InstrumentParam, ParamAddress, ValueMode},
     rack::{ModuleKind, ModuleParam, RackTemplate},
     runtime::TransportIntent,
 };
@@ -33,39 +33,40 @@ fn alt(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
     ))
     .unwrap()
 }
-fn step_deg(degree: i16) -> Step {
-    Step {
-        active: true,
-        pitch: Pitch::degree(degree),
-        ..Step::default()
-    }
+fn deg_events(degrees: &[i16]) -> Vec<NoteEvent> {
+    degrees
+        .iter()
+        .enumerate()
+        .map(|(step, &degree)| NoteEvent::degree(step as u32, degree))
+        .collect()
 }
 fn placed_synth(app: &mut App, name: &str, degrees: &[i16]) {
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: degrees.iter().copied().map(step_deg).collect(),
+        length_steps: degrees.len().max(1) as u32,
+        events: deg_events(degrees),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 }
-fn note(app: &App, id: u64, t: i64) -> Step {
-    let PatternValue::Notes(s) = app.project().evaluate_pattern(id, t).unwrap() else {
+fn note(app: &App, id: u64, t: i64) -> Option<NoteEvent> {
+    let NodeValue::Notes(events) = app.project().evaluate_node(id, t).unwrap() else {
         panic!()
     };
-    s
+    events.into_iter().next()
 }
 
 #[test]
 fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5, 7, 8]);
-    assert_eq!(app.project().patterns.len(), 1);
+    assert_eq!(app.project().nodes.len(), 1);
     assert_eq!(app.project().instruments.len(), 1);
-    assert_eq!(app.project().parts.len(), 1);
+    assert_eq!(app.project().lanes.len(), 1);
     assert_eq!(app.project().lanes[0].placements.len(), 1);
     assert_eq!(app.project().mixer.channels.len(), 1);
     let prior = app.project().clone();
@@ -75,27 +76,29 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     app.apply(Action::Redo).unwrap();
     assert_eq!(app.project(), &prior);
     app.apply(Action::Undo).unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Fresh".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step_deg(1)],
+    app.apply(Action::CreateNode {
+        name: Some("Fresh".into()),
+        body: NodeBody::Notes {
+            length_steps: 1,
+            events: vec![NoteEvent::degree(0, 1)],
         },
     })
     .unwrap();
-    assert!(app.project().patterns[0].id > max);
+    assert!(app.project().nodes[0].id > max);
 }
 #[test]
 fn failed_playable_and_stale_api_edits_are_atomic() {
     let mut app = empty_app();
     let initial = app.project().clone();
-    let result = app.apply(Action::PlacedPart {
+    let result = app.apply(Action::PlacedLane {
         name: "Oops".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![Default::default()],
-        start_step: u32::MAX,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        length_steps: 4,
+        events: Vec::new(),
+        start_step: i32::MAX,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     });
     assert!(result.is_err());
     assert_eq!(app.project(), &initial);
@@ -104,8 +107,12 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
         id: None,
         expected_revision: Some(1),
         compact: false,
-        action: Action::CreateLane {
-            name: "stale".into(),
+        action: Action::CreateNode {
+            name: Some("stale".into()),
+            body: NodeBody::Notes {
+                length_steps: 4,
+                events: Vec::new(),
+            },
         },
     });
     assert_eq!(reply["ok"], false);
@@ -127,15 +134,15 @@ fn key_and_typed_creation_paths_produce_identical_music() {
         .unwrap();
     let mut typed = empty_app();
     typed
-        .apply(Action::CreatePattern {
-            name: "Motif".into(),
-            kind: keyed.project().patterns[0].kind.clone(),
+        .apply(Action::CreateNode {
+            name: Some("Motif".into()),
+            body: keyed.project().nodes[0].body.clone(),
         })
         .unwrap();
     assert_eq!(keyed.project(), typed.project());
     let prior = keyed.project().clone();
     let rev = keyed.revision();
-    keyed.apply(Action::Inspect { pattern: None }).unwrap();
+    keyed.apply(Action::Inspect { node: None }).unwrap();
     assert_eq!(keyed.project(), &prior);
     assert_eq!(keyed.revision(), rev);
     assert_eq!(keyed.mode_name(), "NORMAL");
@@ -143,17 +150,18 @@ fn key_and_typed_creation_paths_produce_identical_music() {
 #[test]
 fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Motif".into(),
-        kind: PatternKind::Notes {
-            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+    app.apply(Action::CreateNode {
+        name: Some("Motif".into()),
+        body: NodeBody::Notes {
+            length_steps: 5,
+            events: deg_events(&[1, 3, 5, 7, 8]),
         },
     })
     .unwrap();
-    let source = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Chords".into(),
-        kind: PatternKind::Values {
+    let source = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Chords".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -170,16 +178,18 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let chords = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Lift".into(),
-        kind: PatternKind::AddDegrees {
-            notes: source,
-            values: chords,
+    let chords = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Lift".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: source,
+            side: vec![chords],
         },
     })
     .unwrap();
-    let derived = app.selected_pattern.unwrap();
+    let derived = app.selected_node.unwrap();
     app.apply(Action::CreateInstrument {
         name: "Lead".into(),
         sound: SoundChoice::Template(RackTemplate::Synth),
@@ -187,24 +197,21 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let lead = app.selected_instrument.unwrap();
-    app.apply(Action::CreatePart {
-        name: "Part".into(),
-        pattern: derived,
+    app.apply(Action::CreateLane {
+        name: "A".into(),
         instrument: lead,
-        transpose: None,
-        velocity_scale: None,
     })
     .unwrap();
-    let part = app.project().parts.last().unwrap().id;
-    app.apply(Action::CreateLane { name: "A".into() }).unwrap();
     let lane = app.project().lanes.last().unwrap().id;
-    app.apply(Action::Place {
-        part,
+    app.apply(Action::PlaceNode {
         lane,
+        node: derived,
         start_step: 16,
         length_steps: 16,
         phase: PhaseMode::Song,
         offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     let placement = app.selected_placement.unwrap();
@@ -218,24 +225,21 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         edit: Edit::SetException {
             placement,
             step: 0,
-            value: Some(Step {
-                active: true,
-                pitch: Pitch::degree(10),
-                velocity: 0.7,
-                gate: 2.0,
-                ..Step::default()
-            }),
+            events: Some(vec![NoteEvent::degree(0, 10)
+                .with_velocity(0.7)
+                .with_gate(2.0)]),
         },
     })
     .unwrap();
-    assert_eq!(note(&app, source, 0).pitch, Pitch::degree(1));
+    assert_eq!(note(&app, source, 0).unwrap().pitch, Pitch::degree(1));
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
     app.press_keys(["e", ".", "Esc"]).unwrap();
-    let PatternValue::Notes(n) = app.current_value(0).unwrap() else {
+    let NodeValue::Notes(events) = app.current_value(0).unwrap() else {
         panic!()
     };
+    let n = &events[0];
     assert_eq!(n.pitch, Pitch::degree(10));
     assert!((n.velocity - 0.75).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
@@ -244,41 +248,44 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         edit: Edit::SetException {
             placement,
             step: 0,
-            value: None,
+            events: None,
         },
     })
     .unwrap();
     assert!(app.placement(placement).unwrap().1.exceptions.is_empty());
-    app.apply(Action::SelectPattern { pattern: source })
-        .unwrap();
+    app.apply(Action::SelectNode { node: source }).unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetNote {
-            pattern: source,
+            node: source,
             step: 0,
-            value: step_deg(6),
+            events: vec![NoteEvent::degree(0, 6)],
         },
     })
     .unwrap();
-    assert_eq!(note(&app, derived, 0).pitch, Pitch::degree(6));
+    assert_eq!(note(&app, derived, 0).unwrap().pitch, Pitch::degree(6));
     assert!(matches!(
-        app.pattern(derived).unwrap().kind,
-        PatternKind::AddDegrees { .. }
+        app.node(derived).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            ..
+        }
     ));
 }
 #[test]
 fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Motif".into(),
-        kind: PatternKind::Notes {
-            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+    app.apply(Action::CreateNode {
+        name: Some("Motif".into()),
+        body: NodeBody::Notes {
+            length_steps: 5,
+            events: deg_events(&[1, 3, 5, 7, 8]),
         },
     })
     .unwrap();
-    let motif = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Chords".into(),
-        kind: PatternKind::Values {
+    let motif = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Chords".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -295,63 +302,79 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let degrees = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Lift".into(),
-        kind: PatternKind::AddDegrees {
-            notes: motif,
-            values: degrees,
+    let degrees = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Lift".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: motif,
+            side: vec![degrees],
         },
     })
     .unwrap();
-    let derived = app.selected_pattern.unwrap();
+    let derived = app.selected_node.unwrap();
     // L selects the second source chip directly in the derived Pattern deck; Enter opens it.
     app.press_keys(["L", "Enter"]).unwrap();
-    assert_eq!(app.selected_pattern, Some(degrees));
+    assert_eq!(app.selected_node, Some(degrees));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.selected_pattern, Some(derived));
-    app.apply(Action::Fork {
+    assert_eq!(app.selected_node, Some(derived));
+    app.apply(Action::ForkNode {
         source: derived,
-        name: "Branch".into(),
+        name: Some("Branch".into()),
     })
     .unwrap();
     assert!(matches!(
-        app.selected_pattern_object().unwrap().kind,
-        PatternKind::AddDegrees { .. }
+        app.selected_node_object().unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            ..
+        }
     ));
-    app.apply(Action::Freeze {
+    app.apply(Action::FreezeNode {
         source: derived,
-        name: "Frozen".into(),
+        name: Some("Frozen".into()),
         start: 3,
         length: 21,
     })
     .unwrap();
-    let frozen = app.selected_pattern.unwrap();
+    let frozen = app.selected_node.unwrap();
     assert!(matches!(
-        app.pattern(frozen).unwrap().kind,
-        PatternKind::Notes { .. }
+        app.node(frozen).unwrap().body,
+        NodeBody::Notes { .. }
     ));
+    let musical_events = |steps: Vec<Vec<NoteEvent>>| {
+        steps
+            .into_iter()
+            .map(|evs| {
+                evs.into_iter()
+                    .map(|e| (e.pitch, e.offset, e.velocity, e.gate, e.chord))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        app.project().preview_note_steps(frozen, 0, 21).unwrap(),
-        app.project().preview_note_steps(derived, 3, 21).unwrap()
+        musical_events(app.project().preview_notes(frozen, 0, 21).unwrap()),
+        musical_events(app.project().preview_notes(derived, 3, 21).unwrap())
     );
 }
 #[test]
 fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Motif".into(),
-        kind: PatternKind::Notes {
-            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+    app.apply(Action::CreateNode {
+        name: Some("Motif".into()),
+        body: NodeBody::Notes {
+            length_steps: 5,
+            events: deg_events(&[1, 3, 5, 7, 8]),
         },
     })
     .unwrap();
-    let id = app.selected_pattern.unwrap();
+    let id = app.selected_node.unwrap();
     let original = app.project().clone();
     app.observe_transport(37, 38, false, false);
     let out = app
         .apply(Action::Audition {
-            pattern: id,
+            node: id,
             length: None,
         })
         .unwrap();
@@ -384,17 +407,18 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
 #[test]
 fn undo_and_deleting_audition_source_return_transport_to_song() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Motif".into(),
-        kind: PatternKind::Notes {
-            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+    app.apply(Action::CreateNode {
+        name: Some("Motif".into()),
+        body: NodeBody::Notes {
+            length_steps: 5,
+            events: deg_events(&[1, 3, 5, 7, 8]),
         },
     })
     .unwrap();
-    let id = app.selected_pattern.unwrap();
+    let id = app.selected_node.unwrap();
     app.observe_transport(23, 24, false, false);
     app.apply(Action::Audition {
-        pattern: id,
+        node: id,
         length: None,
     })
     .unwrap();
@@ -406,21 +430,21 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
             TransportIntent::Seek { step: 23 }
         ]
     );
-    assert!(app.audition_pattern().is_none());
+    assert!(app.audition_node().is_none());
     app.apply(Action::Redo).unwrap();
     app.observe_transport(19, 20, false, false);
     app.apply(Action::Audition {
-        pattern: id,
+        node: id,
         length: None,
     })
     .unwrap();
     let out = app
         .apply(Action::Edit {
-            edit: Edit::RemovePattern { id },
+            edit: Edit::RemoveNode { id },
         })
         .unwrap();
     assert!(out.changed);
-    assert!(app.audition_pattern().is_none());
+    assert!(app.audition_node().is_none());
     assert_eq!(
         out.transport,
         vec![
@@ -435,16 +459,16 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     app.open_deck(DeckKind::Arrange).unwrap();
     let lane = app.selected_lane.unwrap();
-    let pattern = app.project().patterns[0].id;
+    let node = app.project().nodes[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
     alt(&mut app, 'm', KeyEventKind::Release);
     assert!(app.flags().lane_muted(lane));
     app.apply(Action::Edit {
         edit: Edit::SetNote {
-            pattern,
+            node,
             step: 0,
-            value: step_deg(3),
+            events: vec![NoteEvent::degree(0, 3)],
         },
     })
     .unwrap();
@@ -577,14 +601,14 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
 fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visible() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let part = app.project().parts[0].id;
+    let placement = app.project().lanes[0].placements[0].id;
     let inst_id = app.project().instruments[0].id;
     let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
     let zone_id = zone.id;
     let out_id = zone.out_module().unwrap().id;
-    app.apply(Action::CreatePattern {
-        name: "Pan".into(),
-        kind: PatternKind::SeededValues {
+    app.apply(Action::CreateNode {
+        name: Some("Pan".into()),
+        body: NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 16,
             seed: 303,
@@ -593,41 +617,51 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         },
     })
     .unwrap();
-    let pan_pat = app.selected_pattern.unwrap();
-    app.apply(Action::AddPartParamLink {
-        part,
-        param: "pan".into(),
-        source: pan_pat,
+    let pan_node = app.selected_node.unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Control {
+            target: "pan".into(),
+        },
+        side: vec![pan_node],
+        name: None,
     })
     .unwrap();
+    let stage_id = app.project().lanes[0].placements[0].node;
     assert!(matches!(
-        app.project().parts[0].parameter_links[0].target,
-        InstrumentParam::Module {
+        &app.node(stage_id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Control { target },
+            side,
+            ..
+        } if target == "pan" && side.as_slice() == [pan_node]
+    ));
+    assert!(matches!(
+        resolve_control_for_rack("pan", &app.instrument(inst_id).unwrap().rack),
+        Ok(InstrumentParam::Module {
             param: ModuleParam::Pan,
             ..
-        }
+        })
     ));
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "Drift".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Module {
             instrument: inst_id,
-            parameter: InstrumentParam::Module {
-                zone: zone_id,
-                module: out_id,
-                param: ModuleParam::Pan,
-            },
+            zone: zone_id,
+            module: out_id,
+            param: ModuleParam::Pan,
         },
-        pattern: pan_pat,
+        node: pan_node,
     })
     .unwrap();
     assert_eq!(app.project().modulations.len(), 1);
     assert!(app.project().compile().is_ok());
 }
 #[test]
-fn mixer_routing_reverb_controls_and_bypass_are_independent_of_pattern_ownership() {
+fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let source = app.project().clone().patterns;
+    let source = app.project().clone().nodes;
     let lead_ch = app.project().mixer.channels[0].id;
     app.apply(Action::CreateChannel {
         name: "Music".into(),
@@ -704,7 +738,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_pattern_ownership
         app.effect(id).unwrap().1.read_normalized(EffectParam::Size),
         Some(0.75)
     );
-    assert_eq!(app.project().patterns, source);
+    assert_eq!(app.project().nodes, source);
     let audio = app
         .project()
         .mixer
@@ -746,16 +780,18 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
 }
 
 #[test]
-fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
+fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let part = app.project().parts[0].id;
-    app.apply(Action::UpdatePart {
-        part,
-        pattern: None,
+    let lane = app.project().lanes[0].id;
+    app.apply(Action::UpdateLane {
+        lane,
         instrument: None,
-        transpose: Some(5),
-        velocity_scale: Some(0.5),
+        voice: Some(VoiceSlots {
+            transpose: Some(5),
+            dynamics: Some(0.5),
+            feel: None,
+        }),
     })
     .unwrap();
     let placement = app.selected_placement.unwrap();
@@ -763,14 +799,19 @@ fn local_edit_scope_never_compounds_binding_pitch_or_velocity() {
         placement: Some(placement),
     })
     .unwrap();
-    let PatternValue::Notes(before) = app.current_value(0).unwrap() else {
+    let NodeValue::Notes(before_events) = app.current_value(0).unwrap() else {
         panic!()
     };
+    let before = &before_events[0];
     app.press_keys(["e", ".", ".", "Esc"]).unwrap();
-    let raw = &app.placement(placement).unwrap().1.exceptions[0].value;
+    let raw = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
-    let heard = app.project().resolve_placement(placement, 0).unwrap().value;
+    let heard = &app
+        .project()
+        .resolve_placement(placement, 0)
+        .unwrap()
+        .events[0];
     assert!((heard.velocity - raw.velocity * 0.5).abs() < 1e-6);
     assert_eq!(
         app.project().midi_of(heard.pitch),
@@ -807,28 +848,32 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
 }
 
 #[test]
-fn binding_inspector_can_edit_performance_and_rebind_without_copying_material() {
+fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let part = app.project().parts[0].id;
-    let source = app.project().patterns[0].clone();
-    app.apply(Action::UpdatePart {
-        part,
-        pattern: None,
+    let lane = app.project().lanes[0].id;
+    let placement = app.project().lanes[0].placements[0].id;
+    let source = app.project().nodes[0].clone();
+    app.apply(Action::UpdateLane {
+        lane,
         instrument: None,
-        transpose: Some(5),
-        velocity_scale: Some(0.8),
+        voice: Some(VoiceSlots {
+            transpose: Some(5),
+            dynamics: Some(0.8),
+            feel: None,
+        }),
     })
     .unwrap();
-    app.open_part(part).unwrap();
-    app.select_control(2);
+    app.open_lane(lane).unwrap();
+    // Detail::Lane controls: 0 = Instrument, 1 = Transpose, 2 = Dynamics, 3 = Feel.
+    app.select_control(1);
     app.press_keys(["e", "l", "Esc"]).unwrap();
-    assert_eq!(app.project().parts[0].transpose, 6);
-    assert_eq!(app.project().parts[0].velocity_scale, 0.8);
-    assert_eq!(app.project().patterns[0], source);
-    app.apply(Action::CreatePattern {
-        name: "Pan".into(),
-        kind: PatternKind::SeededValues {
+    assert_eq!(app.project().lanes[0].voice.transpose, Some(6));
+    assert_eq!(app.project().lanes[0].voice.dynamics, Some(0.8));
+    assert_eq!(app.project().nodes[0], source);
+    app.apply(Action::CreateNode {
+        name: Some("Pan".into()),
+        body: NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 16,
             seed: 303,
@@ -837,19 +882,27 @@ fn binding_inspector_can_edit_performance_and_rebind_without_copying_material() 
         },
     })
     .unwrap();
-    let pan_pat = app.selected_pattern.unwrap();
-    app.apply(Action::AddPartParamLink {
-        part,
-        param: "pan".into(),
-        source: pan_pat,
+    let pan_node = app.selected_node.unwrap();
+    app.apply(Action::Wrap {
+        site: ChainSite::Placement(placement),
+        transform: TransformOp::Control {
+            target: "pan".into(),
+        },
+        side: vec![pan_node],
+        name: None,
     })
     .unwrap();
-    app.apply(Action::RemovePartParamLink {
-        part,
-        param: "pan".into(),
+    let stage = app.project().lanes[0].placements[0].node;
+    app.apply(Action::Unwrap {
+        site: ChainSite::Placement(placement),
+        stage,
     })
     .unwrap();
-    assert!(app.project().parts[0].parameter_links.is_empty());
+    assert_eq!(app.project().lanes[0].placements[0].node, source.id);
+    assert!(
+        app.node(stage).is_none(),
+        "unnamed unwrapped stage is collected"
+    );
     app.apply(Action::CreateInstrument {
         name: "Other".into(),
         sound: SoundChoice::Template(RackTemplate::Synth),
@@ -857,42 +910,42 @@ fn binding_inspector_can_edit_performance_and_rebind_without_copying_material() 
     })
     .unwrap();
     let other = app.selected_instrument.unwrap();
-    app.apply(Action::UpdatePart {
-        part,
-        pattern: None,
+    app.apply(Action::UpdateLane {
+        lane,
         instrument: Some(other),
-        transpose: None,
-        velocity_scale: None,
+        voice: None,
     })
     .unwrap();
-    assert_eq!(app.project().parts[0].instrument, other);
-    assert_eq!(app.project().patterns[0], source);
+    assert_eq!(app.project().lanes[0].instrument, other);
+    assert_eq!(app.project().nodes[0], source);
 }
 
 #[test]
 fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Conditional".into(),
-        kind: PatternKind::Notes {
-            steps: [1, 3, 5, 7, 8].into_iter().map(step_deg).collect(),
+    app.apply(Action::CreateNode {
+        name: Some("Conditional".into()),
+        body: NodeBody::Notes {
+            length_steps: 5,
+            events: deg_events(&[1, 3, 5, 7, 8]),
         },
     })
     .unwrap();
-    let id = app.selected_pattern.unwrap();
-    let mut step = note(&app, id, 0);
-    step.condition = cadence_core::music::StepCondition { turn: 2, every: 3 };
+    let id = app.selected_node.unwrap();
+    let step = note(&app, id, 0)
+        .unwrap()
+        .with_condition(StepCondition { turn: 2, every: 3 });
     app.apply(Action::Edit {
         edit: Edit::SetNote {
-            pattern: id,
+            node: id,
             step: 0,
-            value: step.clone(),
+            events: vec![step.clone()],
         },
     })
     .unwrap();
     assert_eq!(app.current_length(), 5);
-    assert_eq!(app.current_value(0).unwrap(), PatternValue::Notes(step));
-    assert!(!note(&app, id, 0).active);
+    assert_eq!(app.current_value(0).unwrap(), NodeValue::Notes(vec![step]));
+    assert!(note(&app, id, 0).is_none());
     app.press_keys(["$", "k"]).unwrap();
     assert_eq!(app.cursor, 4);
 }
@@ -901,15 +954,16 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
 fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let pattern = app.selected_pattern.unwrap();
+    let node = app.selected_node.unwrap();
     let placement = app.selected_placement.unwrap();
-    let mut source = note(&app, pattern, 0);
-    source.condition = cadence_core::music::StepCondition { turn: 1, every: 2 };
+    let source = note(&app, node, 0)
+        .unwrap()
+        .with_condition(StepCondition { turn: 1, every: 2 });
     app.apply(Action::Edit {
         edit: Edit::SetNote {
-            pattern,
+            node,
             step: 0,
-            value: source.clone(),
+            events: vec![source.clone()],
         },
     })
     .unwrap();
@@ -918,14 +972,18 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     })
     .unwrap();
     app.press_keys(["e", ".", "k", "Esc"]).unwrap();
-    let local = &app.placement(placement).unwrap().1.exceptions[0].value;
-    assert_eq!(local.condition, cadence_core::music::StepCondition::ALWAYS);
-    assert!(local.active);
+    let local = &app.placement(placement).unwrap().1.exceptions[0].events[0];
+    assert_eq!(local.condition, StepCondition::ALWAYS);
     assert_eq!(local.pitch, source.pitch.shifted_degrees(1));
     assert_eq!(
-        app.pattern(pattern).unwrap().kind,
-        PatternKind::Notes {
-            steps: vec![source, note(&app, pattern, 1), note(&app, pattern, 2)]
+        app.node(node).unwrap().body,
+        NodeBody::Notes {
+            length_steps: 3,
+            events: vec![
+                source,
+                note(&app, node, 1).unwrap(),
+                note(&app, node, 2).unwrap(),
+            ],
         }
     );
 }
@@ -934,16 +992,16 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 1, 1, 1]);
-    let id = app.selected_pattern.unwrap();
+    let id = app.selected_node.unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
     app.press_keys(["i"]).unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
-    let before = note(&app, id, 0).velocity;
+    let before = note(&app, id, 0).unwrap().velocity;
     // Unmapped keys (`9` and `q`) write nothing and keep the cursor in place.
     app.press_keys([cadence_app::KeyStep::text("z9q>Z.")])
         .unwrap();
-    let first = note(&app, id, 0);
-    let second = note(&app, id, 1);
+    let first = note(&app, id, 0).unwrap();
+    let second = note(&app, id, 1).unwrap();
     let project = app.project();
     assert_eq!(
         project.midi_of(second.pitch),
@@ -952,7 +1010,7 @@ fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
     );
     assert_eq!(first.velocity, before);
     assert_eq!(second.velocity, 1.0, "Shift accents");
-    assert!(!note(&app, id, 2).active, ". writes a rest");
+    assert!(note(&app, id, 2).is_none(), ". writes a rest");
 }
 
 #[test]
@@ -966,7 +1024,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let placements = &app.lane(lane).unwrap().placements;
     assert_eq!(placements.len(), 2);
     let copy = placements.iter().find(|p| p.id != original.id).unwrap();
-    assert_eq!(copy.part, original.part);
+    assert_eq!(copy.node, original.node);
     assert_eq!(
         copy.start_step,
         original.start_step + original.length_steps as i32
@@ -978,11 +1036,11 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     );
     app.press_keys(["u"]).unwrap();
     assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
-    let pattern = app.project().parts[0].pattern;
-    app.apply(Action::SelectPattern { pattern }).unwrap();
-    assert_eq!(app.selected_pattern, Some(pattern));
-    let first = note(&app, pattern, 0);
+    let node = app.project().lanes[0].placements[0].node;
+    app.apply(Action::SelectNode { node }).unwrap();
+    assert_eq!(app.selected_node, Some(node));
+    let first = note(&app, node, 0).unwrap();
     app.press_keys(["y", "p"]).unwrap();
     assert_eq!(app.cursor, 1);
-    assert_eq!(note(&app, pattern, 1).pitch, first.pitch);
+    assert_eq!(note(&app, node, 1).unwrap().pitch, first.pitch);
 }

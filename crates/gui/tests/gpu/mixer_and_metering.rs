@@ -1,13 +1,11 @@
 use crate::common::{
-    build_snapshot, frame_diff_ratio, load_demo_project, render_checked,
+    build_showcase_project, build_snapshot, frame_diff_ratio, render_checked,
     reset_inserts_and_channel_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
 use cadence_app::{Action, App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
     ChannelKind, ChannelParam, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
 };
@@ -20,7 +18,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, demo_path) = load_demo_project();
+        let (mut project, demo_path) = build_showcase_project();
         reset_inserts_and_channel_gain_automation(&mut project);
 
         let mut next_id = project.max_id() + 1;
@@ -308,10 +306,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             let pan_mod = next;
             next += 1;
             let target_pan = [0.14, 0.86, 0.28, 0.74][idx];
-            auto_proj.patterns.push(Pattern {
-                id: pan_pat,
-                name: format!("Auto Pan {}", idx + 1),
-                kind: PatternKind::Values {
+            auto_proj.nodes.push(Node::named(
+                pan_pat,
+                format!("Auto Pan {}", idx + 1),
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -330,14 +328,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         },
                     ],
                 },
-            });
+            ));
             auto_proj.modulations.push(Modulation {
                 id: pan_mod,
                 name: format!("Ch{} Pan", idx + 1),
-                target: ModulationTarget::ChannelPan {
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Pan,
                 },
-                pattern: pan_pat,
+                node: pan_pat,
             });
         }
         for (idx, ch_id) in ch_ids.iter().copied().take(2).enumerate() {
@@ -345,10 +344,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             next += 1;
             let g_mod = next;
             next += 1;
-            auto_proj.patterns.push(Pattern {
-                id: g_pat,
-                name: format!("Auto Ride {}", idx + 1),
-                kind: PatternKind::Values {
+            auto_proj.nodes.push(Node::named(
+                g_pat,
+                format!("Auto Ride {}", idx + 1),
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -367,14 +366,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         },
                     ],
                 },
-            });
+            ));
             auto_proj.modulations.push(Modulation {
                 id: g_mod,
                 name: format!("Ch{} Gain", idx + 1),
-                target: ModulationTarget::ChannelGain {
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Gain,
                 },
-                pattern: g_pat,
+                node: g_pat,
             });
         }
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();

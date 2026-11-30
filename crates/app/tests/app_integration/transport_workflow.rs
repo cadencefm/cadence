@@ -3,29 +3,27 @@ use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound, Request};
 use cadence_core::{
     live::Change,
-    material::{LanePart, PhaseMode, Project},
-    music::{EndRule, Pitch, Step},
+    material::{Launchable, PhaseMode, Project, VoiceSlots},
+    music::{EndRule, NoteEvent},
     runtime::TransportIntent,
 };
 
 fn app() -> App {
     let mut app = empty_app();
-    let notes = [1, 3, 5, 7, 8]
+    let events = [1, 3, 5, 7, 8]
         .into_iter()
-        .map(|d| Step {
-            active: true,
-            pitch: Pitch::degree(d),
-            ..Step::default()
-        })
+        .enumerate()
+        .map(|(step, d)| NoteEvent::degree(step as u32, d))
         .collect();
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Preset("init".into())),
-        notes,
+        length_steps: 5,
+        events,
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
     app.arrange_ui.step = 64;
@@ -34,7 +32,7 @@ fn app() -> App {
     app
 }
 
-fn add_lane_part(app: &mut App, lane_name: &str, part_name: &str) -> (u64, LanePart) {
+fn add_lane_launchable(app: &mut App, lane_name: &str, node_name: &str) -> (u64, Launchable) {
     let lane = app
         .project()
         .lanes
@@ -42,19 +40,22 @@ fn add_lane_part(app: &mut App, lane_name: &str, part_name: &str) -> (u64, LaneP
         .find(|l| l.name.eq_ignore_ascii_case(lane_name))
         .expect("lane exists")
         .id;
-    let part = app
+    let node = app
         .project()
-        .parts
+        .nodes
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(part_name))
-        .expect("part exists")
+        .find(|n| {
+            n.name_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(node_name))
+        })
+        .expect("node exists")
         .id;
-    let entry = LanePart {
-        part,
+    let entry = Launchable {
+        node,
         phase: PhaseMode::Song,
         offset_steps: 0,
     };
-    app.apply(Action::AddLanePart { lane, entry }).unwrap();
+    app.apply(Action::AddLaunchable { lane, entry }).unwrap();
     (lane, entry)
 }
 
@@ -83,7 +84,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         let project = a.project().clone();
         let revision = a.revision();
         a.apply(Action::Audition {
-            pattern: a.selected_pattern.unwrap(),
+            node: a.selected_node.unwrap(),
             length: Some(5),
         })
         .unwrap();
@@ -130,7 +131,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     let save_path = dir.path().join("demo.json");
     let mut a = hermetic_app(Project::demo(), save_path);
     a.set_session_takes_dir(dir.path().join("takes"));
-    let (lead_lane, intro_entry) = add_lane_part(&mut a, "Lead", "Intro");
+    let (lead_lane, motif_entry) = add_lane_launchable(&mut a, "Lead", "Motif");
     let motion = section_id(&a, "Motion");
     a.apply(Action::LoopSection { section: motion }).unwrap(); // bars 5..16 (steps 64..256)
     assert_eq!(a.playing_loop(), Some((64, 256)));
@@ -139,7 +140,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     let take_path = a.active_take_path().unwrap().to_path_buf();
     a.apply(Action::Launch {
         lane: lead_lane,
-        part: intro_entry,
+        entry: motif_entry,
         at: None,
     })
     .unwrap();
@@ -147,7 +148,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     assert!(a.overriding(), "override landed inside the loop");
     assert_eq!(a.song_step_heard(), 95);
 
-    // 1st Home: pauses at loop start (64), keeping loop + active override + open take!
+    // 1st Home: pauses at loop start (64), keeping loop + active override + open take.
     let first = a.press_keys(["Home"]).unwrap().pop().unwrap();
     assert!(!a.playing());
     assert_eq!(
@@ -166,7 +167,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
         "Home never hard-resets voices/tails"
     );
 
-    // 2nd Home: seals take, clears overrides & loop, returns to song start 0!
+    // 2nd Home: seals take, clears overrides & loop, returns to song start 0.
     let second = a.press_keys(["Home"]).unwrap().pop().unwrap();
     assert!(!a.playing());
     assert_eq!(a.playing_loop(), None, "loop cleared on 2nd Home");
@@ -187,13 +188,13 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
 #[test]
 fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     let mut a = demo_app();
-    let (lead_lane, intro_entry) = add_lane_part(&mut a, "Lead", "Intro");
+    let (lead_lane, motif_entry) = add_lane_launchable(&mut a, "Lead", "Motif");
     let motion = section_id(&a, "Motion");
     a.apply(Action::LoopSection { section: motion }).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     a.apply(Action::Launch {
         lane: lead_lane,
-        part: intro_entry,
+        entry: motif_entry,
         at: None,
     })
     .unwrap();
@@ -215,7 +216,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     // Solo audition restart keeps parked song position intact
     a.observe_transport(37, 38, false, false);
     a.apply(Action::Audition {
-        pattern: a.selected_pattern.unwrap(),
+        node: a.selected_node.unwrap(),
         length: Some(5),
     })
     .unwrap();
@@ -266,7 +267,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     assert!(a.playing());
     a.observe_transport(44, 45, false, false);
     a.apply(Action::Audition {
-        pattern: a.selected_pattern.unwrap(),
+        node: a.selected_node.unwrap(),
         length: Some(5),
     })
     .unwrap();
@@ -481,7 +482,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 #[test]
 fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     let mut a = demo_app();
-    add_lane_part(&mut a, "Lead", "Intro");
+    add_lane_launchable(&mut a, "Lead", "Motif");
     a.apply(Action::Play { playing: true }).unwrap();
     a.observe_transport(20, 21, true, false);
     a.press_keys(["Alt+q", "1"]).unwrap();
@@ -502,7 +503,7 @@ fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
 #[test]
 fn steps_still_to_come_map_through_a_pending_section_change() {
     let mut a = demo_app();
-    add_lane_part(&mut a, "Lead", "Intro");
+    add_lane_launchable(&mut a, "Lead", "Motif");
     let end = a
         .project()
         .form()

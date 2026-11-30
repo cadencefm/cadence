@@ -821,9 +821,9 @@ impl App {
                             let c = project.compile_filter_pattern(pid).unwrap_or_else(|| {
                                 self.assets.filter_grooves.compiled(eff.env_pattern)
                             });
-                            let lbl = project.pattern(pid).map_or_else(
-                                || format!("Pattern #{pid}"),
-                                |p| format!("Pat: {}", p.name),
+                            let lbl = project.node(pid).map_or_else(
+                                || format!("Node #{pid}"),
+                                |n| format!("Node: {}", n.display_name()),
                             );
                             (c, lbl)
                         }
@@ -939,11 +939,9 @@ mod tests {
     use super::*;
     use crate::view::DeckView;
     use cadence_core::filter_patterns::CompiledFilterPattern;
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-    };
+    use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{ChannelRef, EffectDevice};
-    use cadence_core::params::ValueMode;
+    use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::rack::FilterMode;
 
     #[test]
@@ -972,11 +970,11 @@ mod tests {
             .inserts
             .push(EffectDevice::filter(filt_id));
 
-        let pat_id = project.patterns.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        project.patterns.push(Pattern {
-            id: pat_id,
-            name: "PCF Sweep".into(),
-            kind: PatternKind::Values {
+        let pat_id = project.max_id() + 1;
+        project.nodes.push(Node::named(
+            pat_id,
+            "PCF Sweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Ramp,
@@ -991,15 +989,15 @@ mod tests {
                     },
                 ],
             },
-        });
-        let mod_id = project.modulations.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        ));
+        let mod_id = project.max_id() + 1;
         project.modulations.push(Modulation {
             id: mod_id,
             name: "PCF Cut".into(),
-            pattern: pat_id,
-            target: ModulationTarget::Effect {
+            node: pat_id,
+            target: ParamAddress::Effect {
                 device: filt_id,
-                parameter: EffectParam::Cutoff,
+                param: EffectParam::Cutoff,
             },
         });
 
@@ -1487,11 +1485,9 @@ mod tests {
     fn effect_view_projects_live_modulated_values_and_links_rows() {
         use crate::view::DeckView;
         use cadence_core::macros::{MacroBinding, MacroControl};
-        use cadence_core::material::{
-            Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-        };
+        use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
         use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch};
-        use cadence_core::params::ValueMode;
+        use cadence_core::params::{ParamAddress, ValueMode};
 
         let mut project = Project::demo();
         let fx_id = project.max_id() + 1;
@@ -1506,10 +1502,10 @@ mod tests {
             }),
         });
         let pat_id = project.max_id() + 2;
-        project.patterns.push(Pattern {
-            id: pat_id,
-            name: "CutoffSweep".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            pat_id,
+            "CutoffSweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 16,
                 mode: ValueMode::Hold,
@@ -1518,15 +1514,15 @@ mod tests {
                     value: 0.9,
                 }],
             },
-        });
+        ));
         let mod_id = project.max_id() + 3;
         project.modulations.push(Modulation {
             id: mod_id,
             name: "SweepMod".into(),
-            pattern: pat_id,
-            target: ModulationTarget::Effect {
+            node: pat_id,
+            target: ParamAddress::Effect {
                 device: fx_id,
-                parameter: EffectParam::Cutoff,
+                param: EffectParam::Cutoff,
             },
         });
         project.macros.push(MacroControl {

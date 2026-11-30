@@ -2,7 +2,7 @@
 //! - Native single-Rack TR-909 Low Tom (dual fixed VCO `105 Hz + 70 Hz` -> LP12 + post-filter
 //!   Noise -> LP6 -> Drive HardClip -> Out) proving distinct low body + post-filter stick click.
 //! - Native single-Rack TR-909 Clap using multi-burst `Env` (`bursts: 4, burst_spacing_ms: 11.4`)
-//!   + delayed reverb `Env` (`delay_ms: 34.0`) + `Filter(LowPass6)` with zero pattern hacks.
+//!   + delayed reverb `Env` (`delay_ms: 34.0`) + `Filter(LowPass6)` from a single note trigger.
 //! - Native `LoFi` bit/rate quantizer, `Vca` 4-quadrant audio-rate Ring Mod, `z-1` feedback cable,
 //!   and `Sampler` pitched by `Env` via `PitchCv`.
 //! - `ParamAddress::Cable` modulation / `MacroControl` binding + `Project` / `InstrumentPreset` JSON
@@ -17,11 +17,10 @@ use cadence_core::dsp::env::EnvMode;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
     parse_document_json, write_document_json, InstrumentInstance, Lane, LiveFlags, Modulation,
-    ModulationTarget, Part, Pattern, PatternKind, PhaseMode, Placement, Project, ValuePoint,
-    ValueUnit, VERSION,
+    Node, NodeBody, Placement, Project, ValuePoint, ValueUnit, VERSION,
 };
 use cadence_core::mixer::{Channel, ChannelKind};
-use cadence_core::music::Step;
+use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{
@@ -55,27 +54,23 @@ fn render_single_hit(
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Voice"));
-    let mut pat_steps = vec![Step::default(); steps as usize];
-    pat_steps[0] = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::Midi(midi),
-        velocity: 0.9,
-        gate: gate_steps,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Hit".into(),
-        kind: PatternKind::Notes { steps: pat_steps },
-    });
+    p.nodes.push(Node::named(
+        1,
+        "Hit",
+        NodeBody::Notes {
+            length_steps: steps as u32,
+            events: vec![NoteEvent::midi(0, midi)
+                .with_velocity(0.9)
+                .with_gate(gate_steps)],
+        },
+    ));
     p.instruments.push(InstrumentInstance {
         id: 1,
         name: "Rack".into(),
         rack,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "Part", 1, 1));
-    let mut lane = Lane::new(1, "Voice");
+    let mut lane = Lane::new(1, "Voice", 1);
     lane.placements.push(Placement::new(1, 1, 0, steps as u32));
     p.lanes.push(lane);
     let score = p.compile().unwrap();
@@ -475,7 +470,7 @@ fn native_single_rack_tr909_clap_renders_four_distinct_bursts_and_delayed_tail()
     };
     clap_rack.validate().unwrap();
 
-    // Render 8 steps (1.0 s at 120 BPM) from a SINGLE step-0 trigger (zero pattern hacks!).
+    // Render 8 steps (1.0 s at 120 BPM) from a SINGLE step-0 trigger.
     let frames = render_single_hit(clap_rack, drum_midi::CP, 1.0, 8, sr, Vec::new());
 
     // Measure short-window RMS around each of the 4 burst onsets (0.0, 11.4, 22.8, 34.2 ms)
@@ -962,27 +957,24 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         rack: rack.clone(),
         channel: 1,
     });
-    let step = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 0.85,
-        gate: 0.75,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Pulse".into(),
-        kind: PatternKind::Notes {
-            steps: vec![step.clone(), Step::default(), step, Step::default()],
+    p.nodes.push(Node::named(
+        1,
+        "Pulse",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                NoteEvent::degree(0, 1).with_velocity(0.85).with_gate(0.75),
+                NoteEvent::degree(2, 1).with_velocity(0.85).with_gate(0.75),
+            ],
         },
-    });
-    // Ramp normalized pattern sweeping Filter Env -> Filter.Cv cable depth from 0 to +5 octaves.
+    ));
+    // Ramp normalized Values node sweeping Filter Env -> Filter.Cv cable depth from 0 to +5 octaves.
     let norm_lo = normalize_cable_amount(ModuleKindTag::Filter, InPort::Cv, 0.0);
     let norm_hi = normalize_cable_amount(ModuleKindTag::Filter, InPort::Cv, 5.0);
-    p.patterns.push(Pattern {
-        id: 2,
-        name: "CableSweep".into(),
-        kind: PatternKind::Values {
+    p.nodes.push(Node::named(
+        2,
+        "CableSweep",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 32,
             mode: ValueMode::Ramp,
@@ -997,9 +989,8 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
                 },
             ],
         },
-    });
-    p.parts.push(Part::new(1, "AcidPart", 1, 1));
-    let mut lane = Lane::new(1, "Acid");
+    ));
+    let mut lane = Lane::new(1, "Acid", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
 
@@ -1024,11 +1015,8 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     p.modulations.push(Modulation {
         id: 1,
         name: "AutoEnvMod".into(),
-        target: ModulationTarget::Instrument {
-            instrument: 1,
-            parameter: cable_param,
-        },
-        pattern: 2,
+        target: cable_addr,
+        node: 2,
     });
     let mut json_buf = Vec::new();
     write_document_json(&mut json_buf, &p, &LiveFlags::default()).unwrap();
@@ -1136,20 +1124,14 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         ("CH", make_hat_rack(30.0)),
         ("OH", make_hat_rack(900.0)),
     ];
-    let hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 0.85,
-        gate: 1.0,
-        ..Step::default()
-    };
-    let mut pat_steps = vec![Step::default(); 16];
-    pat_steps[0] = hit;
-    src.patterns.push(Pattern {
-        id: 1,
-        name: "SingleHit".into(),
-        kind: PatternKind::Notes { steps: pat_steps },
-    });
+    src.nodes.push(Node::named(
+        1,
+        "SingleHit",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 1).with_velocity(0.85).with_gate(1.0)],
+        },
+    ));
     for (idx, (name, rack)) in voice_specs.into_iter().enumerate() {
         let base = (idx as u64 + 1) * 10;
         src.mixer
@@ -1161,11 +1143,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
             rack,
             channel: base,
         });
-        src.parts
-            .push(Part::new(base + 2, format!("{name}Part"), 1, base + 1));
-        let mut lane = Lane::new(base + 3, name);
-        lane.placements
-            .push(Placement::new(base + 4, base + 2, 0, 16));
+        let mut lane = Lane::new(base + 3, name, base + 1);
+        lane.placements.push(Placement::new(base + 4, 1, 0, 16));
         src.lanes.push(lane);
     }
     let mut doc_bytes = Vec::new();
@@ -1267,7 +1246,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         .expect("rendered kit preset must be discoverable via PresetCatalog");
 
     // Load the rendered Rack kit into a new Project and verify CH chokes OH cleanly.
-    let render_kit_pattern = |include_choke_hit: bool| -> Vec<[f32; 2]> {
+    let render_kit_hits = |include_choke_hit: bool| -> Vec<[f32; 2]> {
         let mut kit_proj = Project::empty();
         kit_proj.bpm = 120.0;
         kit_proj.bars = 1;
@@ -1290,47 +1269,26 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
             rack: patch,
             channel: 1,
         });
-        let (oh_deg, oh_acc) = kit_proj.midi_to_degree(drum_midi::OH);
-        let (ch_deg, ch_acc) = kit_proj.midi_to_degree(drum_midi::CH);
-        let mut steps = vec![Step::default(); 16];
-        steps[0] = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: oh_deg,
-                accidental: oh_acc,
-            },
-            velocity: 0.9,
-            gate: 1.0,
-            ..Step::default()
-        };
+        let mut events = vec![NoteEvent::midi(0, drum_midi::OH)
+            .with_velocity(0.9)
+            .with_gate(1.0)];
         if include_choke_hit {
-            steps[1] = Step {
-                active: true,
-                pitch: cadence_core::music::Pitch::Degree {
-                    degree: ch_deg,
-                    accidental: ch_acc,
-                },
-                velocity: 0.9,
-                gate: 1.0,
-                ..Step::default()
-            };
+            events.push(
+                NoteEvent::midi(1, drum_midi::CH)
+                    .with_velocity(0.9)
+                    .with_gate(1.0),
+            );
         }
-        kit_proj.patterns.push(Pattern {
-            id: 1,
-            name: "HatChoke".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        kit_proj.parts.push(Part::new(1, "KitPart", 1, 1));
-        let mut lane = Lane::new(1, "Kit");
-        lane.placements.push(Placement {
-            id: 1,
-            part: 1,
-            start_step: 0,
-            length_steps: 16,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        });
+        kit_proj.nodes.push(Node::named(
+            1,
+            "HatChoke",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(1, "Kit", 1);
+        lane.placements.push(Placement::new(1, 1, 0, 16));
         kit_proj.lanes.push(lane);
         let score = kit_proj.compile().unwrap();
         let mut lib = SampleLibrary::from_roots_only(
@@ -1347,8 +1305,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         frames
     };
 
-    let unchoked = render_kit_pattern(false);
-    let choked = render_kit_pattern(true);
+    let unchoked = render_kit_hits(false);
+    let choked = render_kit_hits(true);
     // At 120 BPM, 1 step = 125 ms. OH starts at 0 ms (900 ms decay), CH hits at 125 ms (30 ms decay)
     // and chokes OH via choke_group 1 -> by 180..320 ms, choked tail must be far quieter than unchoked!
     let tail_a = (0.180 * 24_000.0) as usize;
@@ -1379,34 +1337,18 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
             rack: patch,
             channel: 1,
         });
-        let (bd_deg, bd_acc) = p.midi_to_degree(drum_midi::BD);
-        let mut steps = vec![Step::default(); 16];
-        steps[0] = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: bd_deg,
-                accidental: bd_acc,
+        p.nodes.push(Node::named(
+            1,
+            "BD",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::midi(0, drum_midi::BD)
+                    .with_velocity(1.0)
+                    .with_gate(1.0)],
             },
-            velocity: 1.0,
-            gate: 1.0,
-            ..Step::default()
-        };
-        p.patterns.push(Pattern {
-            id: 1,
-            name: "BD".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        p.parts.push(Part::new(1, "BDPart", 1, 1));
-        let mut lane = Lane::new(1, "Kit");
-        lane.placements.push(Placement {
-            id: 1,
-            part: 1,
-            start_step: 0,
-            length_steps: 16,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        });
+        ));
+        let mut lane = Lane::new(1, "Kit", 1);
+        lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
         let score = p.compile().unwrap();
         let mut lib = SampleLibrary::from_roots_only(

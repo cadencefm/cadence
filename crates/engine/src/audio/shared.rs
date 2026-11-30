@@ -199,7 +199,7 @@ pub(super) struct LiveEvent {
     pub(super) track_id: u64,
     pub(super) sequence: u64,
     pub(super) project_generation: u64,
-    pub(super) source_part: Option<u64>,
+    pub(super) source_lane: Option<u64>,
 }
 
 /// The identity boundary travels with the score; coalescing publications cannot
@@ -506,6 +506,7 @@ pub(super) struct Shared {
     _pad_output_rt: CacheLineAlign,
     pub(super) step_position: AtomicU64,
     pub(super) next_step: AtomicU64,
+    pub(super) active_bpm_bits: AtomicU64,
     pub(super) wave_write: AtomicUsize,
     pub(super) peak: AtomicU32,
     pub(super) peak_left: AtomicU32,
@@ -700,6 +701,7 @@ impl Shared {
             _pad_output_rt: CacheLineAlign,
             step_position: AtomicU64::new(0),
             next_step: AtomicU64::new(0),
+            active_bpm_bits: AtomicU64::new(120.0_f64.to_bits()),
             wave_write: AtomicUsize::new(0),
             peak: AtomicU32::new(0.0_f32.to_bits()),
             peak_left: AtomicU32::new(0.0_f32.to_bits()),
@@ -1043,7 +1045,7 @@ impl Shared {
 
     pub(super) fn publish_input_tracks(&self, project: &ScoreWindow) {
         // The control thread publishes desired identities before its score. Live
-        // events can then target an existing part across a queued reordering.
+        // events can then target an existing instrument across a queued reordering.
         for (index, slot) in self.input_track_ids.iter().enumerate() {
             slot.store(
                 project.instruments.get(index).map_or(0, |t| t.id),

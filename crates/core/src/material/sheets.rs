@@ -1,4 +1,4 @@
-//! Sheets: which item (placed part or explicit silence) occupies a lane at a song step.
+//! Sheets: which item (placed node or explicit silence) occupies a lane at a song step.
 //!
 //! From lowest to highest:
 //!
@@ -102,7 +102,7 @@ pub enum BlockKind {
         /// With `start_step` in song steps (possibly negative for clipped pickups).
         /// A section's item is laid in the instance of `home`.
         placement: Placement,
-        /// The clock it reads its pattern on, as written. `placement` already reads that
+        /// The clock it reads its node on, as written. `placement` already reads that
         /// clock; this says which one it is.
         phase: PhaseMode,
         /// The offset on that clock, as written.
@@ -301,7 +301,7 @@ impl Project {
         ))
     }
 
-    /// The edit that sets the clock `block` reads its pattern on and its offset there.
+    /// The edit that sets the clock `block` reads its node on and its offset there.
     /// `None` when the block is silence or its home has no such clock.
     pub fn put_block_clock(
         &self,
@@ -582,9 +582,9 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{InstrumentInstance, Part, Pattern, PatternKind};
+    use crate::material::{ContextMode, InstrumentInstance, Node, NodeBody, VoiceSlots};
     use crate::mixer::{Channel, ChannelKind};
-    use crate::music::{Pitch, Step};
+    use crate::music::NoteEvent;
     use crate::rack::RackPatch;
 
     fn two_section_project() -> Project {
@@ -600,82 +600,33 @@ mod tests {
             channel: 1,
         });
         for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {
-            p.patterns.push(Pattern {
+            p.nodes.push(Node::named(
                 id,
-                name: format!("Pat {id}"),
-                kind: PatternKind::Notes {
-                    steps: vec![Step {
-                        active: true,
-                        pitch: Pitch::degree(degree),
-                        velocity: 0.8,
-                        gate: 0.5,
-                        ..Step::default()
-                    }],
+                format!("Node {id}"),
+                NodeBody::Notes {
+                    length_steps: 1,
+                    events: vec![NoteEvent::degree(0, degree)
+                        .with_velocity(0.8)
+                        .with_gate(0.5)],
                 },
-            });
-            p.parts.push(Part {
-                id: 100 + id,
-                name: format!("Part {id}"),
-                pattern: id,
-                instrument: 10,
-                transpose: 0,
-                velocity_scale: 1.0,
-                parameter_links: Vec::new(),
-            });
+            ));
         }
-        p.lanes.push(Lane {
-            id: 20,
-            name: "Lead".into(),
-            parts: Vec::new(),
-            placements: Vec::new(),
-        });
+        p.lanes.push(Lane::new(20, "Lead", 10));
         p.sections = vec![
-            Section {
-                id: 30,
-                name: "Verse".into(),
-                length_steps: 128,
-                items: Vec::new(),
-                key: None,
-                harmony: None,
-            },
-            Section {
-                id: 31,
-                name: "Chorus".into(),
-                length_steps: 64,
-                items: Vec::new(),
-                key: None,
-                harmony: None,
-            },
+            Section::new(30, "Verse", 128),
+            Section::new(31, "Chorus", 64),
         ];
         p.instances = vec![
-            SectionInstance {
-                id: 40,
-                section: 30,
-                start_step: 0,
-                overrides: Vec::new(),
-            },
-            SectionInstance {
-                id: 41,
-                section: 31,
-                start_step: 128,
-                overrides: Vec::new(),
-            },
+            SectionInstance::new(40, 30, 0),
+            SectionInstance::new(41, 31, 128),
         ];
         p
     }
 
-    fn play_item(id: Id, part: Id, start_step: i32, length_steps: u32) -> Item {
+    fn play_item(id: Id, node: Id, start_step: i32, length_steps: u32) -> Item {
         Item::Play {
             lane: 20,
-            placement: Placement {
-                id,
-                part,
-                start_step,
-                length_steps,
-                phase: PhaseMode::Section,
-                offset_steps: 0,
-                exceptions: Vec::new(),
-            },
+            placement: Placement::in_section(id, node, start_step, length_steps),
         }
     }
 
@@ -692,10 +643,10 @@ mod tests {
     fn later_instance_pickup_beats_earlier_instance_override() {
         let mut p = two_section_project();
         // Earlier instance (Verse, 0..128) has an instance-level Silence override across its full span.
-        p.sections[0].items.push(play_item(50, 101, 0, 128));
+        p.sections[0].items.push(play_item(50, 1, 0, 128));
         p.instances[0].overrides.push(silence_item(51, 0, 128));
         // Later instance (Chorus, 128..192) has a -4s Section Play pickup (song steps 124..192).
-        p.sections[1].items.push(play_item(52, 102, -4, 68));
+        p.sections[1].items.push(play_item(52, 2, -4, 68));
         p.validate().unwrap();
 
         let sheets = p.sheets();
@@ -724,9 +675,7 @@ mod tests {
         // Symmetric check: later instance's -4s Section Silence pickup also beats an earlier
         // instance's Instance Play override.
         let mut p_sil = two_section_project();
-        p_sil.instances[0]
-            .overrides
-            .push(play_item(60, 101, 0, 128));
+        p_sil.instances[0].overrides.push(play_item(60, 1, 0, 128));
         p_sil.sections[1].items.push(silence_item(61, -4, 16));
         p_sil.validate().unwrap();
 
@@ -758,18 +707,10 @@ mod tests {
     fn instance_override_beats_section_item_within_same_instance() {
         let mut p = two_section_project();
         // Song placement runs across the full arrangement beneath sections.
-        p.lanes[0].placements.push(Placement {
-            id: 70,
-            part: 104,
-            start_step: 0,
-            length_steps: 192,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-            exceptions: Vec::new(),
-        });
+        p.lanes[0].placements.push(Placement::new(70, 4, 0, 192));
         // Verse plays on Section sheet across 0..128, with both Play and Silence Instance overrides.
-        p.sections[0].items.push(play_item(71, 101, 0, 128));
-        p.instances[0].overrides.push(play_item(72, 102, 16, 16));
+        p.sections[0].items.push(play_item(71, 1, 0, 128));
+        p.instances[0].overrides.push(play_item(72, 2, 16, 16));
         p.instances[0].overrides.push(silence_item(73, 48, 16));
         p.validate().unwrap();
 
@@ -805,9 +746,9 @@ mod tests {
     fn earlier_instance_overhang_tail_yields_to_later_instance_section_and_override() {
         let mut p = two_section_project();
         // Verse has a Section item overhanging 16 steps into Chorus (112..144).
-        p.sections[0].items.push(play_item(80, 101, 112, 32));
+        p.sections[0].items.push(play_item(80, 1, 112, 32));
         // Chorus has a Section Play at 0..8 (128..136) and an Instance Silence override at 8..12 (136..140).
-        p.sections[1].items.push(play_item(81, 102, 0, 8));
+        p.sections[1].items.push(play_item(81, 2, 0, 8));
         p.instances[1].overrides.push(silence_item(82, 8, 4));
         p.validate().unwrap();
 
@@ -835,5 +776,42 @@ mod tests {
                 (140, 144, 80, Sheet::Section, false, Some(40)),
             ]
         );
+    }
+
+    #[test]
+    fn sheets_and_block_helpers_preserve_context_and_voice_slots() {
+        let mut p = two_section_project();
+        let mut place = Placement::in_section(90, 2, -4, 36);
+        place.context = ContextMode::Own;
+        place.voice = VoiceSlots {
+            transpose: Some(-12),
+            dynamics: Some(0.75),
+            feel: Some(0.15),
+        };
+        p.sections[1].items.push(Item::Play {
+            lane: 20,
+            placement: place.clone(),
+        });
+        p.validate().unwrap();
+
+        let block = p.block(90, Some(41)).unwrap();
+        let laid = block.as_play().unwrap();
+        assert_eq!(laid.start_step, 124);
+        assert_eq!(laid.context, ContextMode::Own);
+        assert_eq!(laid.voice, place.voice);
+
+        let sheets = p.sheets();
+        let at_pickup = sheets.at(20, 124).unwrap().as_play().unwrap();
+        assert_eq!(at_pickup.context, ContextMode::Own);
+        assert_eq!(at_pickup.voice, place.voice);
+
+        let mut moved = laid.clone();
+        moved.start_step = 120;
+        let edit = p.put_block(block.home, 20, moved).unwrap();
+        p.apply_transaction_validated(&[edit]).unwrap();
+        let updated = p.block(90, Some(41)).unwrap();
+        assert_eq!(updated.as_play().unwrap().start_step, 120);
+        assert_eq!(updated.as_play().unwrap().context, ContextMode::Own);
+        assert_eq!(updated.as_play().unwrap().voice, place.voice);
     }
 }

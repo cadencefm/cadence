@@ -258,13 +258,8 @@ impl App {
 
     fn lane_channel_ref(&self, lane_index: usize) -> Option<ChannelRef> {
         let lane = self.doc.project().lanes.get(lane_index)?;
-        // Follow lane -> first part -> instrument -> channel, falling back to mixer channel index.
-        if let Some(lp) = lane.parts.first() {
-            if let Some(part) = self.part(lp.part) {
-                if let Some(inst) = self.instrument(part.instrument) {
-                    return Some(ChannelRef::Channel(inst.channel));
-                }
-            }
+        if let Some(inst) = self.instrument(lane.instrument) {
+            return Some(ChannelRef::Channel(inst.channel));
         }
         self.doc
             .project()

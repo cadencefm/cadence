@@ -11,7 +11,6 @@ impl App {
     /// Enter `Mode::Edit` from `Mode::Normal` (or open the scope's dedicated editor).
     pub(crate) fn enter_edit_mode(&mut self, scope: NormalScope) -> Result<Outcome> {
         match scope {
-            NormalScope::PatternMini => return self.open_active_mini_editor(),
             NormalScope::GraphSignal => return self.edit_signal_graph_cable(),
             NormalScope::ArrangeEvaluated => {
                 self.status =
@@ -19,7 +18,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             NormalScope::BankMaterial => {
-                self.status = "Bank Material · Enter opens pattern · r edits definition".into();
+                self.status = "Bank Material · Enter opens node · r edits definition".into();
                 return Ok(Outcome::default());
             }
             NormalScope::Take => {
@@ -45,8 +44,11 @@ impl App {
             NormalScope::ArrangePlacements => {
                 "EDIT Arrange · h/l move · j/k lane · ,/. resize · s silence · o/c/D sec · w wrap · Esc normal".into()
             }
-            NormalScope::DetailPart => {
-                "EDIT Part · h/l adjust (H/L coarse) · j/k row · J/K reorder chain · Enter exact · Esc normal".into()
+            NormalScope::DetailLane => {
+                "EDIT Lane · h/l adjust (H/L coarse) · j/k row · J/K reorder chain · b bypass · Enter exact · Esc normal".into()
+            }
+            NormalScope::DetailPlacement => {
+                "EDIT Placement · h/l adjust (H/L coarse) · j/k row · J/K reorder chain · b bypass · Enter exact · Esc normal".into()
             }
             NormalScope::PatternNotes => {
                 "EDIT Notes · j/k pitch (J/K oct) · h/l gate · ,/. vel · w/b note · Esc normal"
@@ -252,6 +254,19 @@ impl App {
                 self.jump_control_group(-1);
                 Some(Ok(Outcome::default()))
             }
+            EditVerb::ChainBypassOrJumpPrev => {
+                if matches!(
+                    self.selected_control().map(|c| c.target),
+                    Some(ControlTarget::Chain { .. })
+                ) {
+                    if repeat {
+                        return Some(Ok(Outcome::default()));
+                    }
+                    return self.detail_toggle_chain_bypass();
+                }
+                self.jump_control_group(-1);
+                Some(Ok(Outcome::default()))
+            }
             EditVerb::InvertMacroRange => self.invert_macro_focused(),
             EditVerb::MacroSelectSlot(slot) => {
                 self.select_macro_slot(usize::from(slot));
@@ -307,7 +322,7 @@ impl App {
             // --- Arrange Placements inside Edit ---
             EditVerb::MovePlacementHoriz { direction, coarse } => {
                 let Some(id) = self.selected_placement else {
-                    self.status = "No placement under cursor · Enter places a part".into();
+                    self.status = "No placement under cursor · Enter places a node".into();
                     return Some(Ok(Outcome::default()));
                 };
                 let shift = i64::from(direction) * if coarse { 16 } else { 4 };
@@ -326,7 +341,7 @@ impl App {
             }
             EditVerb::ResizePlacement { direction, coarse } => {
                 let Some(id) = self.selected_placement else {
-                    self.status = "No placement under cursor · Enter places a part".into();
+                    self.status = "No placement under cursor · Enter places a node".into();
                     return Some(Ok(Outcome::default()));
                 };
                 let resize = i64::from(direction) * if coarse { 16 } else { 4 };
@@ -374,6 +389,11 @@ impl App {
                 let delta = f32::from(direction) * if coarse { 0.15 } else { 0.05 };
                 Some(self.edit_selected_voice_velocity(delta, repeat))
             }
+            EditVerb::EditNoteProbability(dir) => {
+                let delta = f32::from(dir) * 0.10;
+                Some(self.edit_selected_voice_probability(delta, repeat))
+            }
+            EditVerb::EditNoteRetrigger(delta) => Some(self.edit_selected_voice_retrigger(delta)),
             EditVerb::EditAccidental(delta) => Some(self.edit_selected_voice_accidental(delta)),
             EditVerb::CycleStepCondition(delta) => Some(self.cycle_step_condition(delta)),
             EditVerb::StackChordVoice => Some(self.stack_chord_voice()),
@@ -423,7 +443,7 @@ impl App {
                 self.clamp_note_voice();
                 None
             }
-            EditVerb::EditPatternDef => Some(self.edit_selected_pattern()),
+            EditVerb::EditPatternDef => Some(self.edit_selected_node()),
 
             // --- Composition Graph inside Edit ---
             EditVerb::CompAddTransform => self.comp_graph_add_transform(),
@@ -610,18 +630,11 @@ impl App {
                 };
                 self.placement_audition(id)
             }
-            NormalScope::DetailPart => {
-                let Detail::Part(part_id) = self.detail else {
+            NormalScope::DetailLane => {
+                let Detail::Lane(lane_id) = self.detail else {
                     return Ok(Outcome::default());
                 };
-                let Some(pat) = self.part(part_id).map(|p| p.pattern) else {
-                    return Ok(Outcome::default());
-                };
-                if self.audition_pattern() == Some(pat) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(pat, None)
-                }
+                self.lane_audition(lane_id)
             }
             NormalScope::Sample => {
                 let Some((inst, zone, module)) = self.focused_sample_target() else {
@@ -629,7 +642,7 @@ impl App {
                 };
                 self.audition_active_sample_slice(inst, zone, module)
             }
-            s if keymap::ScopeSet::PatternAll.matches(s) => self.audition_selected_pattern(),
+            s if keymap::ScopeSet::PatternAll.matches(s) => self.audition_selected_node(),
             _ => Ok(Outcome::default()),
         }
     }

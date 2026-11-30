@@ -100,7 +100,6 @@ impl App {
             Mode::PresetBrowser => return self.handle_preset_browser(key),
             Mode::GrooveBrowser => return self.handle_groove_browser(key),
             Mode::SongProperties => return self.handle_song_properties(key),
-            Mode::MiniEditor => return self.handle_mini_editor(key),
             Mode::Palette => return self.handle_palette(key),
             Mode::FileHub => return self.handle_file_hub(key),
             Mode::Pick => return self.handle_picker(key),
@@ -149,7 +148,6 @@ impl App {
             | Mode::PresetBrowser
             | Mode::GrooveBrowser
             | Mode::SongProperties
-            | Mode::MiniEditor
             | Mode::Palette
             | Mode::FileHub
             | Mode::Pick

@@ -1,6 +1,6 @@
 //! Cohesive state sub-structs and exclusive modal payload enum owned by [`App`].
 use crate::{
-    arrangement, browser, file_hub, groove_browser, midi, mini_editor, overrides, palette, picker,
+    arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
     preset_browser, song_props, value_editor, ArrangeView, BankMode, Draft, MixerSlot, Navigation,
     RackTab, SettingsDirKind, WorkflowDraft,
 };
@@ -63,7 +63,6 @@ pub(crate) enum ActiveModal {
     PresetBrowser(Box<preset_browser::PresetBrowserState>),
     GrooveBrowser(Box<groove_browser::GrooveBrowserState>),
     SongProperties(song_props::SongPropertiesState),
-    MiniEditor(Box<mini_editor::MiniEditorState>),
     Palette(Box<palette::PaletteState>),
     Search {
         origin: Option<Navigation>,
@@ -346,24 +345,6 @@ impl ActiveModal {
         if matches!(self, Self::SongProperties(_)) {
             match std::mem::take(self) {
                 Self::SongProperties(sp) => Some(sp),
-                _ => unreachable!(),
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn mini_editor(&self) -> Option<&mini_editor::MiniEditorState> {
-        match self {
-            Self::MiniEditor(me) => Some(me),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn take_mini_editor(&mut self) -> Option<Box<mini_editor::MiniEditorState>> {
-        if matches!(self, Self::MiniEditor(_)) {
-            match std::mem::take(self) {
-                Self::MiniEditor(me) => Some(me),
                 _ => unreachable!(),
             }
         } else {

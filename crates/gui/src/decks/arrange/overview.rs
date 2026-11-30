@@ -1,9 +1,10 @@
 //! Multi-lane evaluated pitch-band overview for the GPU Arrange deck.
 use super::{
     compute_overview_scroll, draw_folded_badge, draw_gutter_scrollbar, draw_lane_meter_pill,
-    draw_shared_instrument_bracket, draw_vertical_time_grid, TimelineGeom,
+    draw_lane_name_and_voice_hint, draw_shared_instrument_bracket, draw_vertical_time_grid,
+    TimelineGeom,
 };
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
+use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::{ArrangeDeckView, ArrangeEvaluatedView};
 
@@ -78,20 +79,21 @@ pub(super) fn draw_overview(
             0.0
         };
         let name_w = (geom.gutter_w - 14.0 - live_badge_w - fold_reserve - meter_reserve).max(20.0);
-        let max_name = (name_w / theme.char_width(theme.font.small)) as usize;
-        dl.text(
+        let name_col = if lane.selected {
+            lane_col
+        } else if lane.muted {
+            theme.text.muted
+        } else {
+            theme.text.primary
+        };
+        draw_lane_name_and_voice_hint(
+            dl,
             Rect::new(body.x + 8.0, y, name_w, row_h),
-            trim_label(&lane.name, max_name),
-            theme.font.small,
+            &lane.name,
+            lane.voice_hint.as_deref(),
             lane.selected,
-            if lane.selected {
-                lane_col
-            } else if lane.muted {
-                theme.text.muted
-            } else {
-                theme.text.primary
-            },
-            TextAlign::Left,
+            name_col,
+            theme,
         );
         if let Some(count) = lane.folded_count {
             let fold_x = body.x + geom.gutter_w - 6.0 - meter_reserve - live_badge_w - fold_badge_w;
@@ -284,6 +286,7 @@ mod tests {
                     id,
                     index,
                     name: name.into(),
+                    voice_hint: (index == 0).then(|| "swing 18%".into()),
                     key_char: None,
                     shares_instrument_above: above,
                     shares_instrument_below: below,

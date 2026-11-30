@@ -1,17 +1,15 @@
 //! Integration tests for modal overlays and the Action Palette:
 //! 1. Unified Rack Instrument Preset Browser (`P`): 6-category filtering (`h/l`), bare templates,
 //!    `/` search, live non-destructive preview on `j/k` (zero undo / zero dirty on `Esc` & `Ctrl-c`),
-//!    single undo commit on `Enter`, `a` live audition, `S` save preset flow, and `r` modal
-//!    `RenameInstrument` (shared 1–80 SPOT).
+//!    single undo commit on `Enter`, `A` live audition, `Ctrl+Shift+S` save preset flow, and `r`
+//!    modal `RenameInstrument` (shared 1–80 SPOT).
 //! 2. Song / Project Properties modal (`gP`): Title, Tempo (BPM), Key Root, all 13 named Scales
 //!    from `cadence_core::music::NAMED_SCALES`, Length (Bars), End Rule, Live Timing + undo/redo.
-//! 3. Dedicated Mini-Notation Editor (`Mode::MiniEditor`): live keystroke parse validation
-//!    (`valid` + event count vs syntax error blocking commit), `Enter` commit, `Esc` cancel.
-//! 4. Unified `Mode::ValueInput`: exact numeric/unit entry across Rack Module, Effect, Rack Zone,
-//!    Mixer Fader/Pan/Send, Placement Offset, and Macro Dial.
-//! 5. Fuzzy Action Palette (`:` & `Ctrl-p` -> `Mode::Palette`): fuzzy match execution (`"song key"`,
-//!    `"preset"`, `"reverb"`, `"arm take"`, dynamic section/pattern/instrument entries), top-slot
-//!    command passthrough for `--key-script` & power users, and Jam mode clean return.
+//! 3. Unified `Mode::ValueInput`: exact numeric/unit entry across Rack Module, Effect, Rack Zone,
+//!    Mixer Fader/Pan/Send, and Macro Dial.
+//! 4. Fuzzy Action Palette (`:` & `Ctrl+Shift+p` -> `Mode::Palette`): fuzzy match execution
+//!    (`"song key"`, `"preset"`, `"reverb"`, `"arm take"`, dynamic section/node/lane/instrument
+//!    entries), unmatched query status handling, and Jam mode clean return.
 
 use crate::common::{self, demo_app, hermetic_app};
 
@@ -22,10 +20,10 @@ use cadence_app::{
 };
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    Boundary, EditTiming, InstrumentInstance, Modulation, ModulationTarget, ParameterLink, Part,
-    Pattern, PatternKind, Project, ValuePoint, ValueUnit,
+    Boundary, EditTiming, InstrumentInstance, Modulation, Node, NodeBody, Project, ValuePoint,
+    ValueUnit,
 };
-use cadence_core::mixer::{ChannelRef, EffectKind};
+use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind};
 use cadence_core::music::{EndRule, NAMED_SCALES};
 use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
@@ -325,14 +323,14 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
 }
 
 #[test]
-fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_macros() {
+fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_values_and_macros() {
     let dir = tempfile::tempdir().unwrap();
     let presets_dir = dir.path().join("presets");
     std::fs::create_dir_all(&presets_dir).unwrap();
 
     // Build a clean Project containing a 2-zone Modular Rack instrument ("PercKit") with:
-    //   1. A zone-2 Modulation targeting `Module { zone: 2, module: 2, param: Cutoff }`,
-    //   2. A Part playing PercKit with a zone-2 `ParameterLink`, and
+    //   1. A zone-2 Modulation targeting `ParamAddress::Module { zone: 2, module: 2, param: Cutoff }`,
+    //   2. A Section pinned parameter value targeting that same zone-2 `ParamAddress`, and
     //   3. A Project Macro (`M1`) with a zone-2 `MacroBinding`.
     let mut project = Project::demo();
     let kit_id = project.max_id() + 1;
@@ -356,11 +354,11 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
         channel: project.mixer.channels[0].id,
     });
 
-    let val_pat_id = project.max_id() + 1;
-    project.patterns.push(Pattern {
-        id: val_pat_id,
-        name: "ZoneRamp".into(),
-        kind: PatternKind::Values {
+    let val_node_id = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        val_node_id,
+        "ZoneRamp",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -375,7 +373,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
                 },
             ],
         },
-    });
+    ));
 
     let zone2_param = InstrumentParam::Module {
         zone: 2,
@@ -388,21 +386,12 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
     project.modulations.push(Modulation {
         id: mod_id,
         name: "SnareCut".into(),
-        target: ModulationTarget::Instrument {
-            instrument: kit_id,
-            parameter: zone2_param,
-        },
-        pattern: val_pat_id,
+        target: zone2_addr,
+        node: val_node_id,
     });
 
-    let part_id = project.max_id() + 1;
-    let note_pat_id = project.patterns[0].id;
-    let mut kit_part = Part::new(part_id, "KitPart", note_pat_id, kit_id);
-    kit_part.parameter_links.push(ParameterLink {
-        target: zone2_param,
-        pattern: val_pat_id,
-    });
-    project.parts.push(kit_part);
+    let section_id = project.sections[0].id;
+    project.sections[0].values.push((zone2_addr, 4_100.0));
 
     project.macros.push(MacroControl {
         index: 0,
@@ -455,15 +444,13 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
 
     let has_zone2_bindings = |p: &Project| {
         let has_mod = p.modulations.iter().any(|m| m.id == mod_id);
-        let has_link = p
-            .parts
-            .iter()
-            .find(|pt| pt.id == part_id)
-            .is_some_and(|pt| pt.parameter_links.iter().any(|l| l.target == zone2_param));
+        let has_section_val = p
+            .section(section_id)
+            .is_some_and(|s| s.values.iter().any(|(addr, _)| *addr == zone2_addr));
         let has_macro = p
             .macro_control(0)
             .is_some_and(|mc| mc.bindings.iter().any(|b| b.target == zone2_addr));
-        (has_mod, has_link, has_macro)
+        (has_mod, has_section_val, has_macro)
     };
     assert_eq!(has_zone2_bindings(&orig_project), (true, true, true));
 
@@ -513,7 +500,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
     assert_eq!(
         app.project(),
         &orig_project,
-        "Esc cancel must restore exact original Project including all zone modulations, links, and macros"
+        "Esc cancel must restore exact original Project including all zone modulations, section values, and macros"
     );
     assert!(!app.dirty());
     assert_eq!(app.revision(), rev0);
@@ -581,7 +568,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_links_and_ma
     assert_eq!(
         app.project(),
         &orig_project,
-        "Single Undo after committing Blank Kit must restore all zone modulations, links, and macros"
+        "Single Undo after committing Blank Kit must restore all zone modulations, section values, and macros"
     );
     assert!(!app.dirty());
 }
@@ -711,86 +698,6 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     assert_eq!(app.mode_name(), "NORMAL");
     assert_ne!(app.project().title, orig_title);
     assert_eq!(app.project().scale, orig_scale);
-}
-
-#[test]
-fn mini_notation_editor_live_validation_commit_and_cancel() {
-    let mut app = demo_app();
-    app.apply(Action::CreatePattern {
-        name: "Groove".into(),
-        kind: PatternKind::Mini {
-            code: "c4 e4 g4 b4".into(),
-            steps: 8,
-        },
-    })
-    .unwrap();
-    app.press_keys(["g", "p"]).unwrap();
-
-    // Both `i` and `Enter` open dedicated `Mode::MiniEditor`.
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "MINI EDITOR");
-    let me = app.mini_editor_view().expect("MiniEditor view");
-    assert_eq!(me.code, "c4 e4 g4 b4");
-    assert!(me.valid);
-    assert_eq!(me.event_count, 4);
-    assert!(me.error.is_none());
-
-    // Live syntax error validation BEFORE pressing Enter!
-    send_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
-    app.press_keys([cadence_app::KeyStep::text("[c4 e4")])
-        .unwrap();
-    let me_err = app.mini_editor_view().unwrap();
-    assert!(!me_err.valid);
-    assert!(me_err.error.is_some());
-
-    // Pressing Enter while invalid refuses to commit and keeps modal open!
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "MINI EDITOR");
-
-    // Fixing syntax immediately flips live state back to valid!
-    app.press_keys([cadence_app::KeyStep::text("] ~ [g4 b4]")])
-        .unwrap();
-    let me_ok = app.mini_editor_view().unwrap();
-    assert!(me_ok.valid, "err={:?}", me_ok.error);
-    assert_eq!(me_ok.event_count, 4);
-
-    // Enter commits `Edit::PutPattern` cleanly and closes modal!
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    let pat = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Groove")
-        .unwrap();
-    match &pat.kind {
-        PatternKind::Mini { code, steps } => {
-            assert_eq!(code, "[c4 e4] ~ [g4 b4]");
-            assert_eq!(*steps, 8);
-        }
-        other => panic!("expected Mini pattern, got {other:?}"),
-    }
-
-    // Reopen with `Enter`, edit buffer, Esc cancels without mutating pattern!
-    app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "MINI EDITOR");
-    send_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
-    app.press_keys([
-        cadence_app::KeyStep::text("c5 d5"),
-        cadence_app::KeyStep::stroke("Esc"),
-    ])
-    .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    let pat2 = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Groove")
-        .unwrap();
-    match &pat2.kind {
-        PatternKind::Mini { code, .. } => assert_eq!(code, "[c4 e4] ~ [g4 b4]"),
-        other => panic!("expected Mini pattern, got {other:?}"),
-    }
 }
 
 #[test]
@@ -1098,12 +1005,12 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         name: "WarmthDrive".into(),
     })
     .unwrap();
-    let val_pat_id = app.project().max_id() + 1;
+    let val_node_id = app.project().max_id() + 1;
     let mut p = app.project().clone();
-    p.patterns.push(Pattern {
-        id: val_pat_id,
-        name: "SweepVal".into(),
-        kind: PatternKind::Values {
+    p.nodes.push(Node::named(
+        val_node_id,
+        "SweepVal",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Ramp,
@@ -1112,13 +1019,16 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
                 value: 0.5,
             }],
         },
-    });
-    let mod_id = val_pat_id + 1;
+    ));
+    let mod_id = val_node_id + 1;
     p.modulations.push(Modulation {
         id: mod_id,
         name: "LeadGainMod".into(),
-        target: ModulationTarget::ChannelGain { channel: first_ch },
-        pattern: val_pat_id,
+        target: ParamAddress::Channel {
+            channel: first_ch,
+            param: ChannelParam::Gain,
+        },
+        node: val_node_id,
     });
     let mut app = App::new_in_memory(p, "palette_parity.json".into()).unwrap();
 
@@ -1131,7 +1041,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Clear Clipped Meters",
         "Reload Project Samples",
         "Reload External Presets",
-        "Inspect Pattern Dependencies",
+        "Inspect Node Dependencies",
         "Import… (.rbs / Preset / MIDI / Take)",
         "Toggle Jam Mode",
         "Stage Live Changes",
@@ -1139,19 +1049,19 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Keep All Live Overrides",
         "Release Focused Lane Override",
         "Release All Lane Overrides",
-        "New Placed Part",
+        "New Placed Lane",
         "Toggle Contextual Key Hints",
         "Default New-Project Scale",
         "Delete Instrument",
-        "Rename Pattern",
-        "Rename Part",
+        "Rename Node",
         "Rename Lane",
         "Rename Channel",
         "Rename Effect",
-        "Open Part:",
+        "Open Node:",
         "Open Channel:",
         "Open Effect: WarmthDrive",
         "Open Lane:",
+        "Inspect Lane:",
         "Open Modulation: LeadGainMod",
     ] {
         assert!(
@@ -1169,7 +1079,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     }
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. Execute dynamic entries (`Open Effect`, `Open Channel`, `Open Part`, `Open Lane`, `Open Modulation`).
+    // 3. Execute dynamic entries (`Open Effect`, `Open Channel`, `Open Modulation`, `Inspect Lane`, `Open Lane`).
     app.press_keys([
         cadence_app::KeyStep::text(":Open Effect: WarmthDrive"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1192,15 +1102,14 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Esc"]).unwrap();
 
-    let first_part_name = app.project().parts[0].name.clone();
+    let first_lane_name = app.project().lanes[0].name.clone();
     app.press_keys([
-        cadence_app::KeyStep::text(format!(":Open Part: {first_part_name}")),
+        cadence_app::KeyStep::text(format!(":Inspect Lane: {first_lane_name}")),
         "Enter".into(),
     ])
     .unwrap();
-    assert!(matches!(app.detail, cadence_app::Detail::Part(_)));
+    assert!(matches!(app.detail, cadence_app::Detail::Lane(_)));
 
-    let first_lane_name = app.project().lanes[0].name.clone();
     app.press_keys([
         cadence_app::KeyStep::text(format!(":Open Lane: {first_lane_name}")),
         "Enter".into(),

@@ -1,10 +1,15 @@
 //! Semantic Arrange deck view (Placements, Evaluated Overview, Evaluated Lane Roll).
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
-use cadence_core::material::{Id, PhaseMode, PlayedKind, Sheet};
+use cadence_core::material::{
+    ConductorSlots, ContextMode, Id, Node, PhaseMode, PlayedKind, Project, Section,
+    SectionInstance, Sheet, VoiceSlots,
+};
 use cadence_core::mixer::ChannelRef;
 use cadence_core::music::note_name;
+use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub struct ArrangeDeckView {
@@ -38,7 +43,8 @@ pub struct SectionBand {
     /// The instance the band draws.
     pub instance: Id,
     pub name: String,
-    /// What the section sets for every lane, such as `F4 Major · follows Chorus chords`.
+    /// Conductor overrides and pinned values for this band, such as
+    /// `F4 Major · follows Chorus chords · 128 BPM · straight · 2 values`.
     pub context: Option<String>,
     pub start_step: u32,
     pub length_steps: u32,
@@ -55,10 +61,12 @@ pub struct ArrangeLaneRow {
     pub id: Id,
     pub index: usize,
     pub name: String,
+    /// Compact non-default VoiceSlots summary for this lane (e.g., `+12st · 80% · swing 18%`).
+    pub voice_hint: Option<String>,
     pub key_char: Option<char>,
-    /// True when this lane and the lane above it play an instrument in common.
+    /// True when this lane and the lane above it name the same instrument.
     pub shares_instrument_above: bool,
-    /// True when this lane and the lane below it play an instrument in common.
+    /// True when this lane and the lane below it name the same instrument.
     pub shares_instrument_below: bool,
     /// When folded, the number of shared-instrument lanes collapsed into this row (`>= 2`).
     pub folded_count: Option<usize>,
@@ -79,8 +87,8 @@ pub struct ArrangeLaneRow {
 #[derive(Clone, Debug)]
 pub struct ArrangePlacementBlock {
     pub id: Id,
-    pub part_id: Id,
-    pub part_name: String,
+    pub node_id: Id,
+    pub node_name: String,
     /// The stretch that is heard. A placement of the song is drawn only where no section
     /// plays over it.
     pub start_step: u32,
@@ -104,8 +112,8 @@ pub struct ArrangePlacementBlock {
 
 #[derive(Clone, Debug)]
 pub struct ArrangeOverrideRow {
-    pub part_id: Id,
-    pub part_name: String,
+    pub node_id: Id,
+    pub node_name: String,
     pub from_step: u64,
     pub end_step: u64,
 }
@@ -192,7 +200,7 @@ impl App {
                     id: s.id,
                     instance: instance.id,
                     name: s.name.clone(),
-                    context: section_context_label(project, s),
+                    context: instance_context_label(project, instance, s),
                     start_step: start,
                     length_steps: len,
                     key_char,
@@ -232,195 +240,201 @@ impl App {
                 a.lane_ids.iter().any(|&la| {
                     project.lane(la).is_some_and(|lane_a| {
                         b.lane_ids.iter().any(|&lb| {
-                            project.lane(lb).is_some_and(|lane_b| {
-                                project.lanes_share_an_instrument(lane_a, lane_b)
-                            })
+                            project
+                                .lane(lb)
+                                .is_some_and(|lane_b| lane_a.instrument == lane_b.instrument)
                         })
                     })
                 })
             };
 
-        let lanes: Vec<ArrangeLaneRow> = groups
-            .iter()
-            .enumerate()
-            .filter_map(|(g_idx, group)| {
-                let primary_lane = project.lane(group.primary_lane_id)?;
-                let key_char = bank_lanes
-                    .iter()
-                    .position(|&id| id == primary_lane.id)
-                    .and_then(|pos| LANE_KEYS.get(pos).copied());
-                let folded_count = group.folded_instrument.map(|_| group.lane_ids.len());
-                let name = match group.folded_instrument {
-                    Some(inst_id) => project
-                        .instrument(inst_id)
-                        .map_or_else(|| primary_lane.name.clone(), |i| i.name.clone()),
-                    None => primary_lane.name.clone(),
-                };
-                let mut placements: Vec<ArrangePlacementBlock> = Vec::new();
-                let mut override_info: Option<ArrangeOverrideRow> = None;
-                let mut pending: Vec<ArrangeMark> = Vec::new();
-                let mut staged: Vec<ArrangeMark> = Vec::new();
-                let mut meter_observed = false;
-                let mut meter_peak_acc = [0.0_f32; 2];
-                let mut meter_hot = false;
-                let mut meter_clipped = false;
-
-                for &lane_id in &group.lane_ids {
-                    let Some(lane) = project.lane(lane_id) else {
-                        continue;
+        let lanes: Vec<ArrangeLaneRow> =
+            groups
+                .iter()
+                .enumerate()
+                .filter_map(|(g_idx, group)| {
+                    let primary_lane = project.lane(group.primary_lane_id)?;
+                    let key_char = bank_lanes
+                        .iter()
+                        .position(|&id| id == primary_lane.id)
+                        .and_then(|pos| LANE_KEYS.get(pos).copied());
+                    let folded_count = group.folded_instrument.map(|_| group.lane_ids.len());
+                    let name = match group.folded_instrument {
+                        Some(inst_id) => project
+                            .instrument(inst_id)
+                            .map_or_else(|| primary_lane.name.clone(), |i| i.name.clone()),
+                        None => primary_lane.name.clone(),
                     };
-                    for played in sheets.lane(lane.id) {
-                        let under_cursor = Some(lane.id) == self.selected_lane
-                            && played.covers(u64::from(self.arrange_ui.step));
-                        let played_id = played.id();
-                        let cursor_item = item_under_cursor == Some(played_id);
-                        let section = played
-                            .instance
-                            .and_then(|instance| project.section(instance.section))
-                            .map(|section| section.name.clone());
-                        let block = match &played.kind {
-                            PlayedKind::Play(p) => ArrangePlacementBlock {
-                                id: p.id,
-                                part_id: p.part,
-                                part_name: self
-                                    .part(p.part)
-                                    .map_or_else(|| "?".into(), |part| part.name.clone()),
-                                start_step: played.from,
-                                length_steps: played.until - played.from,
-                                section,
-                                own: played.sheet == Sheet::Instance,
-                                // A section's item restarts only when it was written to.
-                                phase_restart: match played.item_phase {
-                                    Some(phase) => phase == PhaseMode::Restart,
-                                    None => p.phase == PhaseMode::Restart,
-                                },
-                                has_exceptions: !p.exceptions.is_empty(),
-                                is_silence: false,
-                                selected: match played.instance {
-                                    None => Some(p.id) == self.selected_placement,
-                                    Some(_) => under_cursor,
-                                },
-                                linked: played.sheet == Sheet::Section
-                                    && cursor_item
-                                    && !under_cursor,
-                            },
-                            PlayedKind::Silence { id, .. } => ArrangePlacementBlock {
-                                id: *id,
-                                part_id: 0,
-                                part_name: "Silence".into(),
-                                start_step: played.from,
-                                length_steps: played.until - played.from,
-                                section,
-                                own: played.sheet == Sheet::Instance,
-                                phase_restart: false,
-                                has_exceptions: false,
-                                is_silence: true,
-                                selected: under_cursor,
-                                linked: played.sheet == Sheet::Section
-                                    && cursor_item
-                                    && !under_cursor,
-                            },
+                    let voice_hint = if folded_count.is_some() {
+                        None
+                    } else {
+                        voice_slots_hint(&primary_lane.voice)
+                    };
+                    let mut placements: Vec<ArrangePlacementBlock> = Vec::new();
+                    let mut override_info: Option<ArrangeOverrideRow> = None;
+                    let mut pending: Vec<ArrangeMark> = Vec::new();
+                    let mut staged: Vec<ArrangeMark> = Vec::new();
+                    let mut meter_observed = false;
+                    let mut meter_peak_acc = [0.0_f32; 2];
+                    let mut meter_hot = false;
+                    let mut meter_clipped = false;
+
+                    for &lane_id in &group.lane_ids {
+                        let Some(lane) = project.lane(lane_id) else {
+                            continue;
                         };
-                        placements.push(block);
-                    }
-                    let lane_ov = self.override_from(lane.id).and_then(|from| {
-                        let state = self.live.lane_state(lane.id)?;
-                        Some(ArrangeOverrideRow {
-                            part_id: state.part.part,
-                            part_name: self
-                                .part(state.part.part)
-                                .map_or_else(|| "?".into(), |part| part.name.clone()),
-                            from_step: from,
-                            end_step: override_end,
-                        })
-                    });
-                    if self.config.show_arrange_lane_meters {
-                        let (pk, hot, clipped) = self.lane_meter_state(
-                            lane,
-                            lane_ov.as_ref().map(|ov| ov.part_id),
-                            snapshot,
-                        );
-                        if let Some(p) = pk {
-                            meter_observed = true;
-                            meter_peak_acc[0] = meter_peak_acc[0].max(p[0]);
-                            meter_peak_acc[1] = meter_peak_acc[1].max(p[1]);
-                        }
-                        meter_hot |= hot;
-                        meter_clipped |= clipped;
-                    }
-                    if override_info.is_none() {
-                        override_info = lane_ov;
-                    }
-                    pending.extend(self.pending_on_lane(lane.id).into_iter().map(
-                        |(step, part)| ArrangeMark {
-                            step,
-                            label: part.map_or_else(
-                                || "■ rel".into(),
-                                |id| {
-                                    format!("◆ {}", self.part(id).map_or("?", |p| p.name.as_str()))
+                        for played in sheets.lane(lane.id) {
+                            let under_cursor = Some(lane.id) == self.selected_lane
+                                && played.covers(u64::from(self.arrange_ui.step));
+                            let played_id = played.id();
+                            let cursor_item = item_under_cursor == Some(played_id);
+                            let section = played
+                                .instance
+                                .and_then(|instance| project.section(instance.section))
+                                .map(|section| section.name.clone());
+                            let block = match &played.kind {
+                                PlayedKind::Play(p) => ArrangePlacementBlock {
+                                    id: p.id,
+                                    node_id: p.node,
+                                    node_name: self
+                                        .node(p.node)
+                                        .map_or_else(|| "?".into(), Node::display_name),
+                                    start_step: played.from,
+                                    length_steps: played.until - played.from,
+                                    section,
+                                    own: played.sheet == Sheet::Instance,
+                                    // A section's item restarts only when it was written to.
+                                    phase_restart: match played.item_phase {
+                                        Some(phase) => phase == PhaseMode::Restart,
+                                        None => p.phase == PhaseMode::Restart,
+                                    },
+                                    has_exceptions: !p.exceptions.is_empty(),
+                                    is_silence: false,
+                                    selected: match played.instance {
+                                        None => Some(p.id) == self.selected_placement,
+                                        Some(_) => under_cursor,
+                                    },
+                                    linked: played.sheet == Sheet::Section
+                                        && cursor_item
+                                        && !under_cursor,
                                 },
-                            ),
-                            is_release: part.is_none(),
-                        },
-                    ));
-                    staged.extend(
-                        self.staged_on_lane(lane.id)
-                            .into_iter()
-                            .map(|(step, part)| ArrangeMark {
+                                PlayedKind::Silence { id, .. } => ArrangePlacementBlock {
+                                    id: *id,
+                                    node_id: 0,
+                                    node_name: "Silence".into(),
+                                    start_step: played.from,
+                                    length_steps: played.until - played.from,
+                                    section,
+                                    own: played.sheet == Sheet::Instance,
+                                    phase_restart: false,
+                                    has_exceptions: false,
+                                    is_silence: true,
+                                    selected: under_cursor,
+                                    linked: played.sheet == Sheet::Section
+                                        && cursor_item
+                                        && !under_cursor,
+                                },
+                            };
+                            placements.push(block);
+                        }
+                        let lane_ov = self.override_from(lane.id).and_then(|from| {
+                            let state = self.live.lane_state(lane.id)?;
+                            Some(ArrangeOverrideRow {
+                                node_id: state.entry.node,
+                                node_name: self
+                                    .node(state.entry.node)
+                                    .map_or_else(|| "?".into(), Node::display_name),
+                                from_step: from,
+                                end_step: override_end,
+                            })
+                        });
+                        if self.config.show_arrange_lane_meters {
+                            let (pk, hot, clipped) = self.lane_meter_state(lane, snapshot);
+                            if let Some(p) = pk {
+                                meter_observed = true;
+                                meter_peak_acc[0] = meter_peak_acc[0].max(p[0]);
+                                meter_peak_acc[1] = meter_peak_acc[1].max(p[1]);
+                            }
+                            meter_hot |= hot;
+                            meter_clipped |= clipped;
+                        }
+                        if override_info.is_none() {
+                            override_info = lane_ov;
+                        }
+                        pending.extend(self.pending_on_lane(lane.id).into_iter().map(
+                            |(step, node)| ArrangeMark {
                                 step,
-                                label: part.map_or_else(
+                                label: node.map_or_else(
+                                    || "■ rel".into(),
+                                    |id| {
+                                        format!(
+                                            "◆ {}",
+                                            self.node(id)
+                                                .map_or_else(|| "?".into(), Node::display_name)
+                                        )
+                                    },
+                                ),
+                                is_release: node.is_none(),
+                            },
+                        ));
+                        staged.extend(self.staged_on_lane(lane.id).into_iter().map(
+                            |(step, node)| ArrangeMark {
+                                step,
+                                label: node.map_or_else(
                                     || "□ rel".into(),
                                     |id| {
                                         format!(
                                             "◇ {}",
-                                            self.part(id).map_or("?", |p| p.name.as_str())
+                                            self.node(id)
+                                                .map_or_else(|| "?".into(), Node::display_name)
                                         )
                                     },
                                 ),
-                                is_release: part.is_none(),
-                            }),
-                    );
-                }
-                if group.lane_ids.len() > 1 {
-                    placements.sort_by_key(|b| (b.start_step, b.length_steps, b.id));
-                }
-                let meter_peak = meter_observed.then_some(meter_peak_acc);
-                Some(ArrangeLaneRow {
-                    id: group.primary_lane_id,
-                    index: group.primary_lane_index,
-                    name,
-                    key_char,
-                    shares_instrument_above: g_idx
-                        .checked_sub(1)
-                        .and_then(|i| groups.get(i))
-                        .is_some_and(|prev| group_shares(group, prev)),
-                    shares_instrument_below: groups
-                        .get(g_idx + 1)
-                        .is_some_and(|next| group_shares(group, next)),
-                    folded_count,
-                    selected: self
-                        .selected_lane
-                        .is_some_and(|sel| group.lane_ids.contains(&sel)),
-                    muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
-                    solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
-                    staged_mute: group
-                        .lane_ids
-                        .iter()
-                        .find_map(|&id| self.staged_lane_mute(id)),
-                    staged_solo: group
-                        .lane_ids
-                        .iter()
-                        .find_map(|&id| self.staged_lane_solo(id)),
-                    meter_peak,
-                    meter_hot,
-                    meter_clipped,
-                    placements,
-                    override_info,
-                    pending,
-                    staged,
+                                is_release: node.is_none(),
+                            },
+                        ));
+                    }
+                    if group.lane_ids.len() > 1 {
+                        placements.sort_by_key(|b| (b.start_step, b.length_steps, b.id));
+                    }
+                    let meter_peak = meter_observed.then_some(meter_peak_acc);
+                    Some(ArrangeLaneRow {
+                        id: group.primary_lane_id,
+                        index: group.primary_lane_index,
+                        name,
+                        voice_hint,
+                        key_char,
+                        shares_instrument_above: g_idx
+                            .checked_sub(1)
+                            .and_then(|i| groups.get(i))
+                            .is_some_and(|prev| group_shares(group, prev)),
+                        shares_instrument_below: groups
+                            .get(g_idx + 1)
+                            .is_some_and(|next| group_shares(group, next)),
+                        folded_count,
+                        selected: self
+                            .selected_lane
+                            .is_some_and(|sel| group.lane_ids.contains(&sel)),
+                        muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
+                        solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
+                        staged_mute: group
+                            .lane_ids
+                            .iter()
+                            .find_map(|&id| self.staged_lane_mute(id)),
+                        staged_solo: group
+                            .lane_ids
+                            .iter()
+                            .find_map(|&id| self.staged_lane_solo(id)),
+                        meter_peak,
+                        meter_hot,
+                        meter_clipped,
+                        placements,
+                        override_info,
+                        pending,
+                        staged,
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
         let evaluated = if self.arrange_ui.view != ArrangeView::Placements {
             let lane_filter = (self.arrange_ui.view == ArrangeView::Roll)
@@ -487,6 +501,8 @@ impl App {
             // Lane Roll display both the underlying arrangement ghost and the live notes.
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_bars * 16) as u64;
+            let empty_voice = VoiceSlots::default();
+            let live_values = self.live.live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
                     || !self.flags().lane_enabled(orig_lane.id)
@@ -499,10 +515,7 @@ impl App {
                 let Some(state) = self.live.lane_state(orig_lane.id) else {
                     continue;
                 };
-                let Some(part) = project.part(state.part.part) else {
-                    continue;
-                };
-                let Some(inst) = project.instrument(part.instrument) else {
+                let Some(inst) = project.instrument(orig_lane.instrument) else {
                     continue;
                 };
                 let (row_lane_id, row_lane_index) = if self.arrange_ui.view == ArrangeView::Overview
@@ -519,27 +532,31 @@ impl App {
                     .channel_muted(ChannelRef::Channel(inst.channel));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
-                let pattern_time = |song_step: u64| match state.part.phase {
-                    PhaseMode::Song => song_step as i64 + i64::from(state.part.offset_steps),
+                let pattern_time = |song_step: u64| match state.entry.phase {
+                    PhaseMode::Song => song_step as i64 + i64::from(state.entry.offset_steps),
                     PhaseMode::Section => {
                         let origin = project
                             .instance_at(song_step)
                             .map_or(0i64, |(inst, _)| i64::from(inst.start_step));
-                        (song_step as i64 - origin) + i64::from(state.part.offset_steps)
+                        (song_step as i64 - origin) + i64::from(state.entry.offset_steps)
                     }
                     PhaseMode::Restart => {
                         (song_step.saturating_sub(from_step)) as i64
-                            + i64::from(state.part.offset_steps)
+                            + i64::from(state.entry.offset_steps)
                     }
                 };
                 for song_step in ov_start..ov_end {
-                    // What the launched part sounds here: its chain in the key and harmony
-                    // of this step, with the part's settings and the song's feel.
-                    let Ok(sounding) = project.part_notes_at(
-                        part,
+                    // What the launched node sounds here: Conductor by time, Voice from lane.
+                    let Ok(sounding) = project.node_notes_at(
+                        orig_lane,
+                        state.entry.node,
+                        &empty_voice,
+                        ContextMode::Follow,
+                        None,
                         song_step,
                         pattern_time(song_step),
                         (song_step > from_step).then(|| pattern_time(song_step - 1)),
+                        live_values,
                     ) else {
                         continue;
                     };
@@ -618,69 +635,116 @@ impl App {
         }
     }
 
-    /// Resolve combined stereo peak / headroom state for an Arrange lane by inspecting the
-    /// mixer channel(s) fed by its active override part, placements, and launchable parts.
+    /// Resolve stereo peak / headroom state for an Arrange lane from its instrument's mixer channel.
     fn lane_meter_state(
         &self,
         lane: &cadence_core::material::Lane,
-        override_part: Option<Id>,
         snapshot: &AudioSnapshot,
     ) -> (Option<[f32; 2]>, bool, bool) {
-        let mut observed = false;
-        let mut peak = [0.0_f32; 2];
-        let mut hot = false;
-        let mut clipped = false;
-        let mut fold_part = |part_id: Id| {
-            let Some(part) = self.part(part_id) else {
-                return;
-            };
-            let Some(inst) = self.instrument(part.instrument) else {
-                return;
-            };
-            if let Some(m) = snapshot.channel_meter(ChannelRef::Channel(inst.channel)) {
-                observed = true;
-                peak[0] = peak[0].max(m.output_peak[0]);
-                peak[1] = peak[1].max(m.output_peak[1]);
-                hot |= m.hot;
-                clipped |= m.clipped;
-            }
+        let Some(inst) = self.instrument(lane.instrument) else {
+            return (None, false, false);
         };
-        if let Some(pid) = override_part {
-            fold_part(pid);
-        }
-        for pl in &lane.placements {
-            fold_part(pl.part);
-        }
-        for lp in &lane.parts {
-            fold_part(lp.part);
-        }
-        (observed.then_some(peak), hot, clipped)
+        let Some(m) = snapshot.channel_meter(ChannelRef::Channel(inst.channel)) else {
+            return (None, false, false);
+        };
+        (Some(m.output_peak), m.hot, m.clipped)
     }
 }
 
-/// What a section sets for every lane inside it: its key, the harmony it follows, or both.
-pub(crate) fn section_context_label(
-    project: &cadence_core::material::Project,
-    section: &cadence_core::material::Section,
+/// Compact non-default summary of VoiceSlots (`+12st · 80% · swing 18%`).
+pub(crate) fn voice_slots_hint(voice: &VoiceSlots) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(st) = voice.transpose.filter(|&t| t != 0) {
+        parts.push(format!("{st:+}st"));
+    }
+    if let Some(dyn_scale) = voice.dynamics.filter(|&d| (d - 1.0).abs() > 0.005) {
+        parts.push(format!("{:.0}%", dyn_scale * 100.0));
+    }
+    if let Some(feel) = voice.feel {
+        if feel <= 0.001 {
+            parts.push("straight".into());
+        } else {
+            parts.push(format!("swing {:.0}%", feel * 100.0));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn format_conductor_context(
+    project: &Project,
+    conductor: &ConductorSlots,
+    pinned_values: usize,
 ) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(key) = &section.key {
+    if let Some(key) = &conductor.key {
         parts.push(format!(
             "{} {}",
             cadence_core::music::note_name(key.root_midi),
             cadence_core::music::scale_label(&key.scale)
         ));
     }
-    if let Some(harmony) = section.harmony.and_then(|id| project.pattern(id)) {
-        parts.push(format!("follows {}", harmony.name));
+    if let Some(harmony) = conductor.harmony.and_then(|id| project.node(id)) {
+        parts.push(format!("follows {}", harmony.display_name()));
+    }
+    if let Some(bpm) = conductor.tempo {
+        if (bpm - bpm.round()).abs() < 0.05 {
+            parts.push(format!("{bpm:.0} BPM"));
+        } else {
+            parts.push(format!("{bpm:.1} BPM"));
+        }
+    }
+    if let Some(feel) = conductor.feel {
+        if feel <= 0.001 {
+            parts.push("straight".into());
+        } else {
+            parts.push(format!("swing {:.0}%", feel * 100.0));
+        }
+    }
+    if pinned_values > 0 {
+        parts.push(if pinned_values == 1 {
+            "1 value".into()
+        } else {
+            format!("{pinned_values} values")
+        });
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Effective conductor overrides and pinned values on one placed section instance
+/// (`Instance` overrides win over `Section` defaults).
+pub(crate) fn instance_context_label(
+    project: &Project,
+    instance: &SectionInstance,
+    section: &Section,
+) -> Option<String> {
+    let effective = ConductorSlots {
+        key: instance
+            .conductor
+            .key
+            .clone()
+            .or_else(|| section.conductor.key.clone()),
+        harmony: instance.conductor.harmony.or(section.conductor.harmony),
+        tempo: instance.conductor.tempo.or(section.conductor.tempo),
+        feel: instance.conductor.feel.or(section.conductor.feel),
+    };
+    let unique: HashSet<ParamAddress> = section
+        .values
+        .iter()
+        .chain(instance.values.iter())
+        .map(|&(a, _)| a)
+        .collect();
+    format_conductor_context(project, &effective, unique.len())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Action, App, ArrangeView};
-    use cadence_core::material::{Pattern, PatternKind, Project};
+    use cadence_core::material::{
+        Key, Lane, Launchable, Node, NodeBody, Placement, Project, Section, SectionInstance,
+        ValuePoint, ValueUnit, VoiceSlots,
+    };
+    use cadence_core::music::{NoteEvent, Pitch};
+    use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
@@ -689,10 +753,9 @@ mod tests {
         project.bars = 64;
         let bell_ch_id = project.max_id() + 1;
         let bell_inst_id = bell_ch_id + 1;
-        let bell_pat_id = bell_ch_id + 2;
-        let bell_part_id = bell_ch_id + 3;
-        let bell_place_id = bell_ch_id + 4;
-        let bell_lane_id = bell_ch_id + 5;
+        let bell_node_id = bell_ch_id + 2;
+        let bell_place_id = bell_ch_id + 3;
+        let bell_lane_id = bell_ch_id + 4;
         project
             .mixer
             .channels
@@ -709,34 +772,36 @@ mod tests {
                 rack: cadence_core::rack::RackPatch::default_synth(),
                 channel: bell_ch_id,
             });
-        project.patterns.push(Pattern {
-            id: bell_pat_id,
-            name: "Bell Mini".into(),
-            kind: PatternKind::Mini {
-                code: "[c5 e5 g5] a5 ~ [d5 f5]".into(),
-                steps: 4,
+        project.nodes.push(Node::named(
+            bell_node_id,
+            "Bell Subdiv",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::note(0, Pitch::Midi(72))
+                        .with_offset(0.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(0, Pitch::Midi(76))
+                        .with_offset(1.0 / 3.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(0, Pitch::Midi(79))
+                        .with_offset(2.0 / 3.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(1, Pitch::Midi(81)),
+                    NoteEvent::note(3, Pitch::Midi(74))
+                        .with_offset(0.0)
+                        .with_gate(0.5),
+                    NoteEvent::note(3, Pitch::Midi(77))
+                        .with_offset(0.5)
+                        .with_gate(0.5),
+                ],
             },
-        });
-        project.parts.push(cadence_core::material::Part::new(
-            bell_part_id,
-            "Bell",
-            bell_pat_id,
-            bell_inst_id,
         ));
-        project.lanes.push(cadence_core::material::Lane {
-            id: bell_lane_id,
-            name: "Bell".into(),
-            parts: Vec::new(),
-            placements: vec![cadence_core::material::Placement {
-                id: bell_place_id,
-                part: bell_part_id,
-                start_step: 0,
-                length_steps: 64 * 16,
-                phase: cadence_core::material::PhaseMode::Song,
-                offset_steps: 0,
-                exceptions: Vec::new(),
-            }],
-        });
+        let mut bell_lane = Lane::new(bell_lane_id, "Bell", bell_inst_id);
+        bell_lane
+            .placements
+            .push(Placement::new(bell_place_id, bell_node_id, 0, 64 * 16));
+        project.lanes.push(bell_lane);
         let mut app =
             App::new_in_memory(project, "zoom-overview-test.json".into()).expect("create App");
         let snap = AudioSnapshot::default();
@@ -761,7 +826,7 @@ mod tests {
             if mode == ArrangeView::Overview {
                 assert!(
                     eval.notes.iter().any(|n| n.offset > 0.01),
-                    "Bell Mini sub-step offsets must be preserved at zoom={zoom}"
+                    "Bell sub-step offsets must be preserved at zoom={zoom}"
                 );
             }
         }
@@ -770,30 +835,34 @@ mod tests {
     #[test]
     fn live_override_notes_appear_in_overview_and_roll() {
         let mut project = Project::demo();
-        let new_pat_id = 900;
-        project.patterns.push(Pattern {
-            id: new_pat_id,
-            name: "Live Mini".into(),
-            kind: PatternKind::Mini {
-                code: "[c5 e5 g5] a5".into(),
-                steps: 2,
+        let new_node_id = project.max_id() + 1;
+        project.nodes.push(Node::named(
+            new_node_id,
+            "Live Subdiv",
+            NodeBody::Notes {
+                length_steps: 2,
+                events: vec![
+                    NoteEvent::note(0, Pitch::Midi(72))
+                        .with_offset(0.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(0, Pitch::Midi(76))
+                        .with_offset(1.0 / 3.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(0, Pitch::Midi(79))
+                        .with_offset(2.0 / 3.0)
+                        .with_gate(0.33),
+                    NoteEvent::note(1, Pitch::Midi(81)),
+                ],
             },
-        });
-        let inst_id = project.instruments[0].id;
-        let part_id = 901;
-        project.parts.push(cadence_core::material::Part::new(
-            part_id, "LivePart", new_pat_id, inst_id,
         ));
         let lane_id = project.lanes[0].id;
-        project.lanes[0]
-            .parts
-            .push(cadence_core::material::LanePart::new(part_id));
+        project.lanes[0].launch.push(Launchable::new(new_node_id));
 
         let mut app = App::new_in_memory(project, "live_override_test.json".into()).unwrap();
         app.observe_transport(0, 1, true, false);
         app.apply(Action::Launch {
             lane: lane_id,
-            part: cadence_core::material::LanePart::new(part_id),
+            entry: Launchable::new(new_node_id),
             at: Some(cadence_core::material::Boundary::Now),
         })
         .unwrap();
@@ -813,7 +882,76 @@ mod tests {
         );
         assert!(
             live_notes.iter().any(|n| n.offset > 0.2),
-            "expected fractional sub-step offsets on live override mini notes"
+            "expected fractional sub-step offsets on live override notes"
         );
+    }
+
+    #[test]
+    fn section_bands_show_conductor_slots_and_lanes_show_voice_hints() {
+        let mut project = Project::demo();
+        let harm_id = project.max_id() + 1;
+        let sec_id = harm_id + 1;
+        let inst_id = harm_id + 2;
+        project.nodes.push(Node::named(
+            harm_id,
+            "ChorusChords",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                }],
+            },
+        ));
+        let mut sec = Section::new(sec_id, "Chorus", 32);
+        sec.conductor.key = Some(Key {
+            root_midi: 65,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        });
+        sec.conductor.harmony = Some(harm_id);
+        sec.conductor.tempo = Some(128.0);
+        sec.conductor.feel = Some(0.0);
+        sec.values.push((
+            ParamAddress::Song {
+                slot: ConductorSlotParam::Feel,
+            },
+            0.0,
+        ));
+        project.sections.clear();
+        project.instances.clear();
+        project.sections.push(sec);
+        project
+            .instances
+            .push(SectionInstance::new(inst_id, sec_id, 0));
+        project.lanes[0].voice = VoiceSlots {
+            transpose: Some(-12),
+            dynamics: Some(0.8),
+            feel: Some(0.18),
+        };
+
+        let app = App::new_in_memory(project, "conductor-badges.json".into()).unwrap();
+        let view = app.build_arrange_view(true, &AudioSnapshot::default());
+        let ctx = view.sections[0]
+            .context
+            .as_deref()
+            .expect("section conductor context");
+        assert!(ctx.contains("F4 Major"), "missing key in {ctx}");
+        assert!(
+            ctx.contains("follows ChorusChords"),
+            "missing harmony in {ctx}"
+        );
+        assert!(ctx.contains("128 BPM"), "missing tempo in {ctx}");
+        assert!(ctx.contains("straight"), "missing feel in {ctx}");
+        assert!(ctx.contains("1 value"), "missing pinned value in {ctx}");
+
+        let hint = view.lanes[0]
+            .voice_hint
+            .as_deref()
+            .expect("lane voice hint");
+        assert!(hint.contains("-12st"), "missing transpose in {hint}");
+        assert!(hint.contains("80%"), "missing dynamics in {hint}");
+        assert!(hint.contains("swing 18%"), "missing feel in {hint}");
     }
 }

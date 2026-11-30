@@ -95,15 +95,14 @@ impl App {
         self.sync_view();
     }
 
-    /// The deck for a workspace: the song for Arrange, Mixer and Live, the
-    /// selected pattern for Pattern.
+    /// The deck for a workspace: the song for Arrange and Mixer, the selected node for Pattern.
     pub(super) fn workspace_deck(&self, workspace: Workspace) -> Deck {
         match workspace {
             Workspace::Arrange => Deck::song(DeckKind::Arrange),
             Workspace::Mixer => Deck::song(DeckKind::Mixer),
             Workspace::Pattern => Deck::new(
                 DeckKind::Pattern,
-                self.selected_pattern.map_or(Target::Song, Target::Pattern),
+                self.selected_node.map_or(Target::Song, Target::Node),
             ),
         }
     }
@@ -113,7 +112,7 @@ impl App {
             Detail::None => return None,
             Detail::Instrument(id) => (DeckKind::Instrument, Target::Instrument(id)),
             Detail::Placement(id) => (DeckKind::Placement, Target::Placement(id)),
-            Detail::Part(id) => (DeckKind::Part, Target::Part(id)),
+            Detail::Lane(id) => (DeckKind::Lane, Target::Lane(id)),
             Detail::Channel(channel) => (DeckKind::Channel, Target::Channel(channel)),
             Detail::Effect(id) => (DeckKind::Effect, Target::Effect(id)),
         };
@@ -124,10 +123,10 @@ impl App {
         match deck.target {
             Target::Instrument(id) => Detail::Instrument(id),
             Target::Placement(id) => Detail::Placement(id),
-            Target::Part(id) => Detail::Part(id),
+            Target::Lane(id) => Detail::Lane(id),
             Target::Channel(channel) => Detail::Channel(channel),
             Target::Effect(id) => Detail::Effect(id),
-            Target::Song | Target::Pattern(_) | Target::Sample { .. } => Detail::None,
+            Target::Song | Target::Node(_) | Target::Sample { .. } => Detail::None,
         }
     }
 
@@ -269,7 +268,7 @@ impl App {
     pub fn deck_label(&self, deck: &Deck) -> String {
         let name = match deck.target {
             Target::Song => None,
-            Target::Pattern(id) => self.pattern(id).map(|p| p.name.clone()),
+            Target::Node(id) => self.node(id).map(Node::display_name),
             Target::Sample {
                 instrument, zone, ..
             } => self.instrument(instrument).map(|inst| {
@@ -281,13 +280,13 @@ impl App {
                 }
             }),
             Target::Instrument(id) => self.instrument(id).map(|i| i.name.clone()),
-            Target::Part(id) => self.part(id).map(|b| b.name.clone()),
+            Target::Lane(id) => self.lane(id).map(|l| l.name.clone()),
             Target::Placement(id) => self.block(id).and_then(|block| {
                 let lane = self.lane(block.lane)?;
                 match &block.kind {
                     BlockKind::Play { placement, .. } => self
-                        .part(placement.part)
-                        .map(|b| format!("{} on {}", b.name, lane.name)),
+                        .node(placement.node)
+                        .map(|n| format!("{} on {}", n.display_name(), lane.name)),
                     BlockKind::Silence { .. } => Some(format!("Silence on {}", lane.name)),
                 }
             }),
@@ -335,7 +334,7 @@ impl App {
                 EditScope::Definition => None,
             },
         };
-        let selected = self.selected_pattern;
+        let selected = self.selected_node;
         // Only the working deck takes the selection as its target; a pinned
         // deck keeps its own.
         let working = self.layout.focus() == Spot::Working;
@@ -343,7 +342,7 @@ impl App {
             match deck.kind {
                 DeckKind::Pattern => {
                     if let (true, Some(id)) = (working, selected) {
-                        deck.target = Target::Pattern(id);
+                        deck.target = Target::Node(id);
                     }
                     deck.state = state;
                 }
@@ -359,8 +358,8 @@ impl App {
             return;
         };
         match (deck.kind, deck.target) {
-            (DeckKind::Pattern, Target::Pattern(id)) => {
-                self.selected_pattern = Some(id);
+            (DeckKind::Pattern, Target::Node(id)) => {
+                self.selected_node = Some(id);
                 self.cursor = deck.state.cursor;
                 self.source_cursor = deck.state.source_cursor;
                 self.scope = deck
@@ -384,7 +383,7 @@ impl App {
             return;
         };
         let target = match deck.kind {
-            DeckKind::Pattern => self.selected_pattern.map(Target::Pattern),
+            DeckKind::Pattern => self.selected_node.map(Target::Node),
             DeckKind::Sample => self
                 .selected_instrument
                 .and_then(|id| self.sampler_target_for_instrument(id))
@@ -394,7 +393,7 @@ impl App {
                     module,
                 }),
             DeckKind::Instrument => self.selected_instrument.map(Target::Instrument),
-            DeckKind::Part => self.selected_part.map(Target::Part),
+            DeckKind::Lane => self.selected_lane.map(Target::Lane),
             DeckKind::Placement => self.selected_placement.map(Target::Placement),
             DeckKind::Channel => {
                 let mixer = self
@@ -446,7 +445,7 @@ impl App {
         let project = self.doc.project();
         let exists = |deck: &Deck| match deck.target {
             Target::Song => true,
-            Target::Pattern(id) => project.pattern(id).is_some(),
+            Target::Node(id) => project.node(id).is_some(),
             Target::Sample {
                 instrument,
                 zone,
@@ -457,7 +456,7 @@ impl App {
                 .and_then(|z| z.module(module))
                 .is_some_and(|m| matches!(m.kind, ModuleKind::Sampler(_))),
             Target::Instrument(id) => project.instrument(id).is_some(),
-            Target::Part(id) => project.part(id).is_some(),
+            Target::Lane(id) => project.lane(id).is_some(),
             Target::Placement(id) => project.block(id, None).is_some(),
             Target::Channel(ChannelRef::Channel(id)) => {
                 project.mixer.channels.iter().any(|c| c.id == id)
@@ -484,8 +483,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{PatternKind, Project};
-    use cadence_core::music::{Pitch, Step};
+    use cadence_core::material::{NodeBody, Project};
+    use cadence_core::music::{NoteEvent, Pitch};
 
     fn test_app() -> App {
         App::new_in_memory(Project::demo(), PathBuf::from("decks_test.json")).unwrap()
@@ -494,21 +493,20 @@ mod tests {
     #[test]
     fn trail_collapses_revisit_cycles_while_preserving_esc_back_navigation() {
         let mut app = test_app();
-        let pat_id = app.project().patterns[0].id;
-        let pat_name = app.project().patterns[0].name.clone();
-        app.apply(Action::SelectPattern { pattern: pat_id })
-            .unwrap();
+        let node_id = app.project().nodes[0].id;
+        let node_name = app.project().nodes[0].display_name();
+        app.apply(Action::SelectNode { node: node_id }).unwrap();
 
         for _ in 0..8 {
             app.go_to_deck(Deck::song(DeckKind::Mixer));
             app.go_to_deck(Deck::song(DeckKind::Graph));
-            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Pattern(pat_id)));
+            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Node(node_id)));
         }
 
         let trail = app.trail();
         assert_eq!(
             trail,
-            vec!["ARRANGE".to_string(), format!("PATTERN {pat_name}")],
+            vec!["ARRANGE".to_string(), format!("PATTERN {node_name}")],
             "revisit cycles must collapse back to the revisited crumb"
         );
 
@@ -527,29 +525,26 @@ mod tests {
         let mut created = Vec::new();
         for i in 1..=9 {
             let name = format!("Phrase {i}");
-            app.apply(Action::CreatePattern {
-                name: name.clone(),
-                kind: PatternKind::Notes {
-                    steps: vec![Step {
-                        active: true,
-                        pitch: Pitch::degree(0),
-                        ..Step::default()
-                    }],
+            app.apply(Action::CreateNode {
+                name: Some(name.clone()),
+                body: NodeBody::Notes {
+                    length_steps: 1,
+                    events: vec![NoteEvent::note(0, Pitch::degree(1))],
                 },
             })
             .unwrap();
             let id = app
                 .project()
-                .patterns
+                .nodes
                 .iter()
-                .find(|p| p.name == name)
+                .find(|n| n.name_str() == Some(name.as_str()))
                 .unwrap()
                 .id;
             created.push((id, name));
         }
 
         for &(id, _) in &created {
-            app.apply(Action::SelectPattern { pattern: id }).unwrap();
+            app.apply(Action::SelectNode { node: id }).unwrap();
         }
 
         let trail = app.trail();
@@ -560,8 +555,8 @@ mod tests {
             .collect();
         assert_eq!(trail, expected);
 
-        // Esc still returns to the immediately previous distinct pattern.
+        // Esc still returns to the immediately previous distinct node.
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.selected_pattern, Some(created[created.len() - 2].0));
+        assert_eq!(app.selected_node, Some(created[created.len() - 2].0));
     }
 }

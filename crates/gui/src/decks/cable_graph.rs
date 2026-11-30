@@ -13,6 +13,7 @@
 //! All colors come strictly from caller-provided [`Color`] tokens or [`Theme`] — zero
 //! hardcoded RGBA values live here. Every [`DisplayList::push_clip`] is strictly balanced
 //! with [`DisplayList::pop_clip`].
+use crate::decks::arrange::draw_dashed_rect;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 
@@ -47,8 +48,13 @@ pub struct CableNode<'a> {
     pub hot: bool,
     /// True digital clipping flag — tints shimmer bar `theme.meter.clip` with clip glow.
     pub clipped: bool,
-    /// Bypassed/inactive state — mutes [`Self::accent`] to `theme.text.muted`.
+    /// Bypassed transform or FX state — mutes [`Self::accent`] to `theme.badges.bypass`
+    /// and draws a dashed card outline when unselected.
     pub bypassed: bool,
+    /// Unused / unreachable card state — softly mutes [`Self::accent`] without bypass dashes.
+    pub dimmed: bool,
+    /// Compact inline unnamed single-consumer transform pills rendered along the card footer.
+    pub inline_pills: &'a [String],
     /// Primary focused node (bright warning-key border & glow).
     pub selected: bool,
     /// Upstream/downstream illuminated signal-path member.
@@ -69,6 +75,8 @@ impl<'a> CableNode<'a> {
             hot: false,
             clipped: false,
             bypassed: false,
+            dimmed: false,
+            inline_pills: &[],
             selected: false,
             in_path: false,
             indented: false,
@@ -387,9 +395,11 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
     for (c, col) in graph.columns.iter().enumerate() {
         let cx = canvas.x + c as f32 * (col_w + gap_x);
         let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
+        let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
         let (layout, mut slots) = layout_column(
             crect,
             col.nodes.len(),
+            has_inline_pills,
             graph.selected_col == Some(c),
             graph.selected_row,
         );
@@ -572,6 +582,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
 fn layout_column(
     crect: Rect,
     node_count: usize,
+    has_inline_pills: bool,
     is_selected_col: bool,
     selected_row: usize,
 ) -> (ColLayout, Vec<NodeSlot>) {
@@ -590,8 +601,8 @@ fn layout_column(
         );
     }
 
-    let min_h = 26.0;
-    let max_h = 46.0;
+    let min_h = if has_inline_pills { 38.0 } else { 26.0 };
+    let max_h = if has_inline_pills { 64.0 } else { 46.0 };
     let gap_y = 6.0;
     let max_fit_all = ((full_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
 
@@ -1111,6 +1122,8 @@ fn draw_node_cards(
                 continue;
             };
             let accent = if node.bypassed {
+                theme.badges.bypass
+            } else if node.dimmed {
                 theme.text.muted
             } else {
                 node.accent
@@ -1124,6 +1137,11 @@ fn draw_node_cards(
             };
             let border = if node.selected {
                 theme.accent.warning_key
+            } else if node.bypassed {
+                theme
+                    .badges
+                    .bypass
+                    .with_alpha(if node.in_path { 0.90 } else { 0.65 })
             } else if node.in_path {
                 accent.with_alpha(0.85)
             } else {
@@ -1138,12 +1156,17 @@ fn draw_node_cards(
             };
             let glow = if node.selected {
                 0.32
-            } else if node.in_path {
+            } else if node.in_path && !node.bypassed {
                 0.14
             } else {
                 0.0
             };
-            dl.panel(rect, bg, border, theme.radii.pill, bw, glow);
+            if node.bypassed && !node.selected {
+                dl.rounded(rect, bg, theme.radii.pill);
+                draw_dashed_rect(dl, rect, border, 5.0, 3.0, bw);
+            } else {
+                dl.panel(rect, bg, border, theme.radii.pill, bw, glow);
+            }
 
             // Colored vertical identity bar on card's left edge.
             dl.rounded(
@@ -1185,15 +1208,18 @@ fn draw_node_cards(
             }
 
             let content = Rect::new(rect.x + 8.0, rect.y + 2.0, rect.w - 12.0, rect.h - 5.0);
-            if content.h >= 26.0 {
-                let (top_r, bot_r) = content.split_top(content.h * 0.54);
+            if !node.inline_pills.is_empty() && content.h >= 42.0 {
+                let (top_r, rest_r) = content.split_top(content.h * 0.34);
+                let (mid_r, pills_r) = rest_r.split_top(rest_r.h * 0.46);
                 let max_name = (top_r.w / name_cw) as usize;
                 dl.text(
                     top_r,
                     trim_label(node.title, max_name),
                     theme.font.small,
                     node.selected || node.in_path,
-                    if node.selected || node.in_path {
+                    if node.bypassed && !node.selected {
+                        theme.text.secondary
+                    } else if node.selected || node.in_path {
                         theme.text.primary
                     } else {
                         theme.text.secondary
@@ -1207,6 +1233,54 @@ fn draw_node_cards(
                 } else {
                     format!("{} · {}", node.badge, node.detail)
                 };
+                let max_sub = (mid_r.w / sub_cw) as usize;
+                dl.text(
+                    mid_r,
+                    trim_label(&sub, max_sub),
+                    theme.font.small - 1.5,
+                    false,
+                    if node.selected {
+                        theme.accent.warning_key
+                    } else if node.in_path {
+                        accent
+                    } else {
+                        theme.text.muted
+                    },
+                    TextAlign::Left,
+                );
+                draw_inline_chain_pills(dl, pills_r, node.inline_pills, theme);
+            } else if content.h >= 26.0 {
+                let (top_r, bot_r) = content.split_top(content.h * 0.54);
+                let max_name = (top_r.w / name_cw) as usize;
+                dl.text(
+                    top_r,
+                    trim_label(node.title, max_name),
+                    theme.font.small,
+                    node.selected || node.in_path,
+                    if node.bypassed && !node.selected {
+                        theme.text.secondary
+                    } else if node.selected || node.in_path {
+                        theme.text.primary
+                    } else {
+                        theme.text.secondary
+                    },
+                    TextAlign::Left,
+                );
+                let mut sub = if node.detail.is_empty() {
+                    node.badge.to_owned()
+                } else if node.badge.is_empty() {
+                    node.detail.to_owned()
+                } else {
+                    format!("{} · {}", node.badge, node.detail)
+                };
+                if !node.inline_pills.is_empty() {
+                    let chain = node.inline_pills.join(" → ");
+                    if sub.is_empty() {
+                        sub = format!("▸ {chain}");
+                    } else {
+                        sub.push_str(&format!(" · ▸ {chain}"));
+                    }
+                }
                 let max_sub = (bot_r.w / sub_cw) as usize;
                 dl.text(
                     bot_r,
@@ -1243,6 +1317,71 @@ fn draw_node_cards(
                 );
             }
         }
+    }
+}
+
+fn draw_inline_chain_pills(dl: &mut DisplayList, row: Rect, pills: &[String], theme: &Theme) {
+    if pills.is_empty() || row.w < 24.0 || row.h < 11.0 {
+        return;
+    }
+    let font = (theme.font.small - 2.0).max(8.5);
+    let cw = theme.char_width(font);
+    let pill_h = (row.h - 2.0).clamp(11.0, 15.0);
+    let pill_y = row.y + (row.h - pill_h) * 0.5;
+    let gap = 4.0;
+    let mut x = row.x;
+
+    for (idx, step) in pills.iter().enumerate() {
+        let remaining_after = pills.len().saturating_sub(idx + 1);
+        let overflow_reserve = if remaining_after > 0 { 24.0 } else { 0.0 };
+        let avail = row.right() - x - overflow_reserve;
+        if avail < 28.0 {
+            let rem = pills.len() - idx;
+            let more = format!("+{rem}");
+            let mw = (more.len() as f32 * cw + 8.0).min((row.right() - x).max(0.0));
+            if mw >= 18.0 {
+                let mr = Rect::new(x, pill_y, mw, pill_h);
+                dl.panel(
+                    mr,
+                    theme.badges.inline_chain.with_alpha(0.14),
+                    theme.badges.inline_chain.with_alpha(0.55),
+                    theme.radii.badge,
+                    0.8,
+                    0.0,
+                );
+                dl.text(
+                    mr,
+                    more,
+                    font,
+                    true,
+                    theme.badges.inline_chain,
+                    TextAlign::Center,
+                );
+            }
+            break;
+        }
+        let is_byp = step.contains("(byp)");
+        let col = if is_byp {
+            theme.badges.bypass
+        } else {
+            theme.badges.inline_chain
+        };
+        let prefix = if idx == 0 { "▸ " } else { "" };
+        let raw = format!("{prefix}{step}");
+        let max_c = ((avail - 8.0) / cw).floor().max(3.0) as usize;
+        let lbl = trim_label(&raw, max_c);
+        let pw = (lbl.chars().count() as f32 * cw + 8.0).min(avail);
+        let pr = Rect::new(x, pill_y, pw, pill_h);
+        dl.panel(
+            pr,
+            col.with_alpha(0.16),
+            col.with_alpha(0.70),
+            theme.radii.badge,
+            0.8,
+            0.0,
+        );
+        dl.text(pr.inset(4.0, 0.0), lbl, font, false, col, TextAlign::Left);
+        x += pw + gap;
     }
 }
 
@@ -1833,14 +1972,19 @@ mod tests {
     }
 
     #[test]
-    fn bypassed_node_mutes_accent_to_theme_muted() {
+    fn bypassed_node_mutes_accent_to_bypass_badge_and_dimmed_uses_muted() {
         let theme = Theme::cadence_dark();
         let mut active = CableNode::new("LFO 1", "SINE", "2 Hz", theme.accent.modulation);
         active.in_path = true;
         let mut bypassed = active;
         bypassed.bypassed = true;
+        let mut dimmed = active;
+        dimmed.dimmed = true;
 
-        let cols = vec![CableColumn::new("MODULATORS", vec![active, bypassed])];
+        let cols = vec![CableColumn::new(
+            "MODULATORS",
+            vec![active, bypassed, dimmed],
+        )];
         let graph = CableGraph::new(&cols, &[], Some(0), 0);
 
         let mut dl = DisplayList::new(400.0, 300.0, 1.0);
@@ -1853,11 +1997,13 @@ mod tests {
             .iter()
             .filter(|q| (q.rect[2] - 3.0).abs() < 0.01)
             .collect();
-        assert_eq!(bars.len(), 2);
+        assert_eq!(bars.len(), 3);
         let mod_rgba = theme.accent.modulation.to_linear();
+        let byp_rgba = theme.badges.bypass.to_linear();
         let muted_rgba = theme.text.muted.to_linear();
         assert!((bars[0].color_top[0] - mod_rgba[0]).abs() < 1e-4);
-        assert!((bars[1].color_top[0] - muted_rgba[0]).abs() < 1e-4);
+        assert!((bars[1].color_top[0] - byp_rgba[0]).abs() < 1e-4);
+        assert!((bars[2].color_top[0] - muted_rgba[0]).abs() < 1e-4);
     }
 
     #[test]

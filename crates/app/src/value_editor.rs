@@ -1,11 +1,12 @@
 //! Session-only unified scalar entry (`Mode::ValueInput`) and authored-point navigation.
 //!
-//! Handles exact value entry across Pattern Values, Instrument / Effect / Channel / Send / Zone
-//! `ParamAddress` controls, Rack structural zone fields, Macro dials, Placement offsets,
-//! and Song Properties (BPM, Key Root, Length) with live keystroke parse validation.
+//! Handles exact value entry across Node Values, Instrument / Effect / Channel / Send / Zone /
+//! Score `ParamAddress` controls, Placement voice slots, Section/Instance pinned values, Rack
+//! structural zone fields, Macro dials, Placement spans, and Song Properties (BPM, Key Root,
+//! Length) with live keystroke parse validation.
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
-use cadence_core::material::{MAX_BARS, TRANSPOSE_SEMITONES};
+use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
 use cadence_core::music::{note_name, parse_root_midi};
 
 const MAX_COUNT: usize = 1_000_000;
@@ -19,20 +20,27 @@ fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
     Ok(norm)
 }
 
-fn parse_part_transpose_st(trimmed: &str) -> Result<i16> {
-    let lo = *TRANSPOSE_SEMITONES.start();
-    let hi = *TRANSPOSE_SEMITONES.end();
-    let st: i16 = trimmed
-        .trim_end_matches("st")
-        .trim_end_matches("ST")
-        .trim()
-        .parse()
-        .with_context(|| format!("Enter signed semitones ({lo}..{hi})"))?;
-    ensure!(
-        TRANSPOSE_SEMITONES.contains(&st),
-        "Part transpose must be {lo}..{hi} semitones"
-    );
-    Ok(st)
+fn parse_node_value_input(unit: ValueUnit, trimmed: &str) -> Result<f32> {
+    match unit {
+        ValueUnit::Normalized => parse_normalized(trimmed),
+        ValueUnit::Degrees => {
+            let v: f32 = trimmed.parse().context("Enter an integral degree offset")?;
+            let lo = f32::from(*DEGREE_OFFSET.start());
+            let hi = f32::from(*DEGREE_OFFSET.end());
+            ensure!(
+                v.is_finite() && v.fract().abs() < 1e-6 && (lo..=hi).contains(&v),
+                "Enter an integral degree offset ({lo:.0}..={hi:.0})"
+            );
+            Ok(v.round())
+        }
+    }
+}
+
+fn is_clear_keyword(trimmed: &str) -> bool {
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "clear" | "none" | "unpin" | "inherit" | "default"
+    )
 }
 
 fn parse_late_tolerance_steps(trimmed: &str) -> Result<u32> {
@@ -57,7 +65,7 @@ fn parse_late_tolerance_steps(trimmed: &str) -> Result<u32> {
 
 #[derive(Clone, Debug)]
 pub struct ValueCursorView {
-    pub pattern: Id,
+    pub node: Id,
     pub step: usize,
     pub offset: usize,
     pub unit: ValueUnit,
@@ -82,8 +90,8 @@ pub struct ValueInputView {
 
 #[derive(Clone, Debug)]
 pub(super) enum ValueInputTarget {
-    PatternValue {
-        pattern: Id,
+    NodeValue {
+        node: Id,
         step: usize,
         unit: ValueUnit,
         current_value: f32,
@@ -134,15 +142,28 @@ pub(super) enum ValueInputTarget {
         title: String,
         current_offset: i32,
     },
-    PartTranspose {
-        part: Id,
+    PlacementVoice {
+        placement: Id,
+        slot: VoiceSlotParam,
         title: String,
-        current_transpose: i16,
+        current_display: String,
+        units_hint: &'static str,
     },
-    PartVelocity {
-        part: Id,
+    SectionValue {
+        section: Id,
+        address: ParamAddress,
         title: String,
-        current_velocity: f32,
+        subtitle: String,
+        current_display: String,
+        units_hint: &'static str,
+    },
+    InstanceValue {
+        instance: Id,
+        address: ParamAddress,
+        title: String,
+        subtitle: String,
+        current_display: String,
+        units_hint: &'static str,
     },
     CueBar {
         current_bar: usize,
@@ -231,22 +252,20 @@ impl App {
         if self.scope != EditScope::Definition {
             return None;
         }
-        let pattern = self.selected_pattern_object()?;
-        let PatternKind::Values {
+        let node = self.selected_node_object()?;
+        let NodeBody::Values {
             unit,
             mode,
             points,
             period,
-        } = &pattern.kind
+        } = &node.body
         else {
             return None;
         };
         if points.is_empty() || self.cursor >= *period as usize {
             return None;
         }
-        let PatternValue::Value(value) =
-            self.resolve_pattern(pattern.id, self.cursor as i64).ok()?
-        else {
+        let NodeValue::Value(value) = self.resolve_node(node.id, self.cursor as i64).ok()? else {
             return None;
         };
         let point_index = points.iter().position(|p| p.step as usize == self.cursor);
@@ -257,7 +276,7 @@ impl App {
             after - 1
         };
         Some(ValueCursorView {
-            pattern: pattern.id,
+            node: node.id,
             step: self.cursor + 1,
             offset: self.cursor,
             unit: *unit,
@@ -276,16 +295,15 @@ impl App {
             .value_input()
             .filter(|_| self.input.mode == Mode::ValueInput)?;
         let (title, subtitle, units_hint, current_display) = match &input.target {
-            ValueInputTarget::PatternValue {
-                pattern,
+            ValueInputTarget::NodeValue {
+                node,
                 step,
                 unit,
                 current_value,
             } => {
                 let name = self
-                    .pattern(*pattern)
-                    .map_or("Missing source", |p| p.name.as_str())
-                    .to_string();
+                    .node(*node)
+                    .map_or_else(|| "Missing source".into(), |n| n.display_name());
                 let hint = if *unit == ValueUnit::Degrees {
                     "DEGREES · integer offset (e.g. -2, +4)".into()
                 } else {
@@ -393,29 +411,36 @@ impl App {
                 "signed integer steps (-1048576..1048576)".into(),
                 format!("{current_offset:+} steps"),
             ),
-            ValueInputTarget::PartTranspose {
+            ValueInputTarget::PlacementVoice {
                 title,
-                current_transpose,
+                slot,
+                current_display,
+                units_hint,
                 ..
             } => (
                 title.clone(),
-                "PART TRANSPOSE".into(),
-                format!(
-                    "signed semitones ({}..{})",
-                    TRANSPOSE_SEMITONES.start(),
-                    TRANSPOSE_SEMITONES.end()
-                ),
-                format!("{current_transpose:+} st"),
+                format!("PLACEMENT {}", slot.label().to_ascii_uppercase()),
+                format!("{units_hint} · or 'clear'"),
+                current_display.clone(),
             ),
-            ValueInputTarget::PartVelocity {
+            ValueInputTarget::SectionValue {
                 title,
-                current_velocity,
+                subtitle,
+                current_display,
+                units_hint,
+                ..
+            }
+            | ValueInputTarget::InstanceValue {
+                title,
+                subtitle,
+                current_display,
+                units_hint,
                 ..
             } => (
                 title.clone(),
-                "PART VELOCITY SCALE".into(),
-                "0–100% (e.g. 80, 80%, or 0.8)".into(),
-                format!("{:.0}%", current_velocity * 100.0),
+                subtitle.clone(),
+                format!("{units_hint} · or 'clear' to unpin"),
+                current_display.clone(),
             ),
             ValueInputTarget::CueBar {
                 current_bar,
@@ -604,8 +629,8 @@ impl App {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
         self.open_value_input_state(
-            ValueInputTarget::PatternValue {
-                pattern: value.pattern,
+            ValueInputTarget::NodeValue {
+                node: value.node,
                 step: value.offset,
                 unit: value.unit,
                 current_value: value.value,
@@ -775,11 +800,8 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
-        let part_name = match &block.kind {
-            BlockKind::Play { placement, .. } => self
-                .part(placement.part)
-                .map_or("Placement", |p| p.name.as_str())
-                .to_string(),
+        let node_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let current_display = self.format_placement_starts(block.start_step(), block.home);
@@ -796,7 +818,7 @@ impl App {
         self.open_value_input_state(
             ValueInputTarget::PlacementStart {
                 placement,
-                title: format!("{part_name} Start"),
+                title: format!("{node_name} Start"),
                 current_display,
                 section_name,
             },
@@ -812,18 +834,15 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
-        let part_name = match &block.kind {
-            BlockKind::Play { placement, .. } => self
-                .part(placement.part)
-                .map_or("Placement", |p| p.name.as_str())
-                .to_string(),
+        let node_name = match &block.kind {
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let current_length = block.length_steps();
         self.open_value_input_state(
             ValueInputTarget::PlacementLength {
                 placement,
-                title: format!("{part_name} Length"),
+                title: format!("{node_name} Length"),
                 current_length,
             },
             initial,
@@ -841,16 +860,13 @@ impl App {
         let block = self.block(placement).context("Placement missing")?;
         let pl = block
             .as_play()
-            .context("Silence block does not have a pattern offset")?;
-        let part_name = self
-            .part(pl.part)
-            .map_or("Placement", |p| p.name.as_str())
-            .to_string();
+            .context("Silence block does not have a phase offset")?;
+        let node_name = self.node_name(pl.node);
         let current_offset = block.offset_steps().unwrap_or(0);
         self.open_value_input_state(
             ValueInputTarget::PlacementOffset {
                 placement,
-                title: format!("{part_name} Offset"),
+                title: format!("{node_name} Offset"),
                 current_offset,
             },
             initial,
@@ -859,47 +875,134 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_part_transpose_value_input(
+    pub(crate) fn begin_placement_voice_value_input(
         &mut self,
-        part: Id,
+        placement: Id,
+        slot: VoiceSlotParam,
         initial: String,
     ) -> Result<Outcome> {
-        let target = self.part(part).context("Part missing")?;
-        let title = format!("{} Transpose", target.name);
-        let current_transpose = target.transpose;
+        let (lane, pl) = self.placement(placement).context("Placement missing")?;
+        let lane_id = lane.id;
+        let node_name = self.node_name(pl.node);
+        let current_display = match pl.voice.get_slot(slot) {
+            Some(v) => slot.format_native(v),
+            None => match slot {
+                VoiceSlotParam::Transpose => "+0 st".into(),
+                VoiceSlotParam::Dynamics => "100%".into(),
+                VoiceSlotParam::Feel => "Inherited".into(),
+            },
+        };
+        let units_hint = self.param_units_hint(ParamAddress::Lane {
+            lane: lane_id,
+            slot,
+        });
+        let title = format!("{node_name} · {}", slot.label());
+        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::PartTranspose {
-                part,
+            ValueInputTarget::PlacementVoice {
+                placement,
+                slot,
                 title,
-                current_transpose,
+                current_display,
+                units_hint,
             },
             initial,
             Mode::Normal,
-            format!(
-                "Exact part transpose ({}..{} st) · Enter applies · Esc cancels",
-                TRANSPOSE_SEMITONES.start(),
-                TRANSPOSE_SEMITONES.end()
-            ),
+            status,
         )
     }
 
-    pub(crate) fn begin_part_velocity_value_input(
+    pub(crate) fn begin_section_value_input(
         &mut self,
-        part: Id,
+        section: Id,
+        address: ParamAddress,
         initial: String,
     ) -> Result<Outcome> {
-        let target = self.part(part).context("Part missing")?;
-        let title = format!("{} Velocity", target.name);
-        let current_velocity = target.velocity_scale;
+        let sec = self
+            .doc
+            .project()
+            .section(section)
+            .context("Section missing")?;
+        let sec_name = sec.name.clone();
+        let pinned = sec
+            .values
+            .iter()
+            .find(|(a, _)| *a == address)
+            .map(|(_, v)| *v);
+        let param_label = self.param_label(address);
+        let current_display = match pinned {
+            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
+            None => self.read_param_native(address).map_or_else(
+                || "Unpinned".into(),
+                |v| format!("{} (default)", self.format_param(address, v)),
+            ),
+        };
+        let units_hint = self.param_units_hint(address);
+        let title = format!("{sec_name} · {param_label}");
+        let status = format!(
+            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
+        );
         self.open_value_input_state(
-            ValueInputTarget::PartVelocity {
-                part,
+            ValueInputTarget::SectionValue {
+                section,
+                address,
                 title,
-                current_velocity,
+                subtitle: format!("SECTION PINNED VALUE · {sec_name}"),
+                current_display,
+                units_hint,
             },
             initial,
             Mode::Normal,
-            "Exact part velocity scale (0–100%) · Enter applies · Esc cancels".into(),
+            status,
+        )
+    }
+
+    pub(crate) fn begin_instance_value_input(
+        &mut self,
+        instance: Id,
+        address: ParamAddress,
+        initial: String,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let inst = project
+            .instance(instance)
+            .context("Section instance missing")?;
+        let sec_name = project
+            .section(inst.section)
+            .map_or("Section", |s| s.name.as_str())
+            .to_string();
+        let bar = inst.start_step / 16 + 1;
+        let inst_label = format!("{sec_name} @ bar {bar}");
+        let pinned = inst
+            .values
+            .iter()
+            .find(|(a, _)| *a == address)
+            .map(|(_, v)| *v);
+        let param_label = self.param_label(address);
+        let current_display = match pinned {
+            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
+            None => self.read_param_native(address).map_or_else(
+                || "Inherited".into(),
+                |v| format!("{} (inherited)", self.format_param(address, v)),
+            ),
+        };
+        let units_hint = self.param_units_hint(address);
+        let title = format!("{inst_label} · {param_label}");
+        let status = format!(
+            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
+        );
+        self.open_value_input_state(
+            ValueInputTarget::InstanceValue {
+                instance,
+                address,
+                title,
+                subtitle: format!("INSTANCE PINNED VALUE · {inst_label}"),
+                current_display,
+                units_hint,
+            },
+            initial,
+            Mode::Normal,
+            status,
         )
     }
 
@@ -1171,16 +1274,11 @@ impl App {
             return Ok(None);
         }
         match target {
-            ValueInputTarget::PatternValue { unit, .. } => {
+            ValueInputTarget::NodeValue { unit, .. } => {
+                let v = parse_node_value_input(*unit, trimmed)?;
                 if *unit == ValueUnit::Normalized {
-                    let v = parse_normalized(trimmed)?;
                     Ok(Some(format!("{:.3} ({:.0}%)", v, v * 100.0)))
                 } else {
-                    let v: f32 = trimmed.parse().context("Enter an integral degree offset")?;
-                    ensure!(
-                        v.is_finite() && v.fract().abs() < 1e-6,
-                        "Enter an integral degree offset"
-                    );
                     Ok(Some(format!("{:+.0} deg", v)))
                 }
             }
@@ -1256,13 +1354,20 @@ impl App {
                 );
                 Ok(Some(format!("{offset:+} steps")))
             }
-            ValueInputTarget::PartTranspose { .. } => {
-                let st = parse_part_transpose_st(trimmed)?;
-                Ok(Some(format!("{st:+} st")))
+            ValueInputTarget::PlacementVoice { slot, .. } => {
+                if is_clear_keyword(trimmed) {
+                    return Ok(Some("Reset to inherited/default".into()));
+                }
+                let v = slot.parse_native(trimmed)?;
+                Ok(Some(slot.format_native(v)))
             }
-            ValueInputTarget::PartVelocity { .. } => {
-                let v = parse_percent(trimmed)?;
-                Ok(Some(format!("{:.0}%", v * 100.0)))
+            ValueInputTarget::SectionValue { address, .. }
+            | ValueInputTarget::InstanceValue { address, .. } => {
+                if is_clear_keyword(trimmed) {
+                    return Ok(Some("Unpin (inherit)".into()));
+                }
+                let native = self.parse_param_native(*address, trimmed)?;
+                Ok(Some(self.describe_param(*address, native)))
             }
             ValueInputTarget::CueBar { max_bars, .. } => {
                 let bar: usize = trimmed
@@ -1506,29 +1611,25 @@ impl App {
     fn commit_value_input(&mut self, input: &ValueInput) -> Result<Outcome> {
         let trimmed = input.text.trim();
         match &input.target {
-            ValueInputTarget::PatternValue {
-                pattern,
+            ValueInputTarget::NodeValue {
+                node,
                 step,
                 unit,
                 current_value,
             } => {
                 let value = if trimmed.is_empty() {
                     *current_value
-                } else if *unit == ValueUnit::Normalized {
-                    parse_amount(trimmed)?
                 } else {
-                    trimmed
-                        .parse::<f32>()
-                        .context("Enter an integral degree offset")?
+                    parse_node_value_input(*unit, trimmed)?
                 };
                 ensure!(
-                    self.pattern(*pattern).is_some_and(
-                        |p| matches!(&p.kind, PatternKind::Values { unit: u, .. } if u == unit)
+                    self.node(*node).is_some_and(
+                        |n| matches!(&n.body, NodeBody::Values { unit: u, .. } if u == unit)
                     ),
                     "The value source changed; cancel and reopen the field"
                 );
                 let edit = Edit::SetValue {
-                    pattern: *pattern,
+                    node: *node,
                     step: *step as u32,
                     value: Some(value),
                 };
@@ -1627,36 +1728,12 @@ impl App {
                 }
                 let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
                 let block = self.block(*placement).context("Placement missing")?;
-                let shift = i64::from(start_i32) - i64::from(block.start_step());
-                if shift == 0 {
+                if start_i32 == block.start_step() {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
-                if start_i32 >= 0 {
-                    return self.reshape_placement(*placement, shift, 0, false);
-                }
-                let placed = self
-                    .placed_section_of(block.home)
-                    .context("Song placements cannot start before bar 1")?;
-                let local = i64::from(start_i32) - i64::from(placed.start_step);
-                let what = self.block_label(&block);
-                let label = format!("Moved {what} → pickup {local} steps before {}", placed.name);
-                let length = block.length_steps();
-                let edit = match block.kind {
-                    BlockKind::Play { mut placement, .. } => {
-                        placement.start_step = start_i32;
-                        self.put_placement_in(block.home, block.lane, placement)?
-                    }
-                    BlockKind::Silence { id, .. } => self
-                        .doc
-                        .project()
-                        .put_silence(block.home, id, block.lane, start_i32, length)
-                        .context("The section this silence block belongs to is gone")?,
-                };
-                let out = self.commit(vec![edit], label)?;
-                self.arrange_ui.step = 0;
-                self.selected_placement = Some(*placement);
-                Ok(out)
+                let length = i64::from(block.length_steps());
+                self.set_placement_span(*placement, i64::from(start_i32), length, true, true, false)
             }
             ValueInputTarget::PlacementLength { placement, .. } => {
                 if trimmed.is_empty() {
@@ -1697,31 +1774,62 @@ impl App {
                     format!("Placement offset → {offset:+} steps"),
                 )
             }
-            ValueInputTarget::PartTranspose { part, .. } => {
+            ValueInputTarget::PlacementVoice {
+                placement, slot, ..
+            } => {
                 if trimmed.is_empty() {
-                    self.status = "Kept current part transpose".into();
+                    self.status = format!("Kept current placement {}", slot.label().to_lowercase());
                     return Ok(Outcome::default());
                 }
-                let st = parse_part_transpose_st(trimmed)?;
-                let mut updated = self.part(*part).context("Part missing")?.clone();
-                updated.transpose = st;
-                self.commit(
-                    vec![Edit::PutPart { part: updated }],
-                    format!("Part transpose → {st:+} st"),
-                )
+                let (lane, mut pl) = self.placement(*placement).context("Placement missing")?;
+                let lane_id = lane.id;
+                let (next, label) = if is_clear_keyword(trimmed) {
+                    (None, format!("Reset placement {} → default", slot.label()))
+                } else {
+                    let v = slot.parse_native(trimmed)?;
+                    (
+                        Some(v),
+                        format!("Placement {} → {}", slot.label(), slot.format_native(v)),
+                    )
+                };
+                pl.voice.set_slot(*slot, next)?;
+                self.commit(vec![self.put_placement(lane_id, pl)?], label)
             }
-            ValueInputTarget::PartVelocity { part, .. } => {
+            ValueInputTarget::SectionValue {
+                section, address, ..
+            } => {
                 if trimmed.is_empty() {
-                    self.status = "Kept current part velocity".into();
+                    self.status = "Kept current section value".into();
                     return Ok(Outcome::default());
                 }
-                let v = parse_percent(trimmed)?;
-                let mut updated = self.part(*part).context("Part missing")?.clone();
-                updated.velocity_scale = v;
-                self.commit(
-                    vec![Edit::PutPart { part: updated }],
-                    format!("Part velocity → {:.0}%", v * 100.0),
-                )
+                let value = if is_clear_keyword(trimmed) {
+                    None
+                } else {
+                    Some(self.parse_param_native(*address, trimmed)?)
+                };
+                self.apply(Action::SetSectionValue {
+                    section: *section,
+                    address: *address,
+                    value,
+                })
+            }
+            ValueInputTarget::InstanceValue {
+                instance, address, ..
+            } => {
+                if trimmed.is_empty() {
+                    self.status = "Kept current instance value".into();
+                    return Ok(Outcome::default());
+                }
+                let value = if is_clear_keyword(trimmed) {
+                    None
+                } else {
+                    Some(self.parse_param_native(*address, trimmed)?)
+                };
+                self.apply(Action::SetInstanceValue {
+                    instance: *instance,
+                    address: *address,
+                    value,
+                })
             }
             ValueInputTarget::CueBar { max_bars, .. } => {
                 if trimmed.is_empty() {
@@ -2095,20 +2203,15 @@ impl App {
             "Focus the Pattern deck to navigate pattern events"
         );
         let points: Vec<usize> = if self.scope == EditScope::Definition {
-            match &self
-                .selected_pattern_object()
-                .context("Select a pattern")?
-                .kind
-            {
-                PatternKind::Values { points, .. } => {
-                    points.iter().map(|p| p.step as usize).collect()
+            match &self.selected_node_object().context("Select a node")?.body {
+                NodeBody::Values { points, .. } => points.iter().map(|p| p.step as usize).collect(),
+                NodeBody::Notes { events, .. } => {
+                    let mut steps: Vec<usize> = events.iter().map(|e| e.step as usize).collect();
+                    steps.sort_unstable();
+                    steps.dedup();
+                    steps
                 }
-                PatternKind::Notes { steps } => steps
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| s.active.then_some(i))
-                    .collect(),
-                PatternKind::Rhythm { steps } => steps
+                NodeBody::Rhythm { steps } => steps
                     .iter()
                     .enumerate()
                     .filter_map(|(i, &on)| on.then_some(i))
@@ -2119,7 +2222,7 @@ impl App {
             self.evaluated_active_steps()
         };
         if points.is_empty() {
-            self.status = "No active steps in pattern".into();
+            self.status = "No active steps in node".into();
             return Ok(Outcome::default());
         }
         if forward {
@@ -2153,13 +2256,13 @@ impl App {
         let mut active = Vec::new();
         let mut prev_val: Option<f32> = None;
         for step in 0..len {
-            let Ok(val) = self.value_of(self.selected_pattern, self.scope, step) else {
+            let Ok(val) = self.value_of(self.selected_node, self.scope, step) else {
                 continue;
             };
             let is_hit = match val {
-                PatternValue::Notes(s) => s.active,
-                PatternValue::Rhythm(on) => on,
-                PatternValue::Value(v) => {
+                NodeValue::Notes(events) => !events.is_empty(),
+                NodeValue::Rhythm(on) => on,
+                NodeValue::Value(v) => {
                     let changed = prev_val.is_none_or(|p| (p - v).abs() > 1e-4);
                     prev_val = Some(v);
                     changed
@@ -2194,13 +2297,13 @@ impl App {
         let label = format!("Step {} value → {value:.2}", point.offset + 1);
         self.commit_coalesced(
             vec![Edit::SetValue {
-                pattern: point.pattern,
+                node: point.node,
                 step: point.offset as u32,
                 value: Some(value),
             }],
             label,
-            document::CoalesceKey::PatternValue {
-                pattern: point.pattern,
+            document::CoalesceKey::NodeValue {
+                node: point.node,
                 step: point.offset,
             },
             coalesce,
@@ -2215,11 +2318,11 @@ impl App {
         }
         ensure!(
             point.point_count > 1,
-            "A value pattern needs one point; edit its value instead of deleting the last point"
+            "A value curve needs one point; edit its value instead of deleting the last point"
         );
         self.apply(Action::Edit {
             edit: Edit::SetValue {
-                pattern: point.pattern,
+                node: point.node,
                 step: point.offset as u32,
                 value: None,
             },
@@ -2239,24 +2342,21 @@ impl App {
 
     pub(crate) fn set_value_mode(
         &mut self,
-        pattern_id: Id,
+        node_id: Id,
         mode: Option<ValueMode>,
     ) -> Result<Outcome> {
-        let mut pattern = self
-            .pattern(pattern_id)
-            .context("Select a value source")?
-            .clone();
-        let name = pattern.name.clone();
-        let PatternKind::Values {
+        let mut node = self.node(node_id).context("Select a value source")?.clone();
+        let name = node.display_name();
+        let NodeBody::Values {
             unit,
             mode: interpolation,
             ..
-        } = &mut pattern.kind
+        } = &mut node.body
         else {
             bail!(
-                "Value mode (Hold/Ramp) applies to literal normalized Values patterns; '{}' is {}",
+                "Value mode (Hold/Ramp) applies to literal normalized Values nodes; '{}' is {}",
                 name,
-                kind_label(&pattern.kind)
+                node.body.label()
             );
         };
         ensure!(
@@ -2269,7 +2369,7 @@ impl App {
         });
         *interpolation = next;
         let out = self.apply(Action::Edit {
-            edit: Edit::PutPattern { pattern },
+            edit: Edit::PutNode { node },
         })?;
         self.status = format!(
             "Value mode for '{name}' → {}",
@@ -2298,7 +2398,7 @@ impl App {
         let Some(mode) = mode else {
             return Ok(Outcome::default());
         };
-        let id = self.selected_pattern.context("Select a value source")?;
+        let id = self.selected_node.context("Select a value source")?;
         let outcome = self.set_value_mode(id, mode)?;
         self.input.mode = self.take_resume_mode();
         Ok(outcome)
@@ -2308,11 +2408,8 @@ impl App {
     /// when parked on an interpolated step.
     pub(super) fn slide_value_point(&mut self, delta: isize, coalesce: bool) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
-        let mut pattern = self
-            .pattern(point.pattern)
-            .context("Value pattern missing")?
-            .clone();
-        let PatternKind::Values { period, points, .. } = &mut pattern.kind else {
+        let mut node = self.node(point.node).context("Value node missing")?.clone();
+        let NodeBody::Values { period, points, .. } = &mut node.body else {
             bail!("Open a literal value source");
         };
         let max_step = (*period as isize).saturating_sub(1).max(0);
@@ -2335,11 +2432,9 @@ impl App {
         entry.step = target;
         points.sort_by_key(|p| p.step);
         let out = self.commit_coalesced(
-            vec![Edit::PutPattern { pattern }],
+            vec![Edit::PutNode { node }],
             format!("Moved breakpoint → step {}", target + 1),
-            document::CoalesceKey::PatternValueSlide {
-                pattern: point.pattern,
-            },
+            document::CoalesceKey::NodeValueSlide { node: point.node },
             coalesce,
         )?;
         self.cursor = target as usize;
@@ -2357,7 +2452,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pct-vi.json"))
             .expect("init app");
         let inst_id = app.doc.project().instruments[0].id;
-        let part_id = app.doc.project().parts[0].id;
+        let lane_id = app.doc.project().lanes[0].id;
         let ch_id = app.doc.project().mixer.channels[0].id;
         app.apply(Action::CreateChannel {
             name: "Verb".into(),
@@ -2373,9 +2468,9 @@ mod tests {
             .find(|c| c.name == "Verb")
             .unwrap()
             .id;
-        app.apply(Action::CreateDuck {
+        app.apply(Action::AddDuck {
             name: "Pump".into(),
-            source_part: part_id,
+            source_lane: lane_id,
             target: ChannelRef::Channel(ch_id),
             depth: 0.25,
             recovery_ms: 120.0,
@@ -2419,13 +2514,18 @@ mod tests {
             .depth;
         assert!((depth - 0.60).abs() < 1e-6);
 
-        // 4. PartVelocity: bare "60" -> 0.60.
-        app.begin_part_velocity_value_input(part_id, String::new())
+        // 4. Placement Dynamics: "60%" -> 0.60, "clear" -> None.
+        let pl_id = app.doc.project().lanes[0].placements[0].id;
+        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
             .unwrap();
-        assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
-        app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
+        app.press_keys([KeyStep::text("60%"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert!((app.part(part_id).unwrap().velocity_scale - 0.60).abs() < 1e-6);
+        assert!((app.placement(pl_id).unwrap().1.voice.dynamics.unwrap() - 0.60).abs() < 1e-6);
+        app.begin_placement_voice_value_input(pl_id, VoiceSlotParam::Dynamics, String::new())
+            .unwrap();
+        app.press_keys([KeyStep::text("clear"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert!(app.placement(pl_id).unwrap().1.voice.dynamics.is_none());
 
         // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
         app.begin_zone_field_value_input(inst_id, ZoneControl::LowVel, String::new())
@@ -2448,6 +2548,19 @@ mod tests {
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn node_value_input_preview_and_commit_share_normalized_and_degree_bounds() {
+        assert!((parse_node_value_input(ValueUnit::Normalized, "50%").unwrap() - 0.5).abs() < 1e-6);
+        assert!(parse_node_value_input(ValueUnit::Normalized, "1.5").is_err());
+        assert!(parse_node_value_input(ValueUnit::Normalized, "-0.1").is_err());
+        assert_eq!(
+            parse_node_value_input(ValueUnit::Degrees, "-4").unwrap(),
+            -4.0
+        );
+        assert!(parse_node_value_input(ValueUnit::Degrees, "1.5").is_err());
+        assert!(parse_node_value_input(ValueUnit::Degrees, "99").is_err());
     }
 
     #[test]
@@ -2515,7 +2628,7 @@ mod tests {
         proj.sections.clear();
         proj.instances.clear();
         let lane_id = proj.lanes[0].id;
-        let part_id = proj.parts[0].id;
+        let node_id = proj.lanes[0].placements[0].node;
         let base_id = proj.max_id() + 1;
         let chorus_sec_id = base_id;
         let chorus_inst_id = base_id + 1;
@@ -2526,12 +2639,12 @@ mod tests {
         let mut chorus = Section::new(chorus_sec_id, "Chorus", 64);
         chorus.items.push(Item::Play {
             lane: lane_id,
-            placement: Placement::new(chorus_item_id, part_id, 0, 32),
+            placement: Placement::new(chorus_item_id, node_id, 0, 32),
         });
         let mut intro = Section::new(intro_sec_id, "Intro", 32);
         intro.items.push(Item::Play {
             lane: lane_id,
-            placement: Placement::new(intro_item_id, part_id, 0, 24),
+            placement: Placement::new(intro_item_id, node_id, 0, 24),
         });
         proj.sections.push(chorus);
         proj.sections.push(intro);

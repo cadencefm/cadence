@@ -1970,7 +1970,7 @@ mod tests {
                     end_bar: 1,
                 }),
                 name: Some("Lead Resample".into()),
-                create_part: false,
+                create_lane: false,
                 target: Some(BounceTarget::RackZone {
                     instrument: inst_id,
                     zone_index: Some(0),
@@ -2003,7 +2003,7 @@ mod tests {
                     end_bar: 1,
                 }),
                 name: Some("Fresh Loop".into()),
-                create_part: false,
+                create_lane: false,
                 target: Some(BounceTarget::NewSampler),
             })
             .unwrap();
@@ -2633,7 +2633,7 @@ mod tests {
         assert_eq!(app.instrument(lead_id).unwrap().channel, alt_bus_id);
 
         // 7. `X` on `gi` opens Mode::Confirm with dependent summary and deletes instrument + dependents atomically!
-        let part_count_before = app.doc.project().parts.len();
+        let lane_count_before = app.doc.project().lanes.len();
         app.press_keys(["X"]).unwrap();
         assert_eq!(app.mode_name(), "CONFIRM");
         let detail = app
@@ -2651,11 +2651,11 @@ mod tests {
         app.press_keys(["X", "y"]).unwrap();
         assert_eq!(app.mode_name(), "NORMAL");
         assert!(app.instrument(lead_id).is_none());
-        assert!(app.doc.project().parts.len() <= part_count_before);
-        // Single `u` restores the deleted instrument and all dependent parts cleanly!
+        assert!(app.doc.project().lanes.len() <= lane_count_before);
+        // Single `u` restores the deleted instrument and all dependent lanes cleanly!
         app.press_keys(["u"]).unwrap();
         assert!(app.instrument(lead_id).is_some());
-        assert_eq!(app.doc.project().parts.len(), part_count_before);
+        assert_eq!(app.doc.project().lanes.len(), lane_count_before);
     }
 
     #[test]

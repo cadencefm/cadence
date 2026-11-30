@@ -5,14 +5,13 @@ use cadence_app::view::{DeckView, EffectVisualView, InstrumentVisualView, Module
 use cadence_app::{Action, App};
 use cadence_core::dsp::{Eq, Limiter};
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, ModulationTarget, Part, Pattern, PatternKind, Placement,
-    Project, ValuePoint, ValueUnit,
+    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelRef, EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch,
 };
-use cadence_core::music::{EndRule, Step};
-use cadence_core::params::{InstrumentParam, ValueMode};
+use cadence_core::music::{EndRule, NoteEvent};
+use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
     cable_amount_range, compile_zone_graph, format_cable_amount, normalize_cable_amount, EnvModule,
     InPort, ModuleKind, ModuleKindTag, OutModule, PanelPin, PatchCable, RackModule, RackPatch,
@@ -247,20 +246,21 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "HotLead"));
-    let hit = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(1),
-        velocity: 1.0,
-        gate: 0.95,
-        ..Step::default()
-    };
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Wall".into(),
-        kind: PatternKind::Notes {
-            steps: vec![hit; 16],
+    let events = (0..16u32)
+        .map(|step| {
+            NoteEvent::degree(step, 1)
+                .with_velocity(1.0)
+                .with_gate(0.95)
+        })
+        .collect();
+    p.nodes.push(Node::named(
+        1,
+        "Wall",
+        NodeBody::Notes {
+            length_steps: 16,
+            events,
         },
-    });
+    ));
     let mut hot_rack = RackPatch::default_synth();
     if let Some(ModuleKind::Env(env)) = hot_rack.zones[0].module_mut(4).map(|m| &mut m.kind) {
         env.attack_ms = 1.0;
@@ -272,8 +272,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
         rack: hot_rack,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "HotPart", 1, 1));
-    let mut lane = Lane::new(1, "Hot");
+    let mut lane = Lane::new(1, "Hot", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
 
@@ -501,7 +500,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         "FM must create strong 2200 Hz higher sideband: {fm_sideband_2}"
     );
 
-    // 4. ModulationTarget::Instrument { parameter: Cable { zone: 1, cable: 4 } } automation changes rendered audio!
+    // 4. ParamAddress::Cable { instrument: 1, zone: 1, cable: 4 } modulation changes rendered audio!
     let make_project = |with_fm_mod: bool| {
         let mut p = Project::empty();
         p.bpm = 120.0;
@@ -510,38 +509,38 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         p.mixer
             .channels
             .push(Channel::new(1, ChannelKind::Audio, "FM"));
-        let hit = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 0.9,
-            gate: 0.95,
-            ..Step::default()
-        };
-        p.patterns.push(Pattern {
-            id: 1,
-            name: "Hold".into(),
-            kind: PatternKind::Notes {
-                steps: vec![hit; 16],
+        let events = (0..16u32)
+            .map(|step| {
+                NoteEvent::degree(step, 1)
+                    .with_velocity(0.9)
+                    .with_gate(0.95)
+            })
+            .collect();
+        p.nodes.push(Node::named(
+            1,
+            "Hold",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
             },
-        });
+        ));
         p.instruments.push(InstrumentInstance {
             id: 1,
             name: "FM Bell".into(),
             rack: base_rack.clone(),
             channel: 1,
         });
-        p.parts.push(Part::new(1, "FMPart", 1, 1));
-        let mut lane = Lane::new(1, "FM");
+        let mut lane = Lane::new(1, "FM", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
 
         if with_fm_mod {
             let norm_zero = normalize_cable_amount(ModuleKindTag::Vco, InPort::FmIn, 0.0);
             let norm_high = normalize_cable_amount(ModuleKindTag::Vco, InPort::FmIn, 0.75);
-            p.patterns.push(Pattern {
-                id: 2,
-                name: "FM Ramp".into(),
-                kind: PatternKind::Values {
+            p.nodes.push(Node::named(
+                2,
+                "FM Ramp",
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 16,
                     mode: ValueMode::Ramp,
@@ -556,15 +555,12 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                         },
                     ],
                 },
-            });
+            ));
             p.modulations.push(Modulation {
                 id: 1,
                 name: "FM Depth".into(),
-                pattern: 2,
-                target: ModulationTarget::Instrument {
-                    instrument: 1,
-                    parameter: fm_cable_param,
-                },
+                node: 2,
+                target: ParamAddress::from_instrument(1, fm_cable_param),
             });
         }
         p
@@ -702,17 +698,21 @@ fn core_stereo_resampler_and_32_step_delay_range_and_visual_grid() {
 }
 
 #[test]
-fn filter_custom_project_pattern_drives_rhythmic_envelope() {
+fn filter_custom_project_node_drives_rhythmic_envelope() {
     let mut project = Project::demo();
-    let mini_id = 900;
-    project.patterns.push(Pattern {
-        id: mini_id,
-        name: "Filter Ratchet".into(),
-        kind: PatternKind::Mini {
-            code: "1 [1 1] ~ 1".into(),
-            steps: 4,
+    let env_node_id = 900;
+    project.nodes.push(Node::named(
+        env_node_id,
+        "Filter Ratchet",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                NoteEvent::degree(0, 1),
+                NoteEvent::degree(1, 1).with_retrigger(2),
+                NoteEvent::degree(3, 1),
+            ],
         },
-    });
+    ));
     let dev_id = 901;
     project.mixer.master.inserts.push(EffectDevice {
         id: dev_id,
@@ -725,7 +725,7 @@ fn filter_custom_project_pattern_drives_rhythmic_envelope() {
             drive: 0.15,
             mix: 1.0,
             env_pattern: 0,
-            env_pattern_id: Some(mini_id),
+            env_pattern_id: Some(env_node_id),
             env_amount: 3.2,
             env_decay_ms: 140.0,
         }),
@@ -734,8 +734,8 @@ fn filter_custom_project_pattern_drives_rhythmic_envelope() {
     let compiled = score
         .mixer
         .filter_env_trigger(dev_id)
-        .expect("custom pattern must compile into mixer.filter_env_triggers");
-    // `[1 1]` on step 1 triggers automatic 32nd-note resolution (len = 4 * 2 = 8)!
+        .expect("custom node must compile into mixer.filter_env_triggers");
+    // Sub-step retrigger on step 1 triggers automatic 32nd-note resolution (len = 4 * 2 = 8)!
     assert_eq!(compiled.resolution, 32);
     assert_eq!(compiled.length, 8);
     assert!(compiled.steps[0] > 0);

@@ -3,16 +3,16 @@ use crate::audio::engine::Engine;
 use crate::audio::shared::Shared;
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, ModulationTarget, ParameterLink, Part, Pattern,
-    PatternKind, Placement, Project, ValuePoint, ValueUnit,
+    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp,
+    ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice};
-use cadence_core::music::{ChordTone, EndRule, Step};
-use cadence_core::params::{InstrumentParam, RackParam, ValueMode, ZoneParam};
+use cadence_core::music::{ChordTone, EndRule, NoteEvent};
+use cadence_core::params::{ParamAddress, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind,
-    ModuleParam, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackZone, SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode,
+    ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
+    RackModule, RackPatch, RackZone, SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode,
     VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
@@ -21,17 +21,17 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn note(degree: i16) -> Step {
-    Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(degree),
-        velocity: 0.85,
-        gate: 0.5,
-        ..Step::default()
-    }
+fn note(step: u32, degree: i16) -> NoteEvent {
+    NoteEvent::degree(step, degree)
+        .with_velocity(0.85)
+        .with_gate(0.5)
 }
 
-fn rack_project(steps: Vec<Step>, rack: RackPatch) -> Project {
+fn all_notes(len: u32, degree: i16) -> Vec<NoteEvent> {
+    (0..len).map(|step| note(step, degree)).collect()
+}
+
+fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> Project {
     let mut p = Project::empty();
     p.bpm = 120.0;
     p.bars = 2;
@@ -40,19 +40,21 @@ fn rack_project(steps: Vec<Step>, rack: RackPatch) -> Project {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Notes".into(),
-        kind: PatternKind::Notes { steps },
-    });
+    p.nodes.push(Node::named(
+        1,
+        "Notes",
+        NodeBody::Notes {
+            length_steps,
+            events,
+        },
+    ));
     p.instruments.push(InstrumentInstance {
         id: 1,
         name: "Lead".into(),
         rack,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "LeadPart", 1, 1));
-    let mut lane = Lane::new(1, "Lead");
+    let mut lane = Lane::new(1, "Lead", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
     p
@@ -165,14 +167,12 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
         env.sustain = 0.0;
         env.release_ms = 10.0;
     }
-    let mut score = rack_project(vec![Step::default(); 16], rack)
-        .compile()
-        .unwrap();
+    let mut score = rack_project(16, Vec::new(), rack).compile().unwrap();
 
     // Inject two sub-step hits into step 0: offset 0.0 (frame 0) and offset 0.5 (frame 1000).
     let make_ev = |offset: f32, midi: u8| ScoreEvent {
         inst_idx: 0,
-        part_id: Some(1),
+        lane_id: Some(1),
         offset,
         midi,
         velocity: 0.9,
@@ -209,7 +209,7 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
 fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() {
     let mut rack = RackPatch::default_synth();
     rack.zones[0].voice.voice_mode = VoiceMode::Poly;
-    let score = rack_project(vec![note(1); 16], rack).compile().unwrap();
+    let score = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
     let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
 
     // Live Jam NoteOn produces audio even while transport is stopped!
@@ -237,9 +237,11 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
     wait_until(|| rt.snapshot().absolute_step >= 12);
 
     // Hot-swap score while running.
+    assert!((rt.active_bpm() - 120.0).abs() < 1e-6);
     let mut next = score;
     next.bpm = 140.0;
     rt.replace_project(next).unwrap();
+    wait_until(|| (rt.active_bpm() - 140.0).abs() < 1e-6);
     assert!(rt.transport(TransportIntent::Reset { step: 0 }));
     wait_until(|| {
         let s = rt.snapshot();
@@ -249,8 +251,7 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
 
 #[test]
 fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
-    let mut chord_step = note(1);
-    chord_step.chord = vec![
+    let chord_step = note(0, 1).with_chord(vec![
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 3,
@@ -267,16 +268,8 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
             velocity: 0.7,
             gate: 0.5,
         },
-    ];
-    let mut p = rack_project(
-        vec![
-            chord_step,
-            Step::default(),
-            Step::default(),
-            Step::default(),
-        ],
-        RackPatch::default_synth(),
-    );
+    ]);
+    let mut p = rack_project(4, vec![chord_step], RackPatch::default_synth());
     let mut ret = Channel::new(2, ChannelKind::Return, "Echo");
     ret.inserts.push(EffectDevice::delay(1));
     p.mixer.channels.push(ret);
@@ -284,11 +277,11 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
         target: 2,
         amount: 0.0,
     });
-    // Automate Channel 1 -> Echo return send via first-class ModulationTarget::Send!
-    p.patterns.push(Pattern {
-        id: 2,
-        name: "Echo Send".into(),
-        kind: PatternKind::Values {
+    // Automate Channel 1 -> Echo return send via first-class ParamAddress::Send!
+    p.nodes.push(Node::named(
+        2,
+        "Echo Send",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -303,15 +296,15 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
                 },
             ],
         },
-    });
+    ));
     p.modulations.push(Modulation {
         id: 1,
         name: "Lead Echo Send".into(),
-        target: ModulationTarget::Send {
+        target: ParamAddress::Send {
             channel: ChannelRef::Channel(1),
             target: 2,
         },
-        pattern: 2,
+        node: 2,
     });
 
     let score = p.compile().unwrap();
@@ -331,9 +324,13 @@ fn live_window_stop_at_halts_engine_and_mono_legato_retargets_single_voice() {
     let mut rack = RackPatch::default_synth();
     rack.zones[0].voice.voice_mode = VoiceMode::Mono;
     rack.zones[0].voice.legato = true;
-    let mut score = rack_project(vec![note(1), note(3), note(5), note(7)], rack)
-        .compile()
-        .unwrap();
+    let mut score = rack_project(
+        4,
+        vec![note(0, 1), note(1, 3), note(2, 5), note(3, 7)],
+        rack,
+    )
+    .compile()
+    .unwrap();
     score.live_window = Some(LiveWindow {
         start: 0,
         end: 32,
@@ -573,12 +570,8 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
         flt.vel_amount = 2.8;
     }
     let render_single = |vel: f32| -> f64 {
-        let mut s = note(1);
-        s.velocity = vel;
-        let p = rack_project(
-            vec![s, Step::default(), Step::default(), Step::default()],
-            acid.clone(),
-        );
+        let s = note(0, 1).with_velocity(vel);
+        let p = rack_project(4, vec![s], acid.clone());
         let score = p.compile().unwrap();
         let report = render_measure_report(&score, Vec::new(), 1, 24_000).unwrap();
         report.output.peak[0]
@@ -608,7 +601,7 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
     };
     kit.validate().unwrap();
 
-    let build_kit_project = |steps: Vec<Step>| -> Project {
+    let build_kit_project = |events: Vec<NoteEvent>| -> Project {
         let mut project = Project::empty();
         project.bpm = 128.0;
         project.bars = 1;
@@ -624,25 +617,28 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
             rack: kit.clone(),
             channel: 1,
         });
-        project.patterns.push(Pattern {
-            id: 1,
-            name: "Beat".into(),
-            kind: PatternKind::Notes { steps },
-        });
-        project.parts.push(Part::new(1, "Kit", 1, 1));
-        let mut lane = Lane::new(1, "Drums");
+        project.nodes.push(Node::named(
+            1,
+            "Beat",
+            NodeBody::Notes {
+                length_steps: 16,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(1, "Drums", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         project.lanes.push(lane);
         project
     };
 
     // Full beat with BD, OH, CH (choking OH), SD.
-    let mut steps = vec![Step::default(); 16];
-    steps[0] = note(1); // BD (36)
-    steps[1] = note(11); // OH (46)
-    steps[2] = note(7); // CH (42, choke group 1)
-    steps[4] = note(3); // SD (38)
-    let score = build_kit_project(steps).compile().unwrap();
+    let events = vec![
+        note(0, 1),  // BD (36)
+        note(1, 11), // OH (46)
+        note(2, 7),  // CH (42, choke group 1)
+        note(4, 3),  // SD (38)
+    ];
+    let score = build_kit_project(events).compile().unwrap();
     let report = render_measure_report(&score, Vec::new(), 1, 24_000).unwrap();
     assert!(
         report.output.peak[0] > 0.15,
@@ -652,10 +648,9 @@ fn acid_303_accent_and_drumkit_rack_with_hat_choke_render_cleanly() {
     assert!(report.output.peak[0].is_finite());
 
     // Directly verify choke group 1 silences OH tail after CH triggers!
-    let mut oh_only = vec![Step::default(); 16];
-    oh_only[0] = note(11); // OH at step 0
+    let oh_only = vec![note(0, 11)]; // OH at step 0
     let mut oh_choked = oh_only.clone();
-    oh_choked[1] = note(7); // CH at step 1 chokes OH (128 BPM -> 1 step = ~117 ms)
+    oh_choked.push(note(1, 7)); // CH at step 1 chokes OH (128 BPM -> 1 step = ~117 ms)
 
     let sr = 24_000u32;
     let (_, pcm_ring) = render_schedule_pcm(
@@ -796,21 +791,15 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Ref"));
-    let mut hit = note(1);
-    hit.velocity = 1.0;
-    hit.gate = 4.0;
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Hit".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                hit.clone(),
-                Step::default(),
-                Step::default(),
-                Step::default(),
-            ],
+    let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
+    p.nodes.push(Node::named(
+        1,
+        "Hit",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![hit],
         },
-    });
+    ));
     let mut rack = RackPatch::default_sampler();
     {
         let smp = sampler_mut(&mut rack);
@@ -839,8 +828,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
         rack,
         channel: 1,
     });
-    p.parts.push(Part::new(1, "RefPart", 1, 1));
-    let mut lane = Lane::new(1, "Ref");
+    let mut lane = Lane::new(1, "Ref", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
 
@@ -912,23 +900,16 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
         rack: kit,
         channel: 1,
     });
-    let mut hit = note(1);
-    hit.velocity = 1.0;
-    hit.gate = 4.0;
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Trig".into(),
-        kind: PatternKind::Notes {
-            steps: vec![
-                hit.clone(),
-                Step::default(),
-                Step::default(),
-                Step::default(),
-            ],
+    let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
+    p.nodes.push(Node::named(
+        1,
+        "Trig",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![hit],
         },
-    });
-    p.parts.push(Part::new(1, "KitPart", 1, 10));
-    let mut lane = Lane::new(1, "Kit");
+    ));
+    let mut lane = Lane::new(1, "Kit", 10);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
 
@@ -1016,7 +997,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
 fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     // 1. EndRule::Stop does not insert a 16th-note silence gap when Play resumes.
     let sr = 16_000u32;
-    let mut p = rack_project(vec![note(1); 16], RackPatch::default_synth());
+    let mut p = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
     p.bars = 1;
     p.lanes[0].placements[0].length_steps = 16;
     p.end = EndRule::Stop;
@@ -1044,12 +1025,10 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     mono.zones[0].voice.voice_mode = VoiceMode::Mono;
     mono.zones[0].voice.glide_ms = 0.0;
     mono.zones[0].voice.legato = false;
-    let mut s_order = rack_project(vec![Step::default(); 16], mono)
-        .compile()
-        .unwrap();
+    let mut s_order = rack_project(16, Vec::new(), mono).compile().unwrap();
     let make_ev = |offset: f32, midi: u8| ScoreEvent {
         inst_idx: 0,
-        part_id: Some(1),
+        lane_id: Some(1),
         offset,
         midi,
         velocity: 0.9,
@@ -1079,7 +1058,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     );
 
     // 3. validate_render_schedule when schedule[0].0 > start_step renders all requested steps.
-    let late_score = rack_project(vec![note(1); 16], RackPatch::default_synth())
+    let late_score = rack_project(16, all_notes(16, 1), RackPatch::default_synth())
         .compile()
         .unwrap();
     let (rep_late, _) = render_schedule_pcm(&[(8, &late_score)], 0, 16, Vec::new(), sr).unwrap();
@@ -1096,7 +1075,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         env.release_ms = 800.0;
         env.sustain = 1.0;
     }
-    let mut p_cont = rack_project(vec![note(1); 16], tail_rack);
+    let mut p_cont = rack_project(16, all_notes(16, 1), tail_rack);
     p_cont.bars = 1;
     p_cont.lanes[0].placements[0].length_steps = 16;
     p_cont.end = EndRule::Continue;
@@ -1151,20 +1130,15 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Loop"));
-    let mut hit = note(1);
-    hit.velocity = 1.0;
-    hit.gate = 8.0;
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Hold".into(),
-        kind: PatternKind::Notes {
-            steps: {
-                let mut v = vec![Step::default(); 16];
-                v[0] = hit.clone();
-                v
-            },
+    let hit = note(0, 1).with_velocity(1.0).with_gate(8.0);
+    p.nodes.push(Node::named(
+        1,
+        "Hold",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![hit.clone()],
         },
-    });
+    ));
     let mut rack = RackPatch::default_sampler();
     {
         let smp = sampler_mut(&mut rack);
@@ -1193,8 +1167,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         rack: rack.clone(),
         channel: 1,
     });
-    p.parts.push(Part::new(1, "LoopPart", 1, 1));
-    let mut lane = Lane::new(1, "Loop");
+    let mut lane = Lane::new(1, "Loop", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
 
@@ -1239,12 +1212,9 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     long_proj.bpm = 60.0; // 1 bar = 4 s -> 4 bars = 16 s
     long_proj.bars = 4;
     long_proj.lanes[0].placements[0].length_steps = 64;
-    long_proj.patterns[0].kind = PatternKind::Notes {
-        steps: {
-            let mut v = vec![Step::default(); 64];
-            v[0] = hit;
-            v
-        },
+    long_proj.nodes[0].body = NodeBody::Notes {
+        length_steps: 64,
+        events: vec![hit],
     };
     let mut long_rack = RackPatch::default_sampler();
     {
@@ -1318,19 +1288,18 @@ fn render_stems_skips_audio_channels_under_muted_parent_group() {
         rack: RackPatch::default_synth(),
         channel: 2,
     });
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "P".into(),
-        kind: PatternKind::Notes {
-            steps: vec![note(1); 16],
+    p.nodes.push(Node::named(
+        1,
+        "P",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: all_notes(16, 1),
         },
-    });
-    p.parts.push(Part::new(1, "PA", 1, 1));
-    p.parts.push(Part::new(2, "PB", 1, 2));
-    let mut l1 = Lane::new(1, "A");
+    ));
+    let mut l1 = Lane::new(1, "A", 1);
     l1.placements.push(Placement::new(1, 1, 0, 16));
-    let mut l2 = Lane::new(2, "B");
-    l2.placements.push(Placement::new(2, 2, 0, 16));
+    let mut l2 = Lane::new(2, "B", 2);
+    l2.placements.push(Placement::new(2, 1, 0, 16));
     p.lanes = vec![l1, l2];
 
     let mut flags = cadence_core::mixer::LiveFlags::default();
@@ -1419,23 +1388,18 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
         channel: 1,
     });
     // Loud hit on bar 1 only, followed by >2.5s of quiet/silence so 1.5s live hold decays!
-    let mut steps = vec![Step::default(); 32];
-    for step in steps.iter_mut().take(4) {
-        *step = Step {
-            active: true,
-            pitch: cadence_core::music::Pitch::degree(1),
-            velocity: 1.0,
-            gate: 0.9,
-            ..Step::default()
-        };
-    }
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Burst".into(),
-        kind: PatternKind::Notes { steps },
-    });
-    p.parts.push(Part::new(1, "BurstPart", 1, 1));
-    let mut lane = Lane::new(1, "Lead");
+    let events: Vec<NoteEvent> = (0..4u32)
+        .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
+        .collect();
+    p.nodes.push(Node::named(
+        1,
+        "Burst",
+        NodeBody::Notes {
+            length_steps: 32,
+            events,
+        },
+    ));
+    let mut lane = Lane::new(1, "Lead", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes = vec![lane];
 
@@ -1607,18 +1571,19 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.mixer
         .channels
         .push(Channel::new(1, ChannelKind::Audio, "Smp"));
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Hit".into(),
-        kind: PatternKind::Notes {
-            steps: vec![note(1), Step::default(), Step::default(), Step::default()],
+    p.nodes.push(Node::named(
+        1,
+        "Hit",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![note(0, 1)],
         },
-    });
+    ));
     // Per-hit P-lock on Filter.Cutoff (locks cutoff at ~500 Hz) and Zone.Pan (-0.5).
-    p.patterns.push(Pattern {
-        id: 2,
-        name: "CutLock".into(),
-        kind: PatternKind::Values {
+    p.nodes.push(Node::named(
+        2,
+        "CutLock",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1627,11 +1592,11 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: ModuleParam::Cutoff.normalize(500.0),
             }],
         },
-    });
-    p.patterns.push(Pattern {
-        id: 5,
-        name: "ZonePanLock".into(),
-        kind: PatternKind::Values {
+    ));
+    p.nodes.push(Node::named(
+        5,
+        "ZonePanLock",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1640,14 +1605,14 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: ZoneParam::Pan.normalize(-0.5),
             }],
         },
-    });
+    ));
     // Continuous modulation trying to push Cutoff -> 12 kHz (must lose to P-lock!),
     // Resonance -> 0.6 (unlocked -> must win!), Zone.Pan -> +0.8 (must lose to P-lock!),
     // and Rack.Gain -> +3 dB (unlocked -> must win!).
-    p.patterns.push(Pattern {
-        id: 3,
-        name: "CutMod".into(),
-        kind: PatternKind::Values {
+    p.nodes.push(Node::named(
+        3,
+        "CutMod",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1656,11 +1621,11 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: ModuleParam::Cutoff.normalize(12_000.0),
             }],
         },
-    });
-    p.patterns.push(Pattern {
-        id: 4,
-        name: "ResMod".into(),
-        kind: PatternKind::Values {
+    ));
+    p.nodes.push(Node::named(
+        4,
+        "ResMod",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1669,11 +1634,11 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: ModuleParam::Resonance.normalize(0.6),
             }],
         },
-    });
-    p.patterns.push(Pattern {
-        id: 6,
-        name: "ZonePanMod".into(),
-        kind: PatternKind::Values {
+    ));
+    p.nodes.push(Node::named(
+        6,
+        "ZonePanMod",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1682,11 +1647,11 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: ZoneParam::Pan.normalize(0.8),
             }],
         },
-    });
-    p.patterns.push(Pattern {
-        id: 7,
-        name: "RackGainMod".into(),
-        kind: PatternKind::Values {
+    ));
+    p.nodes.push(Node::named(
+        7,
+        "RackGainMod",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -1695,7 +1660,41 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
                 value: RackParam::Gain.normalize(3.0),
             }],
         },
-    });
+    ));
+    // Chain three per-note Control transforms resolved via the Rack's panel_pins.
+    p.nodes.push(Node::new(
+        10,
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "FltCut".into(),
+            },
+            bypassed: false,
+            main: 1,
+            side: vec![2],
+        },
+    ));
+    p.nodes.push(Node::new(
+        11,
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "ZonePan".into(),
+            },
+            bypassed: false,
+            main: 10,
+            side: vec![5],
+        },
+    ));
+    p.nodes.push(Node::new(
+        12,
+        NodeBody::Apply {
+            op: TransformOp::Control {
+                target: "Cable1".into(),
+            },
+            bypassed: false,
+            main: 11,
+            side: vec![5],
+        },
+    ));
 
     let mut rack = RackPatch::default_sampler();
     {
@@ -1709,6 +1708,11 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         flt.resonance = 0.1;
     }
     out_mut(&mut rack, 5).pan = -0.25;
+    rack.panel_pins = vec![
+        PanelPin::module(1, 2, ModuleParam::Cutoff, "FltCut"),
+        PanelPin::zone(1, ZoneParam::Pan, "ZonePan"),
+        PanelPin::cable(1, 1, "Cable1"),
+    ];
 
     p.instruments.push(InstrumentInstance {
         id: 1,
@@ -1716,78 +1720,49 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         rack,
         channel: 1,
     });
-    let mut part = Part::new(1, "HitPart", 1, 1);
-    part.parameter_links.push(ParameterLink {
-        target: InstrumentParam::Module {
+    p.modulations.push(Modulation {
+        id: 1,
+        name: "CutMod".into(),
+        target: ParamAddress::Module {
+            instrument: 1,
             zone: 1,
             module: 2,
             param: ModuleParam::Cutoff,
         },
-        pattern: 2,
-    });
-    part.parameter_links.push(ParameterLink {
-        target: InstrumentParam::Zone {
-            zone: 1,
-            param: ZoneParam::Pan,
-        },
-        pattern: 5,
-    });
-    part.parameter_links.push(ParameterLink {
-        target: InstrumentParam::Cable { zone: 1, cable: 1 },
-        pattern: 5,
-    });
-    p.parts.push(part);
-    p.modulations.push(Modulation {
-        id: 1,
-        name: "CutMod".into(),
-        target: ModulationTarget::Instrument {
-            instrument: 1,
-            parameter: InstrumentParam::Module {
-                zone: 1,
-                module: 2,
-                param: ModuleParam::Cutoff,
-            },
-        },
-        pattern: 3,
+        node: 3,
     });
     p.modulations.push(Modulation {
         id: 2,
         name: "ResMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Module {
             instrument: 1,
-            parameter: InstrumentParam::Module {
-                zone: 1,
-                module: 2,
-                param: ModuleParam::Resonance,
-            },
+            zone: 1,
+            module: 2,
+            param: ModuleParam::Resonance,
         },
-        pattern: 4,
+        node: 4,
     });
     p.modulations.push(Modulation {
         id: 3,
         name: "ZonePanMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Zone {
             instrument: 1,
-            parameter: InstrumentParam::Zone {
-                zone: 1,
-                param: ZoneParam::Pan,
-            },
+            zone: 1,
+            param: ZoneParam::Pan,
         },
-        pattern: 6,
+        node: 6,
     });
     p.modulations.push(Modulation {
         id: 4,
         name: "RackGainMod".into(),
-        target: ModulationTarget::Instrument {
+        target: ParamAddress::Rack {
             instrument: 1,
-            parameter: InstrumentParam::Rack {
-                param: RackParam::Gain,
-            },
+            param: RackParam::Gain,
         },
-        pattern: 7,
+        node: 7,
     });
-    let mut lane = Lane::new(1, "Smp");
-    lane.placements.push(Placement::new(1, 1, 0, 32));
+    let mut lane = Lane::new(1, "Smp", 1);
+    lane.placements.push(Placement::new(1, 12, 0, 32));
     p.lanes = vec![lane];
 
     let score = p.compile().unwrap();
@@ -1886,7 +1861,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
         env.sustain = 1.0;
         env.release_ms = 200.0;
     }
-    let mut p = rack_project(vec![note(1); 16], rack);
+    let mut p = rack_project(16, all_notes(16, 1), rack);
     p.mixer.master.inserts.push(EffectDevice {
         id: 10,
         name: "Delay".into(),
@@ -2122,7 +2097,7 @@ fn render_output_slice_handles_odd_block_sizes_mono_downmix_and_multichannel_zer
     let sr = 48_000u32;
     let mut rack = RackPatch::default_synth();
     rack.pan = -0.5;
-    let score = rack_project(vec![note(1); 16], rack).compile().unwrap();
+    let score = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
 
     // 1. Variable & odd block sizes (32, 64, 137, 512, 2048) stay finite and track buffer_frames.
     let shared = Shared::new_arc();
@@ -2300,13 +2275,14 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         }),
     });
 
-    p.patterns.push(Pattern {
-        id: 1,
-        name: "Notes".into(),
-        kind: PatternKind::Notes {
-            steps: vec![note(1), Step::default(), note(5), Step::default()],
+    p.nodes.push(Node::named(
+        1,
+        "Notes",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![note(0, 1), note(2, 5)],
         },
-    });
+    ));
     let mut smp_rack = RackPatch::default_sampler();
     {
         let smp = sampler_mut(&mut smp_rack);
@@ -2325,12 +2301,10 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         rack: smp_rack,
         channel: 2,
     });
-    p.parts.push(Part::new(1, "LeadPart", 1, 1));
-    p.parts.push(Part::new(2, "HitPart", 1, 2));
-    let mut l1 = Lane::new(1, "Lead");
+    let mut l1 = Lane::new(1, "Lead", 1);
     l1.placements.push(Placement::new(1, 1, 0, 32));
-    let mut l2 = Lane::new(2, "Hit");
-    l2.placements.push(Placement::new(2, 2, 0, 32));
+    let mut l2 = Lane::new(2, "Hit", 2);
+    l2.placements.push(Placement::new(2, 1, 0, 32));
     p.lanes = vec![l1, l2];
 
     let score = p.compile().unwrap();
@@ -2426,7 +2400,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
             env.release_ms = 5.0;
         }
     }
-    let score = rack_project(vec![note(1); 16], fast_release_synth)
+    let score = rack_project(16, all_notes(16, 1), fast_release_synth)
         .compile()
         .unwrap();
     let inst_id = score.instruments[0].id;
@@ -2472,7 +2446,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     dense.events = (0..total_events)
         .map(|i| ScoreEvent {
             inst_idx: 0,
-            part_id: Some(1),
+            lane_id: Some(1),
             offset: 0.25 + (i as f32 * 0.001).min(0.6),
             midi: 60,
             velocity: 0.8,
@@ -2486,14 +2460,21 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     dense.step_ranges[0] = (0, total_events as u32);
     let mut scheduler = StepScheduler::new();
     let overflows = AtomicU64::new(0);
-    scheduler.schedule_step(&dense, 0, 48_000.0, &overflows, |_, _, _, _| {});
+    scheduler.schedule_step(
+        &dense,
+        0,
+        dense.step_seconds(),
+        48_000.0,
+        &overflows,
+        |_, _, _, _| {},
+    );
     assert_eq!(scheduler.pending_count(), SUB_EVENT_QUEUE);
     assert_eq!(overflows.load(Ordering::Relaxed), overflow_extra as u64);
 }
 
 #[test]
 fn audio_tap_handle_overflow_tracks_dropped_frames_and_recovers() {
-    let score = rack_project(vec![note(1); 16], RackPatch::default_synth())
+    let score = rack_project(16, all_notes(16, 1), RackPatch::default_synth())
         .compile()
         .unwrap();
     let shared = Shared::new_arc();
@@ -2536,7 +2517,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     use std::sync::atomic::AtomicU64;
 
     let sr = 16_000.0; // 120 BPM -> 1 step = 0.125 s = 2000 frames exact.
-    let mut p = rack_project(vec![Step::default(); 16], RackPatch::default_synth());
+    let mut p = rack_project(16, Vec::new(), RackPatch::default_synth());
     p.instruments.push(InstrumentInstance {
         id: 2,
         name: "Bass".into(),
@@ -2546,7 +2527,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     let mut score = p.compile().unwrap();
     let make_ev = |inst_idx: u8, offset: f32, midi: u8| ScoreEvent {
         inst_idx,
-        part_id: Some(1),
+        lane_id: Some(1),
         offset,
         midi,
         velocity: 0.85,
@@ -2571,9 +2552,16 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
 
     let overflows = AtomicU64::new(0);
     let mut immediate_count = 0usize;
-    scheduler.schedule_step(&score, 0, sr, &overflows, |_, _, _, _| {
-        immediate_count += 1;
-    });
+    scheduler.schedule_step(
+        &score,
+        0,
+        score.step_seconds(),
+        sr,
+        &overflows,
+        |_, _, _, _| {
+            immediate_count += 1;
+        },
+    );
     assert_eq!(immediate_count, 0);
     assert_eq!(overflows.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.pending_count(), 4);
@@ -2606,7 +2594,14 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     );
 
     // clear_pending / seek / reset restore exact O(1) idle invariants.
-    scheduler.schedule_step(&score, 0, sr, &overflows, |_, _, _, _| {});
+    scheduler.schedule_step(
+        &score,
+        0,
+        score.step_seconds(),
+        sr,
+        &overflows,
+        |_, _, _, _| {},
+    );
     assert_eq!(scheduler.pending_count(), 4);
     scheduler.seek(4);
     assert_eq!(scheduler.pending_count(), 0);
@@ -2690,7 +2685,7 @@ fn buffer_size_clamping_device_matching_inventory_panic_silence_and_change_summa
 
     // 4. Silent runtime start_with_config, inventory, active_request, detect_device_change,
     // panic_silence, and non-destructive reconfigure_device error handling.
-    let score = rack_project(vec![note(1); 16], RackPatch::default_synth())
+    let score = rack_project(16, all_notes(16, 1), RackPatch::default_synth())
         .compile()
         .unwrap();
     let inst_id = score.instruments[0].id;
@@ -3139,7 +3134,7 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     // 120 BPM @ 16 kHz -> 16th step = 2000 frames exact.
     let sr = 16_000_u32;
     let frames_per_step = 2000_usize;
-    let score = rack_project(vec![Step::default(); 16], RackPatch::default_synth())
+    let score = rack_project(16, Vec::new(), RackPatch::default_synth())
         .compile()
         .unwrap();
     let shared = Shared::new_arc();
@@ -3338,14 +3333,8 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
         };
 
         let render_rms = |rack_cutoff: f32| -> (f64, bool) {
-            let held = Step {
-                active: true,
-                pitch: cadence_core::music::Pitch::degree(1),
-                velocity: 1.0,
-                gate: 1.0,
-                ..Step::default()
-            };
-            let mut p = rack_project(vec![held], make_rack(rack_cutoff));
+            let held = NoteEvent::degree(0, 1).with_velocity(1.0).with_gate(1.0);
+            let mut p = rack_project(1, vec![held], make_rack(rack_cutoff));
             p.bars = 1;
             p.lanes[0].placements[0].length_steps = 16;
             let score = p.compile().unwrap();
@@ -3407,15 +3396,9 @@ fn mono_portamento_glides_across_detached_rests_after_voice_retirement_and_clear
     env.sustain = 0.8;
     env.release_ms = 15.0;
 
-    let mut n1 = note(1);
-    n1.gate = 0.25;
-    let mut n2 = note(8); // +1 octave above degree 1
-    n2.gate = 0.75;
-    let mut steps = vec![Step::default(); 16];
-    steps[0] = n1;
-    steps[8] = n2;
-
-    let score = rack_project(steps, rack).compile().unwrap();
+    let n1 = note(0, 1).with_gate(0.25);
+    let n2 = note(8, 8).with_gate(0.75); // +1 octave above degree 1
+    let score = rack_project(16, vec![n1, n2], rack).compile().unwrap();
     let shared = Shared::new_arc();
     shared.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
@@ -3501,7 +3484,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
     // 2. CallbackWatchdog EMA step response stays sample-rate- and buffer-size-invariant
     //    between 48 kHz / 512 frames and 192 kHz / 64 frames (120 ms tau -> ~63.2% at 120 ms).
     let measure_step_ema = |sr: u32, frames: usize| -> f32 {
-        let score = rack_project(vec![Step::default(); 16], RackPatch::default_synth())
+        let score = rack_project(16, Vec::new(), RackPatch::default_synth())
             .compile()
             .unwrap();
         let shared = Shared::new_arc();
@@ -3557,7 +3540,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
     //    Also verify 192 kHz overload fade-out ramps smoothly over ~512 frames with zero heap ops.
     let mut rack = RackPatch::default_synth();
     amp_env_mut(&mut rack).sustain = 1.0;
-    let score_192 = rack_project(vec![note(1); 16], rack).compile().unwrap();
+    let score_192 = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
     let shared_192 = Shared::new_arc();
     shared_192.playing.store(true, Ordering::Release);
     let mut eng_192 = Engine::new(
@@ -3650,7 +3633,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
     //    on Engine::new and on every live adopt(), feeding round_trip_latency_ms across sample rates.
     for sr in [44_100u32, 48_000, 96_000, 192_000] {
         let lookahead = limiter_lookahead_frames(f64::from(sr)) as u32;
-        let mut p = rack_project(vec![Step::default(); 16], RackPatch::default_synth());
+        let mut p = rack_project(16, Vec::new(), RackPatch::default_synth());
         let dry_score = p.compile().unwrap();
         let sh = Shared::new_arc();
         sh.buffer_frames.store(512, Ordering::Release);
@@ -3692,7 +3675,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
         (96_000, 512, 15),
         (192_000, 1024, 31),
     ] {
-        let score = rack_project(vec![Step::default(); 16], RackPatch::default_synth())
+        let score = rack_project(16, Vec::new(), RackPatch::default_synth())
             .compile()
             .unwrap();
         let sh = Shared::new_arc();
@@ -3730,7 +3713,7 @@ fn mono_dac_downmix_sums_before_clamping_and_master_meters_live_monitor() {
     use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 
     let sr = 48_000u32;
-    let score = rack_project(vec![Step::default(); 16], RackPatch::default_synth())
+    let score = rack_project(16, Vec::new(), RackPatch::default_synth())
         .compile()
         .unwrap();
 
@@ -3931,6 +3914,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         project: &score,
         samples: &samples,
         sample_rate: sr_f,
+        bpm: score.bpm,
         rendered_frames: 0,
     };
 
@@ -4240,7 +4224,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
         LimiterPatch, ReverbPatch,
     };
 
-    let base_proj = rack_project(vec![note(1); 16], RackPatch::default_synth());
+    let base_proj = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
     let base_score = base_proj.compile().unwrap();
     let rt = AudioRuntime::start_with_samples(base_score, Vec::new(), true).unwrap();
     let sr = rt.sample_rate();
@@ -4311,7 +4295,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
 
     // Rapid boundary project reload followed immediately by a non-boundary knob edit while
     // the boundary load may still be queued: must carry forward both sample bank and fresh FX!
-    let mut reload_proj = rack_project(vec![note(1); 16], RackPatch::default_sampler());
+    let mut reload_proj = rack_project(16, all_notes(16, 1), RackPatch::default_sampler());
     {
         let smp = sampler_mut(&mut reload_proj.instruments[0].rack);
         smp.path = Some("./test.wav".into());
@@ -4386,7 +4370,7 @@ fn reconfigure_preserves_transport_step_inside_live_window_and_resumes_audible_p
     use cadence_core::material::LIVE_RING_STEPS;
     use cadence_core::mixer::LiveFlags;
 
-    let proj = rack_project(vec![note(1); 16], RackPatch::default_synth());
+    let proj = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
     let flags = LiveFlags::default();
     let mut perf = Performance::new(&proj);
 
@@ -4576,15 +4560,8 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
 
     // Step 0 plays a short staccato note (0.4 steps = 50 ms at 120 BPM + 10 ms release),
     // followed by 7.6 steps (~950 ms) of silence.
-    let mut steps = vec![Step::default(); 8];
-    steps[0] = Step {
-        active: true,
-        pitch: cadence_core::music::Pitch::degree(-7),
-        velocity: 1.0,
-        gate: 0.4,
-        ..Step::default()
-    };
-    let mut proj = rack_project(steps, bass_rack);
+    let staccato = NoteEvent::degree(0, -7).with_velocity(1.0).with_gate(0.4);
+    let mut proj = rack_project(8, vec![staccato], bass_rack);
     proj.mixer
         .channels
         .push(Channel::new(2, ChannelKind::Audio, "Idle"));
@@ -4609,17 +4586,10 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
 
     let read_chronological_track = |track_idx: usize| -> Vec<f32> {
-        let end =
-            shared.track_wave_write.load(Ordering::Acquire) % crate::audio::shared::WAVE_SAMPLES;
-        (0..crate::audio::shared::WAVE_SAMPLES)
-            .map(|i| {
-                f32::from_bits(
-                    shared.track_waveform[track_idx]
-                        [(end + i) % crate::audio::shared::WAVE_SAMPLES]
-                        .load(Ordering::Relaxed),
-                )
-            })
-            .collect()
+        let end = shared.track_wave_write.load(Ordering::Acquire);
+        let mut out = vec![0.0_f32; crate::audio::shared::WAVE_SAMPLES];
+        Shared::read_wave_ring(&shared.track_waveform[track_idx], end, &mut out);
+        out
     };
 
     // (a1) Active audio: render 24 * 64 = 1536 frames (~32 ms into active step 0).
@@ -4757,5 +4727,488 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     assert!(
         observed_chronological_decay,
         "AudioRuntime::snapshot().track_waveform(bass_id) must order samples chronologically (older peak before newer silence)"
+    );
+}
+
+#[test]
+fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc() {
+    use cadence_core::material::{ConductorSlots, Section, SectionInstance};
+    use cadence_core::mixer::{DelayMode, DelayPatch, EffectKind};
+    use cadence_core::rack::{LfoModule, LfoShape};
+
+    // At 16 kHz:
+    // - Bar 1 (steps 0..16) @ 120 BPM: 1 step = 0.125 s = 2000 frames exact -> 32_000 frames.
+    // - Bar 2 (steps 16..32) @ 150 BPM: 1 step = 0.100 s = 1600 frames exact -> 25_600 frames.
+    // Total = 57_600 frames exact (vs 64_000 frames if constant 120 BPM).
+    let sr = 16_000u32;
+    let fast_section = Section {
+        id: 1,
+        name: "Fast".into(),
+        length_steps: 16,
+        conductor: ConductorSlots {
+            tempo: Some(150.0),
+            ..ConductorSlots::default()
+        },
+        values: Vec::new(),
+        items: Vec::new(),
+    };
+
+    // Crisp percussive synth so onset and delay echo frames are razor-sharp.
+    let mut perc_rack = RackPatch::default_synth();
+    {
+        let env = amp_env_mut(&mut perc_rack);
+        env.attack_ms = 0.2;
+        env.decay_ms = 12.0;
+        env.sustain = 0.0;
+        env.release_ms = 5.0;
+    }
+
+    // 1. Offline WAV schedule & frame timing across 120 -> 150 BPM section boundary
+    //    (including downbeats AND a fractional sub-step offset inside the 150 BPM bar).
+    let onset_events = vec![
+        note(0, 1).with_velocity(0.95).with_gate(0.2),
+        note(4, 1).with_velocity(0.95).with_gate(0.2),
+        note(16, 1).with_velocity(0.95).with_gate(0.2),
+        note(20, 1).with_velocity(0.95).with_gate(0.2),
+        note(24, 1)
+            .with_offset(0.5)
+            .with_velocity(0.95)
+            .with_gate(0.2),
+    ];
+    let mut onset_proj = rack_project(32, onset_events, perc_rack.clone());
+    onset_proj.sections.push(fast_section.clone());
+    onset_proj.instances.push(SectionInstance::new(1, 1, 16));
+    let onset_score = onset_proj.compile().unwrap();
+    assert_eq!(onset_score.step_bpm.len(), 32);
+    assert!((onset_score.bpm_at(0) - 120.0).abs() < 1e-6);
+    assert!((onset_score.bpm_at(16) - 150.0).abs() < 1e-6);
+
+    let (report, frames) =
+        render_schedule_f32(&[(0, &onset_score)], 0, 32, Vec::new(), sr).unwrap();
+    assert_eq!(
+        report.frames, 57_600,
+        "2-bar render (120 -> 150 BPM) must total 32_000 + 25_600 = 57_600 frames"
+    );
+    assert_eq!(frames.len(), 57_600);
+
+    let first_onset_in = |start: usize, end: usize| -> Option<usize> {
+        (start..end).find(|&i| frames[i][0].abs().max(frames[i][1].abs()) > 0.02)
+    };
+    let max_in = |start: usize, end: usize| -> f32 {
+        frames[start..end]
+            .iter()
+            .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()))
+    };
+    let step4_onset = first_onset_in(7_900, 8_100).expect("step 4 onset");
+    let step16_onset = first_onset_in(31_900, 32_100).expect("step 16 onset");
+    let step20_onset = first_onset_in(38_300, 38_500).expect("step 20 onset at 150 BPM");
+    let step24_half_onset =
+        first_onset_in(45_500, 45_700).expect("step 24 + 0.5 offset onset at 150 BPM");
+    assert!(
+        step4_onset.abs_diff(8_000) <= 2,
+        "step 4 @ 120 BPM expected near frame 8000, got {step4_onset}"
+    );
+    assert!(
+        step16_onset.abs_diff(32_000) <= 2,
+        "step 16 boundary expected near frame 32000, got {step16_onset}"
+    );
+    assert!(
+        step20_onset.abs_diff(38_400) <= 2,
+        "step 20 @ 150 BPM expected near frame 38400 (not 40000), got {step20_onset}"
+    );
+    assert!(
+        max_in(39_900, 40_100) < 0.005,
+        "frame 40000 (old 120 BPM grid) must be silent after tempo shifted to 150 BPM"
+    );
+    assert!(
+        step24_half_onset.abs_diff(45_600) <= 2,
+        "step 24 + 0.5 @ 150 BPM expected near frame 45600, got {step24_half_onset}"
+    );
+
+    // 2. Tempo-synced Delay (100% wet, 2-step echo) updates tap time from 4000 -> 3200 frames
+    //    across the 120 -> 150 BPM boundary with zero RT heap allocations!
+    let delay_events = vec![
+        note(0, 1).with_velocity(0.95).with_gate(0.2), // frame 0 -> 120 BPM 2-step echo at 4_000
+        note(18, 1).with_velocity(0.95).with_gate(0.2), // frame 35_200 -> 150 BPM 2-step echo at 38_400 (not 39_200!)
+    ];
+    let mut delay_proj = rack_project(32, delay_events, perc_rack);
+    delay_proj.mixer.channels[0].inserts.push(EffectDevice {
+        id: 501,
+        name: "SyncDelay".into(),
+        bypassed: false,
+        kind: EffectKind::Delay(DelayPatch {
+            mode: DelayMode::Stereo,
+            steps: 2.0,
+            feedback: 0.0,
+            mix: 1.0,
+        }),
+    });
+    delay_proj.sections.push(fast_section.clone());
+    delay_proj.instances.push(SectionInstance::new(1, 1, 16));
+    let delay_score = delay_proj.compile().unwrap();
+
+    let shared_delay = Shared::new_arc();
+    shared_delay.playing.store(true, Ordering::Release);
+    let mut delay_engine = Engine::new(delay_score, Vec::new(), sr, Arc::clone(&shared_delay));
+    let mut delay_out = vec![[0.0_f32; 2]; 57_600];
+    let mut bpm_at_bar1 = 0.0_f64;
+    let mut bpm_at_bar2 = 0.0_f64;
+    crate::mix_engine::tests::assert_no_heap_operations(|| {
+        let mut pos = 0usize;
+        while pos < delay_out.len() {
+            let chunk = (delay_out.len() - pos).min(64);
+            delay_engine.render_block(&mut delay_out[pos..pos + chunk]);
+            if pos == 1_024 {
+                bpm_at_bar1 = f64::from_bits(shared_delay.active_bpm_bits.load(Ordering::Acquire));
+            }
+            if pos == 33_024 {
+                bpm_at_bar2 = f64::from_bits(shared_delay.active_bpm_bits.load(Ordering::Acquire));
+            }
+            pos += chunk;
+        }
+    });
+    assert!(
+        (bpm_at_bar1 - 120.0).abs() < 1e-6 && (bpm_at_bar2 - 150.0).abs() < 1e-6,
+        "active_bpm telemetry must follow section tempo: bar1={bpm_at_bar1}, bar2={bpm_at_bar2}"
+    );
+    let delay_onset_in = |start: usize, end: usize| -> Option<usize> {
+        (start..end).find(|&i| delay_out[i][0].abs().max(delay_out[i][1].abs()) > 0.02)
+    };
+    let delay_max_in = |start: usize, end: usize| -> f32 {
+        delay_out[start..end]
+            .iter()
+            .fold(0.0_f32, |acc, f| acc.max(f[0].abs()).max(f[1].abs()))
+    };
+    let echo1 = delay_onset_in(3_900, 4_100).expect("120 BPM 2-step echo at frame 4000");
+    let echo2 = delay_onset_in(38_300, 38_500).expect("150 BPM 2-step echo at frame 38400");
+    assert!(
+        echo1.abs_diff(4_000) <= 4,
+        "120 BPM 2-step delay echo expected near frame 4000, got {echo1}"
+    );
+    assert!(
+        echo2.abs_diff(38_400) <= 4,
+        "150 BPM 2-step delay echo expected near frame 38400, got {echo2}"
+    );
+    assert!(
+        delay_max_in(39_100, 39_400) < 0.005,
+        "old 120 BPM echo slot (frame 39200) must stay quiet after tempo shifted to 150 BPM"
+    );
+
+    // 3. Tempo-synced LfoNode inside a single continuous ringing voice accelerates smoothly
+    //    from 8 Hz (120 BPM, 1-step square LFO) to 10 Hz (150 BPM) with zero RT allocations!
+    let lfo_rack = RackPatch {
+        kit_name: String::new(),
+        zones: vec![RackZone {
+            id: 1,
+            name: "SyncedLfo".into(),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: 60,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            voice: VoiceSettings::default(),
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Carrier",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 1_000.0,
+                        level: 0.8,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "SyncLfo",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 1.0,
+                        sync: true,
+                        division_steps: 1.0,
+                        retrigger: true,
+                        bipolar: false,
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "GateVca",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 1.0,
+                        bias: 0.0,
+                    }),
+                ),
+                RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![
+                PatchCable::new(1, 1, 3, InPort::In, 1.0),
+                PatchCable::new(2, 2, 3, InPort::Cv, 1.0),
+                PatchCable::new(3, 3, 4, InPort::In, 1.0),
+            ],
+        }],
+        gain_db: 0.0,
+        pan: 0.0,
+        tune_semitones: 0.0,
+        cutoff_hz: 20_000.0,
+        resonance: 0.0,
+        panel_pins: Vec::new(),
+    };
+    let held_note = note(0, 1).with_velocity(1.0).with_gate(32.0);
+    let mut lfo_proj = rack_project(32, vec![held_note], lfo_rack);
+    lfo_proj.sections.push(fast_section);
+    lfo_proj.instances.push(SectionInstance::new(1, 1, 16));
+    let lfo_score = lfo_proj.compile().unwrap();
+
+    let shared_lfo = Shared::new_arc();
+    shared_lfo.playing.store(true, Ordering::Release);
+    let mut lfo_engine = Engine::new(lfo_score, Vec::new(), sr, Arc::clone(&shared_lfo));
+    let mut lfo_out = vec![[0.0_f32; 2]; 57_600];
+    crate::mix_engine::tests::assert_no_heap_operations(|| {
+        let mut pos = 0usize;
+        while pos < lfo_out.len() {
+            let chunk = (lfo_out.len() - pos).min(64);
+            lfo_engine.render_block(&mut lfo_out[pos..pos + chunk]);
+            pos += chunk;
+        }
+    });
+
+    // Count rising gate edges (OFF -> ON across 64-frame RMS windows) over equal 1.0 s spans:
+    // - Bar 1 (frames 4_000..20_000, 1.0 s @ 120 BPM): 8.0 Hz -> 8 cycles!
+    // - Bar 2 (frames 36_000..52_000, 1.0 s @ 150 BPM): 10.0 Hz -> 10 cycles!
+    let count_lfo_edges = |start: usize, len: usize| -> usize {
+        let win = 64usize;
+        let mut prev_on = false;
+        let mut edges = 0usize;
+        let mut i = start;
+        while i + win <= start + len {
+            let peak = lfo_out[i..i + win]
+                .iter()
+                .fold(0.0_f32, |acc, f| acc.max(f[0].abs()));
+            let on = peak > 0.1;
+            if on && !prev_on {
+                edges += 1;
+            }
+            prev_on = on;
+            i += win;
+        }
+        edges
+    };
+    let bar1_cycles = count_lfo_edges(4_000, 16_000);
+    let bar2_cycles = count_lfo_edges(36_000, 16_000);
+    assert_eq!(
+        bar1_cycles, 8,
+        "synced 1-step LFO must run at 8 Hz during 120 BPM bar 1, got {bar1_cycles} cycles/s"
+    );
+    assert_eq!(
+        bar2_cycles, 10,
+        "same ringing voice's synced LFO must accelerate to 10 Hz during 150 BPM bar 2, got {bar2_cycles} cycles/s"
+    );
+}
+
+#[test]
+fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instrument() {
+    use cadence_core::mixer::Duck;
+
+    // 120 BPM @ 16 kHz -> 1 step = 2000 frames (125 ms).
+    // Two lanes (`KickLane` = id 1, `HatLane` = id 2) share Instrument 1 ("SharedKit").
+    // Only `KickLane` (id 1) drives the sidechain Duck on Instrument 2's Channel 2 ("Pad")!
+    let sr = 16_000u32;
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    p.bars = 1;
+    p.end = EndRule::Loop;
+    p.mixer.master.strip.gain = 1.0;
+
+    // Silence Channel 1 strip gain so Master output reflects strictly Channel 2 ("Pad"),
+    // while Instrument 1 still triggers every score event and its lane duck triggers.
+    let mut ch_kit = Channel::new(1, ChannelKind::Audio, "Kit");
+    ch_kit.strip.gain = 0.0;
+    let ch_pad = Channel::new(2, ChannelKind::Audio, "Pad");
+    p.mixer.channels = vec![ch_kit, ch_pad];
+
+    let pad_rack = RackPatch {
+        kit_name: String::new(),
+        zones: vec![RackZone {
+            id: 1,
+            name: "SteadyPad".into(),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: 60,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            voice: VoiceSettings::default(),
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Osc",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 400.0,
+                        level: 0.8,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+        }],
+        gain_db: 0.0,
+        pan: 0.0,
+        tune_semitones: 0.0,
+        cutoff_hz: 20_000.0,
+        resonance: 0.0,
+        panel_pins: Vec::new(),
+    };
+    p.instruments = vec![
+        InstrumentInstance {
+            id: 1,
+            name: "SharedKit".into(),
+            rack: RackPatch::default_synth(),
+            channel: 1,
+        },
+        InstrumentInstance {
+            id: 2,
+            name: "Pad".into(),
+            rack: pad_rack,
+            channel: 2,
+        },
+    ];
+
+    // Node 1 (KickLane): downbeats at steps 0, 8 AND a sub-step hit at step 14 + offset 0.5!
+    // Node 2 (HatLane, sharing Instrument 1): hits at steps 4, 12 — must NOT trigger the duck!
+    // Node 3 (PadLane, Instrument 2): continuous steady tone across the whole bar.
+    p.nodes = vec![
+        Node::named(
+            1,
+            "KickHits",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    NoteEvent::midi(0, drum_midi::BD).with_velocity(0.95),
+                    NoteEvent::midi(8, drum_midi::BD).with_velocity(0.95),
+                    NoteEvent::midi(14, drum_midi::BD)
+                        .with_offset(0.5)
+                        .with_velocity(0.95),
+                ],
+            },
+        ),
+        Node::named(
+            2,
+            "HatHits",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![
+                    NoteEvent::midi(4, drum_midi::CH).with_velocity(0.9),
+                    NoteEvent::midi(12, drum_midi::CH).with_velocity(0.9),
+                ],
+            },
+        ),
+        Node::named(
+            3,
+            "PadHold",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::midi(0, 60).with_velocity(1.0).with_gate(16.0)],
+            },
+        ),
+    ];
+
+    let mut kick_lane = Lane::new(1, "KickLane", 1);
+    kick_lane.placements.push(Placement::new(1, 1, 0, 16));
+    let mut hat_lane = Lane::new(2, "HatLane", 1);
+    hat_lane.placements.push(Placement::new(2, 2, 0, 16));
+    let mut pad_lane = Lane::new(3, "PadLane", 2);
+    pad_lane.placements.push(Placement::new(3, 3, 0, 16));
+    p.lanes = vec![kick_lane, hat_lane, pad_lane];
+
+    p.ducks.push(Duck {
+        id: 1,
+        name: "KickDuckPad".into(),
+        source_lane: 1,
+        target: ChannelRef::Channel(2),
+        depth: 0.85,
+        recovery_ms: 80.0,
+    });
+
+    let score = p.compile().unwrap();
+    // Confirm both lanes compiled onto inst_idx 0 with distinct lane_id tags.
+    assert!(score
+        .step_events(0)
+        .iter()
+        .any(|e| e.inst_idx == 0 && e.lane_id == Some(1)));
+    assert!(score
+        .step_events(4)
+        .iter()
+        .any(|e| e.inst_idx == 0 && e.lane_id == Some(2)));
+    assert!(score
+        .step_events(14)
+        .iter()
+        .any(|e| e.inst_idx == 0 && e.lane_id == Some(1) && (e.offset - 0.5).abs() < 1e-4));
+
+    let shared = Shared::new_arc();
+    shared.playing.store(true, Ordering::Release);
+    let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
+    let mut out = vec![[0.0_f32; 2]; 32_000];
+    crate::mix_engine::tests::assert_no_heap_operations(|| {
+        let mut pos = 0usize;
+        while pos < out.len() {
+            let chunk = (out.len() - pos).min(64);
+            engine.render_block(&mut out[pos..pos + chunk]);
+            pos += chunk;
+        }
+    });
+
+    let peak_in = |start: usize, end: usize| -> f32 {
+        out[start..end]
+            .iter()
+            .fold(0.0_f32, |acc, f| acc.max(f[0].abs()))
+    };
+    // Unducked steady reference at step 3 (frames 6_000..7_000, well past 80 ms recovery of step 0).
+    let steady = peak_in(6_000, 7_000);
+    assert!(steady > 0.4, "steady Pad tone must be strong: {steady}");
+
+    // Step 0 & step 8 (KickLane, source_lane == 1) MUST strongly duck Channel 2!
+    // 400 Hz sine has period 40 frames @ 16 kHz, so [40..120] spans 2 full cycles right at the duck trough.
+    let duck_step0 = peak_in(40, 120);
+    let duck_step8 = peak_in(16_040, 16_120);
+    assert!(
+        duck_step0 < steady * 0.35,
+        "KickLane hit at step 0 must duck Pad: duck={duck_step0}, steady={steady}"
+    );
+    assert!(
+        duck_step8 < steady * 0.35,
+        "KickLane hit at step 8 must duck Pad: duck={duck_step8}, steady={steady}"
+    );
+
+    // Step 4 & step 12 (HatLane, lane_id == 2 on the SAME Instrument 1) MUST NOT duck Channel 2!
+    let hat_step4 = peak_in(8_040, 8_240);
+    let hat_step12 = peak_in(24_040, 24_240);
+    assert!(
+        (hat_step4 - steady).abs() < steady * 0.02,
+        "HatLane (shared instrument, non-source lane) at step 4 must NOT duck Pad: hat={hat_step4}, steady={steady}"
+    );
+    assert!(
+        (hat_step12 - steady).abs() < steady * 0.02,
+        "HatLane (shared instrument, non-source lane) at step 12 must NOT duck Pad: hat={hat_step12}, steady={steady}"
+    );
+
+    // Sub-step KickLane hit at step 14 + offset 0.5 (frame 29_000) MUST trigger duck via fire_due_sub_events!
+    let before_sub = peak_in(28_600, 28_950);
+    let after_sub = peak_in(29_040, 29_120);
+    assert!(
+        (before_sub - steady).abs() < steady * 0.02,
+        "Pad must remain steady right before sub-step KickLane hit: before={before_sub}, steady={steady}"
+    );
+    assert!(
+        after_sub < steady * 0.35,
+        "sub-step KickLane hit at step 14.5 must duck Pad: after={after_sub}, steady={steady}"
     );
 }

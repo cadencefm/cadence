@@ -19,7 +19,7 @@ pub enum DeckKind {
     Macros,
     Instrument,
     Placement,
-    Part,
+    Lane,
     Channel,
     Effect,
 }
@@ -61,7 +61,7 @@ impl DeckKind {
             DeckKind::Macros => "MACROS",
             DeckKind::Instrument => "INSTRUMENT",
             DeckKind::Placement => "PLACEMENT",
-            DeckKind::Part => "PART",
+            DeckKind::Lane => "LANE",
             DeckKind::Channel => "CHANNEL",
             DeckKind::Effect => "EFFECT",
         }
@@ -73,7 +73,7 @@ impl DeckKind {
             self,
             DeckKind::Instrument
                 | DeckKind::Placement
-                | DeckKind::Part
+                | DeckKind::Lane
                 | DeckKind::Channel
                 | DeckKind::Effect
         )
@@ -89,7 +89,7 @@ impl DeckKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Song,
-    Pattern(Id),
+    Node(Id),
     Sample {
         instrument: Id,
         zone: u16,
@@ -97,7 +97,7 @@ pub enum Target {
     },
     Instrument(Id),
     Placement(Id),
-    Part(Id),
+    Lane(Id),
     Channel(ChannelRef),
     Effect(Id),
 }
@@ -485,26 +485,26 @@ mod tests {
         assert_eq!(layout.focus(), Spot::Pinned(0));
         assert!(!layout.show(Deck::song(DeckKind::Bank)));
         assert_eq!(layout.focus(), Spot::Pinned(1));
-        assert!(layout.show(Deck::new(DeckKind::Pattern, Target::Pattern(7))));
+        assert!(layout.show(Deck::new(DeckKind::Pattern, Target::Node(7))));
         assert_eq!(layout.focus(), Spot::Working);
-        assert!(layout.show(Deck::new(DeckKind::Pattern, Target::Pattern(8))));
-        assert_eq!(layout.working().unwrap().target, Target::Pattern(8));
-        assert!(!layout.show(Deck::new(DeckKind::Pattern, Target::Pattern(8))));
+        assert!(layout.show(Deck::new(DeckKind::Pattern, Target::Node(8))));
+        assert_eq!(layout.working().unwrap().target, Target::Node(8));
+        assert!(!layout.show(Deck::new(DeckKind::Pattern, Target::Node(8))));
     }
 
     #[test]
     fn pinning_keeps_a_target_while_the_working_spot_moves_on() {
         let mut layout = default_layout();
-        layout.show(Deck::new(DeckKind::Pattern, Target::Pattern(7)));
+        layout.show(Deck::new(DeckKind::Pattern, Target::Node(7)));
         assert_eq!(layout.toggle_pin(), Some(Spot::Pinned(2)));
         assert!(layout.working().is_none());
-        layout.show(Deck::new(DeckKind::Pattern, Target::Pattern(8)));
-        assert_eq!(layout.pinned()[2].target, Target::Pattern(7));
-        assert_eq!(layout.working().unwrap().target, Target::Pattern(8));
+        layout.show(Deck::new(DeckKind::Pattern, Target::Node(8)));
+        assert_eq!(layout.pinned()[2].target, Target::Node(7));
+        assert_eq!(layout.working().unwrap().target, Target::Node(8));
         // Unpinning returns the deck to the working spot.
         layout.set_focus(Spot::Pinned(2));
         assert_eq!(layout.toggle_pin(), Some(Spot::Working));
-        assert_eq!(layout.working().unwrap().target, Target::Pattern(7));
+        assert_eq!(layout.working().unwrap().target, Target::Node(7));
         assert_eq!(layout.pinned().len(), 2);
     }
 

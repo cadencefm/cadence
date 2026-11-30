@@ -31,6 +31,8 @@ mod material_workflow;
 mod modal_authoring;
 #[path = "app_integration/navigation_confirms_and_hints.rs"]
 mod navigation_confirms_and_hints;
+#[path = "app_integration/nodes_and_chains.rs"]
+mod nodes_and_chains;
 #[path = "app_integration/overlays_and_palette.rs"]
 mod overlays_and_palette;
 #[path = "app_integration/pattern_and_mixer_workflows.rs"]
@@ -45,6 +47,8 @@ mod sample_catalog;
 mod sample_deck_and_slicing;
 #[path = "app_integration/search_and_help.rs"]
 mod search_and_help;
+#[path = "app_integration/sections_and_live_values.rs"]
+mod sections_and_live_values;
 #[path = "app_integration/signal_graph.rs"]
 mod signal_graph;
 #[path = "app_integration/take_workflow.rs"]

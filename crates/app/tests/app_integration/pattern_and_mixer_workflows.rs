@@ -1,6 +1,6 @@
-//! Integration tests for Pattern authoring across all 22 `PatternKind` variants,
-//! Rhythm/Values clipboard & `:value-mode`, `:mini` / `:len` guards, and complete
-//! Mixer/Section/Part/Placement/LiveTiming workflows.
+//! Integration tests for Node authoring across all `NodeBody` and `TransformOp` variants,
+//! Rhythm/Values clipboard & `SetValueMode`, `ResizeNode` guards, and complete
+//! Mixer/Section/Lane/Placement/LiveTiming workflows.
 use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckView};
 use cadence_app::workflow::SoundChoice;
@@ -9,27 +9,21 @@ use cadence_app::{
     Request,
 };
 use cadence_core::material::{
-    ArpMode, Boundary, Edit, EditTiming, ModulationTarget, PatternKind, Project, ValuePoint,
-    ValueUnit,
+    ArpMode, Boundary, Edit, EditTiming, Node, NodeBody, NodeType, NodeValue, PhaseMode, Project,
+    TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
 use cadence_core::mixer::{ChannelKind, ChannelRef, EffectParam};
-use cadence_core::music::{ChordTone, Pitch, Step};
+use cadence_core::music::{ChordTone, NoteEvent, Pitch};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
-fn note_steps(degrees: &[Option<i16>]) -> Vec<Step> {
+fn note_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
     degrees
         .iter()
-        .map(|deg| match deg {
-            Some(d) => Step {
-                active: true,
-                pitch: Pitch::degree(*d),
-                ..Step::default()
-            },
-            None => Step::default(),
-        })
+        .enumerate()
+        .filter_map(|(step, deg)| deg.map(|d| NoteEvent::degree(step as u32, d)))
         .collect()
 }
 
@@ -46,57 +40,61 @@ fn pattern_view(app: &mut App) -> PatternDeckView {
         .expect("Pattern deck visible after gp")
 }
 
-fn pattern_kind_tag(kind: &PatternKind) -> &'static str {
-    match kind {
-        PatternKind::Notes { .. } => "Notes",
-        PatternKind::Rhythm { .. } => "Rhythm",
-        PatternKind::Values {
+fn node_body_tag(body: &NodeBody) -> &'static str {
+    match body {
+        NodeBody::Notes { .. } => "Notes",
+        NodeBody::Rhythm { .. } => "Rhythm",
+        NodeBody::Values {
             unit: ValueUnit::Degrees,
             ..
         } => "Values(Degrees)",
-        PatternKind::Values {
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             ..
         } => "Values(Normalized)",
-        PatternKind::SeededValues {
+        NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             ..
         } => "SeededValues(Normalized)",
-        PatternKind::SeededValues {
+        NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             ..
         } => "SeededValues(Degrees)",
-        PatternKind::Mini { .. } => "Mini",
-        PatternKind::Euclidean { .. } => "Euclidean",
-        PatternKind::AddDegrees { .. } => "AddDegrees",
-        PatternKind::Mask { .. } => "Mask",
-        PatternKind::Transpose { .. } => "Transpose",
-        PatternKind::NotesFromValues { .. } => "NotesFromValues",
-        PatternKind::TimeScale { .. } => "TimeScale",
-        PatternKind::Swing { .. } => "Swing",
-        PatternKind::Ratchet { .. } => "Ratchet",
-        PatternKind::Shift { .. } => "Shift",
-        PatternKind::Reverse { .. } => "Reverse",
-        PatternKind::Chance { .. } => "Chance",
-        PatternKind::Every { .. } => "Every",
-        PatternKind::Arp { .. } => "Arp",
-        PatternKind::RangeFold { .. } => "RangeFold",
-        PatternKind::Concat { .. } => "Concat",
-        PatternKind::Stack { .. } => "Stack",
-        PatternKind::Shape { .. } => "Shape",
+        NodeBody::Euclidean { .. } => "Euclidean",
+        NodeBody::Variation { .. } => "Variation",
+        NodeBody::Apply { op, .. } => match op {
+            TransformOp::Follow => "Follow",
+            TransformOp::Mask => "Mask",
+            TransformOp::Transpose { .. } => "Transpose",
+            TransformOp::Velocity { .. } => "Velocity",
+            TransformOp::Shape => "Shape",
+            TransformOp::Control { .. } => "Control",
+            TransformOp::NotesFromValues { .. } => "NotesFromValues",
+            TransformOp::TimeScale { .. } => "TimeScale",
+            TransformOp::Swing { .. } => "Swing",
+            TransformOp::Ratchet { .. } => "Ratchet",
+            TransformOp::Shift { .. } => "Shift",
+            TransformOp::Reverse => "Reverse",
+            TransformOp::Chance { .. } => "Chance",
+            TransformOp::Every { .. } => "Every",
+            TransformOp::Arp { .. } => "Arp",
+            TransformOp::RangeFold { .. } => "RangeFold",
+            TransformOp::Concat => "Concat",
+            TransformOp::Stack => "Stack",
+        },
     }
 }
 
 #[test]
-fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
+fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     let mut app = empty_app();
     app.press_keys(["g", "p"]).unwrap();
 
     let mut seen_tags: HashSet<&'static str> = HashSet::new();
     let record_selected = |app: &App, seen: &mut HashSet<&'static str>| {
-        let pat = app.selected_pattern_object().expect("selected pattern");
-        seen.insert(pattern_kind_tag(&pat.kind));
-        pat.id
+        let node = app.selected_node_object().expect("selected node");
+        seen.insert(node_body_tag(&node.body));
+        node.id
     };
 
     // 1. Notes (`nn`)
@@ -109,19 +107,20 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let notes_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(notes_id).unwrap().kind,
-        PatternKind::Notes { ref steps } if steps.len() == 8
+        app.node(notes_id).unwrap().body,
+        NodeBody::Notes {
+            length_steps: 8,
+            ..
+        }
     ));
     app.apply(Action::Edit {
         edit: Edit::SetNote {
-            pattern: notes_id,
+            node: notes_id,
             step: 0,
-            value: Step {
-                active: true,
-                pitch: Pitch::degree(1),
-                velocity: 0.8,
-                gate: 1.0,
-                chord: vec![
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(0.8)
+                .with_gate(1.0)
+                .with_chord(vec![
                     ChordTone {
                         pitch: Pitch::degree(3),
                         velocity: 0.8,
@@ -132,14 +131,12 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
                         velocity: 0.8,
                         gate: 1.0,
                     },
-                ],
-                ..Step::default()
-            },
+                ])],
         },
     })
     .unwrap();
 
-    // Case-insensitive duplicate pattern name rejection in Draft.
+    // Case-insensitive duplicate node name rejection in Draft.
     app.press_keys([
         cadence_app::KeyStep::text("nnbasenotes"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -152,7 +149,7 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("already exists")),
-        "duplicate pattern name must be rejected case-insensitively"
+        "duplicate node name must be rejected case-insensitively"
     );
     app.press_keys(["Esc"]).unwrap();
 
@@ -166,8 +163,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let rhy_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(rhy_id).unwrap().kind,
-        PatternKind::Rhythm { ref steps } if steps.len() == 8
+        app.node(rhy_id).unwrap().body,
+        NodeBody::Rhythm { ref steps } if steps.len() == 8
     ));
 
     // 3. Degrees (`nd`)
@@ -215,8 +212,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let seed_norm_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(seed_norm_id).unwrap().kind,
-        PatternKind::SeededValues {
+        app.node(seed_norm_id).unwrap().body,
+        NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 16,
             seed: 77,
@@ -240,8 +237,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(seed_norm_id).unwrap().kind,
-        PatternKind::SeededValues {
+        app.node(seed_norm_id).unwrap().body,
+        NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
             period: 32,
             seed: 99,
@@ -268,8 +265,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let seed_deg_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(seed_deg_id).unwrap().kind,
-        PatternKind::SeededValues {
+        app.node(seed_deg_id).unwrap().body,
+        NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             period: 16,
             seed: 42,
@@ -281,8 +278,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(seed_deg_id).unwrap().kind,
-        PatternKind::SeededValues {
+        app.node(seed_deg_id).unwrap().body,
+        NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             period: 8,
             seed: 55,
@@ -290,35 +287,7 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 7. Mini (`nm`) + in-place `r` edit (starts on MiniCode -> Period!)
-    app.press_keys([
-        cadence_app::KeyStep::text("nmMiniSeq"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("8"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::text("c4 e4 g4 ~"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
-    let mini_id = record_selected(&app, &mut seen_tags);
-    assert!(matches!(
-        app.pattern(mini_id).unwrap().kind,
-        PatternKind::Mini { ref code, steps: 8 } if code == "c4 e4 g4 ~"
-    ));
-    app.press_keys([
-        cadence_app::KeyStep::text("rd4 f4 a4 c5"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("1"),
-        cadence_app::KeyStep::stroke("6"),
-        cadence_app::KeyStep::stroke("Enter"),
-    ])
-    .unwrap();
-    assert!(matches!(
-        app.pattern(mini_id).unwrap().kind,
-        PatternKind::Mini { ref code, steps: 16 } if code == "d4 f4 a4 c5"
-    ));
-
-    // 8. Euclidean (`ne`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
+    // 7. Euclidean (`ne`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
     app.press_keys([
         cadence_app::KeyStep::text("neEuclid5"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -333,8 +302,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let euclid_id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(euclid_id).unwrap().kind,
-        PatternKind::Euclidean {
+        app.node(euclid_id).unwrap().body,
+        NodeBody::Euclidean {
             pulses: 5,
             steps: 16,
             rotation: 2
@@ -343,8 +312,8 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["r", "1", "2", "Enter", "7", "Enter", "1", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(euclid_id).unwrap().kind,
-        PatternKind::Euclidean {
+        app.node(euclid_id).unwrap().body,
+        NodeBody::Euclidean {
             pulses: 7,
             steps: 12,
             rotation: 1
@@ -352,29 +321,30 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // Select BaseNotes before deriving so note-source pickers preselect it cleanly.
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
 
-    // 9. AddDegrees (`d` -> 'a') + in-place `r` (starts on Operation!)
+    // 8. Follow (`d` -> 'l') + in-place `r` (starts on Operation!)
     app.press_keys([
-        cadence_app::KeyStep::text("dDerAdd"),
+        cadence_app::KeyStep::text("dDerFollow"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("l"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::AddDegrees { .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 10. Mask (`d` -> 'm') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 9. Mask (`d` -> 'm') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerMask"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -385,15 +355,17 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Mask { .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Mask,
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 11. Transpose (`d` -> 't') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 10. Transpose (`d` -> 't') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerTrans"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -405,17 +377,98 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Transpose { semitones: 7, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 7 },
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "-", "5", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Transpose { semitones: -5, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: -5 },
+            ..
+        }
     ));
 
-    // 12. NotesFromValues (`d` -> 'f') + in-place `r`
+    // 11. Velocity (`d` -> 'y') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerVel"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("y"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("120%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let id = record_selected(&app, &mut seen_tags);
+    assert!(matches!(
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Velocity { scale },
+            ..
+        } if (scale - 1.20).abs() < 1e-3
+    ));
+    app.press_keys([
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("65%"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert!(matches!(
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Velocity { scale },
+            ..
+        } if (scale - 0.65).abs() < 1e-3
+    ));
+
+    // 12. Control (`d` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerCtrl"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("u"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("/BaseVal"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("cutoff"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let id = record_selected(&app, &mut seen_tags);
+    assert!(matches!(
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Control { target },
+            side,
+            ..
+        } if target == "cutoff" && side.len() == 1
+    ));
+    app.press_keys([
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::text("resonance"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    assert!(matches!(
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Control { target },
+            ..
+        } if target == "resonance"
+    ));
+
+    // 13. NotesFromValues (`d` -> 'f') + in-place `r`
     app.press_keys([
         cadence_app::KeyStep::text("dDerFromVal"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -436,9 +489,12 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::NotesFromValues {
-            degree_offset: 2,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::NotesFromValues {
+                degree_offset: 2,
+                ..
+            },
             ..
         }
     ));
@@ -458,16 +514,18 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::NotesFromValues {
-            degree_offset: 4,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::NotesFromValues {
+                degree_offset: 4,
+                ..
+            },
             ..
         }
     ));
 
-    // 13. TimeScale (`d` -> 'x') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 14. TimeScale (`d` -> 'x') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerTime"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -481,19 +539,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::TimeScale { num: 2, den: 1, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 2, den: 1 },
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "1", "Enter", "2", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::TimeScale { num: 1, den: 2, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 1, den: 2 },
+            ..
+        }
     ));
 
-    // 14. Swing (`d` -> 'w', amount 0..=45%) + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 15. Swing (`d` -> 'w', amount 0..=45%) + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerSwing"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -507,19 +570,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Swing { amount, .. } if (amount - 0.28).abs() < 1e-3
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount },
+            ..
+        } if (amount - 0.28).abs() < 1e-3
     ));
     app.press_keys(["r", "Enter", "Enter", "1", "8", "%", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Swing { amount, .. } if (amount - 0.18).abs() < 1e-3
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount },
+            ..
+        } if (amount - 0.18).abs() < 1e-3
     ));
 
-    // 15. Ratchet (`d` -> 'r') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 16. Ratchet (`d` -> 'r') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerRatchet"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -531,19 +599,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Ratchet { count: 3, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 3 },
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "4", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Ratchet { count: 4, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Ratchet { count: 4 },
+            ..
+        }
     ));
 
-    // 16. Shift (`d` -> 'h') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 17. Shift (`d` -> 'h') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerShift"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -556,19 +629,24 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Shift { steps: -2, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: -2 },
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter", "3", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Shift { steps: 3, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 3 },
+            ..
+        }
     ));
 
-    // 17. Reverse (`d` -> 'v') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 18. Reverse (`d` -> 'v') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerRev"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -578,15 +656,17 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Reverse { .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Reverse,
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 18. Chance (`d` -> 'c') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 19. Chance (`d` -> 'c') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerChance"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -603,21 +683,26 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Chance { seed: 11, probability, .. } if (probability - 0.70).abs() < 1e-3
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Chance { seed: 11, probability },
+            ..
+        } if (probability - 0.70).abs() < 1e-3
     ));
     app.press_keys([
         "r", "Enter", "Enter", "8", "5", "%", "Enter", "1", "9", "Enter",
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Chance { seed: 19, probability, .. } if (probability - 0.85).abs() < 1e-3
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Chance { seed: 19, probability },
+            ..
+        } if (probability - 0.85).abs() < 1e-3
     ));
 
-    // 19. Every (`d` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 20. Every (`d` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerEvery"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -625,26 +710,31 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
         cadence_app::KeyStep::stroke("4"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::text("/DerTrans"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Every { interval: 4, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Every { interval: 4 },
+            ..
+        }
     ));
     app.press_keys(["r", "Enter", "2", "Enter", "Enter", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Every { interval: 2, .. }
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Every { interval: 2 },
+            ..
+        }
     ));
 
-    // 20. Arp (`d` -> 'p', ArpMode: u/d/p/r) + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 21. Arp (`d` -> 'p', ArpMode: u/d/p/r) + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerArp"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -657,27 +747,30 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Arp {
-            mode: ArpMode::Down,
-            rate: 2,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Arp {
+                mode: ArpMode::Down,
+                rate: 2,
+            },
             ..
         }
     ));
     app.press_keys(["r", "Enter", "Enter", "p", "3", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Arp {
-            mode: ArpMode::UpDown,
-            rate: 3,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Arp {
+                mode: ArpMode::UpDown,
+                rate: 3,
+            },
             ..
         }
     ));
 
-    // 21. RangeFold (`d` -> 'o') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 22. RangeFold (`d` -> 'o') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerFold"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -693,33 +786,36 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::RangeFold {
-            low_midi: 48,
-            high_midi: 72,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::RangeFold {
+                low_midi: 48,
+                high_midi: 72,
+            },
             ..
         }
     ));
     app.press_keys(["r", "Enter", "Enter", "3", "6", "Enter", "6", "0", "Enter"])
         .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::RangeFold {
-            low_midi: 36,
-            high_midi: 60,
+        app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::RangeFold {
+                low_midi: 36,
+                high_midi: 60,
+            },
             ..
         }
     ));
 
-    // 22. Concat (`d` -> 'n') + in-place `r` appending a 3rd part via ExtraParts picker!
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 23. Concat (`d` -> 'n') + in-place `r` appending a 3rd node via ExtraNodes picker!
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerConcat"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("n"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::text("/DerTrans"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -727,8 +823,12 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Concat { ref parts } if parts.len() == 2
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Concat,
+            side,
+            ..
+        } if side.len() == 1
     ));
     // Edit in-place: keep Operation, Source, AltSource, then search `/DerRev` + Enter (lock) + Enter (append), then Enter on Done!
     app.press_keys([
@@ -743,19 +843,22 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Concat { ref parts } if parts.len() == 3
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Concat,
+            side,
+            ..
+        } if side.len() == 2
     ));
 
-    // 23. Stack (`d` -> 's') + in-place `r`
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 24. Stack (`d` -> 's') + in-place `r`
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("dDerStack"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("s"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::text("/MiniSeq"),
+        cadence_app::KeyStep::text("/DerTrans"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -763,16 +866,19 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Stack { ref parts } if parts.len() == 2
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Stack,
+            side,
+            ..
+        } if side.len() == 1
     ));
     app.press_keys(["r", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert!(!app.is_authoring());
 
-    // 24. Shape (`na` via Create menu -> 'g' to prove zero fake KeyEvent!) + in-place `r` adding optional Gate!
-    app.apply(Action::SelectPattern { pattern: notes_id })
-        .unwrap();
+    // 25. Shape (`na` via Create menu -> 'g') + in-place `r` adding optional Gate!
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("naDerShape"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -786,8 +892,12 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     let id = record_selected(&app, &mut seen_tags);
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Shape { gate: None, .. }
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shape,
+            side,
+            ..
+        } if side.len() == 1
     ));
     app.press_keys([
         cadence_app::KeyStep::stroke("r"),
@@ -800,13 +910,34 @@ fn all_22_pattern_kinds_authored_via_drafts_and_edited_in_place() {
     ])
     .unwrap();
     assert!(matches!(
-        app.pattern(id).unwrap().kind,
-        PatternKind::Shape { gate: Some(_), .. }
+        &app.node(id).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Shape,
+            side,
+            ..
+        } if side.len() == 2
     ));
 
-    // Every single one of the 22 PatternKind variants (24 sub-variants counting Normalized+Degrees)
-    // was authored cleanly via the UI and compiles without errors!
-    assert_eq!(seen_tags.len(), 24, "seen variants: {seen_tags:?}");
+    // 26. Variation (`d` -> 'a') + in-place `r` (starts on Name -> Operation -> Notes)
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.press_keys([
+        cadence_app::KeyStep::text("dDerVar"),
+        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let id = record_selected(&app, &mut seen_tags);
+    assert!(matches!(
+        app.node(id).unwrap().body,
+        NodeBody::Variation { base, .. } if base == notes_id
+    ));
+    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
+    assert!(!app.is_authoring());
+
+    // Every source kind (7 counting Normalized + Degrees), all 18 TransformOp variants,
+    // and Variation (26 total) were authored cleanly via the UI and compile without errors!
+    assert_eq!(seen_tags.len(), 26, "seen variants: {seen_tags:?}");
     app.project().validate().unwrap();
     app.project().compile().unwrap();
 }
@@ -817,33 +948,33 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["g", "p"]).unwrap();
 
     // 1. Rhythm clipboard: yank 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
-    app.apply(Action::CreatePattern {
-        name: "Euc4".into(),
-        kind: PatternKind::Euclidean {
+    app.apply(Action::CreateNode {
+        name: Some("Euc4".into()),
+        body: NodeBody::Euclidean {
             pulses: 3,
             steps: 8,
             rotation: 0,
         },
     })
     .unwrap();
-    let euc_id = app.selected_pattern.unwrap();
+    let euc_id = app.selected_node.unwrap();
     let expected_first4: Vec<bool> = (0..4)
-        .map(|s| match app.resolve_pattern(euc_id, s).unwrap() {
-            cadence_core::material::PatternValue::Rhythm(on) => on,
+        .map(|s| match app.resolve_node(euc_id, s).unwrap() {
+            NodeValue::Rhythm(on) => on,
             _ => panic!("expected rhythm"),
         })
         .collect();
     app.cursor = 0;
     app.press_keys(["4", "y"]).unwrap();
 
-    app.apply(Action::CreatePattern {
-        name: "LitRhy".into(),
-        kind: PatternKind::Rhythm {
+    app.apply(Action::CreateNode {
+        name: Some("LitRhy".into()),
+        body: NodeBody::Rhythm {
             steps: vec![false; 8],
         },
     })
     .unwrap();
-    let lit_rhy_id = app.selected_pattern.unwrap();
+    let lit_rhy_id = app.selected_node.unwrap();
     let before_rev = app.revision();
     app.cursor = 2;
     app.press_keys(["P"]).unwrap();
@@ -852,7 +983,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         before_rev + 1,
         "4-step rhythm paste must commit ONE atomic undo revision"
     );
-    if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
+    if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(&steps[2..6], expected_first4.as_slice());
     } else {
         panic!("expected literal Rhythm");
@@ -874,26 +1005,26 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         "expected informative rhythm paste status, got: {}",
         app.status
     );
-    if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
+    if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(steps[0], expected_first4[0]);
         assert!(!steps[1]);
     }
     // Step 0 is now occupied (hit), so pressing `p` again pastes after at step 1.
     app.press_keys(["p"]).unwrap();
     assert_eq!(app.cursor, 1);
-    if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
+    if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(steps[1], expected_first4[0]);
     }
     // Undo three times returns LitRhy to all false.
     app.press_keys(["u", "u", "u"]).unwrap();
-    if let PatternKind::Rhythm { steps } = &app.pattern(lit_rhy_id).unwrap().kind {
+    if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert!(steps.iter().all(|&b| !b));
     }
 
     // 2. Values clipboard: span yank & paste clears stale points inside span + atomic undo + unit guard.
-    app.apply(Action::CreatePattern {
-        name: "Env".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("Env".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -922,7 +1053,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let env_id = app.selected_pattern.unwrap();
+    let env_id = app.selected_node.unwrap();
     app.cursor = 0;
     app.press_keys(["4", "y"]).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.revision();
@@ -934,7 +1065,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         "expected informative value paste status, got: {}",
         app.status
     );
-    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+    if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
             .iter()
             .any(|p| p.step == 8 && (p.value - 0.2).abs() < 1e-4));
@@ -949,7 +1080,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         panic!("expected Values");
     }
     app.press_keys(["u"]).unwrap();
-    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+    if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points.contains(&ValuePoint {
             step: 9,
             value: 0.7
@@ -963,7 +1094,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.cursor = 4;
     app.press_keys(["p"]).unwrap();
     assert_eq!(app.cursor, 4);
-    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+    if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
             .iter()
             .any(|p| p.step == 4 && (p.value - 0.2).abs() < 1e-4));
@@ -971,16 +1102,16 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
     app.press_keys(["p"]).unwrap();
     assert_eq!(app.cursor, 5);
-    if let PatternKind::Values { points, .. } = &app.pattern(env_id).unwrap().kind {
+    if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
             .iter()
             .any(|p| p.step == 5 && (p.value - 0.2).abs() < 1e-4));
     }
 
-    // Unit mismatch guard: pasting Normalized clipboard into Degrees pattern fails cleanly.
-    app.apply(Action::CreatePattern {
-        name: "Degs".into(),
-        kind: PatternKind::Values {
+    // Unit mismatch guard: pasting Normalized clipboard into Degrees node fails cleanly.
+    app.apply(Action::CreateNode {
+        name: Some("Degs".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -997,53 +1128,52 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         },
     })
     .unwrap();
-    let deg_id = app.selected_pattern.unwrap();
+    let deg_id = app.selected_node.unwrap();
     assert!(app.press_keys(["P"]).is_err());
 
     // 3. Action::SetValueMode + UI `mh`/`mr`/`mm` + undo!
     assert!(app
         .apply(Action::SetValueMode {
-            pattern: deg_id,
+            node: deg_id,
             mode: ValueMode::Ramp,
         })
         .is_err());
 
-    // Set value mode on Env while focused on another pattern (`Degs`).
-    assert_eq!(app.selected_pattern, Some(deg_id));
+    // Set value mode on Env while focused on another node (`Degs`).
+    assert_eq!(app.selected_node, Some(deg_id));
     app.apply(Action::SetValueMode {
-        pattern: env_id,
+        node: env_id,
         mode: ValueMode::Ramp,
     })
     .unwrap();
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Ramp,
             ..
         }
     ));
-    app.apply(Action::SelectPattern { pattern: env_id })
-        .unwrap();
+    app.apply(Action::SelectNode { node: env_id }).unwrap();
     app.apply(Action::SetValueMode {
-        pattern: env_id,
+        node: env_id,
         mode: ValueMode::Hold,
     })
     .unwrap();
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Hold,
             ..
         }
     ));
     app.apply(Action::SetValueMode {
-        pattern: env_id,
+        node: env_id,
         mode: ValueMode::Ramp,
     })
     .unwrap();
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Ramp,
             ..
         }
@@ -1052,8 +1182,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["e", "m", "m"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Hold,
             ..
         }
@@ -1061,8 +1191,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["m", "r"]).unwrap();
     assert_eq!(app.mode_name(), "EDIT");
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Ramp,
             ..
         }
@@ -1070,8 +1200,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["u", "Esc"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(matches!(
-        app.pattern(env_id).unwrap().kind,
-        PatternKind::Values {
+        app.node(env_id).unwrap().body,
+        NodeBody::Values {
             mode: ValueMode::Hold,
             ..
         }
@@ -1249,24 +1379,24 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
 
     // Attach a modulation to fx0, then press `X` in Detail::Effect — must prune modulation cleanly!
-    let val_pat = app
+    let val_node = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| {
-            app.project().pattern_type(p.id).is_ok_and(|t| {
-                t == cadence_core::material::PatternType::Values(ValueUnit::Normalized)
-            })
+        .find(|n| {
+            app.project()
+                .node_type(n.id)
+                .is_ok_and(|t| t == NodeType::Values(ValueUnit::Normalized))
         })
         .unwrap()
         .id;
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "FxDriveMod".into(),
-        target: ModulationTarget::Effect {
+        target: ParamAddress::Effect {
             device: fx0,
-            parameter: EffectParam::Drive,
+            param: EffectParam::Drive,
         },
-        pattern: val_pat,
+        node: val_node,
     })
     .unwrap();
     app.press_keys(["X"]).unwrap();
@@ -1310,13 +1440,13 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .sends
         .iter()
         .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 1e-3));
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "SendMod".into(),
-        target: ModulationTarget::Send {
+        target: ParamAddress::Send {
             channel: ChannelRef::Channel(extra_ch_id),
             target: ret_id,
         },
-        pattern: val_pat,
+        node: val_node,
     })
     .unwrap();
     let send_ctrl = app
@@ -1470,11 +1600,12 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
 }
 
 #[test]
-fn section_part_placement_and_live_timing_cycle_workflows() {
+fn section_lane_placement_and_live_timing_cycle_workflows() {
     let mut app = demo_app();
 
     // 1. Section UI workflows: end the demo's Motion at bar 8 so bar 9 is free, then
-    // create via `n→t`, edit via `r` in Arrange, delete via `X` + Undo!
+    // create via `n→t` (7 fields: Name, Start, Duration, Key, Harmony, Tempo, Feel),
+    // edit via `r` in Arrange, delete via `X` + Undo!
     let motion_id = app
         .project()
         .sections
@@ -1496,7 +1627,10 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("4"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"), // Key: Inherit
+        cadence_app::KeyStep::stroke("Enter"), // Harmony: None (Song)
+        cadence_app::KeyStep::stroke("Enter"), // Tempo: Inherit
+        cadence_app::KeyStep::stroke("Enter"), // Feel: Inherit -> Submit
     ])
     .unwrap();
     assert_eq!(app.project().sections.len(), sec_count_before + 1);
@@ -1527,7 +1661,10 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("2"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"), // Key
+        cadence_app::KeyStep::stroke("Enter"), // Harmony
+        cadence_app::KeyStep::stroke("Enter"), // Tempo
+        cadence_app::KeyStep::stroke("Enter"), // Feel -> Submit
     ])
     .unwrap();
     let edited = app.project().section(bridge.id).unwrap().clone();
@@ -1543,12 +1680,11 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     app.press_keys(["u"]).unwrap();
     assert!(app.project().sections.iter().any(|s| s.id == bridge.id));
 
-    // 2. Part creation exposes `transpose` and `velocity_scale` in drafts (`nb`).
+    // 2. Lane creation exposes `voice.transpose` and `voice.dynamics` in drafts (`nl`).
     app.press_keys([
-        cadence_app::KeyStep::text("nbSubPart"),
+        cadence_app::KeyStep::text("nlSubLane"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Enter"), // Instrument: Saw (existing)
         cadence_app::KeyStep::stroke("-"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("2"),
@@ -1559,14 +1695,14 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let sub_part = app
+    let sub_lane = app
         .project()
-        .parts
+        .lanes
         .iter()
-        .find(|p| p.name == "SubPart")
-        .expect("SubPart created");
-    assert_eq!(sub_part.transpose, -12);
-    assert!((sub_part.velocity_scale - 0.75).abs() < 1e-4);
+        .find(|l| l.name == "SubLane")
+        .expect("SubLane created");
+    assert_eq!(sub_lane.voice.transpose, Some(-12));
+    assert!((sub_lane.voice.dynamics.unwrap() - 0.75).abs() < 1e-4);
 
     // 3. Placement `phase` & `offset_steps` direct editing in `Detail::Placement` with undo coalescing!
     let pl_id = app.project().lanes[0].placements[0].id;
@@ -1627,20 +1763,20 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     assert_eq!(app.mode_name(), "NORMAL");
 
     // 4. LiveTiming / Boundary::Cycle selector (`tq`, `tQ`, `tE`, Settings `g,`) + Chrome projection!
-    let first_pat_id = app.project().patterns[0].id;
-    let first_pat_name = app.project().patterns[0].name.clone();
+    let first_node_id = app.project().nodes[0].id;
+    let first_node_name = app.project().nodes[0].display_name();
     assert_eq!(app.project().timing.launch, Boundary::Bar);
     app.press_keys(["t", "q"]).unwrap();
     assert_eq!(app.project().timing.launch, Boundary::Bars { count: 2 });
 
-    // `tQ` opens Cycle pattern picker -> Enter selects pattern 0!
+    // `tQ` opens Cycle node picker -> Enter selects node 0!
     app.press_keys(["t", "Q"]).unwrap();
     assert!(app.picker_view().is_some());
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.project().timing.launch,
         Boundary::Cycle {
-            pattern: first_pat_id
+            node: first_node_id
         }
     );
 
@@ -1653,7 +1789,7 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     assert_eq!(
         fv.chrome.live_timing_label,
-        format!("cycle {first_pat_name}")
+        format!("cycle {first_node_name}")
     );
     assert!(fv.chrome.live_timing_cycle);
     assert!(fv.chrome.live_edits_on_launch);
@@ -1704,37 +1840,36 @@ fn section_part_placement_and_live_timing_cycle_workflows() {
 }
 
 #[test]
-fn seeded_degrees_view_and_resize_patterns() {
+fn seeded_degrees_view_and_resize_nodes() {
     let mut app = empty_app();
 
-    // 1. Create a Mini pattern and verify Action::ResizePattern works on Mini and Euclidean.
-    app.apply(Action::CreatePattern {
-        name: "ArpCode".into(),
-        kind: PatternKind::Mini {
-            code: "c4 e4 g4 b4".into(),
-            steps: 16,
+    // 1. Action::ResizeNode works on literal Notes (preserving authored events) and Euclidean (clamping pulses/rotation).
+    app.apply(Action::CreateNode {
+        name: Some("ArpNotes".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: note_events(&[Some(1), None, Some(3), None]),
         },
     })
     .unwrap();
-    let mini_id = app.selected_pattern.unwrap();
+    let notes_id = app.selected_node.unwrap();
 
-    // 2. Action::ResizePattern works on Mini and Euclidean (clamping pulses/rotation).
-    app.apply(Action::ResizePattern {
-        pattern: mini_id,
+    app.apply(Action::ResizeNode {
+        node: notes_id,
         length: 32,
     })
     .unwrap();
     assert_eq!(
-        app.pattern(mini_id).unwrap().kind,
-        PatternKind::Mini {
-            code: "c4 e4 g4 b4".into(),
-            steps: 32,
+        app.node(notes_id).unwrap().body,
+        NodeBody::Notes {
+            length_steps: 32,
+            events: note_events(&[Some(1), None, Some(3), None]),
         }
     );
 
-    app.apply(Action::CreatePattern {
-        name: "EucBeat".into(),
-        kind: PatternKind::Euclidean {
+    app.apply(Action::CreateNode {
+        name: Some("EucBeat".into()),
+        body: NodeBody::Euclidean {
             pulses: 11,
             steps: 16,
             rotation: 12,
@@ -1743,29 +1878,29 @@ fn seeded_degrees_view_and_resize_patterns() {
     .unwrap();
     let euc_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "EucBeat")
+        .find(|n| n.name_str() == Some("EucBeat"))
         .unwrap()
         .id;
-    app.apply(Action::ResizePattern {
-        pattern: euc_id,
+    app.apply(Action::ResizeNode {
+        node: euc_id,
         length: 8,
     })
     .unwrap();
     assert_eq!(
-        app.pattern(euc_id).unwrap().kind,
-        PatternKind::Euclidean {
+        app.node(euc_id).unwrap().body,
+        NodeBody::Euclidean {
             pulses: 8,
             steps: 8,
             rotation: 7,
         }
     );
 
-    // 3. PatternDeckView projects SeededValues(Degrees) and derived Values(Degrees) as Degrees.
-    app.apply(Action::CreatePattern {
-        name: "SeedDeg".into(),
-        kind: PatternKind::SeededValues {
+    // 2. PatternDeckView projects SeededValues(Degrees) and derived Values(Degrees) as Degrees.
+    app.apply(Action::CreateNode {
+        name: Some("SeedDeg".into()),
+        body: NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
             period: 16,
             seed: 42,
@@ -1776,12 +1911,12 @@ fn seeded_degrees_view_and_resize_patterns() {
     .unwrap();
     let seed_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "SeedDeg")
+        .find(|n| n.name_str() == Some("SeedDeg"))
         .unwrap()
         .id;
-    app.selected_pattern = Some(seed_id);
+    app.selected_node = Some(seed_id);
     let pview = pattern_view(&mut app);
     assert!(!pview.editable_literal);
     assert!(!pview.is_placement_scope);
@@ -1799,22 +1934,24 @@ fn seeded_degrees_view_and_resize_patterns() {
         other => panic!("expected Values view for SeededValues(Degrees), got {other:?}"),
     }
 
-    app.apply(Action::CreatePattern {
-        name: "ShiftedDeg".into(),
-        kind: PatternKind::Shift {
-            source: seed_id,
-            steps: 2,
+    app.apply(Action::CreateNode {
+        name: Some("ShiftedDeg".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Shift { steps: 2 },
+            bypassed: false,
+            main: seed_id,
+            side: Vec::new(),
         },
     })
     .unwrap();
     let shifted_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "ShiftedDeg")
+        .find(|n| n.name_str() == Some("ShiftedDeg"))
         .unwrap()
         .id;
-    app.selected_pattern = Some(shifted_id);
+    app.selected_node = Some(shifted_id);
     let pview2 = pattern_view(&mut app);
     assert!(!pview2.editable_literal);
     assert!(!pview2.is_placement_scope);
@@ -1911,13 +2048,13 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     app.apply(Action::ClearMacro { index: 0 }).unwrap();
     assert!(app.project().macro_control(0).is_none());
 
-    // 2. CreateDuck + UpdateDuck edits an existing duck in-place cleanly.
-    let src_part = app.project().parts[0].id;
+    // 2. AddDuck + UpdateDuck edits an existing duck in-place cleanly.
+    let src_lane = app.project().lanes[0].id;
     let dst_ch = ChannelRef::Channel(app.project().mixer.channels[1].id);
     let ducks_before = app.project().ducks.len();
-    app.apply(Action::CreateDuck {
+    app.apply(Action::AddDuck {
         name: "PumpA".into(),
-        source_part: src_part,
+        source_lane: src_lane,
         target: dst_ch,
         depth: 0.5,
         recovery_ms: 120.0,
@@ -1928,7 +2065,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     app.apply(Action::UpdateDuck {
         duck: duck_id,
         name: None,
-        source_part: None,
+        source_lane: None,
         target: None,
         depth: Some(0.85),
         recovery_ms: Some(200.0),
@@ -2037,7 +2174,7 @@ fn effect_rename_action_shortcuts_and_commands() {
     .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Warm EQ");
 
-    // 4. `r` on focused MixerSlot::Insert in gm renames that effect.
+    // 3. `r` on focused MixerSlot::Insert in gm renames that effect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
     app.press_keys(["g", "m"]).unwrap();
     let insert_idx = app
@@ -2055,7 +2192,7 @@ fn effect_rename_action_shortcuts_and_commands() {
     .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Punch EQ");
 
-    // 5. `r` on focused ControlTarget::Effect in Detail::Channel renames that effect.
+    // 4. `r` on focused ControlTarget::Effect in Detail::Channel renames that effect.
     app.press_keys(["o"]).unwrap();
     let fx_row = app
         .control_descriptors()
@@ -2136,11 +2273,8 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
 #[test]
 fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{
-        Modulation, ModulationTarget, Pattern, PatternKind, ValuePoint, ValueUnit,
-    };
+    use cadence_core::material::Modulation;
     use cadence_core::midi_map::MidiTarget;
-    use cadence_core::params::ValueMode;
 
     let mut project = Project::demo();
     let ch0_id = project.mixer.channels[0].id;
@@ -2182,12 +2316,12 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         )],
     });
 
-    // Bind global Modulation to ch0 -> ModDelay (synthetic Mod-only send).
-    let pat_id = project.max_id() + 3;
-    project.patterns.push(Pattern {
-        id: pat_id,
-        name: "DelayThrow".into(),
-        kind: PatternKind::Values {
+    // Bind song-clock Modulation to ch0 -> ModDelay (synthetic Mod-only send).
+    let node_id = project.max_id() + 3;
+    project.nodes.push(Node::named(
+        node_id,
+        "DelayThrow",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 16,
             mode: ValueMode::Hold,
@@ -2196,13 +2330,13 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
                 value: 0.5,
             }],
         },
-    });
+    ));
     let mod_id = project.max_id() + 4;
     project.modulations.push(Modulation {
         id: mod_id,
         name: "ThrowMod".into(),
-        pattern: pat_id,
-        target: ModulationTarget::Send {
+        node: node_id,
+        target: ParamAddress::Send {
             channel: ch0_ref,
             target: ret_mod_id,
         },
@@ -2236,14 +2370,14 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 
     // 3. A curve drives the Mod-only send, so nudging it in Mode::Edit rides it with a live value:
     //    no ChannelSend is written and the focus stays where it is. Backspace resets/releases it.
-    let throw = ModulationTarget::Send {
+    let throw = ParamAddress::Send {
         channel: ch0_ref,
         target: ret_mod_id,
     };
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     app.press_keys(["e", "l"]).unwrap();
-    assert_eq!(app.live.live_value(throw), Some(0.52));
+    assert_eq!(app.live.live_value(throw), Some(0.51));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);
     assert_eq!(app.view_state.mixer_slot, cadence_app::MixerSlot::Send(1));
@@ -2253,10 +2387,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
     //    to the newly materialized send (which moved to index 0)!
     app.apply(Action::SetParam {
-        address: ParamAddress::Send {
-            channel: ch0_ref,
-            target: ret_mod_id,
-        },
+        address: throw,
         value: 0.01,
     })
     .unwrap();
@@ -2303,13 +2434,13 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 }
 
 #[test]
-fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
+fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
     use cadence_core::mixer::{EffectKind, FilterPatch};
 
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "HarmDeg".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("HarmDeg".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Degrees,
             period: 16,
             mode: ValueMode::Hold,
@@ -2326,9 +2457,9 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
         },
     })
     .unwrap();
-    app.apply(Action::CreatePattern {
-        name: "LongSweep".into(),
-        kind: PatternKind::Values {
+    app.apply(Action::CreateNode {
+        name: Some("LongSweep".into()),
+        body: NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 128,
             mode: ValueMode::Ramp,
@@ -2347,9 +2478,9 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     .unwrap();
     let long_id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == "LongSweep")
+        .find(|n| n.name_str() == Some("LongSweep"))
         .unwrap()
         .id;
 
@@ -2379,11 +2510,11 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     assert!(pv.items.iter().any(|(name, _, _)| name == "Groove Bank"));
     assert!(
         pv.items.iter().any(|(name, _, _)| name == "LongSweep"),
-        "Filter env picker must include period > 64 patterns matching :param source"
+        "Filter env picker must include period > 64 nodes"
     );
     assert!(
         !pv.items.iter().any(|(name, _, _)| name == "HarmDeg"),
-        "Filter env picker must exclude Values(Degrees) patterns"
+        "Filter env picker must exclude Values(Degrees) nodes"
     );
 
     // Filter with `/Long<Enter>` then select with `<Enter>`.
@@ -2399,9 +2530,9 @@ fn filter_env_source_picker_includes_long_patterns_and_gs_jumps_to_pattern() {
     };
     assert_eq!(env_pattern_id, Some(long_id));
 
-    // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep pattern!
+    // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep node!
     app.press_keys(["g", "s"]).unwrap();
-    assert_eq!(app.selected_pattern, Some(long_id));
+    assert_eq!(app.selected_node, Some(long_id));
 }
 
 #[test]
@@ -2449,10 +2580,10 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     );
 
     // 2. Create a Duck on ch0 and test exact ValueInput on DuckDepth & DuckRecovery in Detail::Channel.
-    let src_part = app.project().parts[0].id;
-    app.apply(Action::CreateDuck {
+    let src_lane = app.project().lanes[0].id;
+    app.apply(Action::AddDuck {
         name: "Pump".into(),
-        source_part: src_part,
+        source_lane: src_lane,
         target: ch0_ref,
         depth: 0.4,
         recovery_ms: 100.0,
@@ -2545,24 +2676,29 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
 #[test]
 fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Hats".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, Some(1), None]),
+    app.apply(Action::CreateNode {
+        name: Some("Hats".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: note_events(&[Some(1), None, Some(1), None]),
         },
     })
     .unwrap();
-    let hats = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Loose".into(),
-        kind: PatternKind::Chance {
-            source: hats,
-            probability: 0.70,
-            seed: 1,
+    let hats = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Loose".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Chance {
+                probability: 0.70,
+                seed: 1,
+            },
+            bypassed: false,
+            main: hats,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    let loose = app.selected_pattern.unwrap();
+    let loose = app.selected_node.unwrap();
 
     // The header names the parameter, Normal hints advertise `e edit`, and Mode::Edit hints offer `h/l H/L parameter`.
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
@@ -2593,8 +2729,11 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     key(&mut app, 'h', KeyEventKind::Press);
     key(&mut app, 'h', KeyEventKind::Repeat);
     key(&mut app, 'h', KeyEventKind::Repeat);
-    let probability = |app: &App| match app.pattern(loose).unwrap().kind {
-        PatternKind::Chance { probability, .. } => probability,
+    let probability = |app: &App| match app.node(loose).unwrap().body {
+        NodeBody::Apply {
+            op: TransformOp::Chance { probability, .. },
+            ..
+        } => probability,
         ref other => panic!("expected Chance, got {other:?}"),
     };
     assert!((probability(&app) - 0.55).abs() < 1e-6);
@@ -2618,11 +2757,14 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // A pattern that uses it shows the parameter on its source chip.
-    app.apply(Action::CreatePattern {
-        name: "Kit".into(),
-        kind: PatternKind::Stack {
-            parts: vec![loose, hats],
+    // A node that uses it shows the parameter on its source chip.
+    app.apply(Action::CreateNode {
+        name: Some("Kit".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Stack,
+            bypassed: false,
+            main: loose,
+            side: vec![hats],
         },
     })
     .unwrap();
@@ -2647,132 +2789,162 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
 }
 
 #[test]
-fn derived_pattern_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
+fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Hats".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, Some(1), None]),
+    app.apply(Action::CreateNode {
+        name: Some("Hats".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: note_events(&[Some(1), None, Some(1), None]),
         },
     })
     .unwrap();
-    let hats = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Fast".into(),
-        kind: PatternKind::TimeScale {
-            source: hats,
-            num: 2,
-            den: 1,
+    let hats = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Fast".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 2, den: 1 },
+            bypassed: false,
+            main: hats,
+            side: Vec::new(),
         },
     })
     .unwrap();
-    let fast = app.selected_pattern.unwrap();
-    app.apply(Action::CreatePattern {
-        name: "Kit".into(),
-        kind: PatternKind::Stack {
-            parts: vec![fast, hats],
+    let fast = app.selected_node.unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Kit".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Stack,
+            bypassed: false,
+            main: fast,
+            side: vec![hats],
         },
     })
     .unwrap();
-    let kit = app.selected_pattern.unwrap();
-    let count = app.project().patterns.len();
+    let kit = app.selected_node.unwrap();
+    let count = app.project().nodes.len();
 
-    // Redefining a derived pattern in place via Edit::PutPattern preserves ID and downstream consumers.
-    let mut updated = app.pattern(fast).unwrap().clone();
-    updated.kind = PatternKind::TimeScale {
-        source: hats,
-        num: 3,
-        den: 1,
+    // Redefining a derived node in place via Edit::PutNode preserves ID and downstream consumers.
+    let mut updated = app.node(fast).unwrap().clone();
+    updated.body = NodeBody::Apply {
+        op: TransformOp::TimeScale { num: 3, den: 1 },
+        bypassed: false,
+        main: hats,
+        side: Vec::new(),
     };
     app.apply(Action::Edit {
-        edit: Edit::PutPattern { pattern: updated },
+        edit: Edit::PutNode { node: updated },
     })
     .unwrap();
-    assert_eq!(app.project().patterns.len(), count);
+    assert_eq!(app.project().nodes.len(), count);
     assert_eq!(
-        app.pattern(fast).unwrap().kind,
-        PatternKind::TimeScale {
-            source: hats,
-            num: 3,
-            den: 1
+        app.node(fast).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 3, den: 1 },
+            bypassed: false,
+            main: hats,
+            side: Vec::new(),
         }
     );
     assert_eq!(
-        app.pattern(kit).unwrap().kind,
-        PatternKind::Stack {
-            parts: vec![fast, hats]
+        app.node(kit).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Stack,
+            bypassed: false,
+            main: fast,
+            side: vec![hats],
         }
     );
 
     // The operation itself may change and undo cleanly.
-    let mut chance = app.pattern(fast).unwrap().clone();
-    chance.kind = PatternKind::Chance {
-        source: hats,
-        probability: 0.5,
-        seed: 1,
+    let mut chance = app.node(fast).unwrap().clone();
+    chance.body = NodeBody::Apply {
+        op: TransformOp::Chance {
+            probability: 0.5,
+            seed: 1,
+        },
+        bypassed: false,
+        main: hats,
+        side: Vec::new(),
     };
     app.apply(Action::Edit {
-        edit: Edit::PutPattern { pattern: chance },
+        edit: Edit::PutNode { node: chance },
     })
     .unwrap();
     assert!(matches!(
-        app.pattern(fast).unwrap().kind,
-        PatternKind::Chance { source, .. } if source == hats
+        app.node(fast).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Chance { .. },
+            main,
+            ..
+        } if main == hats
     ));
     app.apply(Action::Undo).unwrap();
     assert!(matches!(
-        app.pattern(fast).unwrap().kind,
-        PatternKind::TimeScale { num: 3, .. }
+        app.node(fast).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 3, .. },
+            ..
+        }
     ));
 
-    // A redefinition that would make the pattern depend on itself is refused and changes nothing.
-    let mut cyclic = app.pattern(fast).unwrap().clone();
-    cyclic.kind = PatternKind::Stack {
-        parts: vec![kit, hats],
+    // A redefinition that would make the node depend on itself is refused and changes nothing.
+    let mut cyclic = app.node(fast).unwrap().clone();
+    cyclic.body = NodeBody::Apply {
+        op: TransformOp::Stack,
+        bypassed: false,
+        main: kit,
+        side: vec![hats],
     };
     assert!(app
         .apply(Action::Edit {
-            edit: Edit::PutPattern { pattern: cyclic },
+            edit: Edit::PutNode { node: cyclic },
         })
         .is_err());
     assert!(matches!(
-        app.pattern(fast).unwrap().kind,
-        PatternKind::TimeScale { num: 3, .. }
+        app.node(fast).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::TimeScale { num: 3, .. },
+            ..
+        }
     ));
 }
 
 #[test]
-fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material() {
+fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() {
     let mut app = empty_app();
-    app.apply(Action::CreatePattern {
-        name: "Other".into(),
-        kind: PatternKind::Notes {
-            steps: note_steps(&[Some(1), None, None, None]),
+    app.apply(Action::CreateNode {
+        name: Some("Other".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: note_events(&[Some(1), None, None, None]),
         },
     })
     .unwrap();
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&[Some(1), None, Some(3), None]),
+        length_steps: 4,
+        events: note_events(&[Some(1), None, Some(3), None]),
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pad_motif = app
-        .project()
-        .patterns
-        .iter()
-        .find(|p| p.name == "Pad motif")
-        .unwrap()
-        .id;
-    app.apply(Action::CreatePattern {
-        name: "PadSwing".into(),
-        kind: PatternKind::Swing {
-            source: pad_motif,
-            amount: 0.30,
+    let pad_motif = app.project().lanes[0].placements[0].node;
+    app.apply(Action::RenameNode {
+        node: pad_motif,
+        name: Some("Pad motif".into()),
+    })
+    .unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("PadSwing".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.30 },
+            bypassed: false,
+            main: pad_motif,
+            side: Vec::new(),
         },
     })
     .unwrap();
@@ -2799,8 +2971,8 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
     assert!(unused("Other"));
     assert!(!unused("Pad motif"));
 
-    // Rebinding the part: the pattern it plays comes first, then what derives from it.
-    app.press_keys(["g", "a", "Enter", "Enter", "r"]).unwrap();
+    // Rebinding the placement: the node it plays comes first, then what derives from it.
+    app.press_keys(["g", "a", "Enter", "r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match app.frame_view(&AudioSnapshot::default(), "ready").overlay {
         Some(OverlayView::Picker(p)) => p,
@@ -2816,14 +2988,9 @@ fn rebind_picker_lists_related_patterns_first_and_the_bank_marks_unused_material
 
     // Choosing it connects the derivation, and the Bank mark goes away.
     app.press_keys(["j", "Enter"]).unwrap();
-    let part = app
-        .project()
-        .parts
-        .iter()
-        .find(|p| p.name == "Pad")
-        .unwrap();
-    assert_ne!(part.pattern, pad_motif);
-    assert!(app.project().consumers(part.pattern).len() == 1);
+    let placement = &app.project().lanes[0].placements[0];
+    assert_ne!(placement.node, pad_motif);
+    assert_eq!(app.project().consumers(placement.node).len(), 1);
 }
 
 #[test]
@@ -2838,19 +3005,19 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     bar1_notes[0] = Some(1);
     bar1_notes[2] = Some(3);
     bar1_notes[4] = Some(5);
-    app.apply(Action::PlacedPart {
+    app.apply(Action::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: note_steps(&bar1_notes),
+        length_steps: 32,
+        events: note_events(&bar1_notes),
         start_step: 0,
-        length_steps: Some(32),
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: Some(32),
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pat_id = app.project().parts[0].pattern;
-    app.apply(Action::SelectPattern { pattern: pat_id })
-        .unwrap();
+    let node_id = app.project().lanes[0].placements[0].node;
+    app.apply(Action::SelectNode { node: node_id }).unwrap();
     app.cursor = 0;
     app.press_keys(["4", "y"]).unwrap();
     // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `p` lands at step 17!
@@ -2858,12 +3025,16 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     app.press_keys(["p"]).unwrap();
     assert_eq!(app.cursor, 16);
     assert_eq!(app.status, "Pasted 4 note steps at step 17");
-    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
-        assert!(steps[16].active && steps[16].pitch == Pitch::degree(1));
-        assert!(steps[18].active && steps[18].pitch == Pitch::degree(3));
-        assert!(!steps[17].active);
+    if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
+        assert!(events
+            .iter()
+            .any(|e| e.step == 16 && e.pitch == Pitch::degree(1)));
+        assert!(events
+            .iter()
+            .any(|e| e.step == 18 && e.pitch == Pitch::degree(3)));
+        assert!(!events.iter().any(|e| e.step == 17));
     } else {
-        panic!("expected Notes pattern");
+        panic!("expected Notes node");
     }
     // Pressing `p` while on occupied step 16 advances to step 17 and pastes after.
     app.cursor = 0;
@@ -2872,8 +3043,10 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     app.press_keys(["p"]).unwrap();
     assert_eq!(app.cursor, 17);
     assert_eq!(app.status, "Pasted note step at step 18");
-    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
-        assert!(steps[17].active && steps[17].pitch == Pitch::degree(1));
+    if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
+        assert!(events
+            .iter()
+            .any(|e| e.step == 17 && e.pitch == Pitch::degree(1)));
     }
     // `P` always overwrites at the cursor even when occupied.
     app.cursor = 2;
@@ -2881,8 +3054,10 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     app.cursor = 16;
     app.press_keys(["P"]).unwrap();
     assert_eq!(app.cursor, 16);
-    if let PatternKind::Notes { steps } = &app.pattern(pat_id).unwrap().kind {
-        assert!(steps[16].active && steps[16].pitch == Pitch::degree(3));
+    if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
+        assert!(events
+            .iter()
+            .any(|e| e.step == 16 && e.pitch == Pitch::degree(3)));
     }
 
     // 2. `w`/`b` point jump omits "navigation only" in Mode::Edit and includes it in Mode::Normal.
@@ -2904,7 +3079,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     // 3. Arrange placement paste sets an informative label rather than "Committed musical transaction".
     app.press_keys(["g", "a"]).unwrap();
     app.press_keys(["y", "p"]).unwrap();
-    assert_eq!(app.status, "Pasted 'Pad' at bar 3");
+    assert_eq!(app.status, "Pasted 'Notes' at bar 3");
 
     // 4. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
     app.press_keys(["g", "m"]).unwrap();
@@ -2943,7 +3118,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     project.sections.clear();
     project.instances.clear();
     let lane_id = project.lanes[0].id;
-    let part_id = project.parts[0].id;
+    let first_node_id = project.nodes[0].id;
     let base_id = project.max_id() + 1;
     let section_id = base_id;
     let instance_id = base_id + 1;
@@ -2951,7 +3126,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     let mut section = Section::new(section_id, "Chorus", 32);
     section.items.push(Item::Play {
         lane: lane_id,
-        placement: Placement::new(pickup_id, part_id, -4, 24),
+        placement: Placement::new(pickup_id, first_node_id, -4, 24),
     });
     project.sections.push(section);
     project

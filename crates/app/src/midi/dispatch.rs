@@ -97,9 +97,9 @@ impl App {
     ) -> Result<(Outcome, String, String)> {
         let (native, short_name, value_str) =
             self.resolve_param_normalized_display(address, norm)?;
-        // A knob on a parameter that a curve drives rides it by hand.
-        if let Some(target) = self.driven_target(address) {
-            let out = self.ride(target, &short_name, norm.clamp(0.0, 1.0))?;
+        // A knob on a parameter driven by a curve (or currently ridden live) rides it by hand.
+        if self.driven_target(address).is_some() || self.live.live_value(address).is_some() {
+            let out = self.ride(address, &short_name, norm.clamp(0.0, 1.0))?;
             return Ok((out, short_name, value_str));
         }
         let label = self.describe_param(address, native);
@@ -140,22 +140,22 @@ impl App {
                 }
                 return Ok((Outcome::default(), String::new()));
             }
-            MidiTarget::LaunchLanePart {
+            MidiTarget::LaunchLaneSlot {
                 lane_index,
-                part_index,
+                slot_index,
             } => {
                 if raw_u8 > 0 {
                     if let Some(lane) = self.doc.project().lanes.get(lane_index) {
                         let lane_id = lane.id;
-                        if let Some(&lp) = lane.parts.get(part_index) {
-                            let label = self.lane_part_label(lane_id, lp.part);
+                        if let Some(&entry) = lane.launch.get(slot_index) {
+                            let label = self.lane_launch_label(lane_id, entry.node);
                             let mut out = self.apply(Action::Launch {
                                 lane: lane_id,
-                                part: lp,
+                                entry,
                                 at: None,
                             })?;
                             out.midi_feedback.push(MidiFeedback::Display {
-                                line1: "Launch Part".into(),
+                                line1: "Launch Slot".into(),
                                 line2: label.clone(),
                                 value_bar: None,
                             });
@@ -226,11 +226,15 @@ impl App {
         let Some(address) = self.resolve_target_param(mapping.target) else {
             return Ok((Outcome::default(), "no target".into()));
         };
-        // A knob picks up from where the parameter is heard, which a curve may have moved.
+        // A knob picks up from where the parameter is heard: a live ride, a driving curve, or base.
         let current = self
-            .driven_target(address)
-            .and_then(|target| self.driven_now(target))
-            .map(|driven| driven.value)
+            .live
+            .live_value(address)
+            .or_else(|| {
+                self.driven_target(address)
+                    .and_then(|target| self.driven_now(target))
+                    .map(|driven| driven.value)
+            })
             .or_else(|| self.read_param_normalized(address))
             .unwrap_or(0.5);
         let next_norm = match self.resolve_midi_continuous_value(

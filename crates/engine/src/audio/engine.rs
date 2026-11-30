@@ -40,6 +40,7 @@ macro_rules! trigger_ctx {
             project: &$this.project,
             samples: &$this.samples,
             sample_rate: $this.sample_rate,
+            bpm: $this.active_bpm,
             rendered_frames: $this.rendered_frames,
         }
     };
@@ -54,6 +55,7 @@ pub(super) struct Engine {
     audition_pending: bool,
     shared: Arc<Shared>,
     sample_rate: f64,
+    active_bpm: f64,
     voice_pool: VoicePool,
     voice_block: Box<VoiceBlockOut>,
     scheduler: StepScheduler,
@@ -114,6 +116,10 @@ impl Engine {
             Ordering::Release,
         );
         let sr = f64::from(sample_rate);
+        let initial_bpm = bpm_for_step(&project, start_step);
+        shared
+            .active_bpm_bits
+            .store(initial_bpm.to_bits(), Ordering::Release);
         let project_generation = shared.input_generation.load(Ordering::Acquire);
         let mut engine = Self {
             project: Box::new(project),
@@ -130,6 +136,7 @@ impl Engine {
             audition_pending: false,
             shared,
             sample_rate: sr,
+            active_bpm: initial_bpm,
             voice_pool: VoicePool::new(sr),
             voice_block: VoiceBlockOut::new_boxed(),
             scheduler: StepScheduler::new(),
@@ -186,6 +193,25 @@ impl Engine {
     #[inline]
     pub(super) fn play_step(&self) -> u64 {
         self.play_step
+    }
+
+    #[inline]
+    fn current_tempo_step(&self) -> u64 {
+        if self.scheduler.is_step_due() {
+            self.play_step
+        } else {
+            self.scheduler.last_abs_step()
+        }
+    }
+
+    #[inline]
+    fn set_active_bpm(&mut self, bpm: f64) {
+        if (bpm - self.active_bpm).abs() > 1e-9 || !self.active_bpm.is_finite() {
+            self.active_bpm = bpm;
+            self.shared
+                .active_bpm_bits
+                .store(bpm.to_bits(), Ordering::Release);
+        }
     }
 
     #[inline]
@@ -274,6 +300,7 @@ impl Engine {
                 self.scheduler.clear_pending();
             }
             self.voice_pool.remap_tracks(&self.project);
+            self.set_active_bpm(bpm_for_step(&self.project, self.current_tempo_step()));
             self.publish_scope_tracks(boundary);
             self.publish_mixer_meters();
             self.control_counter = 0;
@@ -382,6 +409,7 @@ impl Engine {
         self.shared.clear_overload_latch();
         self.play_step = start_step;
         self.scheduler.reset(start_step);
+        self.set_active_bpm(bpm_for_step(&self.project, start_step));
         self.control_counter = 0;
         self.silence_in_place();
         self.shared
@@ -394,6 +422,7 @@ impl Engine {
     pub(super) fn seek_to_step(&mut self, step: u64) {
         self.play_step = step;
         self.scheduler.seek(step);
+        self.set_active_bpm(bpm_for_step(&self.project, step));
         self.control_counter = 0;
         self.shared
             .step_position
@@ -454,7 +483,7 @@ impl Engine {
             }
             let track_id = self.shared.event_track_ids[index].load(Ordering::Relaxed);
             let project_generation = self.shared.event_generations[index].load(Ordering::Relaxed);
-            let source_part = (packed & EVENT_HAS_BINDING != 0)
+            let source_lane = (packed & EVENT_HAS_BINDING != 0)
                 .then(|| self.shared.event_bindings[index].load(Ordering::Relaxed));
             // Read metadata before freeing the slot for the producer.
             self.shared.events[index].store(0, Ordering::Release);
@@ -463,7 +492,7 @@ impl Engine {
                 track_id,
                 sequence,
                 project_generation,
-                source_part,
+                source_lane,
             };
             count += 1;
         }
@@ -573,8 +602,8 @@ impl Engine {
             return;
         };
         if matches!(tag, 1 | 2) {
-            if let Some(binding) = event.source_part {
-                self.mixer.trigger_part(binding);
+            if let Some(binding) = event.source_lane {
+                self.mixer.trigger_lane(binding);
             }
         }
         let note = LiveNote {
@@ -625,8 +654,9 @@ impl Engine {
         let abs_pos = last_abs_step as f64 + frac;
         let auto_pos = automation_position(&self.project, abs_pos);
         self.voice_pool
-            .update_continuous_controls(&self.project, auto_pos);
-        self.mixer.update_controls(&self.project, auto_pos, abs_pos);
+            .update_continuous_controls(&self.project, auto_pos, self.active_bpm);
+        self.mixer
+            .update_controls(&self.project, auto_pos, abs_pos, self.active_bpm);
     }
 
     fn sync_capture_gate_for_step(&self, step: u64) {
@@ -693,6 +723,7 @@ impl Engine {
                 self.finish_capture_if_recording(stop);
                 self.play_step = stop;
                 self.scheduler.seek(stop);
+                self.set_active_bpm(bpm_for_step(&self.project, stop));
                 self.control_counter = 0;
                 self.shared.playing.store(false, Ordering::Release);
                 self.shared
@@ -702,6 +733,7 @@ impl Engine {
                 return;
             }
             StepAction::Trigger(step) => {
+                self.set_active_bpm(bpm_for_step(&self.project, step));
                 self.sync_capture_gate_for_step(step);
                 self.trigger_song_step(step);
                 self.play_step = step + 1;
@@ -718,15 +750,17 @@ impl Engine {
         self.shared
             .step_position
             .store(pack_step_position(abs_step, 0.0), Ordering::Release);
+        let step_seconds = step_seconds_for_bpm(self.active_bpm);
         let ctx = trigger_ctx!(self);
         self.scheduler.schedule_step(
             &self.project,
             abs_step,
+            step_seconds,
             self.sample_rate,
             &self.shared.event_overflows,
             |event, locks, seed, mod_pos| {
-                if let Some(binding) = event.part_id {
-                    self.mixer.trigger_part(binding);
+                if let Some(binding) = event.lane_id {
+                    self.mixer.trigger_lane(binding);
                 }
                 self.voice_pool
                     .trigger_score_event(&ctx, event, locks, seed, mod_pos);
@@ -737,8 +771,8 @@ impl Engine {
     fn fire_due_sub_events(&mut self) {
         let ctx = trigger_ctx!(self);
         self.scheduler.fire_due(|event, locks, seed, mod_pos| {
-            if let Some(binding) = event.part_id {
-                self.mixer.trigger_part(binding);
+            if let Some(binding) = event.lane_id {
+                self.mixer.trigger_lane(binding);
             }
             self.voice_pool
                 .trigger_score_event(&ctx, event, locks, seed, mod_pos);
@@ -777,7 +811,7 @@ impl Engine {
             limit = limit.min(self.scheduler.frames_until_sub_event(limit));
             self.scheduler.advance_until_step_due(
                 limit,
-                self.project.step_seconds(),
+                step_seconds_for_bpm(self.active_bpm),
                 self.sample_rate,
             )
         } else {

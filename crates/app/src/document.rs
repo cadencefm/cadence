@@ -83,8 +83,10 @@ pub(super) enum CoalesceKey {
         zone_idx: usize,
         field: ZoneControl,
     },
-    PartTranspose(Id),
-    PartVelocity(Id),
+    PlacementVoice {
+        placement: Id,
+        slot: VoiceSlotParam,
+    },
     PlacementOffset(Id),
     DuckDepth(Id),
     DuckRecovery(Id),
@@ -94,27 +96,27 @@ pub(super) enum CoalesceKey {
         binding: usize,
     },
     MidiCcRecord {
-        target: ModulationTarget,
-        pattern: Id,
+        target: ParamAddress,
+        node: Id,
     },
     SongTempo,
     SongKey,
     SongFeel,
     SongBars,
     SongTiming,
-    PatternStep {
-        pattern: Id,
+    NodeStep {
+        node: Id,
         scope: EditScope,
         step: usize,
     },
-    PatternValue {
-        pattern: Id,
+    NodeValue {
+        node: Id,
         step: usize,
     },
-    PatternValueSlide {
-        pattern: Id,
+    NodeValueSlide {
+        node: Id,
     },
-    PatternParameter(Id),
+    NodeParameter(Id),
     PlacementShape(Id),
     SampleSliceMove {
         instrument: Id,
@@ -234,26 +236,15 @@ impl Document {
             .collect()
     }
     /// Validate a transaction against a copy of the project, taking the sound-only
-    /// fast path when edits only change tempo, macro values, or instrument/mixer parameters.
+    /// fast path strictly when `self.project.sound_patch_compatible(&next)` holds.
     pub(super) fn prepare(&self, edits: &[Edit]) -> Result<(Project, ScoreWindow)> {
         let mut next = self.project.clone();
-        let sound_only = !edits.is_empty()
-            && edits.iter().all(|e| {
-                matches!(
-                    e,
-                    Edit::SetParam { .. } | Edit::SetTempo { .. } | Edit::SetMacroValue { .. }
-                )
-            });
-        if sound_only {
-            for edit in edits {
-                next.apply_edit_only(edit)?;
-            }
-            next.validate()?;
-            let mut compiled = next.patch_score_sound(&self.compiled, &self.flags)?;
-            compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
-            return Ok((next, compiled));
-        }
-        let mut compiled = next.apply_transaction_with_flags(edits, &self.flags)?;
+        next.apply_transaction_validated(edits)?;
+        let mut compiled = if self.project.sound_patch_compatible(&next) {
+            next.patch_score_sound(&self.compiled, &self.flags)?
+        } else {
+            next.compile_with_flags(&self.flags)?
+        };
         compiled.mixer.filter_grooves = Arc::clone(&self.filter_grooves_bank);
         Ok((next, compiled))
     }
@@ -343,16 +334,11 @@ impl Document {
         rack: RackPatch,
     ) -> Result<()> {
         let mut next = base.clone();
-        next.apply_edit_only(&Edit::UpdateRackPatch {
+        next.apply_transaction_validated(&[Edit::UpdateRackPatch {
             id: instrument_id,
             rack,
-        })?;
-        next.validate()?;
-        let mut compiled = if &self.flags == base_flags
-            && next.modulations == base.modulations
-            && next.macros == base.macros
-            && next.parts == base.parts
-        {
+        }])?;
+        let mut compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
             next.patch_score_sound(base_compiled, &self.flags)?
         } else {
             next.compile_with_flags(&self.flags)?
@@ -376,12 +362,7 @@ impl Document {
     ) -> Result<()> {
         let mut next = base.clone();
         let mut found = false;
-        for dev in next.mixer.master.inserts.iter_mut().chain(
-            next.mixer
-                .channels
-                .iter_mut()
-                .flat_map(|c| c.inserts.iter_mut()),
-        ) {
+        for dev in next.all_inserts_mut() {
             if dev.id == device_id {
                 if let cadence_core::mixer::EffectKind::Filter(fp) = &mut dev.kind {
                     fp.env_pattern_id = None;
@@ -393,7 +374,7 @@ impl Document {
         }
         ensure!(found, "Filter effect #{device_id} not found");
         next.validate()?;
-        let mut compiled = if &self.flags == base_flags {
+        let mut compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
             next.patch_score_sound(base_compiled, &self.flags)?
         } else {
             next.compile_with_flags(&self.flags)?
@@ -668,7 +649,7 @@ impl App {
                     None,
                 )?;
                 if let Some(id) = rewrite.fork_id {
-                    self.selected_pattern = Some(id);
+                    self.selected_node = Some(id);
                 }
                 return Ok(out);
             }
@@ -676,24 +657,31 @@ impl App {
         self.commit_inner(edits, label, None, None)
     }
 
-    /// Rewrite a single-pattern edit when `'` ("from here") is armed: forks the edited
-    /// pattern (plus any derived patterns & parts that depend on it), redirects the edit
-    /// onto the fork, and splits/retargets placements from the boundary bar onward so
-    /// everything before `from_step` stays untouched — all in one undoable transaction.
+    /// Rewrite a single-node edit when `'` ("from here") is armed: forks the edited node
+    /// (plus any downstream nodes that depend on it), redirects the edit onto the fork, and
+    /// splits/retargets Song placements as well as Section and Instance items from the boundary
+    /// bar onward so everything before `from_step` stays untouched — all in one undoable
+    /// transaction.
     fn rewrite_edits_from_here(&self, edits: &[Edit]) -> Result<Option<FromHereRewrite>> {
         if edits.len() != 1 {
             return Ok(None);
         }
-        let target_pat = match &edits[0] {
-            Edit::SetNote { pattern, .. }
-            | Edit::SetRhythm { pattern, .. }
-            | Edit::SetValue { pattern, .. }
-            | Edit::ResizePattern { pattern, .. } => *pattern,
-            Edit::PutPattern { pattern } if self.pattern(pattern.id).is_some() => pattern.id,
+        let target_node = match &edits[0] {
+            Edit::SetNote { node, .. }
+            | Edit::SetRhythm { node, .. }
+            | Edit::SetValue { node, .. }
+            | Edit::ResizeNode { node, .. }
+            | Edit::SetVariationStep { node, .. }
+            | Edit::SetNodeBypass { node, .. } => *node,
+            Edit::PutNode { node } if self.node(node.id).is_some() => node.id,
+            Edit::SetParam {
+                address: ParamAddress::Node { node, .. },
+                ..
+            } => *node,
             _ => return Ok(None),
         };
         let project = self.doc.project();
-        let Some(orig_pat) = project.pattern(target_pat) else {
+        let Some(orig_node) = project.node(target_node) else {
             return Ok(None);
         };
         let from_step = if self.transport.playing {
@@ -705,143 +693,138 @@ impl App {
         } else {
             self.arrange_ui.step / 16 * 16
         };
+        let from_i = from_step as i32;
         let bar_num = from_step / 16 + 1;
         let mut next_id = self.doc.fresh_ids(1)?[0];
-        let mut pat_map: HashMap<Id, Id> = HashMap::new();
+        let mut node_map: HashMap<Id, Id> = HashMap::new();
         let mut new_edits: Vec<Edit> = Vec::new();
+        let mut existing_node_names: Vec<String> = project
+            .nodes
+            .iter()
+            .filter_map(|n| n.name_str().map(str::to_string))
+            .collect();
 
-        // 1. Fork the target pattern itself, then apply the incoming edit to the fork.
+        // 1. Fork the target node itself, then apply the incoming edit to the fork.
         let forked_root = next_id;
         next_id += 1;
-        let mut root_copy = orig_pat.clone();
+        let mut root_copy = orig_node.clone();
         root_copy.id = forked_root;
-        root_copy.name = crate::unique_name(
-            &format!("{} B{bar_num}", orig_pat.name),
-            project.patterns.iter().map(|p| p.name.as_str()),
-            None,
-        );
-        pat_map.insert(target_pat, forked_root);
+        root_copy.name = orig_node.name_str().map(|orig_name| {
+            let unique = crate::unique_name_in(
+                &format!("{orig_name} B{bar_num}"),
+                existing_node_names.iter().map(String::as_str),
+            );
+            existing_node_names.push(unique.clone());
+            unique
+        });
+        node_map.insert(target_node, forked_root);
+
         let redirected = match &edits[0] {
-            Edit::SetNote { step, value, .. } => Edit::SetNote {
-                pattern: forked_root,
+            Edit::SetNote { step, events, .. } => Edit::SetNote {
+                node: forked_root,
                 step: *step,
-                value: value.clone(),
+                events: events.clone(),
             },
             Edit::SetRhythm { step, active, .. } => Edit::SetRhythm {
-                pattern: forked_root,
+                node: forked_root,
                 step: *step,
                 active: *active,
             },
             Edit::SetValue { step, value, .. } => Edit::SetValue {
-                pattern: forked_root,
+                node: forked_root,
                 step: *step,
                 value: *value,
             },
-            Edit::ResizePattern { length, .. } => Edit::ResizePattern {
-                pattern: forked_root,
+            Edit::ResizeNode { length, .. } => Edit::ResizeNode {
+                node: forked_root,
                 length: *length,
             },
-            Edit::PutPattern { pattern } => {
-                let mut updated = pattern.clone();
+            Edit::SetVariationStep { step, events, .. } => Edit::SetVariationStep {
+                node: forked_root,
+                step: *step,
+                events: events.clone(),
+            },
+            Edit::SetNodeBypass { bypassed, .. } => Edit::SetNodeBypass {
+                node: forked_root,
+                bypassed: *bypassed,
+            },
+            Edit::PutNode { node } => {
+                let mut updated = node.clone();
                 updated.id = forked_root;
                 updated.name = root_copy.name.clone();
-                Edit::PutPattern { pattern: updated }
+                Edit::PutNode { node: updated }
             }
+            Edit::SetParam {
+                address: ParamAddress::Node { param, .. },
+                value,
+            } => Edit::SetParam {
+                address: ParamAddress::Node {
+                    node: forked_root,
+                    param: *param,
+                },
+                value: *value,
+            },
             _ => unreachable!(),
         };
-        new_edits.push(Edit::PutPattern { pattern: root_copy });
+        new_edits.push(Edit::PutNode { node: root_copy });
         new_edits.push(redirected);
 
-        // 2. Transitively fork any derived patterns whose source(s) were forked.
-        let mut existing_pat_names: Vec<String> =
-            project.patterns.iter().map(|p| p.name.clone()).collect();
-        existing_pat_names.push(format!("{} B{bar_num}", orig_pat.name));
+        // 2. Transitively fork any downstream nodes whose source(s) were forked.
         let mut changed = true;
         while changed {
             changed = false;
-            for pat in &project.patterns {
-                if pat_map.contains_key(&pat.id) {
+            for node in &project.nodes {
+                if node_map.contains_key(&node.id) {
                     continue;
                 }
-                if pat.kind.sources().iter().any(|s| pat_map.contains_key(s)) {
+                if node.body.sources().iter().any(|s| node_map.contains_key(s)) {
                     let fid = next_id;
                     next_id += 1;
-                    let mut forked = pat.clone();
+                    let mut forked = node.clone();
                     forked.id = fid;
-                    forked.name = crate::unique_name(
-                        &format!("{} B{bar_num}", pat.name),
-                        existing_pat_names.iter().map(String::as_str),
-                        None,
-                    );
-                    existing_pat_names.push(forked.name.clone());
-                    forked.kind = remap_pattern_sources(&pat.kind, &pat_map);
-                    pat_map.insert(pat.id, fid);
-                    new_edits.push(Edit::PutPattern { pattern: forked });
+                    forked.name = node.name_str().map(|orig_name| {
+                        let unique = crate::unique_name_in(
+                            &format!("{orig_name} B{bar_num}"),
+                            existing_node_names.iter().map(String::as_str),
+                        );
+                        existing_node_names.push(unique.clone());
+                        unique
+                    });
+                    forked.body = remap_node_sources(&node.body, &node_map);
+                    node_map.insert(node.id, fid);
+                    new_edits.push(Edit::PutNode { node: forked });
                     changed = true;
                 }
             }
         }
 
-        // 3. Fork any Parts pointing to a forked pattern (or parameter link).
-        let mut part_map: HashMap<Id, Id> = HashMap::new();
-        let mut existing_part_names: Vec<String> =
-            project.parts.iter().map(|p| p.name.clone()).collect();
-        for part in &project.parts {
-            let pat_changed = pat_map.contains_key(&part.pattern);
-            let links_changed = part
-                .parameter_links
-                .iter()
-                .any(|l| pat_map.contains_key(&l.pattern));
-            if pat_changed || links_changed {
-                let fid = next_id;
-                next_id += 1;
-                let mut forked = part.clone();
-                forked.id = fid;
-                forked.name = crate::unique_name(
-                    &format!("{} B{bar_num}", part.name),
-                    existing_part_names.iter().map(String::as_str),
-                    None,
-                );
-                existing_part_names.push(forked.name.clone());
-                if let Some(&np) = pat_map.get(&part.pattern) {
-                    forked.pattern = np;
-                }
-                for link in &mut forked.parameter_links {
-                    if let Some(&np) = pat_map.get(&link.pattern) {
-                        link.pattern = np;
-                    }
-                }
-                part_map.insert(part.id, fid);
-                new_edits.push(Edit::PutPart { part: forked });
-            }
-        }
+        let mut any_sheet_touched = false;
 
-        // 4. Split/retarget placements on every lane from `from_step` onward.
+        // 3. Split/retarget Song-sheet placements on every lane from `from_step` onward.
         for lane in &project.lanes {
             let mut updated_placements = Vec::with_capacity(lane.placements.len() + 2);
             let mut lane_touched = false;
             for pl in &lane.placements {
-                let Some(&forked_part) = part_map.get(&pl.part) else {
+                let Some(&forked_node) = node_map.get(&pl.node) else {
                     updated_placements.push(pl.clone());
                     continue;
                 };
-                let from_step_i = from_step as i32;
                 let start = pl.start_step;
                 let end = pl.start_step + pl.length_steps as i32;
-                if end <= from_step_i {
+                if end <= from_i {
                     updated_placements.push(pl.clone());
-                } else if start >= from_step_i {
+                } else if start >= from_i {
                     let mut moved = pl.clone();
-                    moved.part = forked_part;
+                    moved.node = forked_node;
                     updated_placements.push(moved);
                     lane_touched = true;
                 } else {
-                    // Straddles `from_step`: head keeps original, tail plays forked part.
-                    let head_len = (from_step_i - start) as u32;
-                    let mut tail = pl.trimmed(head_len, (end - from_step_i) as u32);
+                    // Straddles `from_step`: head keeps original, tail plays forked node.
+                    let head_len = (from_i - start) as u32;
+                    let mut tail = pl.trimmed(head_len, (end - from_i) as u32);
                     tail.id = next_id;
                     next_id += 1;
-                    tail.part = forked_part;
+                    tail.node = forked_node;
                     let head = pl.trimmed(0, head_len);
                     updated_placements.push(head);
                     updated_placements.push(tail);
@@ -849,9 +832,208 @@ impl App {
                 }
             }
             if lane_touched {
+                any_sheet_touched = true;
                 let mut next_lane = lane.clone();
                 next_lane.placements = updated_placements;
                 new_edits.push(Edit::PutLane { lane: next_lane });
+            }
+        }
+
+        // 4. Split/retarget Section and Instance sheets from `from_step` onward.
+        let mut sec_updates: HashMap<Id, Section> = HashMap::new();
+        let mut inst_updates: HashMap<Id, SectionInstance> = HashMap::new();
+        let mut updated_in_section: std::collections::HashSet<Id> =
+            std::collections::HashSet::new();
+
+        // 4a. Existing Instance overrides (`Sheet::Instance`) and instance harmony.
+        for inst in &project.instances {
+            let mut updated_overrides = Vec::with_capacity(inst.overrides.len() + 2);
+            let mut inst_touched = false;
+            let mut next_harmony = inst.conductor.harmony;
+            if inst.start_step >= from_step {
+                if let Some(fh) = next_harmony.and_then(|h| node_map.get(&h).copied()) {
+                    next_harmony = Some(fh);
+                    inst_touched = true;
+                }
+            }
+            for item in &inst.overrides {
+                let Item::Play { lane, placement } = item else {
+                    updated_overrides.push(item.clone());
+                    continue;
+                };
+                let Some(&forked_node) = node_map.get(&placement.node) else {
+                    updated_overrides.push(item.clone());
+                    continue;
+                };
+                let abs_start = inst.start_step as i32 + placement.start_step;
+                let abs_end = abs_start + placement.length_steps as i32;
+                if abs_end <= from_i {
+                    updated_overrides.push(item.clone());
+                } else if abs_start >= from_i {
+                    let mut moved = placement.clone();
+                    moved.node = forked_node;
+                    updated_overrides.push(Item::Play {
+                        lane: *lane,
+                        placement: moved,
+                    });
+                    inst_touched = true;
+                } else {
+                    let head_len = (from_i - abs_start) as u32;
+                    let tail_len = (abs_end - from_i) as u32;
+                    let head = placement.trimmed(0, head_len);
+                    let mut tail = placement.trimmed(head_len, tail_len);
+                    tail.id = next_id;
+                    next_id += 1;
+                    tail.node = forked_node;
+                    updated_overrides.push(Item::Play {
+                        lane: *lane,
+                        placement: head,
+                    });
+                    updated_overrides.push(Item::Play {
+                        lane: *lane,
+                        placement: tail,
+                    });
+                    inst_touched = true;
+                }
+            }
+            if inst_touched {
+                let mut next_inst = inst.clone();
+                next_inst.conductor.harmony = next_harmony;
+                next_inst.overrides = updated_overrides;
+                inst_updates.insert(inst.id, next_inst);
+            }
+        }
+
+        // 4b. Sections whose every placed instance starts at or after `from_step` can update
+        //     directly in `Section.items` / `Section.conductor.harmony`. Sections with any earlier
+        //     or straddling instance stay intact so bars before `from_step` never change.
+        for sec in &project.sections {
+            let instances = project.instances_of(sec.id);
+            if instances.is_empty() {
+                continue;
+            }
+            let mut next_sec = sec.clone();
+            let mut sec_touched = false;
+
+            if let Some(fh) = sec
+                .conductor
+                .harmony
+                .and_then(|h| node_map.get(&h).copied())
+            {
+                if instances.iter().all(|i| i.start_step >= from_step) {
+                    next_sec.conductor.harmony = Some(fh);
+                    sec_touched = true;
+                } else {
+                    for inst in &instances {
+                        if inst.start_step >= from_step && inst.conductor.harmony.is_none() {
+                            let entry = inst_updates
+                                .entry(inst.id)
+                                .or_insert_with(|| (*inst).clone());
+                            if entry.conductor.harmony.is_none() {
+                                entry.conductor.harmony = Some(fh);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for item in &mut next_sec.items {
+                let Some(place) = item.as_play_mut() else {
+                    continue;
+                };
+                let Some(&forked_node) = node_map.get(&place.node) else {
+                    continue;
+                };
+                if instances
+                    .iter()
+                    .all(|i| i.start_step as i32 + place.start_step >= from_i)
+                {
+                    place.node = forked_node;
+                    updated_in_section.insert(place.id);
+                    sec_touched = true;
+                }
+            }
+            if sec_touched {
+                sec_updates.insert(sec.id, next_sec);
+            }
+        }
+
+        // 4c. Remaining visible `Sheet::Section` spans at or after `from_step` (from earlier or
+        //     straddling section instances) become non-overlapping `Sheet::Instance` overrides
+        //     via `project.sheets()`.
+        let sheets = project.sheets();
+        for lane in &project.lanes {
+            for played in sheets.lane(lane.id) {
+                if played.sheet != cadence_core::material::Sheet::Section
+                    || played.until <= from_step
+                {
+                    continue;
+                }
+                let Some(place) = played.as_play() else {
+                    continue;
+                };
+                if updated_in_section.contains(&place.id) {
+                    continue;
+                }
+                let Some(&forked_node) = node_map.get(&place.node) else {
+                    continue;
+                };
+                let Some(inst_at) = played.instance else {
+                    continue;
+                };
+                let seg_from = played.from.max(from_step);
+                let seg_until = played.until;
+                if seg_from >= seg_until {
+                    continue;
+                }
+                let skip = (i64::from(seg_from) - i64::from(place.start_step)) as u32;
+                let len = seg_until - seg_from;
+                let mut override_place = place.trimmed(skip, len);
+                override_place.id = next_id;
+                next_id += 1;
+                override_place.node = forked_node;
+                let mut item = Item::from_placed(lane.id, &override_place, inst_at.start_step);
+                if played.item_phase == Some(PhaseMode::Song) {
+                    if let Some(p) = item.as_play_mut() {
+                        p.phase = PhaseMode::Song;
+                        p.offset_steps = override_place.offset_steps;
+                    }
+                }
+                let Some(orig_inst) = project.instance(inst_at.id) else {
+                    continue;
+                };
+                let entry = inst_updates
+                    .entry(inst_at.id)
+                    .or_insert_with(|| orig_inst.clone());
+                entry.overrides.push(item);
+            }
+        }
+
+        for sec in &project.sections {
+            if let Some(updated) = sec_updates.remove(&sec.id) {
+                any_sheet_touched = true;
+                new_edits.push(Edit::PutSection { section: updated });
+            }
+        }
+        for inst in &project.instances {
+            if let Some(updated) = inst_updates.remove(&inst.id) {
+                any_sheet_touched = true;
+                new_edits.push(Edit::PutInstance { instance: updated });
+            }
+        }
+
+        // Keep an unnamed forked root alive if no sheet item at or after `from_step` pointed to it,
+        // so `gc_unnamed_nodes()` does not collect the node that `selected_node` switches onto.
+        if !any_sheet_touched && !orig_node.is_named() {
+            let fallback_name = crate::unique_name_in(
+                &format!("{} B{bar_num}", orig_node.display_name()),
+                existing_node_names.iter().map(String::as_str),
+            );
+            if let Some(Edit::PutNode { node }) = new_edits.get_mut(0) {
+                node.name = Some(fallback_name.clone());
+            }
+            if let Some(Edit::PutNode { node }) = new_edits.get_mut(1) {
+                node.name = Some(fallback_name);
             }
         }
 
@@ -893,12 +1075,16 @@ impl App {
                 .get(self.control_cursor)
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
-        let out = self.commit_inner(
-            vec![Edit::SetParam { address, value }],
-            label,
-            Some((CoalesceKey::Param(address), coalesce)),
-            None,
-        )?;
+        let out = if self.from_here && matches!(address, ParamAddress::Node { .. }) {
+            self.commit(vec![Edit::SetParam { address, value }], label)?
+        } else {
+            self.commit_inner(
+                vec![Edit::SetParam { address, value }],
+                label,
+                Some((CoalesceKey::Param(address), coalesce)),
+                None,
+            )?
+        };
 
         if let Some((ch_id, target)) = focused_mixer_send {
             if let Some(new_idx) = self
@@ -1049,10 +1235,9 @@ impl App {
         self.view_state.macro_binding_cursor = None;
         self.rack_ui = RackUiState::default();
         self.sample_ui = SampleDeckUiState::default();
-        self.selected_pattern = None;
+        self.selected_node = None;
         self.selected_lane = None;
         self.selected_placement = None;
-        self.selected_part = None;
         self.selected_instrument = None;
         self.selected_channel = ChannelRef::Master;
         self.cursor = 0;
@@ -1217,6 +1402,6 @@ impl App {
     }
 }
 
-fn remap_pattern_sources(kind: &PatternKind, map: &HashMap<Id, Id>) -> PatternKind {
-    kind.remap_sources(|id| map.get(&id).copied().unwrap_or(id))
+fn remap_node_sources(body: &NodeBody, map: &HashMap<Id, Id>) -> NodeBody {
+    body.remap_sources(|id| map.get(&id).copied().unwrap_or(id))
 }

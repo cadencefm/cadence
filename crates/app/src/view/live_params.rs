@@ -1,66 +1,33 @@
 //! Unified live parameter & macro projection evaluator for semantic views.
 //!
-//! Mirrors the exact compilation precedence in `cadence_core::material`:
-//! 1. **Static Macros** (`project.macros` sorted by ascending `index` `0..8`,
-//!    skipping any macro driven by `ModulationTarget::Macro`).
-//! 2. **Automated Macro fan-out** (`ModulationTarget::Macro` sorted by ascending
-//!    `index` `0..8`; last-write-wins per macro in `project.modulations` order;
-//!    skipping non-automatable targets exactly like the compiler).
-//! 3. **Direct `Modulation`** (`project.modulations` last-write-wins, always
-//!    overriding Macro fan-out independent of `project.modulations` ordering).
+//! Composes `cadence_core`'s `Project::resolve_param_at` single point of truth with
+//! smooth sub-step `ValueMode::Ramp` sampling (`Project::value_at`) so every view
+//! mirrors exact compiler precedence:
+//! `live value → direct modulation → section value → macro fan-out → written constant`.
 //!
-//! A live value ([`App::set_live_value`]) is heard, and shown, in place of the curve it
-//! rides at every stage: [`App::driven_value_at`] is the one place that decides.
+//! Direct modulation targeting `ParamAddress::Channel { param: ChannelParam::Gain }`
+//! compiles to multiplicative `ChannelGainScale` (scaling the fader trim and ducks
+//! rather than replacing them), evaluated via [`App::evaluate_channel_gain_scale_at`].
 //!
 //! All views share [`App::live_query_time`] so modulated curves and meters track
 //! smooth sub-step song position (`song_position_smooth`) across loops and live
 //! section jumps without desyncing on raw `absolute_step`.
 use crate::App;
 use cadence_core::macros::MacroControl;
-use cadence_core::material::ModulationTarget;
+use cadence_core::material::{Id, NodeBody, TransformOp};
 use cadence_core::mixer::{ChannelParam, ChannelRef};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::{resolve_control_for_rack, ParamAddress};
 use cadence_core::runtime::AudioSnapshot;
-
-/// Map a [`ParamAddress`] to its direct [`ModulationTarget`], if direct
-/// modulation writes the same parameter slot in the audio engine.
-///
-/// Note: Direct `ModulationTarget::ChannelGain` writes the internal multiplicative
-/// `MixerParamTarget::ChannelGainScale` (which multiplies the channel's strip/macro
-/// [`ChannelParam::Gain`]), so `ChannelParam::Gain` has no direct replacement target
-/// here — evaluate `ChannelGain` via [`App::evaluate_channel_gain_scale_at`].
-pub(crate) fn direct_mod_target(address: ParamAddress) -> Option<ModulationTarget> {
-    if let Some((instrument, parameter)) = address.as_instrument() {
-        return Some(ModulationTarget::Instrument {
-            instrument,
-            parameter,
-        });
-    }
-    match address {
-        ParamAddress::Effect { device, param } => Some(ModulationTarget::Effect {
-            device,
-            parameter: param,
-        }),
-        ParamAddress::Channel { channel, param } => match param {
-            ChannelParam::Pan => Some(ModulationTarget::ChannelPan { channel }),
-            ChannelParam::Gain => None,
-        },
-        ParamAddress::Send { channel, target } => Some(ModulationTarget::Send { channel, target }),
-        ParamAddress::Rack { .. }
-        | ParamAddress::Zone { .. }
-        | ParamAddress::Module { .. }
-        | ParamAddress::Cable { .. } => unreachable!(),
-    }
-}
+use std::collections::HashSet;
 
 /// What a driven parameter is doing at one moment.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Driven {
     /// The normalized value in effect (`0.0..=1.0`).
     pub value: f32,
-    /// Name of the curve that drives the parameter.
+    /// Name of the curve, section, or live override driving the parameter.
     pub curve: String,
-    /// True when a live value is heard in place of the curve.
+    /// True when a live value is heard in place of the curve or written value.
     pub live: bool,
 }
 
@@ -86,40 +53,64 @@ impl App {
         }
     }
 
-    /// What drives `target` at `query_time`: its live value if it has one, otherwise the
-    /// value of its curve. `None` when no modulation drives `target`.
-    pub(crate) fn driven_value_at(
-        &self,
-        target: ModulationTarget,
-        query_time: f64,
-    ) -> Option<Driven> {
+    /// What drives `target` at `query_time`: its live value if it has one, otherwise its
+    /// direct modulation curve or covering section/instance value. `None` when none of those
+    /// drive `target` at `query_time`.
+    pub(crate) fn driven_value_at(&self, target: ParamAddress, query_time: f64) -> Option<Driven> {
         let project = self.project();
-        let m = project.driver(target)?;
-        let curve = project
-            .pattern(m.pattern)
-            .map_or_else(|| m.name.clone(), |p| p.name.clone());
+        let step = query_time.max(0.0).floor() as u64;
+        let mod_driver = project.driver(target);
+        let sec_value = project.section_value_at(target, step);
+        let sec_label = project
+            .instance_at(step)
+            .map(|(_, sec)| format!("§{}", sec.name));
+
         if let Some(value) = self.live.live_value(target) {
+            let curve = mod_driver
+                .map(|m| {
+                    project
+                        .node(m.node)
+                        .map_or_else(|| m.name.clone(), |n| n.display_name())
+                })
+                .or(sec_label)
+                .unwrap_or_else(|| "Live".into());
             return Some(Driven {
                 value: value.clamp(0.0, 1.0),
                 curve,
                 live: true,
             });
         }
-        let value = project
-            .value_at(m.pattern, query_time)
-            .ok()
-            .filter(|v| v.is_finite())?
-            .clamp(0.0, 1.0);
-        Some(Driven {
-            value,
-            curve,
-            live: false,
-        })
+        if let Some(m) = mod_driver {
+            let curve = project
+                .node(m.node)
+                .map_or_else(|| m.name.clone(), |n| n.display_name());
+            let value = project
+                .value_at(m.node, query_time)
+                .ok()
+                .filter(|v| v.is_finite())?
+                .clamp(0.0, 1.0);
+            return Some(Driven {
+                value,
+                curve,
+                live: false,
+            });
+        }
+        if let Some(native) = sec_value {
+            let value = project
+                .normalize_param_native(target, native)?
+                .clamp(0.0, 1.0);
+            return Some(Driven {
+                value,
+                curve: sec_label.unwrap_or_else(|| "Section".into()),
+                live: false,
+            });
+        }
+        None
     }
 
-    /// What drives Project Macro `index` at `query_time`, if a modulation does.
+    /// What drives Project Macro `index` at `query_time`, if anything dynamic does.
     pub(crate) fn live_macro_modulation_at(&self, index: u8, query_time: f64) -> Option<Driven> {
-        self.driven_value_at(ModulationTarget::Macro { index }, query_time)
+        self.driven_value_at(ParamAddress::Macro { index }, query_time)
     }
 
     /// What drives Project Macro `index` at the current smooth transport time.
@@ -132,72 +123,90 @@ impl App {
     }
 
     /// Evaluate the live normalized value (`0.0..=1.0`) of `address` at `query_time`
-    /// if driven by any static Macro, automated Macro, or direct `Modulation`.
+    /// if actively driven by a live value, direct `Modulation`, covering section/instance
+    /// value, or Macro binding.
     ///
-    /// Returns `None` when `address` is purely static (no Macro binding and no
-    /// direct `Modulation` targets it).
+    /// Returns `None` when `address` is purely static at `query_time`.
     pub(crate) fn evaluate_live_param_at(
         &self,
         address: ParamAddress,
         query_time: f64,
     ) -> Option<f32> {
         let project = self.project();
-        let mut resolved: Option<f32> = None;
+        let step = query_time.max(0.0).floor() as u64;
+        let live_values = self.live.live_values();
 
-        // Stage 1: Static Macros (ascending macro index 0..8, skipping automated macros).
-        let mut ordered_macros: Vec<&MacroControl> = project.macros.iter().collect();
-        ordered_macros.sort_by_key(|m| m.index);
-        for mac in &ordered_macros {
-            if project
-                .modulations
+        // Direct channel-gain modulation (and any live value riding it) compiles to
+        // multiplicative `ChannelGainScale` via `evaluate_channel_gain_scale_at`.
+        // The fader trim itself still follows section values and macro fan-out.
+        let direct_gain_scale = address.is_channel_gain() && project.driver(address).is_some();
+
+        if !direct_gain_scale {
+            if self.live.live_value(address).is_some() {
+                return project.resolve_param_at(address, Some(step), live_values);
+            }
+            if let Some(m) = project.driver(address) {
+                return project
+                    .value_at(m.node, query_time)
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 1.0));
+            }
+        }
+
+        if let Some(native) = project.section_value_at(address, step) {
+            if direct_gain_scale {
+                return project
+                    .normalize_param_native(address, native)
+                    .map(|v| v.clamp(0.0, 1.0));
+            }
+            return project.resolve_param_at(address, Some(step), live_values);
+        }
+
+        if !matches!(address, ParamAddress::Macro { .. }) {
+            if let Some((mac, binding)) = project
+                .macros
                 .iter()
-                .any(|m| m.target == ModulationTarget::Macro { index: mac.index })
+                .filter_map(|mac| {
+                    mac.bindings
+                        .iter()
+                        .find(|b| b.target == address)
+                        .map(|b| (mac, b))
+                })
+                .max_by_key(|(mac, _)| mac.index)
             {
-                continue;
-            }
-            for binding in &mac.bindings {
-                if binding.target == address {
-                    resolved = Some(binding.evaluate(mac.value).clamp(0.0, 1.0));
-                }
-            }
-        }
-
-        // Stage 2: Automated Macro fan-out (ascending macro index 0..8; last-write-wins per macro).
-        if address.is_automatable() {
-            for mac in &ordered_macros {
-                if !mac.bindings.iter().any(|b| b.target == address) {
-                    continue;
-                }
                 if let Some(driven) = self.live_macro_modulation_at(mac.index, query_time) {
-                    for binding in &mac.bindings {
-                        if binding.target == address {
-                            resolved = Some(binding.evaluate(driven.value).clamp(0.0, 1.0));
-                        }
-                    }
+                    return Some(binding.evaluate(driven.value).clamp(0.0, 1.0));
                 }
+                if direct_gain_scale {
+                    let x = project.resolve_param_at(
+                        ParamAddress::Macro { index: mac.index },
+                        Some(step),
+                        live_values,
+                    )?;
+                    return Some(binding.evaluate(x).clamp(0.0, 1.0));
+                }
+                return project.resolve_param_at(address, Some(step), live_values);
             }
         }
 
-        // Stage 3: Direct Modulation (last-write-wins in `project.modulations` order,
-        // always overriding Macro fan-out independent of Vec order).
-        if let Some(target) = direct_mod_target(address) {
-            if let Some(direct) = self.driven_value_at(target, query_time) {
-                resolved = Some(direct.value);
-            }
-        }
-
-        resolved
+        None
     }
 
-    /// Evaluate the live multiplicative gain scale (`0.0..=1.0`) from direct
-    /// `ModulationTarget::ChannelGain` (compiled internally as `MixerParamTarget::ChannelGainScale`),
-    /// using last-write-wins semantics.
+    /// Evaluate the live multiplicative gain scale (`0.0..=1.0`) when a direct `Modulation`
+    /// targets `ParamAddress::Channel { channel, param: ChannelParam::Gain }` (compiled
+    /// internally as `MixerParamTarget::ChannelGainScale`), honoring any active live value.
     pub(crate) fn evaluate_channel_gain_scale_at(
         &self,
         channel: ChannelRef,
         query_time: f64,
     ) -> Option<f32> {
-        self.driven_value_at(ModulationTarget::ChannelGain { channel }, query_time)
+        let addr = ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Gain,
+        };
+        self.project().driver(addr)?;
+        self.driven_value_at(addr, query_time)
             .map(|driven| driven.value)
     }
 
@@ -216,11 +225,16 @@ impl App {
             .collect()
     }
 
-    /// Single point of truth for compact driver pills (`M1`, Mod name, `Link:Part`)
-    /// surfaced on controlled parameter rows across Rack, Channel, and Effect decks.
+    /// Single point of truth for compact driver pills (`LIVE`, `M1`, Mod name, `§Section`, `Ctrl:Lane`)
+    /// surfaced on controlled parameter rows across Rack, Channel, Effect, Lane, and Placement decks.
     pub(crate) fn param_driver_pills(&self, address: ParamAddress) -> Vec<String> {
         let project = self.project();
         let mut pills = Vec::new();
+
+        // A live value is what is heard, so it is named first.
+        if self.live.live_value(address).is_some() {
+            pills.push("LIVE".into());
+        }
 
         let mut ordered_macros: Vec<&MacroControl> = project
             .macros
@@ -232,27 +246,95 @@ impl App {
             pills.push(format!("M{}", usize::from(mac.index) + 1));
         }
 
-        if let Some(target) = self.param_address_to_mod_target(address) {
-            // A live value is what is heard, so it is named before the curve it rides.
-            if self.live.live_value(target).is_some() {
-                pills.push("LIVE".into());
+        for m in project.modulations.iter().filter(|m| m.target == address) {
+            let label = if m.name.trim().is_empty() {
+                project
+                    .node(m.node)
+                    .map_or_else(|| "Mod".into(), |n| n.display_name())
+            } else {
+                m.name.clone()
+            };
+            pills.push(label);
+        }
+
+        let mut seen_sections: HashSet<Id> = HashSet::new();
+        for section in &project.sections {
+            if section.values.iter().any(|(a, _)| *a == address) && seen_sections.insert(section.id)
+            {
+                pills.push(format!("§{}", section.name));
             }
-            for m in project.modulations.iter().filter(|m| m.target == target) {
-                let label = if m.name.trim().is_empty() {
-                    project
-                        .pattern(m.pattern)
-                        .map_or_else(|| "Mod".into(), |p| p.name.clone())
-                } else {
-                    m.name.clone()
-                };
-                pills.push(label);
+        }
+        for instance in &project.instances {
+            if instance.values.iter().any(|(a, _)| *a == address)
+                && seen_sections.insert(instance.section)
+            {
+                let name = project
+                    .section(instance.section)
+                    .map_or("Section", |s| s.name.as_str());
+                pills.push(format!("‡{name}"));
             }
         }
 
         if let Some((inst_id, inst_param)) = address.as_instrument() {
-            for part in project.parts.iter().filter(|p| p.instrument == inst_id) {
-                if part.parameter_links.iter().any(|l| l.target == inst_param) {
-                    pills.push(format!("Link:{}", part.name));
+            if let Some(inst) = project.instrument(inst_id) {
+                for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
+                    let mut pending: Vec<Id> = lane
+                        .placements
+                        .iter()
+                        .map(|p| p.node)
+                        .chain(lane.launch.iter().map(|l| l.node))
+                        .chain(
+                            project
+                                .sheet_items()
+                                .filter(|item| item.lane() == lane.id)
+                                .filter_map(|item| item.as_play().map(|p| p.node)),
+                        )
+                        .collect();
+                    let mut seen = HashSet::new();
+                    let mut found = false;
+                    while let Some(node_id) = pending.pop() {
+                        if !seen.insert(node_id) {
+                            continue;
+                        }
+                        let Some(node) = project.node(node_id) else {
+                            continue;
+                        };
+                        match &node.body {
+                            NodeBody::Apply {
+                                op,
+                                bypassed,
+                                main,
+                                side,
+                            } => {
+                                if *bypassed && op.can_bypass() {
+                                    pending.push(*main);
+                                    continue;
+                                }
+                                if let TransformOp::Control { target } = op {
+                                    if resolve_control_for_rack(target, &inst.rack).ok()
+                                        == Some(inst_param)
+                                    {
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                                pending.push(*main);
+                                if matches!(
+                                    op,
+                                    TransformOp::Every { .. }
+                                        | TransformOp::Concat
+                                        | TransformOp::Stack
+                                ) {
+                                    pending.extend_from_slice(side);
+                                }
+                            }
+                            NodeBody::Variation { base, .. } => pending.push(*base),
+                            _ => {}
+                        }
+                    }
+                    if found {
+                        pills.push(format!("Ctrl:{}", lane.name));
+                    }
                 }
             }
         }

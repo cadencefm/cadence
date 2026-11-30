@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 pub const STEPS_PER_BAR: usize = 16;
 pub const MAX_CHORD_TONES: usize = 5;
+pub const MIN_GATE_STEPS: f32 = 0.05;
+pub const MAX_GATE_STEPS: f32 = 64.0;
+pub const MAX_RETRIGGER: u8 = 8;
+pub const DEFAULT_VELOCITY: f32 = 0.8;
+pub const DEFAULT_GATE: f32 = 0.75;
 /// Inclusive bounds on scale degree values (`-127..=128` covers full MIDI `0..=127`
 /// across any `root_midi` and any scale including 12-tone chromatic without clamping).
 pub const MIN_DEGREE: i16 = -127;
@@ -72,8 +77,8 @@ impl Default for StepCondition {
 impl StepCondition {
     pub const ALWAYS: Self = Self { turn: 1, every: 1 };
 
-    pub fn is_always(self) -> bool {
-        self.every <= 1
+    pub fn is_always(&self) -> bool {
+        *self == Self::ALWAYS
     }
 
     pub fn matches(self, pass_one_based: u64) -> bool {
@@ -271,7 +276,7 @@ impl TryFrom<PitchFields> for Pitch {
     }
 }
 
-/// Additional stacked chord voice on a polyphonic `Step`.
+/// Additional stacked chord voice on a polyphonic [`NoteEvent`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ChordToneFile", into = "ChordToneFile")]
 pub struct ChordTone {
@@ -326,61 +331,117 @@ impl TryFrom<ChordToneFile> for ChordTone {
     }
 }
 
+fn offset_is_default(offset: &f32) -> bool {
+    *offset == 0.0
+}
+
+fn default_velocity() -> f32 {
+    DEFAULT_VELOCITY
+}
+
+fn default_gate() -> f32 {
+    DEFAULT_GATE
+}
+
+fn default_probability() -> f32 {
+    1.0
+}
+
+fn probability_is_default(probability: &f32) -> bool {
+    *probability == 1.0
+}
+
+fn default_retrigger() -> u8 {
+    1
+}
+
+fn retrigger_is_default(retrigger: &u8) -> bool {
+    *retrigger == 1
+}
+
+/// One authored musical note event inside a `Notes` node, a `Variation` step change,
+/// or a placement exception.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "StepFile", into = "StepFile")]
-pub struct Step {
-    pub active: bool,
+#[serde(try_from = "NoteEventFile", into = "NoteEventFile")]
+pub struct NoteEvent {
+    pub step: u32,
+    /// Sub-step position inside the 16th-note slot (`0.0 <= offset < 1.0`).
+    pub offset: f32,
     pub pitch: Pitch,
+    /// Normalized note velocity (`0.0..=1.0`, default `0.8`).
     pub velocity: f32,
+    /// Gate duration in 16th-note steps (`MIN_GATE_STEPS..=MAX_GATE_STEPS`, default `0.75`).
     pub gate: f32,
+    /// Pass condition (`turn:every`, default `StepCondition::ALWAYS`).
     pub condition: StepCondition,
+    /// Deterministic trigger probability (`0.0..=1.0`, default `1.0`).
+    pub probability: f32,
+    /// Evenly spaced sub-span retriggers (`1..=8`, default `1`).
+    pub retrigger: u8,
     pub chord: Vec<ChordTone>,
-    /// Transient provenance for the prepared score; never persisted in files.
-    pub source_part: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StepFile {
-    active: bool,
+struct NoteEventFile {
+    step: u32,
+    #[serde(default, skip_serializing_if = "offset_is_default")]
+    offset: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     degree: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accidental: Option<i8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     midi: Option<u8>,
+    #[serde(default = "default_velocity")]
     velocity: f32,
+    #[serde(default = "default_gate")]
     gate: f32,
+    #[serde(default, skip_serializing_if = "StepCondition::is_always")]
     condition: StepCondition,
+    #[serde(
+        default = "default_probability",
+        skip_serializing_if = "probability_is_default"
+    )]
+    probability: f32,
+    #[serde(
+        default = "default_retrigger",
+        skip_serializing_if = "retrigger_is_default"
+    )]
+    retrigger: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chord: Vec<ChordTone>,
 }
 
-impl From<Step> for StepFile {
-    fn from(step: Step) -> Self {
+impl From<NoteEvent> for NoteEventFile {
+    fn from(event: NoteEvent) -> Self {
         let PitchFields {
             degree,
             accidental,
             midi,
-        } = step.pitch.into();
+        } = event.pitch.into();
         Self {
-            active: step.active,
+            step: event.step,
+            offset: event.offset,
             degree,
             accidental,
             midi,
-            velocity: step.velocity,
-            gate: step.gate,
-            condition: step.condition,
-            chord: step.chord,
+            velocity: event.velocity,
+            gate: event.gate,
+            condition: event.condition,
+            probability: event.probability,
+            retrigger: event.retrigger,
+            chord: event.chord,
         }
     }
 }
 
-impl TryFrom<StepFile> for Step {
+impl TryFrom<NoteEventFile> for NoteEvent {
     type Error = String;
-    fn try_from(file: StepFile) -> std::result::Result<Self, String> {
+    fn try_from(file: NoteEventFile) -> std::result::Result<Self, String> {
         Ok(Self {
-            active: file.active,
+            step: file.step,
+            offset: file.offset,
             pitch: PitchFields {
                 degree: file.degree,
                 accidental: file.accidental,
@@ -390,24 +451,123 @@ impl TryFrom<StepFile> for Step {
             velocity: file.velocity,
             gate: file.gate,
             condition: file.condition,
+            probability: file.probability,
+            retrigger: file.retrigger,
             chord: file.chord,
-            source_part: None,
         })
     }
 }
 
-impl Default for Step {
+impl Default for NoteEvent {
     fn default() -> Self {
         Self {
-            active: false,
+            step: 0,
+            offset: 0.0,
             pitch: Pitch::degree(1),
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: DEFAULT_VELOCITY,
+            gate: DEFAULT_GATE,
             condition: StepCondition::ALWAYS,
+            probability: 1.0,
+            retrigger: 1,
             chord: Vec::new(),
-            source_part: None,
         }
     }
+}
+
+impl NoteEvent {
+    pub fn note(step: u32, pitch: Pitch) -> Self {
+        Self {
+            step,
+            pitch,
+            ..Self::default()
+        }
+    }
+
+    pub fn degree(step: u32, degree: i16) -> Self {
+        Self::note(step, Pitch::degree(degree))
+    }
+
+    pub fn midi(step: u32, midi: u8) -> Self {
+        Self::note(step, Pitch::Midi(midi))
+    }
+
+    pub fn with_velocity(mut self, velocity: f32) -> Self {
+        self.velocity = velocity;
+        self
+    }
+
+    pub fn with_gate(mut self, gate: f32) -> Self {
+        self.gate = gate;
+        self
+    }
+
+    pub fn with_offset(mut self, offset: f32) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn with_chord(mut self, chord: Vec<ChordTone>) -> Self {
+        self.chord = chord;
+        self
+    }
+
+    pub fn with_condition(mut self, condition: StepCondition) -> Self {
+        self.condition = condition;
+        self
+    }
+
+    pub fn with_probability(mut self, probability: f32) -> Self {
+        self.probability = probability;
+        self
+    }
+
+    pub fn with_retrigger(mut self, retrigger: u8) -> Self {
+        self.retrigger = retrigger;
+        self
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_note_event(self)
+    }
+}
+
+/// Explicit replacement for one step in a `Variation` node or `Placement.exceptions`.
+/// An empty `events` vector represents an explicit rest on that step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepChange {
+    pub step: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<NoteEvent>,
+}
+
+impl StepChange {
+    pub fn rest(step: u32) -> Self {
+        Self {
+            step,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn events(step: u32, events: Vec<NoteEvent>) -> Self {
+        Self { step, events }
+    }
+
+    pub fn is_rest(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
+/// Bjorklund / Bresenham Euclidean rhythm predicate: true when `step` carries a pulse.
+#[inline]
+pub fn euclidean_hit(pulses: u16, steps: u16, rotation: i16, step: i64) -> bool {
+    if steps == 0 || pulses == 0 {
+        return false;
+    }
+    let k = pulses.min(steps) as i64;
+    let n = steps as i64;
+    let idx = (step - i64::from(rotation)).rem_euclid(n);
+    ((idx * k) % n) < k
 }
 
 pub fn pitch_midi(root_midi: u8, scale: &[i8], degree: i16, accidental: i8, semitones: i32) -> u8 {
@@ -641,36 +801,48 @@ pub fn parse_root_midi(input: &str) -> Option<u8> {
     (0..=127).contains(&midi).then_some(midi as u8)
 }
 
-pub fn validate_step(step: &Step) -> Result<()> {
-    step.pitch.validate("Note")?;
+pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
     ensure!(
-        step.velocity.is_finite() && (0.0..=1.0).contains(&step.velocity),
+        event.offset.is_finite() && (0.0..1.0).contains(&event.offset),
+        "Note sub-step offset must be finite and within [0.0, 1.0)"
+    );
+    event.pitch.validate("Note")?;
+    ensure!(
+        event.velocity.is_finite() && (0.0..=1.0).contains(&event.velocity),
         "Velocity must be between 0 and 1"
     );
     ensure!(
-        step.gate.is_finite() && (0.05..=64.0).contains(&step.gate),
-        "Gate length must be between 0.05 and 64 steps"
+        event.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&event.gate),
+        "Gate length must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
     );
     ensure!(
-        (1..=16).contains(&step.condition.every)
-            && (1..=step.condition.every).contains(&step.condition.turn),
+        (1..=16).contains(&event.condition.every)
+            && (1..=event.condition.every).contains(&event.condition.turn),
         "Step condition {}:{} must satisfy 1 <= turn <= every <= 16",
-        step.condition.turn,
-        step.condition.every
+        event.condition.turn,
+        event.condition.every
     );
     ensure!(
-        step.chord.len() <= MAX_CHORD_TONES,
-        "A step can stack at most {MAX_CHORD_TONES} extra chord voices"
+        event.probability.is_finite() && (0.0..=1.0).contains(&event.probability),
+        "Note probability must be between 0 and 1"
     );
-    for tone in &step.chord {
+    ensure!(
+        (1..=MAX_RETRIGGER).contains(&event.retrigger),
+        "Note retrigger must be between 1 and {MAX_RETRIGGER}"
+    );
+    ensure!(
+        event.chord.len() <= MAX_CHORD_TONES,
+        "A note event can stack at most {MAX_CHORD_TONES} extra chord voices"
+    );
+    for tone in &event.chord {
         tone.pitch.validate("Chord tone")?;
         ensure!(
             tone.velocity.is_finite() && (0.0..=1.0).contains(&tone.velocity),
             "Chord tone velocity must be between 0 and 1"
         );
         ensure!(
-            tone.gate.is_finite() && (0.05..=64.0).contains(&tone.gate),
-            "Chord tone gate must be between 0.05 and 64 steps"
+            tone.gate.is_finite() && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&tone.gate),
+            "Chord tone gate must be between {MIN_GATE_STEPS} and {MAX_GATE_STEPS} steps"
         );
     }
     Ok(())
@@ -699,5 +871,109 @@ mod tests {
         assert_eq!(cycle_scale(first, -1).intervals, last);
         assert_eq!(cycle_scale(last, 1).intervals, first);
         assert_eq!(cycle_scale(&[0, 1, 5], 1).intervals, first);
+    }
+
+    #[test]
+    fn note_event_serialization_skips_defaults_and_roundtrips() {
+        let plain = NoteEvent::degree(4, 3);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("offset"));
+        assert!(!json.contains("condition"));
+        assert!(!json.contains("probability"));
+        assert!(!json.contains("retrigger"));
+        assert!(!json.contains("chord"));
+        assert_eq!(serde_json::from_str::<NoteEvent>(&json).unwrap(), plain);
+
+        let minimal_midi = r#"{"step":2,"midi":36}"#;
+        let parsed: NoteEvent = serde_json::from_str(minimal_midi).unwrap();
+        assert_eq!(parsed, NoteEvent::midi(2, 36));
+        assert!(parsed.validate().is_ok());
+
+        let rich = NoteEvent::note(
+            7,
+            Pitch::Degree {
+                degree: 5,
+                accidental: -1,
+            },
+        )
+        .with_offset(0.5)
+        .with_velocity(0.95)
+        .with_gate(2.0)
+        .with_condition(StepCondition { turn: 2, every: 4 })
+        .with_probability(0.6)
+        .with_retrigger(3)
+        .with_chord(vec![ChordTone {
+            pitch: Pitch::degree(7),
+            velocity: 0.7,
+            gate: 1.5,
+        }]);
+        let rich_json = serde_json::to_string(&rich).unwrap();
+        assert_eq!(serde_json::from_str::<NoteEvent>(&rich_json).unwrap(), rich);
+        assert!(rich.validate().is_ok());
+
+        // Rejects unknown fields and conflicting pitch specs.
+        assert!(
+            serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"extra":true}"#).is_err()
+        );
+        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0,"degree":1,"midi":60}"#).is_err());
+        assert!(serde_json::from_str::<NoteEvent>(r#"{"step":0}"#).is_err());
+    }
+
+    #[test]
+    fn note_event_validation_checks_bounds_and_step_change_roundtrips() {
+        assert!(NoteEvent::degree(0, 1)
+            .with_offset(-0.01)
+            .validate()
+            .is_err());
+        assert!(NoteEvent::degree(0, 1).with_offset(1.0).validate().is_err());
+        assert!(NoteEvent::degree(0, 1)
+            .with_offset(f32::NAN)
+            .validate()
+            .is_err());
+        assert!(NoteEvent::degree(0, 1)
+            .with_probability(1.2)
+            .validate()
+            .is_err());
+        assert!(NoteEvent::degree(0, 1)
+            .with_retrigger(0)
+            .validate()
+            .is_err());
+        assert!(NoteEvent::degree(0, 1)
+            .with_retrigger(9)
+            .validate()
+            .is_err());
+        assert!(NoteEvent::degree(0, 1).with_gate(0.01).validate().is_err());
+        assert!(NoteEvent::midi(0, 128).validate().is_err());
+
+        let rest = StepChange::rest(3);
+        assert!(rest.is_rest());
+        let rest_json = serde_json::to_string(&rest).unwrap();
+        assert_eq!(rest_json, r#"{"step":3}"#);
+        assert_eq!(
+            serde_json::from_str::<StepChange>(&rest_json).unwrap(),
+            rest
+        );
+
+        let change = StepChange::events(
+            5,
+            vec![
+                NoteEvent::degree(5, 1),
+                NoteEvent::degree(5, 3).with_offset(0.5),
+            ],
+        );
+        assert!(!change.is_rest());
+        let change_json = serde_json::to_string(&change).unwrap();
+        assert_eq!(
+            serde_json::from_str::<StepChange>(&change_json).unwrap(),
+            change
+        );
+    }
+
+    #[test]
+    fn euclidean_hit_produces_classic_tresillo() {
+        let hits: Vec<bool> = (0..8).map(|t| euclidean_hit(3, 8, 0, t)).collect();
+        assert_eq!(hits, [true, false, false, true, false, false, true, false]);
+        assert!(!euclidean_hit(0, 8, 0, 0));
+        assert!(!euclidean_hit(3, 0, 0, 0));
     }
 }

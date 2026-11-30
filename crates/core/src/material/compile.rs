@@ -1,55 +1,53 @@
-//! Project-to-`ScoreWindow` compilation, static/automated Macro resolution, and Filter patterns.
+//! Project-to-`ScoreWindow` compilation, unified Sound/Score parameter & Macro resolution,
+//! per-note Control lock resolution, tempo maps, and Filter envelope patterns.
 
+use super::eval::lookup_live_value;
 use super::{
-    EvalContext, EventOrigin, Id, Inheritance, InstanceAt, LiveFlags, MacroControl, Modulation,
-    ModulationTarget, Part, PatternKind, PatternType, PatternValue, Project, ValueUnit,
-    STEPS_PER_BAR,
+    ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
+    MacroControl, Modulation, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit,
+    VoiceSlots, MAX_LINKS, STEPS_PER_BAR,
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
     ChannelParam, ChannelRef, EffectKind, Mixer, MixerAutomation, MixerBreakpoint, MixerParamTarget,
 };
-use crate::music::{self, EndRule, Step, StepCondition};
-use crate::params::{ParamAddress, ValueMode};
+use crate::music::{self, EndRule, NoteEvent, StepCondition};
+use crate::params::{
+    resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamAddress,
+    ValueMode,
+};
 use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreInstrument, ScoreWindow};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 
 impl Project {
-    /// Compile any authored project `Pattern` (`Notes`, `Rhythm`, `Euclidean`, `Mini`,
-    /// normalized `Values`, etc.) into a fixed-size real-time trigger grid for a `Filter` envelope.
-    pub fn compile_filter_pattern(&self, pattern_id: Id) -> Option<CompiledFilterPattern> {
-        self.pattern(pattern_id)?;
-        let ptype = self.pattern_type(pattern_id).ok()?;
+    /// Compile any authored project `Node` (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`,
+    /// or transforms thereof) into a fixed-size real-time trigger grid for a `Filter` envelope.
+    pub fn compile_filter_pattern(&self, node_id: Id) -> Option<CompiledFilterPattern> {
+        self.node(node_id)?;
+        let ntype = self.node_type(node_id).ok()?;
         let period = self
-            .pattern_period(pattern_id)
+            .node_period(node_id)
             .ok()
             .unwrap_or(16)
             .clamp(1, MAX_FILTER_ENV_STEPS as u64) as usize;
         let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
-        match ptype {
-            PatternType::Notes => {
+        match ntype {
+            NodeType::Notes => {
                 let mut per_step: Vec<Vec<(f32, f32)>> = Vec::with_capacity(period);
                 let mut has_substep = false;
                 let mut eval_buf = Vec::with_capacity(4);
                 for t in 0..period {
                     eval_buf.clear();
-                    if crate::evaluate::evaluate_notes_into(
-                        self,
-                        pattern_id,
-                        t as i64,
-                        &mut eval_buf,
-                    )
-                    .is_ok()
+                    if crate::evaluate::evaluate_notes_into(self, node_id, t as i64, &mut eval_buf)
+                        .is_ok()
                     {
                         let mut hits = Vec::new();
                         for ev in &eval_buf {
-                            if ev.step.active {
-                                if ev.offset >= 0.125 {
-                                    has_substep = true;
-                                }
-                                hits.push((ev.offset, ev.step.velocity));
+                            if ev.offset >= 0.125 {
+                                has_substep = true;
                             }
+                            hits.push((ev.offset, ev.event.velocity));
                         }
                         per_step.push(hits);
                     } else {
@@ -88,11 +86,11 @@ impl Project {
                     })
                 }
             }
-            PatternType::Rhythm => {
+            NodeType::Rhythm => {
                 for (t, slot) in steps[..period].iter_mut().enumerate() {
                     if matches!(
-                        self.evaluate_pattern(pattern_id, t as i64),
-                        Ok(PatternValue::Rhythm(true))
+                        self.evaluate_node(node_id, t as i64),
+                        Ok(NodeValue::Rhythm(true))
                     ) {
                         *slot = 127;
                     }
@@ -104,35 +102,41 @@ impl Project {
                     steps,
                 })
             }
-            PatternType::Values(ValueUnit::Degrees) => None,
-            PatternType::Values(ValueUnit::Normalized) => {
-                let smooth_attack = self.value_mode(pattern_id).ok() == Some(ValueMode::Ramp);
+            NodeType::Values(ValueUnit::Degrees) => None,
+            NodeType::Values(ValueUnit::Normalized) => {
+                let smooth_attack = self.value_mode(node_id).ok() == Some(ValueMode::Ramp);
                 // Preserve exact 1/8 (`TimeScale 1/2`) and 1/32 (`TimeScale 2/1`) resolutions
                 // on normalized `Values` so forked multi-resolution filter grooves round-trip identically.
-                let (eval_id, resolution, eval_len) = match &self.pattern(pattern_id)?.kind {
-                    PatternKind::TimeScale { source, num, den }
-                        if u32::from(*num) == u32::from(*den) * 2 =>
-                    {
+                let (eval_id, resolution, eval_len) = match &self.node(node_id)?.body {
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num, den },
+                        bypassed: false,
+                        main,
+                        ..
+                    } if u32::from(*num) == u32::from(*den) * 2 => {
                         let src_len = self
-                            .pattern_period(*source)
+                            .node_period(*main)
                             .ok()
                             .unwrap_or(16)
                             .clamp(1, MAX_FILTER_ENV_STEPS as u64)
                             as usize;
-                        (*source, 32u8, src_len)
+                        (*main, 32u8, src_len)
                     }
-                    PatternKind::TimeScale { source, num, den }
-                        if u32::from(*den) == u32::from(*num) * 2 =>
-                    {
+                    NodeBody::Apply {
+                        op: TransformOp::TimeScale { num, den },
+                        bypassed: false,
+                        main,
+                        ..
+                    } if u32::from(*den) == u32::from(*num) * 2 => {
                         let src_len = self
-                            .pattern_period(*source)
+                            .node_period(*main)
                             .ok()
                             .unwrap_or(16)
                             .clamp(1, MAX_FILTER_ENV_STEPS as u64)
                             as usize;
-                        (*source, 8u8, src_len)
+                        (*main, 8u8, src_len)
                     }
-                    _ => (pattern_id, 16u8, period),
+                    _ => (node_id, 16u8, period),
                 };
                 for (t, slot) in steps[..eval_len].iter_mut().enumerate() {
                     if let Ok(v) = self.value_inner(eval_id, t as f64) {
@@ -158,8 +162,8 @@ impl Project {
         let mut filter_env_triggers = Vec::new();
         for dev in self.all_inserts() {
             if let EffectKind::Filter(patch) = dev.kind {
-                if let Some(pat_id) = patch.env_pattern_id {
-                    if let Some(compiled) = self.compile_filter_pattern(pat_id) {
+                if let Some(node_id) = patch.env_pattern_id {
+                    if let Some(compiled) = self.compile_filter_pattern(node_id) {
                         filter_env_triggers.push((dev.id, compiled));
                     }
                 }
@@ -176,15 +180,155 @@ impl Project {
         }
     }
 
+    /// Check all reachable non-bypassed `TransformOp::Control` transforms against their lane
+    /// instruments, reporting unresolved, ambiguous, duplicate-target, or over-limit controls.
+    pub fn check_control_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for lane in &self.lanes {
+            let Some(instrument) = self.instrument(lane.instrument) else {
+                continue;
+            };
+            let mut roots: Vec<Id> = lane
+                .placements
+                .iter()
+                .map(|p| p.node)
+                .chain(lane.launch.iter().map(|l| l.node))
+                .chain(
+                    self.sheet_items()
+                        .filter(|item| item.lane() == lane.id)
+                        .filter_map(|item| item.as_play().map(|p| p.node)),
+                )
+                .collect();
+            roots.sort_unstable();
+            roots.dedup();
+
+            for root in roots {
+                let mut seen_nodes = HashSet::new();
+                let mut pending = vec![root];
+                let mut resolved_targets: Vec<InstrumentParam> = Vec::new();
+                while let Some(node_id) = pending.pop() {
+                    if !seen_nodes.insert(node_id) {
+                        continue;
+                    }
+                    let Some(node) = self.node(node_id) else {
+                        continue;
+                    };
+                    match &node.body {
+                        NodeBody::Apply {
+                            op,
+                            bypassed,
+                            main,
+                            side,
+                        } => {
+                            if *bypassed && op.can_bypass() {
+                                pending.push(*main);
+                                continue;
+                            }
+                            if let TransformOp::Control { target } = op {
+                                match resolve_control_for_rack(target, &instrument.rack) {
+                                    Ok(param) => {
+                                        if resolved_targets.contains(&param) {
+                                            push_unique_warning(
+                                                &mut warnings,
+                                                format!(
+                                                    "Lane '{}' node '{}' control '{}' resolves to the same target ({}) as another control in the chain",
+                                                    lane.name,
+                                                    node.display_name(),
+                                                    target,
+                                                    param.short_label()
+                                                ),
+                                            );
+                                        } else {
+                                            resolved_targets.push(param);
+                                            if resolved_targets.len() > MAX_LINKS {
+                                                push_unique_warning(
+                                                    &mut warnings,
+                                                    format!(
+                                                        "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
+                                                        lane.name
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Err(ControlResolveError::NotFound) => {
+                                        push_unique_warning(
+                                            &mut warnings,
+                                            format!(
+                                                "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
+                                                lane.name,
+                                                node.display_name(),
+                                                target,
+                                                instrument.name
+                                            ),
+                                        );
+                                    }
+                                    Err(ControlResolveError::Ambiguous(matches)) => {
+                                        push_unique_warning(
+                                            &mut warnings,
+                                            format!(
+                                                "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
+                                                lane.name,
+                                                node.display_name(),
+                                                target,
+                                                instrument.name,
+                                                matches.join(", ")
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            pending.push(*main);
+                            if matches!(
+                                op,
+                                TransformOp::Every { .. }
+                                    | TransformOp::Concat
+                                    | TransformOp::Stack
+                            ) {
+                                pending.extend_from_slice(side);
+                            }
+                        }
+                        NodeBody::Variation { base, .. } => {
+                            pending.push(*base);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        warnings
+    }
+
     pub fn compile(&self) -> Result<ScoreWindow> {
         self.compile_with_flags(&LiveFlags::default())
     }
+
     pub fn compile_with_flags(&self, flags: &LiveFlags) -> Result<ScoreWindow> {
-        self.validate()?;
-        self.compile_validated(flags)
+        self.compile_with_live(flags, &[])
     }
+
+    pub fn compile_with_live(
+        &self,
+        flags: &LiveFlags,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<ScoreWindow> {
+        self.validate()?;
+        self.compile_validated_with_live(flags, live_values)
+    }
+
     pub(super) fn compile_validated(&self, flags: &LiveFlags) -> Result<ScoreWindow> {
-        let mut out = self.score_builder(self.bars, flags)?;
+        self.compile_validated_with_live(flags, &[])
+    }
+
+    pub(super) fn compile_validated_with_live(
+        &self,
+        flags: &LiveFlags,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<ScoreWindow> {
+        let mut out = self.score_builder_with_live(self.bars, flags, live_values)?;
+        for at in 0..out.length {
+            out.step_bpm[at] = self.tempo_at(at as u64, live_values);
+        }
         let mut sounding = Vec::with_capacity(4);
         let sheets = self.sheets();
         for lane in &self.lanes {
@@ -195,8 +339,7 @@ impl Project {
                 let Some(place) = played.as_play() else {
                     continue;
                 };
-                let part = self.part(place.part).expect("validated part");
-                let inherits = self.inheritance(part.pattern);
+                let inherits = self.inheritance(place.node);
                 let owner = played.instance;
                 let source = |local_step: u32| {
                     let at_step = i64::from(place.start_step) + i64::from(local_step);
@@ -208,19 +351,23 @@ impl Project {
                             .exceptions
                             .iter()
                             .find(|o| o.step == local_step)
-                            .map(|o| &o.value),
+                            .map(|o| o.events.as_slice()),
                     }
                 };
                 for song_step in played.from..played.until {
                     let local_step = (i64::from(song_step) - i64::from(place.start_step)) as u32;
                     sounding.clear();
                     self.sounding_events(
-                        part,
+                        lane,
+                        place.node,
+                        place.context,
+                        &place.voice,
                         inherits,
                         song_step % 2 == 1,
                         source(local_step),
                         // The step before carries late events over only when it is heard.
                         (song_step > played.from).then(|| source(local_step - 1)),
+                        live_values,
                         &mut sounding,
                     )?;
                     for event in sounding.drain(..) {
@@ -230,15 +377,15 @@ impl Project {
                                 at: song_step as usize,
                                 offset: event.offset,
                                 ctx: event.ctx,
-                                part,
-                                step: event.step,
+                                instrument: lane.instrument,
+                                event: event.event,
+                                controls: event.controls,
                                 origin: EventOrigin {
                                     song_step,
                                     lane: lane.id,
                                     placement: place.id,
-                                    part: part.id,
-                                    pattern: part.pattern,
-                                    instrument: part.instrument,
+                                    node: place.node,
+                                    instrument: lane.instrument,
                                     pattern_time: event.pattern_time,
                                     local_exception: event.local_exception,
                                 },
@@ -248,18 +395,28 @@ impl Project {
                 }
             }
         }
-        out.write_modulations(self, |modulation, at| {
-            self.value_inner(modulation.pattern, at as f64)
-        })?;
+        let live_addrs: Vec<ParamAddress> = live_values.iter().map(|(a, _)| *a).collect();
+        out.write_sound_automation(self, &live_addrs, |at| (self, Some(at as u64), live_values))?;
         out.finish()
     }
 
     /// Build a native `ScoreWindow` builder sized to `bars`.
     pub(super) fn score_builder(&self, bars: usize, flags: &LiveFlags) -> Result<ScoreBuilder> {
+        self.score_builder_with_live(bars, flags, &[])
+    }
+
+    /// Build a native `ScoreWindow` builder sized to `bars`, accounting for `live_values`.
+    pub(super) fn score_builder_with_live(
+        &self,
+        bars: usize,
+        flags: &LiveFlags,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<ScoreBuilder> {
         let length = bars * STEPS_PER_BAR;
         let mut mixer = self.performance_mixer(flags);
         let mut mod_lanes = Vec::new();
-        let instruments = build_score_instruments(self, &mut mixer, &mut mod_lanes, length)?;
+        let instruments =
+            build_score_instruments(self, &mut mixer, &mut mod_lanes, length, live_values)?;
         Ok(ScoreBuilder {
             title: self.title.clone(),
             bpm: self.bpm,
@@ -271,6 +428,7 @@ impl Project {
             instruments,
             mixer,
             buckets: vec![Vec::new(); length],
+            step_bpm: vec![self.bpm; length],
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
@@ -279,15 +437,20 @@ impl Project {
         })
     }
 
-    /// Fast sound-only patch update on an existing `ScoreWindow` (skips pattern evaluation!).
+    /// Fast sound-only patch update on an existing `ScoreWindow` (skips node evaluation).
     pub fn patch_score_sound(&self, base: &ScoreWindow, flags: &LiveFlags) -> Result<ScoreWindow> {
         let mut mixer = self.performance_mixer(flags);
         let mut mod_lanes = base.mod_lanes.clone();
-        let instruments =
-            build_score_instruments(self, &mut mixer, &mut mod_lanes, base.arrangement_steps())?;
+        let instruments = build_score_instruments(
+            self,
+            &mut mixer,
+            &mut mod_lanes,
+            base.arrangement_steps(),
+            &[],
+        )?;
         mixer.automations = base.mixer.automations.clone();
         // Re-synthesize missing ChannelSend entries for any automated MixerParamTarget::Send
-        // (matching ScoreBuilder::write_modulations so automated Macro sends survive fast patches).
+        // so automated Macro sends survive fast patches.
         for auto in &mixer.automations {
             if let MixerParamTarget::Send { channel, target } = auto.target {
                 upsert_channel_send(
@@ -304,34 +467,66 @@ impl Project {
         Ok(next)
     }
 
-    /// The events `part` sounds on one step of the song, appended to `out`: its chain in
-    /// the context of that step, the part's transpose and velocity, and the inherited feel.
-    ///
-    /// `now` is the step itself and `before` the step that precedes it when the same
-    /// placement or launch covers both. With a feel, events on an odd step (`odd`) are late
-    /// by that amount, and those pushed past the end of the step sound on the next one,
-    /// which is where they are returned.
+    /// The events `node` sounds on `lane` at one step of the song, appended to `out`: its chain
+    /// in the resolved conductor context, Voice `transpose` and `dynamics`, and effective `feel`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sounding_events<'a>(
         &'a self,
-        part: &Part,
+        lane: &Lane,
+        node: Id,
+        context: ContextMode,
+        placement_voice: &VoiceSlots,
         inherits: Inheritance,
         odd: bool,
         now: StepSource<'_>,
         before: Option<StepSource<'_>>,
+        live_values: &'a [(ParamAddress, f32)],
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
-        let feel = f64::from(self.feel_for(inherits));
-        if feel <= 0.0 {
-            return self.chain_events(part, inherits, now, out);
-        }
+        let feel_at = |src: StepSource<'_>| -> f64 {
+            let song_step = src.song_step.unwrap_or(0);
+            let owner = self.conductor_owner(song_step, context, src.owner);
+            f64::from(self.feel_for(
+                song_step,
+                owner,
+                lane,
+                placement_voice,
+                inherits,
+                live_values,
+            ))
+        };
         if odd {
+            let feel = feel_at(now);
+            if feel <= 0.0 {
+                return self.chain_events(
+                    lane,
+                    node,
+                    context,
+                    placement_voice,
+                    inherits,
+                    now,
+                    live_values,
+                    out,
+                );
+            }
             let start = out.len();
-            self.chain_events(part, inherits, now, out)?;
+            self.chain_events(
+                lane,
+                node,
+                context,
+                placement_voice,
+                inherits,
+                now,
+                live_values,
+                out,
+            )?;
             let mut kept = start;
             for index in start..out.len() {
                 let late = f64::from(out[index].offset) + feel;
                 if late < 1.0 {
-                    out[index].offset = (late as f32).clamp(0.0, 0.9999);
+                    let off = (late as f32).clamp(0.0, 0.9999);
+                    out[index].offset = off;
+                    out[index].event.offset = off;
                     out.swap(kept, index);
                     kept += 1;
                 }
@@ -339,62 +534,94 @@ impl Project {
             out.truncate(kept);
         } else {
             if let Some(before) = before {
-                let start = out.len();
-                self.chain_events(part, inherits, before, out)?;
-                let mut kept = start;
-                for index in start..out.len() {
-                    let late = f64::from(out[index].offset) + feel;
-                    if late >= 1.0 {
-                        out[index].offset = ((late - 1.0) as f32).clamp(0.0, 0.9999);
-                        out.swap(kept, index);
-                        kept += 1;
+                let prev_feel = feel_at(before);
+                if prev_feel > 0.0 {
+                    let start = out.len();
+                    self.chain_events(
+                        lane,
+                        node,
+                        context,
+                        placement_voice,
+                        inherits,
+                        before,
+                        live_values,
+                        out,
+                    )?;
+                    let mut kept = start;
+                    for index in start..out.len() {
+                        let late = f64::from(out[index].offset) + prev_feel;
+                        if late >= 1.0 {
+                            let off = ((late - 1.0) as f32).clamp(0.0, 0.9999);
+                            out[index].offset = off;
+                            out[index].event.offset = off;
+                            out.swap(kept, index);
+                            kept += 1;
+                        }
                     }
+                    out.truncate(kept);
                 }
-                out.truncate(kept);
             }
-            self.chain_events(part, inherits, now, out)?;
+            self.chain_events(
+                lane,
+                node,
+                context,
+                placement_voice,
+                inherits,
+                now,
+                live_values,
+                out,
+            )?;
         }
         Ok(())
     }
 
-    /// The notes `part` sounds on `song_step`, resolved to MIDI: its chain read at pattern
-    /// time `time` (and `time_before` on the step before, when the part was already
-    /// sounding), in the key and harmony of that step, with the part's transpose and
-    /// velocity and the inherited feel. This is what the compiler writes for the step.
-    pub fn part_notes_at(
+    /// The notes `node` sounds on `lane` at `song_step`, resolved to MIDI: its chain read at
+    /// pattern time `time` (and `time_before` on the preceding step when already sounding), in
+    /// the resolved conductor and voice context. Matches what the compiler writes for the step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn node_notes_at(
         &self,
-        part: &Part,
+        lane: &Lane,
+        node: Id,
+        placement_voice: &VoiceSlots,
+        context: ContextMode,
+        owner: Option<InstanceAt>,
         song_step: u64,
         time: i64,
         time_before: Option<i64>,
+        live_values: &[(ParamAddress, f32)],
     ) -> Result<Vec<SoundingNote>> {
-        let source = |song_step: u64, time: i64| StepSource {
-            time,
-            song_step: Some(song_step),
-            owner: None,
+        let source = |at_step: u64, pt: i64| StepSource {
+            time: pt,
+            song_step: Some(at_step),
+            owner,
             exception: None,
         };
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
-            part,
-            self.inheritance(part.pattern),
+            lane,
+            node,
+            context,
+            placement_voice,
+            self.inheritance(node),
             song_step % 2 == 1,
             source(song_step, time),
             song_step
                 .checked_sub(1)
                 .zip(time_before)
-                .map(|(step, time)| source(step, time)),
+                .map(|(step, pt)| source(step, pt)),
+            live_values,
             &mut sounding,
         )?;
         let mut notes = Vec::with_capacity(sounding.len());
         for event in sounding {
             notes.push(SoundingNote {
                 offset: event.offset,
-                midi: event.ctx.midi_of(event.step.pitch),
-                velocity: event.step.velocity,
-                gate: event.step.gate,
+                midi: event.ctx.midi_of(event.event.pitch),
+                velocity: event.event.velocity,
+                gate: event.event.gate,
             });
-            notes.extend(event.step.chord.iter().map(|tone| SoundingNote {
+            notes.extend(event.event.chord.iter().map(|tone| SoundingNote {
                 offset: event.offset,
                 midi: event.ctx.midi_of(tone.pitch),
                 velocity: tone.velocity,
@@ -404,27 +631,48 @@ impl Project {
         Ok(notes)
     }
 
-    /// One step of a part's chain before any feel: a literal exception or the evaluated
-    /// chain, in the step's context, with the part's transpose and velocity.
+    /// One step of a node's chain before feel: either placement-local exception events or
+    /// the evaluated chain in the step's resolved context, with Voice transpose and dynamics.
+    #[allow(clippy::too_many_arguments)]
     fn chain_events<'a>(
         &'a self,
-        part: &Part,
+        lane: &Lane,
+        node: Id,
+        context: ContextMode,
+        placement_voice: &VoiceSlots,
         inherits: Inheritance,
         source: StepSource<'_>,
+        live_values: &'a [(ParamAddress, f32)],
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
         let ctx = match source.song_step {
-            Some(song_step) => self.context_for(song_step, source.owner, inherits),
-            None => self.definition_context(),
+            Some(song_step) => {
+                let owner = self.conductor_owner(song_step, context, source.owner);
+                self.context_for(song_step, owner, inherits, live_values)
+            }
+            None => EvalContext {
+                live_values,
+                ..self.definition_context()
+            },
         };
-        if let Some(written) = source.exception {
-            if written.active {
-                let mut step = written.clone();
-                super::eval::shift_degrees(&mut step, ctx.harmony);
-                self.interpret(&ctx, part, &mut step);
+        if let Some(exc_events) = source.exception {
+            let mut expanded = Vec::with_capacity(exc_events.len());
+            self.expand_slot_events(
+                &ctx,
+                node,
+                source.time,
+                1,
+                exc_events,
+                None,
+                false,
+                &mut expanded,
+            );
+            for mut ev in expanded {
+                self.apply_voice(&ctx, lane, placement_voice, &mut ev.event);
                 out.push(Sounding {
-                    offset: 0.0,
-                    step,
+                    offset: ev.offset,
+                    event: ev.event,
+                    controls: ev.controls,
                     ctx,
                     pattern_time: source.time,
                     local_exception: true,
@@ -433,15 +681,13 @@ impl Project {
             return Ok(());
         }
         let mut events = Vec::with_capacity(4);
-        crate::evaluate::evaluate_notes_in(self, &ctx, part.pattern, source.time, &mut events)?;
-        for mut event in events {
-            if !event.step.active {
-                continue;
-            }
-            self.interpret(&ctx, part, &mut event.step);
+        crate::evaluate::evaluate_notes_in(self, &ctx, node, source.time, &mut events)?;
+        for mut ev in events {
+            self.apply_voice(&ctx, lane, placement_voice, &mut ev.event);
             out.push(Sounding {
-                offset: event.offset,
-                step: event.step,
+                offset: ev.offset,
+                event: ev.event,
+                controls: ev.controls,
                 ctx,
                 pattern_time: source.time,
                 local_exception: false,
@@ -449,18 +695,15 @@ impl Project {
         }
         Ok(())
     }
+}
 
-    /// A part's interpretation of its source: transpose and velocity scale.
-    pub(super) fn interpret(&self, ctx: &EvalContext<'_>, part: &Part, value: &mut Step) {
-        self.transpose_step(ctx, value, part.transpose);
-        value.velocity = (value.velocity * part.velocity_scale).clamp(0.0, 1.0);
-        for tone in &mut value.chord {
-            tone.velocity = (tone.velocity * part.velocity_scale).clamp(0.0, 1.0);
-        }
+fn push_unique_warning(warnings: &mut Vec<String>, message: String) {
+    if !warnings.contains(&message) {
+        warnings.push(message);
     }
 }
 
-/// One note a part sounds on a step, resolved to a MIDI note in its context.
+/// One note a lane/node sounds on a step, resolved to a MIDI note in its context.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundingNote {
     pub offset: f32,
@@ -469,25 +712,26 @@ pub struct SoundingNote {
     pub gate: f32,
 }
 
-/// Where a part reads from on one step of the song.
+/// Where a placement or live launch reads from on one step of the song.
 #[derive(Clone, Copy)]
 pub(super) struct StepSource<'a> {
-    /// The pattern time the part's chain is read at.
+    /// The pattern time the node's chain is read at.
     pub(super) time: i64,
-    /// The song step the events sound at, which decides the key and harmony. `None` away
-    /// from the arrangement's clock.
+    /// The song step the events sound at, which decides conductor context and driven
+    /// score parameters. `None` away from the arrangement's clock.
     pub(super) song_step: Option<u64>,
     /// Owning section instance for `Own`-context section/instance items (including pickups
-    /// and tails), or `None` for Song placements and live overrides that follow by time.
+    /// and tails), or `None` for Song placements and live overrides.
     pub(super) owner: Option<InstanceAt>,
-    /// A literal note that replaces the chain on this step.
-    pub(super) exception: Option<&'a Step>,
+    /// Placement-local replacement events for this step (`Some(&[])` is explicit rest).
+    pub(super) exception: Option<&'a [NoteEvent]>,
 }
 
-/// One event a part sounds on a step, ready to be written into the score.
+/// One event sounded on a step, ready to be written into the compiled score.
 pub(super) struct Sounding<'a> {
     pub(super) offset: f32,
-    pub(super) step: Step,
+    pub(super) event: NoteEvent,
+    pub(super) controls: Vec<(String, f32)>,
     pub(super) ctx: EvalContext<'a>,
     pub(super) pattern_time: i64,
     pub(super) local_exception: bool,
@@ -507,6 +751,7 @@ pub(super) struct ScoreBuilder {
     /// Per-step events with the order of the lane that wrote each one, so events that reach
     /// one instrument at the same instant arrive in lane order.
     buckets: Vec<Vec<(usize, ScoreEvent)>>,
+    pub(super) step_bpm: Vec<f64>,
     locks: Vec<ParamLock>,
     mod_lanes: Vec<ModLane>,
     provenance: Vec<EventOrigin>,
@@ -514,13 +759,16 @@ pub(super) struct ScoreBuilder {
     length: usize,
 }
 
+pub(super) type SoundSlotCtx<'a> = (&'a Project, Option<u64>, &'a [(ParamAddress, f32)]);
+
 pub(super) struct EventWrite<'a> {
     pub(super) at: usize,
     pub(super) offset: f32,
     /// The context the event sounds in; its key turns the event's pitch into a MIDI note.
     pub(super) ctx: EvalContext<'a>,
-    pub(super) part: &'a Part,
-    pub(super) step: Step,
+    pub(super) instrument: Id,
+    pub(super) event: NoteEvent,
+    pub(super) controls: Vec<(String, f32)>,
     pub(super) origin: EventOrigin,
 }
 
@@ -530,107 +778,294 @@ impl ScoreBuilder {
     }
 
     /// Writes one interpreted sub-step event at timeline slot `at` with fractional
-    /// `offset ∈ [0.0, 1.0)`. Every lane that plays an instrument writes to it: the
-    /// instrument receives the events of all of them and applies its own voice rules.
+    /// `offset ∈ [0.0, 1.0)`. Every lane naming an instrument writes to it in lane order.
     pub(super) fn write_event(&mut self, song: &Project, write: EventWrite<'_>) -> Result<()> {
         let EventWrite {
             at,
             offset,
             ctx,
-            part,
-            mut step,
+            instrument,
+            mut event,
+            controls,
             origin,
         } = write;
         let index = self
-            .instrument_index(part.instrument)
-            .context("Part instrument is missing from the score")?;
+            .instrument_index(instrument)
+            .context("Lane instrument is missing from the score")?;
         let inst_idx = index as u8;
         let lane_order = song
             .lanes
             .iter()
             .position(|lane| lane.id == origin.lane)
             .unwrap_or(usize::MAX);
-        step.active = true;
-        step.condition = StepCondition::ALWAYS;
-        music::validate_step(&step).with_context(|| {
-            format!(
-                "Resolved pattern {} at step {}",
-                part.pattern, origin.song_step
-            )
-        })?;
         let clamped_offset = offset.clamp(0.0, 0.9999);
+        event.offset = clamped_offset;
+        event.condition = StepCondition::ALWAYS;
+        event.probability = 1.0;
+        event.retrigger = 1;
+        music::validate_note_event(&event).with_context(|| {
+            format!("Resolved node {} at step {}", origin.node, origin.song_step)
+        })?;
+
+        // Resolve per-note `TransformOp::Control` locks against this instrument's Rack,
+        // keeping at most `MAX_LINKS` unique targets and cleanly ignoring unresolved/ambiguous names.
         let lock_start = self.locks.len() as u32;
-        for link in &part.parameter_links {
-            let value = song.value_inner(
-                link.pattern,
-                origin.pattern_time as f64 + f64::from(clamped_offset),
-            )?;
-            self.locks.push(ParamLock {
-                target: link.target,
-                value,
-            });
+        if !controls.is_empty() {
+            let rack = &self.instruments[index].rack;
+            let mut resolved_locks: Vec<ParamLock> =
+                Vec::with_capacity(controls.len().min(MAX_LINKS));
+            for (name, val) in controls {
+                if let Ok(target) = resolve_control_for_rack(&name, rack) {
+                    let clamped = val.clamp(0.0, 1.0);
+                    if let Some(existing) = resolved_locks.iter_mut().find(|l| l.target == target) {
+                        existing.value = clamped;
+                    } else if resolved_locks.len() < MAX_LINKS {
+                        resolved_locks.push(ParamLock {
+                            target,
+                            value: clamped,
+                        });
+                    }
+                }
+            }
+            self.locks.extend(resolved_locks);
         }
         let lock_len = (self.locks.len() as u32 - lock_start) as u16;
-        let midi = ctx.midi_of(step.pitch);
+
+        let midi = ctx.midi_of(event.pitch);
         let mut chord = [crate::score::ResolvedChordTone::default(); crate::music::MAX_CHORD_TONES];
-        let chord_len = step.chord.len().min(crate::music::MAX_CHORD_TONES);
-        for (i, tone) in step.chord.iter().take(chord_len).enumerate() {
+        let chord_len = event.chord.len().min(crate::music::MAX_CHORD_TONES);
+        for (i, tone) in event.chord.iter().take(chord_len).enumerate() {
             chord[i] = crate::score::ResolvedChordTone {
                 midi: ctx.midi_of(tone.pitch),
                 velocity: tone.velocity,
                 gate: tone.gate,
             };
         }
-        let event = ScoreEvent {
+        let score_event = ScoreEvent {
             inst_idx,
-            part_id: (part.id != 0).then_some(part.id),
+            lane_id: (origin.lane != 0).then_some(origin.lane),
             offset: clamped_offset,
             midi,
-            velocity: step.velocity,
-            gate: step.gate,
+            velocity: event.velocity,
+            gate: event.gate,
             chord,
             chord_len: chord_len as u8,
             lock_start,
             lock_len,
         };
-        self.buckets[at].push((lane_order, event));
-        self.required.insert(part.instrument);
+        self.buckets[at].push((lane_order, score_event));
+        self.required.insert(instrument);
         self.provenance.push(origin);
         Ok(())
     }
 
-    /// Samples every global control relationship of `statics` once per step with
-    /// explicit deterministic precedence: automated Macros (ascending index `0..8`)
-    /// apply first, then direct Modulations always override Macro fan-out targets
-    /// independent of `statics.modulations` ordering.
-    pub(super) fn write_modulations(
+    /// Compile every time-varying Sound `ParamAddress` (modulations, section/instance values,
+    /// dynamic macro fan-outs, and live values) across all slots `0..self.length` using the
+    /// unified precedence: `live value -> direct modulation -> section value -> macro -> constant`.
+    /// Direct modulations targeting channel gain compile to multiplicative `ChannelGainScale`.
+    pub(super) fn write_sound_automation<'a>(
         &mut self,
-        statics: &Project,
-        mut value_at: impl FnMut(&Modulation, usize) -> Result<f32>,
+        statics: &'a Project,
+        live_addresses: &[ParamAddress],
+        mut slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
     ) -> Result<()> {
-        let mut macro_mods: Vec<(u8, &Modulation)> = statics
-            .modulations
-            .iter()
-            .filter_map(|m| match m.target {
-                ModulationTarget::Macro { index } => Some((index, m)),
-                _ => None,
-            })
-            .collect();
-        macro_mods.sort_by_key(|(idx, _)| *idx);
-        let direct_mods: Vec<&Modulation> = statics
-            .modulations
-            .iter()
-            .filter(|m| !matches!(m.target, ModulationTarget::Macro { .. }))
-            .collect();
+        let slots: Vec<SoundSlotCtx<'a>> = (0..self.length).map(&mut slot_ctx).collect();
 
-        for modulation in macro_mods.into_iter().map(|(_, m)| m).chain(direct_mods) {
-            let mode = statics.value_mode(modulation.pattern)?;
-            let values = (0..self.length)
-                .map(|at| value_at(modulation, at))
-                .collect::<Result<Vec<f32>>>()?;
-            let mixer_points = || {
-                values
-                    .iter()
+        // Gather unique Project references across `statics` and all slots (typically 1-2),
+        // plus every live address appearing in either `live_addresses` or any slot's slice.
+        let mut unique_projects: Vec<&'a Project> = vec![statics];
+        let mut all_live_addrs: Vec<ParamAddress> = live_addresses.to_vec();
+        for &(song, _, live) in &slots {
+            if !unique_projects.iter().any(|&p| std::ptr::eq(p, song)) {
+                unique_projects.push(song);
+            }
+            for &(addr, _) in live {
+                if !all_live_addrs.contains(&addr) {
+                    all_live_addrs.push(addr);
+                }
+            }
+        }
+
+        // 1. Identify channels with direct `Channel { Gain }` modulations (multiplicative scale).
+        let mut direct_gain_channels: Vec<ChannelRef> = Vec::new();
+        for &proj in &unique_projects {
+            for m in &proj.modulations {
+                if let ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Gain,
+                } = m.target
+                {
+                    if !direct_gain_channels.contains(&channel) {
+                        direct_gain_channels.push(channel);
+                    }
+                }
+            }
+        }
+
+        // 2. Identify macros that vary over time or carry live values.
+        let mut dynamic_macros: HashSet<u8> = HashSet::new();
+        for &addr in &all_live_addrs {
+            if let ParamAddress::Macro { index } = addr {
+                dynamic_macros.insert(index);
+            }
+        }
+        for &proj in &unique_projects {
+            for m in &proj.modulations {
+                if let ParamAddress::Macro { index } = m.target {
+                    dynamic_macros.insert(index);
+                }
+            }
+            for sec in &proj.sections {
+                for &(addr, _) in &sec.values {
+                    if let ParamAddress::Macro { index } = addr {
+                        dynamic_macros.insert(index);
+                    }
+                }
+            }
+            for inst in &proj.instances {
+                for &(addr, _) in &inst.values {
+                    if let ParamAddress::Macro { index } = addr {
+                        dynamic_macros.insert(index);
+                    }
+                }
+            }
+        }
+
+        // 3. Collect all non-Macro Sound addresses needing compiled automation lanes.
+        let mut sound_targets: Vec<ParamAddress> = Vec::new();
+        let mut push_sound = |addr: ParamAddress| {
+            if addr.static_class() == AddressClass::Sound
+                && !matches!(addr, ParamAddress::Macro { .. })
+                && !sound_targets.contains(&addr)
+            {
+                sound_targets.push(addr);
+            }
+        };
+
+        for &proj in &unique_projects {
+            // Dynamic macro fan-out targets.
+            let mut macros_sorted: Vec<&MacroControl> = proj.macros.iter().collect();
+            macros_sorted.sort_by_key(|m| m.index);
+            for mac in macros_sorted {
+                if dynamic_macros.contains(&mac.index) {
+                    for binding in &mac.bindings {
+                        push_sound(binding.target);
+                    }
+                }
+            }
+            // Section & instance pinned Sound values.
+            for sec in &proj.sections {
+                for &(addr, _) in &sec.values {
+                    push_sound(addr);
+                }
+            }
+            for inst in &proj.instances {
+                for &(addr, _) in &inst.values {
+                    push_sound(addr);
+                }
+            }
+            // Direct Sound modulations (except ChannelGain which compiles to ChannelGainScale).
+            for m in &proj.modulations {
+                if !m.target.is_channel_gain() {
+                    push_sound(m.target);
+                }
+            }
+        }
+        for &addr in &all_live_addrs {
+            if let ParamAddress::Channel {
+                channel,
+                param: ChannelParam::Gain,
+            } = addr
+            {
+                if direct_gain_channels.contains(&channel) {
+                    // Live value on a directly modulated channel gain rides `ChannelGainScale`.
+                    continue;
+                }
+            }
+            push_sound(addr);
+        }
+
+        // 4. Emit multiplicative `ChannelGainScale` automations.
+        for channel in &direct_gain_channels {
+            let addr = ParamAddress::Channel {
+                channel: *channel,
+                param: ChannelParam::Gain,
+            };
+            let mode = statics
+                .driver(addr)
+                .and_then(|m| statics.value_mode(m.node).ok())
+                .unwrap_or(ValueMode::Hold);
+            let mut points = Vec::with_capacity(self.length);
+            for (at, &(song, song_step_opt, live)) in slots.iter().enumerate() {
+                let value = if let Some(v) = lookup_live_value(live, addr) {
+                    v
+                } else if let Some(m) = song.driver(addr).or_else(|| statics.driver(addr)) {
+                    let step = song_step_opt.unwrap_or(0);
+                    let source = if song.node(m.node).is_some() {
+                        song
+                    } else {
+                        statics
+                    };
+                    source.value_inner(m.node, step as f64)?.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                points.push(MixerBreakpoint {
+                    step: at as u32,
+                    value,
+                });
+            }
+            upsert_mixer_automation(
+                &mut self.mixer.automations,
+                MixerAutomation {
+                    target: MixerParamTarget::ChannelGainScale { channel: *channel },
+                    mode,
+                    points,
+                },
+            );
+        }
+
+        // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
+        for addr in sound_targets {
+            let mode = resolve_sound_lane_mode(statics, addr);
+            let is_direct_gain = matches!(
+                addr,
+                ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Gain,
+                } if direct_gain_channels.contains(&channel)
+            );
+            let mut values = Vec::with_capacity(self.length);
+            for &(song, song_step_opt, live) in &slots {
+                let value = if is_direct_gain {
+                    // Direct gain modulation + live value ride `ChannelGainScale`; fader trim
+                    // still follows section values, macro fan-out, and written fader level.
+                    resolve_channel_fader_only(song, statics, addr, song_step_opt, live)
+                } else {
+                    song.resolve_param_at(addr, song_step_opt, live)
+                        .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
+                        .unwrap_or(0.0)
+                };
+                values.push(value.clamp(0.0, 1.0));
+            }
+            if let Some((instrument, param)) = addr.as_instrument() {
+                if param.is_automatable() {
+                    if let Some(inst_idx) = self.instrument_index(instrument) {
+                        upsert_mod_lane(
+                            &mut self.mod_lanes,
+                            ModLane {
+                                inst_idx: inst_idx as u8,
+                                target: param,
+                                mode,
+                                values,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+            let make_points = |vals: &[f32]| -> Vec<MixerBreakpoint> {
+                vals.iter()
                     .enumerate()
                     .map(|(at, &value)| MixerBreakpoint {
                         step: at as u32,
@@ -638,55 +1073,31 @@ impl ScoreBuilder {
                     })
                     .collect()
             };
-            match modulation.target {
-                ModulationTarget::Instrument {
-                    instrument,
-                    parameter,
-                } => {
-                    let index = self
-                        .instrument_index(instrument)
-                        .context("Modulated instrument is missing from the score")?;
-                    upsert_mod_lane(
-                        &mut self.mod_lanes,
-                        ModLane {
-                            inst_idx: index as u8,
-                            target: parameter,
+            match addr {
+                ParamAddress::Effect { device, param } => {
+                    upsert_mixer_automation(
+                        &mut self.mixer.automations,
+                        MixerAutomation {
+                            target: MixerParamTarget::Device {
+                                device_id: device,
+                                param,
+                            },
                             mode,
-                            values,
+                            points: make_points(&values),
                         },
                     );
                 }
-                ModulationTarget::Effect { device, parameter } => upsert_mixer_automation(
-                    &mut self.mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::Device {
-                            device_id: device,
-                            param: parameter,
+                ParamAddress::Channel { channel, param } => {
+                    upsert_mixer_automation(
+                        &mut self.mixer.automations,
+                        MixerAutomation {
+                            target: MixerParamTarget::Channel { channel, param },
+                            mode,
+                            points: make_points(&values),
                         },
-                        mode,
-                        points: mixer_points(),
-                    },
-                ),
-                ModulationTarget::ChannelGain { channel } => upsert_mixer_automation(
-                    &mut self.mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::ChannelGainScale { channel },
-                        mode,
-                        points: mixer_points(),
-                    },
-                ),
-                ModulationTarget::ChannelPan { channel } => upsert_mixer_automation(
-                    &mut self.mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::Channel {
-                            channel,
-                            param: ChannelParam::Pan,
-                        },
-                        mode,
-                        points: mixer_points(),
-                    },
-                ),
-                ModulationTarget::Send { channel, target } => {
+                    );
+                }
+                ParamAddress::Send { channel, target } => {
                     if matches!(channel, ChannelRef::Channel(_)) {
                         upsert_channel_send(
                             &mut self.mixer.channels,
@@ -700,107 +1111,20 @@ impl ScoreBuilder {
                             MixerAutomation {
                                 target: MixerParamTarget::Send { channel, target },
                                 mode,
-                                points: mixer_points(),
+                                points: make_points(&values),
                             },
                         );
                     }
                 }
-                ModulationTarget::Macro { index } => {
-                    if let Some(mac) = statics.macro_control(index) {
-                        for binding in &mac.bindings {
-                            let mapped: Vec<f32> =
-                                values.iter().map(|&v| binding.evaluate(v)).collect();
-                            if let Some((instrument, param)) = binding.target.as_instrument() {
-                                if param.is_automatable() {
-                                    if let Some(inst_idx) = self.instrument_index(instrument) {
-                                        upsert_mod_lane(
-                                            &mut self.mod_lanes,
-                                            ModLane {
-                                                inst_idx: inst_idx as u8,
-                                                target: param,
-                                                mode,
-                                                values: mapped,
-                                            },
-                                        );
-                                    }
-                                }
-                                continue;
-                            }
-                            match binding.target {
-                                ParamAddress::Effect { device, param } => {
-                                    let points = mapped
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(at, &value)| MixerBreakpoint {
-                                            step: at as u32,
-                                            value,
-                                        })
-                                        .collect();
-                                    upsert_mixer_automation(
-                                        &mut self.mixer.automations,
-                                        MixerAutomation {
-                                            target: MixerParamTarget::Device {
-                                                device_id: device,
-                                                param,
-                                            },
-                                            mode,
-                                            points,
-                                        },
-                                    );
-                                }
-                                ParamAddress::Channel { channel, param } => {
-                                    let points = mapped
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(at, &value)| MixerBreakpoint {
-                                            step: at as u32,
-                                            value,
-                                        })
-                                        .collect();
-                                    upsert_mixer_automation(
-                                        &mut self.mixer.automations,
-                                        MixerAutomation {
-                                            target: MixerParamTarget::Channel { channel, param },
-                                            mode,
-                                            points,
-                                        },
-                                    );
-                                }
-                                ParamAddress::Send { channel, target } => {
-                                    if matches!(channel, ChannelRef::Channel(_)) {
-                                        upsert_channel_send(
-                                            &mut self.mixer.channels,
-                                            channel,
-                                            target,
-                                            mapped.first().copied().unwrap_or(0.0),
-                                            false,
-                                        );
-                                        let points = mapped
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(at, &value)| MixerBreakpoint {
-                                                step: at as u32,
-                                                value,
-                                            })
-                                            .collect();
-                                        upsert_mixer_automation(
-                                            &mut self.mixer.automations,
-                                            MixerAutomation {
-                                                target: MixerParamTarget::Send { channel, target },
-                                                mode,
-                                                points,
-                                            },
-                                        );
-                                    }
-                                }
-                                ParamAddress::Rack { .. }
-                                | ParamAddress::Zone { .. }
-                                | ParamAddress::Module { .. }
-                                | ParamAddress::Cable { .. } => unreachable!(),
-                            }
-                        }
-                    }
-                }
+                ParamAddress::Rack { .. }
+                | ParamAddress::Zone { .. }
+                | ParamAddress::Module { .. }
+                | ParamAddress::Cable { .. }
+                | ParamAddress::Macro { .. }
+                | ParamAddress::Node { .. }
+                | ParamAddress::Lane { .. }
+                | ParamAddress::Song { .. }
+                | ParamAddress::Section { .. } => {}
             }
         }
         Ok(())
@@ -821,6 +1145,11 @@ impl ScoreBuilder {
             let end = events.len() as u32;
             step_ranges.push((start, end));
         }
+        // Leave `step_bpm` empty when every slot equals `self.bpm` so sound-only tempo updates
+        // via `ScoreWindow::with_sound_updates` take effect immediately without stale maps.
+        if self.step_bpm.iter().all(|&b| (b - self.bpm).abs() < 1e-9) {
+            self.step_bpm.clear();
+        }
         let mut required_instrument_ids: Vec<_> = self.required.into_iter().collect();
         required_instrument_ids.sort_unstable();
         self.provenance
@@ -837,6 +1166,7 @@ impl ScoreBuilder {
             mixer: self.mixer,
             events,
             step_ranges,
+            step_bpm: self.step_bpm,
             locks: self.locks,
             mod_lanes: self.mod_lanes,
             required_instrument_ids,
@@ -847,11 +1177,82 @@ impl ScoreBuilder {
     }
 }
 
+fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode {
+    if let Some(m) = project.driver(target) {
+        return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
+    }
+    if let Some((mac, _)) = project
+        .macros
+        .iter()
+        .filter_map(|mac| {
+            mac.bindings
+                .iter()
+                .find(|b| b.target == target)
+                .map(|b| (mac, b))
+        })
+        .max_by_key(|(mac, _)| mac.index)
+    {
+        if let Some(m) = project.driver(ParamAddress::Macro { index: mac.index }) {
+            return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
+        }
+    }
+    ValueMode::Hold
+}
+
+fn resolve_channel_fader_only(
+    song: &Project,
+    statics: &Project,
+    addr: ParamAddress,
+    song_step: Option<u64>,
+    live_values: &[(ParamAddress, f32)],
+) -> f32 {
+    if let Some(step) = song_step {
+        if let Some(native) = song
+            .section_value_at(addr, step)
+            .or_else(|| statics.section_value_at(addr, step))
+        {
+            if let Some(norm) = song.normalize_param_native(addr, native) {
+                return norm;
+            }
+        }
+    }
+    let macro_val = |proj: &Project| -> Option<f32> {
+        let (mac, binding) = proj
+            .macros
+            .iter()
+            .filter_map(|mac| {
+                mac.bindings
+                    .iter()
+                    .find(|b| b.target == addr)
+                    .map(|b| (mac, b))
+            })
+            .max_by_key(|(mac, _)| mac.index)?;
+        let x = proj.resolve_param_at(
+            ParamAddress::Macro { index: mac.index },
+            song_step,
+            live_values,
+        )?;
+        Some(binding.evaluate(x))
+    };
+    if let Some(v) = macro_val(song).or_else(|| macro_val(statics)) {
+        return v;
+    }
+    song.read_param_native(addr)
+        .and_then(|v| song.normalize_param_native(addr, v))
+        .or_else(|| {
+            statics
+                .read_param_native(addr)
+                .and_then(|v| statics.normalize_param_native(addr, v))
+        })
+        .unwrap_or(0.0)
+}
+
 fn build_score_instruments(
     project: &Project,
     mixer: &mut Mixer,
     mod_lanes: &mut Vec<ModLane>,
     timeline_steps: usize,
+    live_values: &[(ParamAddress, f32)],
 ) -> Result<Vec<ScoreInstrument>> {
     let mut instruments: Vec<ScoreInstrument> = project
         .instruments
@@ -866,8 +1267,8 @@ fn build_score_instruments(
         .collect();
     if !project.macros.is_empty() {
         apply_static_macros(
-            &project.macros,
-            &project.modulations,
+            project,
+            live_values,
             &mut instruments,
             mixer,
             mod_lanes,
@@ -882,54 +1283,61 @@ fn build_score_instruments(
     Ok(instruments)
 }
 
+fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamAddress, f32)]) -> bool {
+    let addr = ParamAddress::Macro { index };
+    project.driver(addr).is_some()
+        || live_values.iter().any(|(a, _)| *a == addr)
+        || project
+            .sections
+            .iter()
+            .any(|s| s.values.iter().any(|(a, _)| *a == addr))
+        || project
+            .instances
+            .iter()
+            .any(|i| i.values.iter().any(|(a, _)| *a == addr))
+}
+
 fn target_has_automation(
     macros: &[MacroControl],
     modulations: &[Modulation],
     target: ParamAddress,
 ) -> bool {
-    if let Some((instrument, parameter)) = target.as_instrument() {
-        if modulations.iter().any(|m| {
-            m.target
-                == ModulationTarget::Instrument {
-                    instrument,
-                    parameter,
-                }
-        }) {
-            return true;
-        }
+    if modulations.iter().any(|m| m.target == target) {
+        return true;
     }
     macros.iter().any(|mac| {
         modulations
             .iter()
-            .any(|m| m.target == ModulationTarget::Macro { index: mac.index })
+            .any(|m| m.target == ParamAddress::Macro { index: mac.index })
             && mac.bindings.iter().any(|b| b.target == target)
     })
 }
 
 fn apply_static_macros(
-    macros: &[MacroControl],
-    modulations: &[Modulation],
+    project: &Project,
+    live_values: &[(ParamAddress, f32)],
     instruments: &mut [ScoreInstrument],
     mixer: &mut Mixer,
     mod_lanes: &mut Vec<ModLane>,
     timeline_steps: usize,
 ) {
-    let mut ordered: Vec<&MacroControl> = macros.iter().collect();
+    let mut ordered: Vec<&MacroControl> = project.macros.iter().collect();
     ordered.sort_by_key(|m| m.index);
     for mac in ordered {
-        if modulations
-            .iter()
-            .any(|m| m.target == ModulationTarget::Macro { index: mac.index })
-        {
+        if macro_is_dynamic(project, mac.index, live_values) {
             continue;
         }
         for binding in &mac.bindings {
+            if binding.target.static_class() != AddressClass::Sound {
+                continue;
+            }
             let norm = binding.evaluate(mac.value);
             if let Some((instrument, param)) = binding.target.as_instrument() {
                 if param.is_frame_based() {
                     // Frame-based Sampler controls must resolve against the loaded
                     // sample's real `sample.frames` on the audio engine, never `0`.
-                    if !target_has_automation(macros, modulations, binding.target) {
+                    if !target_has_automation(&project.macros, &project.modulations, binding.target)
+                    {
                         if let Some(inst_idx) = instruments.iter().position(|i| i.id == instrument)
                         {
                             upsert_mod_lane(
@@ -976,7 +1384,12 @@ fn apply_static_macros(
                 ParamAddress::Rack { .. }
                 | ParamAddress::Zone { .. }
                 | ParamAddress::Module { .. }
-                | ParamAddress::Cable { .. } => unreachable!(),
+                | ParamAddress::Cable { .. }
+                | ParamAddress::Macro { .. }
+                | ParamAddress::Node { .. }
+                | ParamAddress::Lane { .. }
+                | ParamAddress::Song { .. }
+                | ParamAddress::Section { .. } => {}
             }
         }
     }

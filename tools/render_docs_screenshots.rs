@@ -25,7 +25,7 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::ideal_waveform;
 use cadence_core::material::{
-    Boundary, Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
+    Boundary, Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, DriveMode};
@@ -87,16 +87,16 @@ fn open_instrument_by_name(app: &mut App, name: &str) {
         .unwrap_or_else(|e| panic!("failed to open instrument '{name}': {e:#}"));
 }
 
-fn open_pattern_by_name(app: &mut App, name: &str) {
+fn open_node_by_name(app: &mut App, name: &str) {
     let id = app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|pat| pat.name == name)
-        .unwrap_or_else(|| panic!("pattern '{name}' missing"))
+        .find(|node| node.name_str() == Some(name))
+        .unwrap_or_else(|| panic!("node '{name}' missing"))
         .id;
-    app.apply(Action::SelectPattern { pattern: id })
-        .unwrap_or_else(|e| panic!("failed to select pattern '{name}': {e:#}"));
+    app.apply(Action::SelectNode { node: id })
+        .unwrap_or_else(|e| panic!("failed to select node '{name}': {e:#}"));
 }
 
 /// Select a lively 256-sample oscilloscope trace from the rendered 32-bit float
@@ -493,14 +493,14 @@ fn main() {
         let arp_ch = find_ch(&project, "Arp");
         let bell_ch = find_ch(&project, "Bell");
 
-        let gain_pat = next_id;
+        let gain_node = next_id;
         next_id += 1;
         let gain_mod = next_id;
         next_id += 1;
-        project.patterns.push(Pattern {
-            id: gain_pat,
-            name: "Drop Ride".into(),
-            kind: PatternKind::Values {
+        project.nodes.push(Node::named(
+            gain_node,
+            "Drop Ride",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 64,
                 mode: ValueMode::Ramp,
@@ -519,13 +519,14 @@ fn main() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: gain_mod,
             name: "Chords Ride".into(),
-            pattern: gain_pat,
-            target: ModulationTarget::ChannelGain {
+            node: gain_node,
+            target: ParamAddress::Channel {
                 channel: ChannelRef::Channel(chords_ch),
+                param: ChannelParam::Gain,
             },
         });
 
@@ -533,14 +534,14 @@ fn main() {
             (arp_ch, "Arp Drift", 0.22_f32, 0.72_f32),
             (bell_ch, "Bell Drift", 0.78_f32, 0.28_f32),
         ] {
-            let pat_id = next_id;
+            let node_id = next_id;
             next_id += 1;
             let mod_id = next_id;
             next_id += 1;
-            project.patterns.push(Pattern {
-                id: pat_id,
-                name: name.into(),
-                kind: PatternKind::Values {
+            project.nodes.push(Node::named(
+                node_id,
+                name,
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 64,
                     mode: ValueMode::Ramp,
@@ -556,13 +557,14 @@ fn main() {
                         },
                     ],
                 },
-            });
+            ));
             project.modulations.push(Modulation {
                 id: mod_id,
                 name: name.into(),
-                pattern: pat_id,
-                target: ModulationTarget::ChannelPan {
+                node: node_id,
+                target: ParamAddress::Channel {
                     channel: ChannelRef::Channel(ch_id),
+                    param: ChannelParam::Pan,
                 },
             });
         }
@@ -826,7 +828,7 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        open_pattern_by_name(&mut app, "Bell Mini");
+        open_node_by_name(&mut app, "Bell Mini");
         app.press_keys([cadence_app::KeyStep::text("gpzz")])
             .unwrap();
 
@@ -869,10 +871,10 @@ fn main() {
             .find(|l| l.name == "Bell")
             .cloned()
         {
-            if let Some(&bell_part) = bell_lane.parts.first() {
+            if let Some(&bell_launch) = bell_lane.launch.first() {
                 app.apply(Action::Launch {
                     lane: bell_lane.id,
-                    part: bell_part,
+                    entry: bell_launch,
                     at: Some(Boundary::Now),
                 })
                 .unwrap();
@@ -1587,7 +1589,7 @@ fn main() {
                     .position(|node| node.name == "Harmony")
                     .map(|row| (col, row))
             })
-            .expect("Afterglow has a Harmony pattern");
+            .expect("Afterglow has a Harmony node");
         app.view_state.composition_col = col;
         app.view_state.composition_row = row;
         let lit = view(&app);

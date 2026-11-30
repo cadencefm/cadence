@@ -1,8 +1,8 @@
 //! Integration tests for Assignable Project Macros 1–8:
 //! 1. Core data model, validation, multi-target & inverted (`min > max`) bindings, pruning, undo/redo, JSON round-trip
-//! 2. Static & automated (`ModulationTarget::Macro`) audio verification via offline PCM rendering
+//! 2. Static & automated (`ParamAddress::Macro`) audio verification via offline PCM rendering
 //! 3. Hardware Smart Macros (MiniLab 3), 1-key MIDI Learn (`M`), OLED feedback, Live CC Recording (`R`), & CC coalescing
-//! 4. Macros Deck (`gk`) keyboard controls, sound-only fast path, Ex commands (`:macro`, `:mod ... macro`), Chrome summary & Signal Graph (`gG`) fan-out cables
+//! 4. Macros Deck (`gk`) keyboard controls, sound-only fast path, typed Actions, Chrome summary & Signal Graph (`gG`) fan-out cables
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{
@@ -10,8 +10,8 @@ use cadence_app::{
 };
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{
-    parse_document_json, write_document_json, Edit, LiveFlags, ModulationTarget, Pattern,
-    PatternKind, Project, ValuePoint, ValueUnit,
+    parse_document_json, write_document_json, Edit, LiveFlags, Modulation, Node, NodeBody, Project,
+    ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam, MixerParamTarget};
@@ -236,25 +236,23 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     );
 
     let mut bad_mod = app.project().clone();
-    let pat_id = bad_mod.patterns[6].id;
-    bad_mod
-        .modulations
-        .push(cadence_core::material::Modulation {
-            id: bad_mod.max_id() + 1,
-            name: "BadMacroMod".into(),
-            target: ModulationTarget::Macro { index: 8 },
-            pattern: pat_id,
-        });
+    let node_id = bad_mod.nodes[6].id;
+    bad_mod.modulations.push(Modulation {
+        id: bad_mod.max_id() + 1,
+        name: "BadMacroMod".into(),
+        target: ParamAddress::Macro { index: 8 },
+        node: node_id,
+    });
     assert!(
         bad_mod.validate().is_err(),
-        "ModulationTarget::Macro index >= 8 must fail validation"
+        "ParamAddress::Macro index >= 8 must fail validation"
     );
 
     // Ensure binding limit is respected (16 max per macro).
     assert_eq!(MAX_MACRO_BINDINGS, 16);
     assert!(
         app.project()
-            .validate_macro_target(ParamAddress::Zone {
+            .validate_address(ParamAddress::Zone {
                 instrument: saw_id,
                 zone: 1,
                 param: ZoneParam::VoiceMode,
@@ -266,9 +264,9 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
 
 #[test]
 fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inverted_range() {
-    // Build a clean isolated Synth lead project (no pan variation link so L/R stereo balance is pure!).
+    // Build a clean isolated Synth lead project (no pan control stage so L/R stereo balance is pure!).
     let mut project = Project::demo();
-    project.parts[1].parameter_links.clear();
+    project.lanes[0].placements[1].node = 4;
     // Solo Lead lane so audio measurements reflect Lead Synth cutoff + Lead Channel pan directly.
     let flags = LiveFlags {
         solo_lanes: BTreeSet::from([project.lanes[0].id]),
@@ -335,16 +333,16 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
         "at macro=1.0 cutoff should be audibly brighter than macro=0.0: low={bright_low}, high={bright_high}"
     );
 
-    // 2. Automated macro via `ModulationTarget::Macro { index: 0 }` using a Ramp Values pattern (0.0 -> 1.0 over 32 steps).
+    // 2. Automated macro via `ParamAddress::Macro { index: 0 }` using a Ramp Values node (0.0 -> 1.0 over 32 steps).
     let mut app =
         App::new_with_flags(project, flags.clone(), PathBuf::from("auto_macro.json")).unwrap();
-    let ramp_pat_id = app.project().max_id() + 1;
+    let ramp_node_id = app.project().max_id() + 1;
     app.apply(Action::Edit {
-        edit: Edit::PutPattern {
-            pattern: Pattern {
-                id: ramp_pat_id,
-                name: "MacroRamp".into(),
-                kind: PatternKind::Values {
+        edit: Edit::PutNode {
+            node: Node::named(
+                ramp_node_id,
+                "MacroRamp",
+                NodeBody::Values {
                     unit: ValueUnit::Normalized,
                     period: 32,
                     mode: ValueMode::Ramp,
@@ -367,14 +365,14 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
                         },
                     ],
                 },
-            },
+            ),
         },
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "MacroSweep".into(),
-        target: ModulationTarget::Macro { index: 0 },
-        pattern: ramp_pat_id,
+        target: ParamAddress::Macro { index: 0 },
+        node: ramp_node_id,
     })
     .unwrap();
 
@@ -570,13 +568,15 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
         .project()
         .modulations
         .iter()
-        .find(|m| m.target == ModulationTarget::Macro { index: 0 })
-        .expect("live CC recording must create ModulationTarget::Macro { index: 0 }");
-    let PatternKind::Values {
+        .find(|m| m.target == ParamAddress::Macro { index: 0 })
+        .expect(
+            "live CC recording must create modulation targeting ParamAddress::Macro { index: 0 }",
+        );
+    let NodeBody::Values {
         unit, mode, points, ..
-    } = &app.project().pattern(macro_mod.pattern).unwrap().kind
+    } = &app.project().node(macro_mod.node).unwrap().body
     else {
-        panic!("expected Values pattern for macro automation");
+        panic!("expected Values node for macro automation");
     };
     assert_eq!(*unit, ValueUnit::Normalized);
     assert_eq!(*mode, ValueMode::Ramp);
@@ -608,7 +608,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
         !app.project()
             .modulations
             .iter()
-            .any(|m| m.target == ModulationTarget::Macro { index: 0 }),
+            .any(|m| m.target == ParamAddress::Macro { index: 0 }),
         "single atomic undo must revert coalesced macro CC pass"
     );
 }
@@ -619,7 +619,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     let saw_id = app.project().instruments[0].id;
     let lead_ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
     let delay_id = app.project().mixer.channels[4].inserts[0].id;
-    let energy_pat_id = app.project().patterns[6].id;
+    let energy_node_id = app.project().nodes[6].id;
 
     app.apply(Action::RenameMacro {
         index: 0,
@@ -658,10 +658,10 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
         max: 0.75,
     })
     .unwrap();
-    app.apply(Action::CreateModulation {
+    app.apply(Action::AddModulation {
         name: "WashAuto".into(),
-        target: ModulationTarget::Macro { index: 0 },
-        pattern: energy_pat_id,
+        target: ParamAddress::Macro { index: 0 },
+        node: energy_node_id,
     })
     .unwrap();
 
@@ -697,12 +697,12 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
         .find(|n| n.target == GraphTarget::Macro(0))
         .expect("Macro 1 node in Signal Graph");
 
-    let pat_node = graph
+    let values_node = graph
         .columns
         .iter()
         .flat_map(|c| c.nodes.iter())
-        .find(|n| n.target == GraphTarget::Pattern(energy_pat_id))
-        .expect("Energy pattern node");
+        .find(|n| n.target == GraphTarget::Node(energy_node_id))
+        .expect("Energy Values node");
     let saw_node = graph
         .columns
         .iter()
@@ -725,8 +725,8 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     // Upstream Values -> Macro modulation cable!
     assert!(graph.edges.iter().any(|e| {
         e.kind == GraphEdgeKind::Modulation
-            && e.from_col == pat_node.col
-            && e.from_row == pat_node.row
+            && e.from_col == values_node.col
+            && e.from_row == values_node.row
             && e.to_col == macro_node.col
             && e.to_row == macro_node.row
     }));
@@ -815,7 +815,7 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
 
 #[test]
 fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
-    use cadence_core::material::{InstrumentInstance, Modulation};
+    use cadence_core::material::InstrumentInstance;
 
     let mut project = Project::demo();
     let lead_ch_id = project.mixer.channels[0].id;
@@ -903,13 +903,13 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         0.9,
     )];
     project.macros.push(m2);
-    let energy_pat = project.patterns[6].id;
+    let energy_node = project.nodes[6].id;
     let m2_mod_id = project.max_id() + 1;
     project.modulations.push(Modulation {
         id: m2_mod_id,
         name: "Auto M2".into(),
-        target: ModulationTarget::Macro { index: 1 },
-        pattern: energy_pat,
+        target: ParamAddress::Macro { index: 1 },
+        node: energy_node,
     });
     assert!(project.channel(lead_ch_id).unwrap().sends.is_empty());
     let score_send = project.compile().unwrap();
@@ -956,13 +956,13 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         "moving effect device across channels must not destroy Macro binding"
     );
 
-    // Validate ModulationTarget::Macro existence, guard RemoveMacro, and enforce deterministic precedence.
+    // Validate ParamAddress::Macro existence, guard RemoveMacro, and enforce deterministic precedence.
     let mut missing_mac = project.clone();
     missing_mac.modulations.push(Modulation {
         id: missing_mac.max_id() + 1,
         name: "DanglingMacro".into(),
-        target: ModulationTarget::Macro { index: 5 },
-        pattern: energy_pat,
+        target: ParamAddress::Macro { index: 5 },
+        node: energy_node,
     });
     assert!(missing_mac.validate().is_err());
     assert!(
@@ -972,11 +972,11 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
 
     // Deterministic precedence: direct Modulation on Saw Cutoff wins over automated Macro
     // regardless of whether the direct Modulation appears before or after the Macro in `modulations`.
-    let low_pat = project.max_id() + 1;
-    project.patterns.push(Pattern {
-        id: low_pat,
-        name: "ConstLow".into(),
-        kind: PatternKind::Values {
+    let low_node = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        low_node,
+        "ConstLow",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -985,12 +985,12 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
                 value: 0.12,
             }],
         },
-    });
-    let high_pat = project.max_id() + 1;
-    project.patterns.push(Pattern {
-        id: high_pat,
-        name: "ConstHigh".into(),
-        kind: PatternKind::Values {
+    ));
+    let high_node = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        high_node,
+        "ConstHigh",
+        NodeBody::Values {
             unit: ValueUnit::Normalized,
             period: 4,
             mode: ValueMode::Hold,
@@ -999,7 +999,7 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
                 value: 0.88,
             }],
         },
-    });
+    ));
     let saw_cutoff_param = InstrumentParam::Module {
         zone: 1,
         module: 4,
@@ -1015,17 +1015,14 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     let direct_mod = Modulation {
         id: project.max_id() + 1,
         name: "DirectCutoff".into(),
-        target: ModulationTarget::Instrument {
-            instrument: saw_id,
-            parameter: saw_cutoff_param,
-        },
-        pattern: low_pat,
+        target: ParamAddress::from_instrument(saw_id, saw_cutoff_param),
+        node: low_node,
     };
     let macro_mod = Modulation {
         id: project.max_id() + 2,
         name: "MacroCutoff".into(),
-        target: ModulationTarget::Macro { index: 3 },
-        pattern: high_pat,
+        target: ParamAddress::Macro { index: 3 },
+        node: high_node,
     };
 
     let mut order_a = project.clone();
@@ -1145,7 +1142,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
 
 #[test]
 fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
-    use cadence_app::view::{DeckView, OverlayView};
+    use cadence_app::view::OverlayView;
     use cadence_app::{ControlTarget, Detail, RackTab};
 
     let selected_target = |app: &App| {
@@ -1186,7 +1183,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     app.apply(Action::Redo).unwrap();
     assert_eq!(app.project().macro_control(4).unwrap().name, "Acid Sweep");
 
-    // 2. Press `a` -> fuzzy target/param picker covers all 7 MacroTargetKind badges!
+    // 2. Press `a` -> fuzzy target/param picker covers all 11 bindable MacroTargetKind badges!
     app.press_keys(["a"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker_items: Vec<String> = {
@@ -1197,7 +1194,8 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         picker.items.into_iter().map(|it| it.0).collect()
     };
     for badge in [
-        "[RACK]", "[ZONE]", "[MOD]", "[CABLE]", "[FX]", "[CH]", "[SEND]",
+        "[RACK]", "[ZONE]", "[MOD]", "[CABLE]", "[FX]", "[CH]", "[SEND]", "[NODE]", "[LANE]",
+        "[SONG]", "[SEC]",
     ] {
         assert!(
             picker_items.iter().any(|n| n.contains(badge)),
@@ -1280,9 +1278,9 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     app.press_keys(["k"]).unwrap(); // back to Dial header while staying in EDIT
     assert_eq!(app.view_state.macro_binding_cursor, None);
     app.press_keys(["l"]).unwrap();
-    assert!((app.project().macro_control(4).unwrap().value - 0.02).abs() < 1e-4);
+    assert!((app.project().macro_control(4).unwrap().value - 0.01).abs() < 1e-4);
     app.press_keys(["L"]).unwrap();
-    assert!((app.project().macro_control(4).unwrap().value - 0.12).abs() < 1e-4);
+    assert!((app.project().macro_control(4).unwrap().value - 0.06).abs() < 1e-4);
     app.press_keys(["Backspace"]).unwrap();
     assert!(app.project().macro_control(4).unwrap().value.abs() < 1e-4);
     app.press_keys(["Enter", "6", "5", "%", "Enter"]).unwrap();
@@ -1334,25 +1332,25 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
     assert_eq!(app.rack_ui.patchbay_cable_id, Some(cab_id));
 
-    // 6. `&` / `gl` on Macro Dial header attaches driving Modulation, jumps to its pattern,
+    // 6. `&` / `gl` on Macro Dial header attaches driving Modulation, jumps to its Values node,
     // and `X` on automated Macro atomically unlinks modulation + clears slot in one Undo step!
     app.press_keys(["g", "k", "5"]).unwrap();
     assert_eq!(app.view_state.macro_binding_cursor, None);
     app.press_keys(["&"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    // Single action when unautomated: "Attach driving Modulation…".
+    // Single action when unautomated: attach song-clock Modulation.
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    // Accept prefilled Values pattern, M5 target (skips ModParam for Macro), default name.
+    // Accept prefilled Values node, M5 target (skips ModParam for Macro), default name.
     app.press_keys(["Enter", "Enter", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "NORMAL");
     assert!(app
         .project()
         .modulations
         .iter()
-        .any(|m| m.target == ModulationTarget::Macro { index: 4 }));
+        .any(|m| m.target == ParamAddress::Macro { index: 4 }));
 
-    // Now `gl` on automated M5 opens Jump/Edit/Unlink menu; top choice jumps to driving Values pattern!
+    // Now `gl` on automated M5 opens Jump/Edit/Unlink menu; top choice jumps to driving Values node!
     app.press_keys(["g", "l", "Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     let fv_pat = app.frame_view(&AudioSnapshot::default(), "test");
@@ -1369,7 +1367,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
             .consumers
             .iter()
             .any(|c| c.label.contains("M5") && c.label.contains("Acid Sweep")),
-        "Values pattern must show downstream consumer chip for M5 Acid Sweep, got {:?}",
+        "Values node must show downstream consumer chip for M5 Acid Sweep, got {:?}",
         pat_view.consumers
     );
 
@@ -1381,7 +1379,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .project()
         .modulations
         .iter()
-        .all(|m| m.target != ModulationTarget::Macro { index: 4 }));
+        .all(|m| m.target != ParamAddress::Macro { index: 4 }));
 
     // Single Undo restores BOTH M5 (with all 4 bindings) AND its driving Modulation!
     app.apply(Action::Undo).unwrap();
@@ -1390,5 +1388,5 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         .project()
         .modulations
         .iter()
-        .any(|m| m.target == ModulationTarget::Macro { index: 4 }));
+        .any(|m| m.target == ParamAddress::Macro { index: 4 }));
 }

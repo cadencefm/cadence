@@ -1,7 +1,7 @@
 //! Choice list builders, default naming, view projection, and shortcut tests for `WorkflowDraft`.
 use super::form::{
-    is_name, is_picker, unique_name, DraftCandidate, DraftField, DraftFieldView, DraftInput,
-    DraftView,
+    is_name, is_picker, parse_section_feel, parse_section_key, parse_section_tempo, unique_name,
+    DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView,
 };
 use super::plan::WorkflowKind;
 use super::workflow::{
@@ -9,9 +9,10 @@ use super::workflow::{
     ModTargetNode, RecordActionChoice, RefChoice, SamplerSourceChoice, WorkflowDraft,
 };
 use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
-use cadence_core::material::{ModulationTarget, PatternType, PhaseMode, Project, ValueUnit};
-use cadence_core::mixer::{ChannelKind, ChannelRef, MAX_INSERTS};
-use cadence_core::params::InstrumentParam;
+use cadence_core::material::{NodeType, PhaseMode, Project, ValueUnit};
+use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, MAX_INSERTS};
+use cadence_core::music::{note_name, scale_label};
+use cadence_core::params::{ConductorSlotParam, ParamAddress, VoiceSlotParam};
 use cadence_core::rack::{RackParam, RackTemplate, ZoneParam};
 
 fn candidate_query_rank(candidate: &Candidate, query: &str) -> u8 {
@@ -71,6 +72,39 @@ fn push_all_channels(project: &Project, out: &mut Vec<Candidate>) {
     });
 }
 
+fn push_typed_nodes(
+    project: &Project,
+    want: NodeType,
+    type_tag: &str,
+    mut emit: impl FnMut(u64, String, String),
+) {
+    let counts = project.pointer_counts();
+    let mut named_or_shared = Vec::new();
+    let mut inline_nodes = Vec::new();
+    for n in &project.nodes {
+        if project.node_type(n.id).ok() != Some(want) {
+            continue;
+        }
+        let ptrs = counts.get(&n.id).copied().unwrap_or(0);
+        let is_visible = n.is_named() || ptrs >= 2;
+        let label = n.display_name();
+        let period = project.node_period(n.id).unwrap_or(0);
+        let detail = if is_visible {
+            format!("{type_tag} · {period} steps · #{}", n.id)
+        } else {
+            format!("{type_tag} · {period} steps · inline · #{}", n.id)
+        };
+        if is_visible {
+            named_or_shared.push((n.id, label, detail));
+        } else {
+            inline_nodes.push((n.id, label, detail));
+        }
+    }
+    for (id, label, detail) in named_or_shared.into_iter().chain(inline_nodes) {
+        emit(id, label, detail);
+    }
+}
+
 impl WorkflowDraft {
     pub(super) fn choices(&self, project: &Project, field: DraftField) -> Vec<Candidate> {
         let mut out = Vec::new();
@@ -86,20 +120,10 @@ impl WorkflowDraft {
             })
         };
         match field {
-            DraftField::Pattern => {
-                for p in &project.patterns {
-                    if project.pattern_type(p.id).ok() == Some(PatternType::Notes) {
-                        existing(
-                            p.id,
-                            p.name.clone(),
-                            format!(
-                                "Notes · {} steps · #{}",
-                                project.pattern_period(p.id).unwrap_or(0),
-                                p.id
-                            ),
-                        );
-                    }
-                }
+            DraftField::Node => {
+                push_typed_nodes(project, NodeType::Notes, "Notes", |id, label, detail| {
+                    existing(id, label, detail);
+                });
             }
             DraftField::Instrument => {
                 for i in &project.instruments {
@@ -136,46 +160,28 @@ impl WorkflowDraft {
                     }
                 }
             }
-            DraftField::Part => {
-                for b in &project.parts {
-                    existing(
-                        b.id,
-                        b.name.clone(),
-                        format!(
-                            "{} → {} · #{}",
-                            project
-                                .pattern(b.pattern)
-                                .map_or("Missing", |p| p.name.as_str()),
-                            project
-                                .instrument(b.instrument)
-                                .map_or("Missing", |i| i.name.as_str()),
-                            b.id
-                        ),
-                    );
-                }
-            }
             DraftField::Lane => {
                 for l in &project.lanes {
+                    let inst_name = project
+                        .instrument(l.instrument)
+                        .map_or("Missing", |i| i.name.as_str());
                     existing(
                         l.id,
                         l.name.clone(),
                         format!(
-                            "{} placements · {} parts · #{}",
+                            "{inst_name} · {} placements · {} launch · #{}",
                             l.placements.len(),
-                            l.parts.len(),
+                            l.launch.len(),
                             l.id
                         ),
                     );
                 }
             }
             DraftField::SectionHarmony => {
-                let song_harmony = project
-                    .harmony
-                    .and_then(|id| project.pattern(id))
-                    .map_or_else(
-                        || "Inherit song harmony (none set)".into(),
-                        |p| format!("Inherit song harmony ({})", p.name),
-                    );
+                let song_harmony = project.harmony.and_then(|id| project.node(id)).map_or_else(
+                    || "Inherit song harmony (none set)".into(),
+                    |n| format!("Inherit song harmony ({})", n.display_name()),
+                );
                 out.push(Candidate {
                     view: DraftCandidate {
                         id: None,
@@ -185,25 +191,22 @@ impl WorkflowDraft {
                     },
                     choice: Choice::OptionalId(None),
                 });
-                for p in &project.patterns {
-                    if project.pattern_type(p.id).ok()
-                        == Some(PatternType::Values(ValueUnit::Degrees))
-                    {
+                push_typed_nodes(
+                    project,
+                    NodeType::Values(ValueUnit::Degrees),
+                    "Degrees",
+                    |id, label, detail| {
                         out.push(Candidate {
                             view: DraftCandidate {
-                                id: Some(p.id),
+                                id: Some(id),
                                 key: None,
-                                label: p.name.clone(),
-                                detail: format!(
-                                    "Degrees · {} steps · #{}",
-                                    project.pattern_period(p.id).unwrap_or(0),
-                                    p.id
-                                ),
+                                label,
+                                detail,
                             },
-                            choice: Choice::OptionalId(Some(p.id)),
+                            choice: Choice::OptionalId(Some(id)),
                         });
-                    }
-                }
+                    },
+                );
             }
             DraftField::InstrumentKind => {
                 for (key, label, tmpl, detail) in [
@@ -453,7 +456,7 @@ impl WorkflowDraft {
                         'f',
                         "Filter",
                         "filter",
-                        "Pattern-Controlled Filter (SVF / Acid 303 + rhythmic env)",
+                        "Node-Controlled Filter (SVF / Acid 303 + rhythmic env)",
                     ),
                     (
                         'c',
@@ -533,43 +536,30 @@ impl WorkflowDraft {
                 }
             }
             DraftField::DuckSource => {
-                for b in &project.parts {
+                for l in &project.lanes {
+                    let inst_name = project
+                        .instrument(l.instrument)
+                        .map_or("Missing", |i| i.name.as_str());
                     out.push(Candidate {
                         view: DraftCandidate {
-                            id: Some(b.id),
+                            id: Some(l.id),
                             key: None,
-                            label: b.name.clone(),
-                            detail: format!(
-                                "{} → {} · #{}",
-                                project
-                                    .pattern(b.pattern)
-                                    .map_or("Missing", |p| p.name.as_str()),
-                                project
-                                    .instrument(b.instrument)
-                                    .map_or("Missing", |i| i.name.as_str()),
-                                b.id
-                            ),
+                            label: l.name.clone(),
+                            detail: format!("Lane → {inst_name} · #{}", l.id),
                         },
-                        choice: Choice::ExistingId(b.id),
+                        choice: Choice::ExistingId(l.id),
                     });
                 }
             }
-            DraftField::ModPattern => {
-                for p in &project.patterns {
-                    if project.pattern_type(p.id).ok()
-                        == Some(PatternType::Values(ValueUnit::Normalized))
-                    {
-                        existing(
-                            p.id,
-                            p.name.clone(),
-                            format!(
-                                "Values · {} steps · #{}",
-                                project.pattern_period(p.id).unwrap_or(0),
-                                p.id
-                            ),
-                        );
-                    }
-                }
+            DraftField::ModNode => {
+                push_typed_nodes(
+                    project,
+                    NodeType::Values(ValueUnit::Normalized),
+                    "Values",
+                    |id, label, detail| {
+                        existing(id, label, detail);
+                    },
+                );
             }
             DraftField::ModTarget => {
                 for inst in &project.instruments {
@@ -655,6 +645,64 @@ impl WorkflowDraft {
                         choice: Choice::ModTargetNode(ModTargetNode::Macro(index)),
                     });
                 }
+                // Score targets: transform Nodes, Lanes, Song conductor, and Sections!
+                for node in &project.nodes {
+                    let params = node.body.supported_params();
+                    if params.is_empty() {
+                        continue;
+                    }
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: Some(node.id),
+                            key: None,
+                            label: node.display_name(),
+                            detail: format!(
+                                "Score node ({}) · {} param(s) · #{}",
+                                node.body.label(),
+                                params.len(),
+                                node.id
+                            ),
+                        },
+                        choice: Choice::ModTargetNode(ModTargetNode::Node(node.id)),
+                    });
+                }
+                for lane in &project.lanes {
+                    let inst_name = project
+                        .instrument(lane.instrument)
+                        .map_or("Missing", |i| i.name.as_str());
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: Some(lane.id),
+                            key: None,
+                            label: lane.name.clone(),
+                            detail: format!(
+                                "Score lane ({inst_name}) · Transpose/Dynamics/Feel · #{}",
+                                lane.id
+                            ),
+                        },
+                        choice: Choice::ModTargetNode(ModTargetNode::Lane(lane.id)),
+                    });
+                }
+                out.push(Candidate {
+                    view: DraftCandidate {
+                        id: None,
+                        key: None,
+                        label: "Song".into(),
+                        detail: "Score conductor · Tempo / Feel".into(),
+                    },
+                    choice: Choice::ModTargetNode(ModTargetNode::Song),
+                });
+                for sec in &project.sections {
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: Some(sec.id),
+                            key: None,
+                            label: sec.name.clone(),
+                            detail: format!("Score section · Tempo / Feel · #{}", sec.id),
+                        },
+                        choice: Choice::ModTargetNode(ModTargetNode::Section(sec.id)),
+                    });
+                }
             }
             DraftField::ModParam => {
                 if let Some(node) = self.mod_target_node {
@@ -671,9 +719,9 @@ impl WorkflowDraft {
                                             label: format!("Rack · {}", p.label()),
                                             detail: format!("{} · {}", p.module(), p.name()),
                                         },
-                                        choice: Choice::ModTarget(ModulationTarget::Instrument {
+                                        choice: Choice::ModTarget(ParamAddress::Rack {
                                             instrument: inst_id,
-                                            parameter: InstrumentParam::Rack { param: p },
+                                            param: p,
                                         }),
                                     });
                                 }
@@ -695,15 +743,11 @@ impl WorkflowDraft {
                                                 label,
                                                 detail: format!("z{} · {}", zone.id, zp.name()),
                                             },
-                                            choice: Choice::ModTarget(
-                                                ModulationTarget::Instrument {
-                                                    instrument: inst_id,
-                                                    parameter: InstrumentParam::Zone {
-                                                        zone: zone.id,
-                                                        param: zp,
-                                                    },
-                                                },
-                                            ),
+                                            choice: Choice::ModTarget(ParamAddress::Zone {
+                                                instrument: inst_id,
+                                                zone: zone.id,
+                                                param: zp,
+                                            }),
                                         });
                                     }
                                     for m in &zone.modules {
@@ -727,16 +771,12 @@ impl WorkflowDraft {
                                                         mp.name()
                                                     ),
                                                 },
-                                                choice: Choice::ModTarget(
-                                                    ModulationTarget::Instrument {
-                                                        instrument: inst_id,
-                                                        parameter: InstrumentParam::Module {
-                                                            zone: zone.id,
-                                                            module: m.id,
-                                                            param: mp,
-                                                        },
-                                                    },
-                                                ),
+                                                choice: Choice::ModTarget(ParamAddress::Module {
+                                                    instrument: inst_id,
+                                                    zone: zone.id,
+                                                    module: m.id,
+                                                    param: mp,
+                                                }),
                                             });
                                         }
                                     }
@@ -760,15 +800,11 @@ impl WorkflowDraft {
                                                 ),
                                                 detail: format!("z{} attenuverter", zone.id),
                                             },
-                                            choice: Choice::ModTarget(
-                                                ModulationTarget::Instrument {
-                                                    instrument: inst_id,
-                                                    parameter: InstrumentParam::Cable {
-                                                        zone: zone.id,
-                                                        cable: c.id,
-                                                    },
-                                                },
-                                            ),
+                                            choice: Choice::ModTarget(ParamAddress::Cable {
+                                                instrument: inst_id,
+                                                zone: zone.id,
+                                                cable: c.id,
+                                            }),
                                         });
                                     }
                                 }
@@ -784,9 +820,9 @@ impl WorkflowDraft {
                                             label: ep.label().into(),
                                             detail: format!("{} · {}", dev.name, ep.name()),
                                         },
-                                        choice: Choice::ModTarget(ModulationTarget::Effect {
+                                        choice: Choice::ModTarget(ParamAddress::Effect {
                                             device: dev_id,
-                                            parameter: ep,
+                                            param: ep,
                                         }),
                                     });
                                 }
@@ -799,12 +835,13 @@ impl WorkflowDraft {
                                     key: None,
                                     label: "Gain".into(),
                                     detail: format!(
-                                        "{} channel gain scale",
+                                        "{} channel gain scale (multiplies fader & duck)",
                                         channel_display_name(project, ch)
                                     ),
                                 },
-                                choice: Choice::ModTarget(ModulationTarget::ChannelGain {
+                                choice: Choice::ModTarget(ParamAddress::Channel {
                                     channel: ch,
+                                    param: ChannelParam::Gain,
                                 }),
                             });
                             out.push(Candidate {
@@ -817,8 +854,9 @@ impl WorkflowDraft {
                                         channel_display_name(project, ch)
                                     ),
                                 },
-                                choice: Choice::ModTarget(ModulationTarget::ChannelPan {
+                                choice: Choice::ModTarget(ParamAddress::Channel {
                                     channel: ch,
+                                    param: ChannelParam::Pan,
                                 }),
                             });
                             if let ChannelRef::Channel(cid) = ch {
@@ -842,7 +880,7 @@ impl WorkflowDraft {
                                                     ret.id
                                                 ),
                                             },
-                                            choice: Choice::ModTarget(ModulationTarget::Send {
+                                            choice: Choice::ModTarget(ParamAddress::Send {
                                                 channel: ch,
                                                 target: ret.id,
                                             }),
@@ -859,8 +897,85 @@ impl WorkflowDraft {
                                     label: format!("M{} Value", usize::from(index) + 1),
                                     detail: "Project Macro position (0..100%)".into(),
                                 },
-                                choice: Choice::ModTarget(ModulationTarget::Macro { index }),
+                                choice: Choice::ModTarget(ParamAddress::Macro { index }),
                             });
+                        }
+                        ModTargetNode::Node(node_id) => {
+                            if let Some(target_node) = project.node(node_id) {
+                                for &np in target_node.body.supported_params() {
+                                    out.push(Candidate {
+                                        view: DraftCandidate {
+                                            id: None,
+                                            key: None,
+                                            label: np.label().into(),
+                                            detail: format!(
+                                                "Score parameter · {} ({})",
+                                                target_node.display_name(),
+                                                np.slug()
+                                            ),
+                                        },
+                                        choice: Choice::ModTarget(ParamAddress::Node {
+                                            node: node_id,
+                                            param: np,
+                                        }),
+                                    });
+                                }
+                            }
+                        }
+                        ModTargetNode::Lane(lane_id) => {
+                            let lname = project.lane(lane_id).map_or("Lane", |l| l.name.as_str());
+                            for &slot in VoiceSlotParam::ALL {
+                                out.push(Candidate {
+                                    view: DraftCandidate {
+                                        id: None,
+                                        key: None,
+                                        label: slot.label().into(),
+                                        detail: format!(
+                                            "Voice slot on '{lname}' ({})",
+                                            slot.slug()
+                                        ),
+                                    },
+                                    choice: Choice::ModTarget(ParamAddress::Lane {
+                                        lane: lane_id,
+                                        slot,
+                                    }),
+                                });
+                            }
+                        }
+                        ModTargetNode::Song => {
+                            for &slot in ConductorSlotParam::ALL {
+                                out.push(Candidate {
+                                    view: DraftCandidate {
+                                        id: None,
+                                        key: None,
+                                        label: slot.label().into(),
+                                        detail: format!("Song conductor ({})", slot.slug()),
+                                    },
+                                    choice: Choice::ModTarget(ParamAddress::Song { slot }),
+                                });
+                            }
+                        }
+                        ModTargetNode::Section(sec_id) => {
+                            let sname = project
+                                .section(sec_id)
+                                .map_or("Section", |s| s.name.as_str());
+                            for &slot in ConductorSlotParam::ALL {
+                                out.push(Candidate {
+                                    view: DraftCandidate {
+                                        id: None,
+                                        key: None,
+                                        label: slot.label().into(),
+                                        detail: format!(
+                                            "Section conductor on '{sname}' ({})",
+                                            slot.slug()
+                                        ),
+                                    },
+                                    choice: Choice::ModTarget(ParamAddress::Section {
+                                        section: sec_id,
+                                        slot,
+                                    }),
+                                });
+                            }
                         }
                     }
                 }
@@ -898,7 +1013,7 @@ impl WorkflowDraft {
                         's',
                         BounceActionChoice::EditScope,
                         "Change scope",
-                        format!("Current: {scope_desc} (Part / Pattern / Range)"),
+                        format!("Current: {scope_desc} (Lane / Node / Range)"),
                     ),
                     (
                         'r',
@@ -926,12 +1041,12 @@ impl WorkflowDraft {
                         ),
                     ),
                     (
-                        'p',
-                        BounceActionChoice::EditCreatePart,
-                        "Trigger part",
+                        'l',
+                        BounceActionChoice::EditCreateLane,
+                        "Arrange lane",
                         format!(
                             "Current: {}",
-                            if self.bounce_create_part { "Yes" } else { "No" }
+                            if self.bounce_create_lane { "Yes" } else { "No" }
                         ),
                     ),
                 ] {
@@ -955,26 +1070,26 @@ impl WorkflowDraft {
                         format!("Render arrangement bars ({})", self.bounce_range),
                     ),
                     (
-                        'p',
-                        BounceScopeKind::Part,
-                        "Part",
-                        "Render one isolated Part through its instrument & FX".to_string(),
+                        'l',
+                        BounceScopeKind::Lane,
+                        "Lane",
+                        "Render one isolated Lane through its instrument & FX".to_string(),
                     ),
                     (
                         'n',
-                        BounceScopeKind::Pattern,
-                        "Pattern",
-                        "Render one Notes Pattern through the active instrument".to_string(),
+                        BounceScopeKind::Node,
+                        "Node",
+                        "Render one Notes node through the active instrument".to_string(),
                     ),
                 ] {
-                    if kind == BounceScopeKind::Part && project.parts.is_empty() {
+                    if kind == BounceScopeKind::Lane && project.lanes.is_empty() {
                         continue;
                     }
-                    if kind == BounceScopeKind::Pattern
+                    if kind == BounceScopeKind::Node
                         && !project
-                            .patterns
+                            .nodes
                             .iter()
-                            .any(|p| project.pattern_type(p.id).ok() == Some(PatternType::Notes))
+                            .any(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
                     {
                         continue;
                     }
@@ -989,46 +1104,34 @@ impl WorkflowDraft {
                     });
                 }
             }
-            DraftField::BouncePart => {
-                for b in &project.parts {
+            DraftField::BounceLane => {
+                for l in &project.lanes {
+                    let inst_name = project
+                        .instrument(l.instrument)
+                        .map_or("Missing", |i| i.name.as_str());
                     out.push(Candidate {
                         view: DraftCandidate {
-                            id: Some(b.id),
+                            id: Some(l.id),
                             key: None,
-                            label: b.name.clone(),
-                            detail: format!(
-                                "{} → {} · #{}",
-                                project
-                                    .pattern(b.pattern)
-                                    .map_or("Missing", |p| p.name.as_str()),
-                                project
-                                    .instrument(b.instrument)
-                                    .map_or("Missing", |i| i.name.as_str()),
-                                b.id
-                            ),
+                            label: l.name.clone(),
+                            detail: format!("Lane → {inst_name} · #{}", l.id),
                         },
-                        choice: Choice::ExistingId(b.id),
+                        choice: Choice::ExistingId(l.id),
                     });
                 }
             }
-            DraftField::BouncePattern => {
-                for p in &project.patterns {
-                    if project.pattern_type(p.id).ok() == Some(PatternType::Notes) {
-                        out.push(Candidate {
-                            view: DraftCandidate {
-                                id: Some(p.id),
-                                key: None,
-                                label: p.name.clone(),
-                                detail: format!(
-                                    "Notes · {} steps · #{}",
-                                    project.pattern_period(p.id).unwrap_or(0),
-                                    p.id
-                                ),
-                            },
-                            choice: Choice::ExistingId(p.id),
-                        });
-                    }
-                }
+            DraftField::BounceNode => {
+                push_typed_nodes(project, NodeType::Notes, "Notes", |id, label, detail| {
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: Some(id),
+                            key: None,
+                            label,
+                            detail,
+                        },
+                        choice: Choice::ExistingId(id),
+                    });
+                });
             }
             DraftField::BounceTarget => {
                 for (key, kind, label, detail) in [
@@ -1091,9 +1194,9 @@ impl WorkflowDraft {
                                 label: format!("z{} · {}", z.id, z.name),
                                 detail: format!(
                                     "{}..{} (root {})",
-                                    cadence_core::music::note_name(z.low_midi),
-                                    cadence_core::music::note_name(z.high_midi),
-                                    cadence_core::music::note_name(z.root_midi)
+                                    note_name(z.low_midi),
+                                    note_name(z.high_midi),
+                                    note_name(z.root_midi)
                                 ),
                             },
                             choice: Choice::BounceZoneIndex(idx),
@@ -1101,18 +1204,18 @@ impl WorkflowDraft {
                     }
                 }
             }
-            DraftField::BounceCreatePart => {
+            DraftField::BounceCreateLane => {
                 let (no_detail, yes_label, yes_detail) = if self.kind == WorkflowKind::Record {
                     (
                         "Create Sampler Rack only (no Arrangement placement)",
                         "Yes (Arrange)",
-                        "Create Sampler + trigger Part + arranged Placement at punch-in",
+                        "Create Sampler + inline trigger Notes + Lane placement at punch-in",
                     )
                 } else {
                     (
                         "Bounce WAV into target only",
                         "Yes",
-                        "Also create a trigger Notes pattern, Part, and placement",
+                        "Also create an inline trigger Notes node, Lane, and placement",
                     )
                 };
                 for (key, val, label, detail) in [
@@ -1186,7 +1289,7 @@ impl WorkflowDraft {
                         "Place in Arrange",
                         format!(
                             "Current: {}",
-                            if self.bounce_create_part { "Yes" } else { "No" }
+                            if self.bounce_create_lane { "Yes" } else { "No" }
                         ),
                     ),
                 ] {
@@ -1233,9 +1336,9 @@ impl WorkflowDraft {
             _ => {}
         }
         let new = match field {
-            DraftField::Pattern => Some((
-                "New note pattern",
-                "Blank literal Notes; enter its notes after creation",
+            DraftField::Node => Some((
+                "New Notes (inline)",
+                "Blank unnamed 1-pointer Notes node; enter notes right after creation",
             )),
             DraftField::Instrument => Some((
                 "New instrument",
@@ -1249,11 +1352,13 @@ impl WorkflowDraft {
                 "New Return channel",
                 "Parallel FX return routed to Master; add reverb/delay after",
             )),
-            DraftField::Part => Some(("New part", "Choose material and an existing or new sound")),
-            DraftField::Lane => Some(("New lane", "Independent arrangement lane")),
-            DraftField::ModPattern => Some((
-                "New Values pattern",
-                "16-step normalized Ramp curve ready for editing",
+            DraftField::Lane => Some((
+                "New lane",
+                "Independent arrangement lane with its instrument",
+            )),
+            DraftField::ModNode => Some((
+                "New inline Values curve",
+                "Unnamed 16-step normalized Ramp curve owned by this modulation",
             )),
             _ => None,
         };
@@ -1275,35 +1380,20 @@ impl WorkflowDraft {
                 let text = format!("{} {}", c.view.label, c.view.detail).to_lowercase();
                 tokens.iter().all(|t| text.contains(t))
             });
-            // Stable rank: exact preset ID / exact label first, then prefix matches,
-            // then remaining substring matches (preserving category priority on ties).
             out.sort_by_key(|c| candidate_query_rank(c, &trimmed));
         }
         out
     }
 
     pub(super) fn name_default(&self, project: &Project, field: DraftField) -> String {
-        let base = self.part_name(project);
+        let base = self.lane_name(project);
         match field {
-            DraftField::PatternName => {
-                if matches!(
-                    self.kind,
-                    WorkflowKind::Modulation | WorkflowKind::EditModulation(_)
-                ) {
-                    return unique_name(
-                        &format!("{} Curve", self.default_modulation_name(project)),
-                        project.patterns.iter().map(|p| p.name.as_str()),
-                        120,
-                    );
-                }
-                unique_name(
-                    &format!("{base} motif"),
-                    project.patterns.iter().map(|p| p.name.as_str()),
-                    120,
-                )
-            }
             DraftField::InstrumentName => unique_name(
-                &format!("{base} sound"),
+                if self.kind == WorkflowKind::PlacedLane {
+                    &self.name
+                } else {
+                    &base
+                },
                 project.instruments.iter().map(|i| i.name.as_str()),
                 120,
             ),
@@ -1317,7 +1407,7 @@ impl WorkflowDraft {
                 }
                 let instrument_name = self.instrument_name(project);
                 unique_name(
-                    if self.kind == WorkflowKind::PlacedPart {
+                    if self.kind == WorkflowKind::PlacedLane {
                         &self.name
                     } else {
                         &instrument_name
@@ -1326,28 +1416,25 @@ impl WorkflowDraft {
                     80,
                 )
             }
-            DraftField::PartName => unique_name(
+            DraftField::LaneName => unique_name(
                 &self.name,
-                project.parts.iter().map(|b| b.name.as_str()),
+                project.lanes.iter().map(|l| l.name.as_str()),
                 120,
             ),
-            DraftField::LaneName => {
-                unique_name(&base, project.lanes.iter().map(|l| l.name.as_str()), 120)
-            }
             _ => self.name.clone(),
         }
     }
 
-    pub(super) fn part_name(&self, project: &Project) -> String {
+    pub(super) fn lane_name(&self, project: &Project) -> String {
         if self.kind == WorkflowKind::Place {
-            if self.part_name.is_empty() {
+            if self.lane_name.is_empty() {
                 unique_name(
                     &self.name,
-                    project.parts.iter().map(|b| b.name.as_str()),
+                    project.lanes.iter().map(|l| l.name.as_str()),
                     120,
                 )
             } else {
-                self.part_name.clone()
+                self.lane_name.clone()
             }
         } else {
             self.name.clone()
@@ -1359,7 +1446,7 @@ impl WorkflowDraft {
             self.name.clone()
         } else if self.instrument_name.is_empty() {
             unique_name(
-                &format!("{} sound", self.part_name(project)),
+                &self.lane_name(project),
                 project.instruments.iter().map(|i| i.name.as_str()),
                 120,
             )
@@ -1370,10 +1457,8 @@ impl WorkflowDraft {
 
     pub(super) fn named_text(&self, project: &Project, field: DraftField) -> String {
         let value = match field {
-            DraftField::PatternName => &self.pattern_name,
             DraftField::InstrumentName => &self.instrument_name,
             DraftField::ChannelName => &self.channel_name,
-            DraftField::PartName => &self.part_name,
             DraftField::LaneName => &self.lane_name,
             _ => &self.name,
         };
@@ -1396,60 +1481,100 @@ impl WorkflowDraft {
                 self.instrument_name(project),
                 self.field_value(project, DraftField::Channel)
             ),
-            WorkflowKind::Part => format!(
-                "{} → {} · transpose {} · vel {}",
-                self.field_value(project, DraftField::Pattern),
+            WorkflowKind::Lane => format!(
+                "Lane '{}' → {} · transpose {} · dyn {}",
+                self.name,
                 self.field_value(project, DraftField::Instrument),
-                self.part_transpose,
-                self.part_velocity,
+                self.voice_transpose,
+                self.voice_dynamics,
             ),
-            WorkflowKind::RenamePart(_) => {
-                format!(
-                    "Rename part to '{}' (preserves placements, bank slots & ID)",
-                    self.name
-                )
-            }
-            WorkflowKind::Lane => {
-                "An arrangement lane owns placements, not an instrument or pattern".into()
-            }
             WorkflowKind::RenameLane(_) => {
                 format!(
-                    "Rename lane to '{}' (preserves placements, bank slots & ID)",
+                    "Rename lane to '{}' (preserves placements, launch slots & ID)",
                     self.name
                 )
             }
-            WorkflowKind::EditLanePart { lane, part } => {
+            WorkflowKind::AddLaunchable(lane) => {
                 let l_name = project.lane(lane).map_or("Lane", |l| l.name.as_str());
-                let p_name = project.part(part).map_or("Part", |p| p.name.as_str());
                 format!(
-                    "Launchpad '{p_name}' on '{l_name}' · {:?} {:+} steps",
+                    "Add {} to '{l_name}' launch slots · {:?} {:+} steps",
+                    self.field_value(project, DraftField::Node),
                     self.phase,
                     self.offset.trim().parse::<i32>().unwrap_or(0)
                 )
             }
-            WorkflowKind::FreezePattern(id) => {
-                let src = project.pattern(id).map_or("Pattern", |p| p.name.as_str());
+            WorkflowKind::EditLaunchable { lane, node } => {
+                let l_name = project.lane(lane).map_or("Lane", |l| l.name.as_str());
+                let n_name = project
+                    .node(node)
+                    .map_or_else(|| "Node".to_string(), |n| n.display_name());
                 format!(
-                    "Freeze '{src}' → literal '{}' ({} steps from {})",
-                    self.name, self.pattern_length, self.start
+                    "Launch '{n_name}' on '{l_name}' · {:?} {:+} steps",
+                    self.phase,
+                    self.offset.trim().parse::<i32>().unwrap_or(0)
                 )
             }
-            WorkflowKind::Place | WorkflowKind::PlacedPart => format!(
+            WorkflowKind::FreezeNode(id) => {
+                let src = project
+                    .node(id)
+                    .map_or_else(|| "Node".to_string(), |n| n.display_name());
+                format!(
+                    "Freeze '{src}' → literal '{}' ({} steps from {})",
+                    self.name, self.node_length, self.start
+                )
+            }
+            WorkflowKind::Place => format!(
                 "{} → {} · start {} · length {} · {:?} {:+} steps",
-                self.field_value(project, DraftField::Part),
+                self.field_value(project, DraftField::Node),
                 self.field_value(project, DraftField::Lane),
                 self.start,
                 self.duration,
                 self.phase,
                 self.offset.trim().parse::<i32>().unwrap_or(0)
             ),
+            WorkflowKind::PlacedLane => format!(
+                "{} ({}) on lane '{}' · start {} · length {} · {:?} {:+} steps",
+                self.field_value(project, DraftField::Node),
+                self.field_value(project, DraftField::Instrument),
+                self.name,
+                self.start,
+                self.duration,
+                self.phase,
+                self.offset.trim().parse::<i32>().unwrap_or(0)
+            ),
             WorkflowKind::Section | WorkflowKind::EditSection(_) => {
-                let harm = self
-                    .section_harmony
-                    .and_then(|id| project.pattern(id))
-                    .map_or_else(String::new, |p| format!(" · follows {}", p.name));
+                let mut extras = Vec::new();
+                if let Ok(Some(k)) = parse_section_key(
+                    &self.section_key,
+                    &project.scale,
+                    self.section_key_custom_scale.as_deref(),
+                ) {
+                    extras.push(format!(
+                        "{} {}",
+                        note_name(k.root_midi),
+                        scale_label(&k.scale)
+                    ));
+                }
+                if let Some(n) = self.section_harmony.and_then(|id| project.node(id)) {
+                    extras.push(format!("follows {}", n.display_name()));
+                }
+                if let Ok(Some(bpm)) = parse_section_tempo(&self.section_tempo) {
+                    extras.push(ConductorSlotParam::Tempo.format_native(bpm as f32));
+                }
+                if let Ok(Some(feel)) = parse_section_feel(&self.section_feel) {
+                    if feel <= 0.0001 {
+                        extras.push("straight".into());
+                    } else {
+                        extras.push(format!("swing {:.0}%", feel * 100.0));
+                    }
+                }
+                let suffix = if extras.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", extras.join(" · "))
+                };
                 format!(
-                    "Section {} · start {} · length {}{harm} · jump with Alt+1–0",
+                    "Section {} · start {} · length {}{suffix} · jump with Alt+1–0",
                     self.name, self.start, self.duration
                 )
             }
@@ -1465,7 +1590,7 @@ impl WorkflowDraft {
             ),
             WorkflowKind::RenameInstrument(_) => {
                 format!(
-                    "Rename instrument to '{}' (preserves parts, routing & ID)",
+                    "Rename instrument to '{}' (preserves lanes, routing & ID)",
                     self.name
                 )
             }
@@ -1520,7 +1645,7 @@ impl WorkflowDraft {
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => format!(
                 "Mod '{}' · {} → {} ({})",
                 self.named_text(project, DraftField::Name),
-                self.field_value(project, DraftField::ModPattern),
+                self.field_value(project, DraftField::ModNode),
                 self.field_value(project, DraftField::ModTarget),
                 self.field_value(project, DraftField::ModParam),
             ),
@@ -1539,8 +1664,8 @@ impl WorkflowDraft {
                 "Bounce {} → {}{}",
                 self.bounce_scope_summary(project),
                 self.bounce_target_summary(project),
-                if self.bounce_create_part {
-                    " · +trigger part"
+                if self.bounce_create_lane {
+                    " · +Arrange lane"
                 } else {
                     ""
                 }
@@ -1549,7 +1674,7 @@ impl WorkflowDraft {
                 "Record {} → {}{}",
                 self.record_mode.label(),
                 self.bounce_target_summary(project),
-                if self.bounce_create_part {
+                if self.bounce_create_lane {
                     " · +Arrange clip"
                 } else {
                     ""
@@ -1562,29 +1687,27 @@ impl WorkflowDraft {
                 self.instrument_name(project)
             );
         }
-        let preview_pattern = match self.kind {
-            WorkflowKind::Part | WorkflowKind::PlacedPart => match self.pattern {
-                Some(RefChoice::Existing(id)) => Some(id),
-                _ => None,
-            },
-            WorkflowKind::Place if self.part == Some(RefChoice::New) => match self.pattern {
-                Some(RefChoice::Existing(id)) => Some(id),
-                _ => None,
-            },
-            WorkflowKind::FreezePattern(id) => Some(id),
-            WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => match self.mod_pattern {
+        let preview_node = match self.kind {
+            WorkflowKind::Place | WorkflowKind::PlacedLane | WorkflowKind::AddLaunchable(_) => {
+                match self.node {
+                    Some(RefChoice::Existing(id)) => Some(id),
+                    _ => None,
+                }
+            }
+            WorkflowKind::FreezeNode(id) => Some(id),
+            WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => match self.mod_node {
                 Some(RefChoice::Existing(id)) => Some(id),
                 _ => None,
             },
             _ => None,
         };
-        let preview = preview_pattern
+        let preview = preview_node
             .and_then(|id| {
-                project.pattern(id).map(|p| {
+                project.node(id).map(|n| {
                     vec![format!(
                         "Material: {} · {} steps",
-                        p.name,
-                        project.pattern_period(id).unwrap_or(0)
+                        n.display_name(),
+                        project.node_period(id).unwrap_or(0)
                     )]
                 })
             })
@@ -1666,7 +1789,7 @@ impl WorkflowDraft {
                 .fields()
                 .into_iter()
                 .map(|field| DraftFieldView {
-                    label: if field == DraftField::BounceCreatePart
+                    label: if field == DraftField::BounceCreateLane
                         && self.kind == WorkflowKind::Record
                     {
                         "Place in Arrange".into()
@@ -1695,7 +1818,7 @@ impl WorkflowDraft {
                         | DraftField::BounceAction
                         | DraftField::BounceScope
                         | DraftField::BounceTarget
-                        | DraftField::BounceCreatePart
+                        | DraftField::BounceCreateLane
                         | DraftField::RecordAction
                         | DraftField::RecordMode
                 ) {
@@ -1707,6 +1830,9 @@ impl WorkflowDraft {
                 || matches!(
                     self.field,
                     DraftField::SampleFolder
+                        | DraftField::SectionKey
+                        | DraftField::SectionTempo
+                        | DraftField::SectionFeel
                         | DraftField::BounceRange
                         | DraftField::BounceZoneMidi
                         | DraftField::RecordBars
@@ -1731,14 +1857,14 @@ impl WorkflowDraft {
 
     fn bounce_scope_summary(&self, project: &Project) -> String {
         match self.bounce_scope_kind {
-            BounceScopeKind::Part => self
-                .bounce_part
-                .and_then(|id| project.part(id))
-                .map_or_else(|| "Part".into(), |p| format!("Part '{}'", p.name)),
-            BounceScopeKind::Pattern => self
-                .bounce_pattern
-                .and_then(|id| project.pattern(id))
-                .map_or_else(|| "Pattern".into(), |p| format!("Pattern '{}'", p.name)),
+            BounceScopeKind::Lane => self
+                .bounce_lane
+                .and_then(|id| project.lane(id))
+                .map_or_else(|| "Lane".into(), |l| format!("Lane '{}'", l.name)),
+            BounceScopeKind::Node => self
+                .bounce_node
+                .and_then(|id| project.node(id))
+                .map_or_else(|| "Node".into(), |n| format!("Node '{}'", n.display_name())),
             BounceScopeKind::Range => format!("Bars {}", self.bounce_range),
         }
     }
@@ -1783,15 +1909,46 @@ impl WorkflowDraft {
             return self.named_text(project, field);
         }
         match field {
-            DraftField::PatternLength => format!("{} steps", self.pattern_length),
-            DraftField::PartTranspose => format!("{} st", self.part_transpose),
-            DraftField::PartVelocity => self.part_velocity.clone(),
+            DraftField::NodeLength => format!("{} steps", self.node_length),
+            DraftField::VoiceTranspose => format!("{} st", self.voice_transpose),
+            DraftField::VoiceDynamics => self.voice_dynamics.clone(),
             DraftField::Start => self.start.clone(),
             DraftField::Duration => self.duration.clone(),
+            DraftField::SectionKey => {
+                if self.section_key.trim().is_empty() {
+                    format!(
+                        "Song ({} {})",
+                        note_name(project.root_midi),
+                        scale_label(&project.scale)
+                    )
+                } else {
+                    self.section_key.clone()
+                }
+            }
             DraftField::SectionHarmony => self
                 .section_harmony
-                .and_then(|id| project.pattern(id))
-                .map_or_else(|| "None (Song)".into(), |p| p.name.clone()),
+                .and_then(|id| project.node(id))
+                .map_or_else(|| "None (Song)".into(), |n| n.display_name()),
+            DraftField::SectionTempo => {
+                if self.section_tempo.trim().is_empty() {
+                    format!(
+                        "Song ({})",
+                        ConductorSlotParam::Tempo.format_native(project.bpm as f32)
+                    )
+                } else {
+                    self.section_tempo.clone()
+                }
+            }
+            DraftField::SectionFeel => {
+                if self.section_feel.trim().is_empty() {
+                    match project.feel {
+                        Some(f) if f > 0.0001 => format!("Song ({:.0}%)", f * 100.0),
+                        _ => "Song (straight)".into(),
+                    }
+                } else {
+                    self.section_feel.clone()
+                }
+            }
             DraftField::Offset => format!("{} steps", self.offset),
             DraftField::InstrumentKind => self.rack_template.label().into(),
             DraftField::Preset => match &self.preset {
@@ -1846,8 +2003,8 @@ impl WorkflowDraft {
                 || "Choose…".into(),
                 |id| {
                     project
-                        .part(id)
-                        .map_or_else(|| format!("Missing #{id}"), |p| p.name.clone())
+                        .lane(id)
+                        .map_or_else(|| format!("Missing #{id}"), |l| l.name.clone())
                 },
             ),
             DraftField::DuckTarget => channel_display_name(project, self.duck_target),
@@ -1866,21 +2023,21 @@ impl WorkflowDraft {
                 BounceActionChoice::EditRange => "Edit bar range".into(),
                 BounceActionChoice::EditTarget => "Change target".into(),
                 BounceActionChoice::EditName => "Edit name".into(),
-                BounceActionChoice::EditCreatePart => "Trigger part".into(),
+                BounceActionChoice::EditCreateLane => "Arrange lane".into(),
             },
             DraftField::BounceScope => match self.bounce_scope_kind {
-                BounceScopeKind::Part => "Part".into(),
-                BounceScopeKind::Pattern => "Pattern".into(),
+                BounceScopeKind::Lane => "Lane".into(),
+                BounceScopeKind::Node => "Node".into(),
                 BounceScopeKind::Range => "Bar range".into(),
             },
-            DraftField::BouncePart => self
-                .bounce_part
-                .and_then(|id| project.part(id))
-                .map_or_else(|| "Choose…".into(), |p| p.name.clone()),
-            DraftField::BouncePattern => self
-                .bounce_pattern
-                .and_then(|id| project.pattern(id))
-                .map_or_else(|| "Choose…".into(), |p| p.name.clone()),
+            DraftField::BounceLane => self
+                .bounce_lane
+                .and_then(|id| project.lane(id))
+                .map_or_else(|| "Choose…".into(), |l| l.name.clone()),
+            DraftField::BounceNode => self
+                .bounce_node
+                .and_then(|id| project.node(id))
+                .map_or_else(|| "Choose…".into(), |n| n.display_name()),
             DraftField::BounceRange => self.bounce_range.clone(),
             DraftField::BounceTarget => match self.bounce_target_kind {
                 BounceTargetKind::NewSampler => "New Sampler".into(),
@@ -1901,8 +2058,8 @@ impl WorkflowDraft {
                 })
                 .unwrap_or_else(|| "Choose…".into()),
             DraftField::BounceZoneMidi => self.bounce_zone_midi.clone(),
-            DraftField::BounceCreatePart => {
-                if self.bounce_create_part {
+            DraftField::BounceCreateLane => {
+                if self.bounce_create_lane {
                     if self.kind == WorkflowKind::Record {
                         "Yes (Arrange)".into()
                     } else {
@@ -1928,30 +2085,27 @@ impl WorkflowDraft {
                     format!("{} bars", self.record_bars.trim())
                 }
             }
-            DraftField::Part if self.kind == WorkflowKind::PlacedPart => self.name.clone(),
             reference => match self.reference(reference) {
                 Some(RefChoice::Existing(id)) => match reference {
-                    DraftField::Pattern | DraftField::ModPattern => {
-                        project.pattern(id).map(|p| p.name.as_str())
-                    }
-                    DraftField::Instrument => project.instrument(id).map(|i| i.name.as_str()),
+                    DraftField::Node | DraftField::ModNode => project
+                        .node(id)
+                        .map(cadence_core::material::Node::display_name),
+                    DraftField::Instrument => project.instrument(id).map(|i| i.name.clone()),
                     DraftField::Channel | DraftField::SendTarget => {
-                        project.channel(id).map(|c| c.name.as_str())
+                        project.channel(id).map(|c| c.name.clone())
                     }
-                    DraftField::Part => project.part(id).map(|b| b.name.as_str()),
-                    DraftField::Lane => project.lane(id).map(|l| l.name.as_str()),
+                    DraftField::Lane => project.lane(id).map(|l| l.name.clone()),
                     _ => None,
                 }
-                .map_or(format!("Missing #{id}"), str::to_string),
+                .unwrap_or_else(|| format!("Missing #{id}")),
                 Some(RefChoice::New) => format!(
                     "+ New {}",
                     match reference {
-                        DraftField::Pattern => "Notes",
-                        DraftField::ModPattern => "Values",
+                        DraftField::Node => "Notes (inline)",
+                        DraftField::ModNode => "inline Values curve",
                         DraftField::Instrument => "instrument",
                         DraftField::Channel => "Audio channel",
                         DraftField::SendTarget => "Return channel",
-                        DraftField::Part => "part",
                         DraftField::Lane => "lane",
                         _ => "object",
                     }
@@ -1964,7 +2118,7 @@ impl WorkflowDraft {
     pub(super) fn default_modulation_name(&self, project: &Project) -> String {
         let base = match self.mod_target {
             Some(target) => {
-                let node = format_mod_node(project, ModTargetNode::from_target(target));
+                let node = format_mod_node(project, ModTargetNode::from_address(target));
                 let param = format_mod_param(project, target);
                 format!("{node} {param}")
             }
@@ -1976,10 +2130,6 @@ impl WorkflowDraft {
             120,
         )
     }
-}
-
-pub(crate) fn format_modulation_target(project: &Project, target: ModulationTarget) -> String {
-    crate::links_ui::format_modulation_target(project, target)
 }
 
 fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
@@ -1996,23 +2146,38 @@ fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
             || format!("M{}", usize::from(index) + 1),
             |m| format!("M{} {}", usize::from(index) + 1, m.name),
         ),
+        ModTargetNode::Node(id) => project
+            .node(id)
+            .map_or_else(|| format!("Node #{id}"), |n| n.display_name()),
+        ModTargetNode::Lane(id) => project
+            .lane(id)
+            .map_or_else(|| format!("Lane #{id}"), |l| l.name.clone()),
+        ModTargetNode::Song => "Song".into(),
+        ModTargetNode::Section(id) => project
+            .section(id)
+            .map_or_else(|| format!("Section #{id}"), |s| s.name.clone()),
     }
 }
 
-fn format_mod_param(project: &Project, target: ModulationTarget) -> String {
+fn format_mod_param(project: &Project, target: ParamAddress) -> String {
+    if let Some((instrument, ip)) = target.as_instrument() {
+        return crate::links_ui::format_instrument_param_short(project, instrument, ip);
+    }
     match target {
-        ModulationTarget::Instrument {
-            instrument,
-            parameter,
-        } => crate::links_ui::format_instrument_param_short(project, instrument, parameter),
-        ModulationTarget::Effect { parameter, .. } => parameter.label().into(),
-        ModulationTarget::ChannelGain { .. } => "Gain".into(),
-        ModulationTarget::ChannelPan { .. } => "Pan".into(),
-        ModulationTarget::Send { target, .. } => format!(
+        ParamAddress::Effect { param, .. } => param.label().into(),
+        ParamAddress::Channel { param, .. } => param.label().into(),
+        ParamAddress::Send { target, .. } => format!(
             "Send → {}",
             channel_display_name(project, ChannelRef::Channel(target))
         ),
-        ModulationTarget::Macro { index } => format!("M{} Value", usize::from(index) + 1),
+        ParamAddress::Macro { index } => format!("M{} Value", usize::from(index) + 1),
+        ParamAddress::Node { param, .. } => param.label().into(),
+        ParamAddress::Lane { slot, .. } => slot.label().into(),
+        ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => slot.label().into(),
+        ParamAddress::Rack { .. }
+        | ParamAddress::Zone { .. }
+        | ParamAddress::Module { .. }
+        | ParamAddress::Cable { .. } => unreachable!(),
     }
 }
 
@@ -2031,7 +2196,7 @@ mod tests {
         let project = Project::demo();
         let presets = PresetCatalog::empty();
         let draft = WorkflowDraft::new(
-            WorkflowKind::PlacedPart,
+            WorkflowKind::PlacedLane,
             &project,
             WorkflowContext::default(),
             &presets,

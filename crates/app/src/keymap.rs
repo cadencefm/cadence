@@ -19,7 +19,6 @@ pub(crate) enum NormalScope {
     PatternValues,
     PatternRhythm,
     PatternDerived,
-    PatternMini,
     PatternGenerator,
     Mixer,
     BankParts,
@@ -32,7 +31,7 @@ pub(crate) enum NormalScope {
     DevicesAudio,
     DevicesMidi,
     DetailPlacement,
-    DetailPart,
+    DetailLane,
     DetailChannel,
     DetailEffect,
     DetailFilterEffect,
@@ -51,7 +50,6 @@ impl NormalScope {
         Self::PatternValues,
         Self::PatternRhythm,
         Self::PatternDerived,
-        Self::PatternMini,
         Self::PatternGenerator,
         Self::Mixer,
         Self::BankParts,
@@ -64,7 +62,7 @@ impl NormalScope {
         Self::DevicesAudio,
         Self::DevicesMidi,
         Self::DetailPlacement,
-        Self::DetailPart,
+        Self::DetailLane,
         Self::DetailChannel,
         Self::DetailEffect,
         Self::DetailFilterEffect,
@@ -92,7 +90,7 @@ impl NormalScope {
                 | Self::DevicesAudio
                 | Self::DevicesMidi
                 | Self::DetailPlacement
-                | Self::DetailPart
+                | Self::DetailLane
                 | Self::DetailChannel
                 | Self::DetailEffect
                 | Self::DetailFilterEffect
@@ -148,7 +146,6 @@ impl ScopeSet {
                     | NormalScope::PatternValues
                     | NormalScope::PatternRhythm
                     | NormalScope::PatternDerived
-                    | NormalScope::PatternMini
                     | NormalScope::PatternGenerator
             ),
             Self::PatternOrMaterialBank => matches!(
@@ -157,7 +154,6 @@ impl ScopeSet {
                     | NormalScope::PatternValues
                     | NormalScope::PatternRhythm
                     | NormalScope::PatternDerived
-                    | NormalScope::PatternMini
                     | NormalScope::PatternGenerator
                     | NormalScope::BankMaterial
             ),
@@ -191,7 +187,7 @@ impl ScopeSet {
             Self::ObjectDeck => matches!(
                 scope,
                 NormalScope::DetailPlacement
-                    | NormalScope::DetailPart
+                    | NormalScope::DetailLane
                     | NormalScope::DetailChannel
                     | NormalScope::DetailEffect
                     | NormalScope::DetailFilterEffect
@@ -202,7 +198,7 @@ impl ScopeSet {
             Self::ControlEdit => matches!(
                 scope,
                 NormalScope::DetailPlacement
-                    | NormalScope::DetailPart
+                    | NormalScope::DetailLane
                     | NormalScope::DetailChannel
                     | NormalScope::DetailEffect
                     | NormalScope::DetailFilterEffect
@@ -222,7 +218,6 @@ impl ScopeSet {
                     | NormalScope::PatternValues
                     | NormalScope::PatternRhythm
                     | NormalScope::PatternDerived
-                    | NormalScope::PatternMini
                     | NormalScope::PatternGenerator
                     | NormalScope::Sample
             ),
@@ -233,7 +228,6 @@ impl ScopeSet {
                     | NormalScope::PatternValues
                     | NormalScope::PatternRhythm
                     | NormalScope::PatternDerived
-                    | NormalScope::PatternMini
                     | NormalScope::PatternGenerator
             ),
         }
@@ -341,14 +335,16 @@ pub(crate) enum NormalVerb {
     OpenFilterGrooves,
     ForkFilterGroove,
 
-    // Instrument / Part / Placement verbs
+    // Instrument / Lane / Placement verbs
     OpenPresetBrowser,
-    AddPartParamLink,
-    AuditionPart,
-    PartReplaceOrRename,
-    PartAddTransform,
-    PartDelete,
+    AuditionLane,
+    LaneReplaceOrRename,
+    LaneAddTransform,
+    LaneDelete,
+    ChainBypassOrJumpPrev,
     PlacementReplace,
+    PlacementAddTransform,
+    PlacementVary,
     PlacementFork,
     PlacementOpenLocal,
     PlacementClearExceptions,
@@ -389,8 +385,8 @@ pub(crate) enum NormalVerb {
     // Bank deck verbs
     BankToggleMode,
     BankAddPartOrLane,
-    BankEditLanePart,
-    BankDropLanePart,
+    BankEditLaunchable,
+    BankDropLaunchable,
     BankAuditionPart,
 
     // Sample deck verbs
@@ -1217,13 +1213,13 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
     bind(
         ScopeSet::Exact(NormalScope::BankParts),
         ch('r'),
-        NormalVerb::BankEditLanePart,
+        NormalVerb::BankEditLaunchable,
         false,
     ),
     bind(
         ScopeSet::Exact(NormalScope::BankParts),
         ch('X'),
-        NormalVerb::BankDropLanePart,
+        NormalVerb::BankDropLaunchable,
         false,
     ),
     bind(
@@ -1317,35 +1313,35 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
         NormalVerb::SampleWriteRiffMetadata,
         false,
     ),
-    // --- Detail::Part verbs ---
+    // --- Detail::Lane verbs ---
     bind(
-        ScopeSet::Exact(NormalScope::DetailPart),
+        ScopeSet::Exact(NormalScope::DetailLane),
         ch('r'),
-        NormalVerb::PartReplaceOrRename,
+        NormalVerb::LaneReplaceOrRename,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::DetailPart),
+        ScopeSet::Exact(NormalScope::DetailLane),
         ch('d'),
-        NormalVerb::PartAddTransform,
+        NormalVerb::LaneAddTransform,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::DetailPart),
-        ch('a'),
-        NormalVerb::AddPartParamLink,
-        false,
+        ScopeSet::Exact(NormalScope::DetailLane),
+        ch('b'),
+        NormalVerb::ChainBypassOrJumpPrev,
+        true,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::DetailPart),
+        ScopeSet::Exact(NormalScope::DetailLane),
         ch('X'),
-        NormalVerb::PartDelete,
+        NormalVerb::LaneDelete,
         false,
     ),
     bind(
-        ScopeSet::Exact(NormalScope::DetailPart),
+        ScopeSet::Exact(NormalScope::DetailLane),
         ch('A'),
-        NormalVerb::AuditionPart,
+        NormalVerb::AuditionLane,
         false,
     ),
     // --- Detail::Placement verbs ---
@@ -1353,6 +1349,24 @@ pub(crate) const NORMAL_BINDINGS: &[NormalBinding] = &[
         ScopeSet::Exact(NormalScope::DetailPlacement),
         ch('r'),
         NormalVerb::PlacementReplace,
+        false,
+    ),
+    bind(
+        ScopeSet::Exact(NormalScope::DetailPlacement),
+        ch('d'),
+        NormalVerb::PlacementAddTransform,
+        false,
+    ),
+    bind(
+        ScopeSet::Exact(NormalScope::DetailPlacement),
+        ch('b'),
+        NormalVerb::ChainBypassOrJumpPrev,
+        true,
+    ),
+    bind(
+        ScopeSet::Exact(NormalScope::DetailPlacement),
+        ch('v'),
+        NormalVerb::PlacementVary,
         false,
     ),
     bind(
@@ -1430,11 +1444,12 @@ pub(crate) enum EditVerb {
     JumpGroupNext,
     JumpGroupPrev,
 
-    // Mixer / Channel / Effect / Macros quick controls inside Edit
+    // Mixer / Channel / Effect / Chain / Macros quick controls inside Edit
     ToggleMute,
     ToggleSolo,
     ToggleInsertBypass,
     ChannelBypassOrJumpPrev,
+    ChainBypassOrJumpPrev,
     InvertMacroRange,
     MacroSelectSlot(u8),
 
@@ -1462,6 +1477,8 @@ pub(crate) enum EditVerb {
     EditNotePitch { direction: i8, octave: bool },
     EditNoteGate { direction: i8, coarse: bool },
     EditNoteVelocity { direction: i8, coarse: bool },
+    EditNoteProbability(i8),
+    EditNoteRetrigger(i8),
     EditAccidental(i8),
     CycleStepCondition(i8),
     StackChordVoice,
@@ -1683,6 +1700,18 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
         ScopeSet::Exact(NormalScope::DetailChannel),
         ch('b'),
         EditVerb::ChannelBypassOrJumpPrev,
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::DetailPlacement),
+        ch('b'),
+        EditVerb::ChainBypassOrJumpPrev,
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::DetailLane),
+        ch('b'),
+        EditVerb::ChainBypassOrJumpPrev,
         true,
     ),
     ebind(
@@ -2263,6 +2292,30 @@ pub(crate) const EDIT_BINDINGS: &[EditBinding] = &[
         ScopeSet::Exact(NormalScope::PatternNotes),
         ch('C'),
         EditVerb::CycleStepCondition(-1),
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('p'),
+        EditVerb::EditNoteProbability(1),
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('P'),
+        EditVerb::EditNoteProbability(-1),
+        true,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('t'),
+        EditVerb::EditNoteRetrigger(1),
+        false,
+    ),
+    ebind(
+        ScopeSet::Exact(NormalScope::PatternNotes),
+        ch('T'),
+        EditVerb::EditNoteRetrigger(-1),
         false,
     ),
     ebind(
@@ -4609,7 +4662,6 @@ mod tests {
             NormalScope::PatternValues,
             NormalScope::PatternRhythm,
             NormalScope::PatternDerived,
-            NormalScope::PatternMini,
             NormalScope::PatternGenerator,
         ] {
             let prev = resolve_normal_binding(scope, KeyCode::Char('{'))
@@ -4837,12 +4889,14 @@ mod tests {
             NormalVerb::OpenFilterGrooves,
             NormalVerb::ForkFilterGroove,
             NormalVerb::OpenPresetBrowser,
-            NormalVerb::AddPartParamLink,
-            NormalVerb::AuditionPart,
-            NormalVerb::PartReplaceOrRename,
-            NormalVerb::PartAddTransform,
-            NormalVerb::PartDelete,
+            NormalVerb::AuditionLane,
+            NormalVerb::LaneReplaceOrRename,
+            NormalVerb::LaneAddTransform,
+            NormalVerb::LaneDelete,
+            NormalVerb::ChainBypassOrJumpPrev,
             NormalVerb::PlacementReplace,
+            NormalVerb::PlacementAddTransform,
+            NormalVerb::PlacementVary,
             NormalVerb::PlacementFork,
             NormalVerb::PlacementOpenLocal,
             NormalVerb::PlacementClearExceptions,
@@ -4880,8 +4934,8 @@ mod tests {
             NormalVerb::MacroClear,
             NormalVerb::BankToggleMode,
             NormalVerb::BankAddPartOrLane,
-            NormalVerb::BankEditLanePart,
-            NormalVerb::BankDropLanePart,
+            NormalVerb::BankEditLaunchable,
+            NormalVerb::BankDropLaunchable,
             NormalVerb::BankAuditionPart,
             NormalVerb::SampleScrubCoarsePrev,
             NormalVerb::SampleScrubCoarseNext,
@@ -5002,12 +5056,14 @@ mod tests {
                 | NormalVerb::OpenFilterGrooves
                 | NormalVerb::ForkFilterGroove
                 | NormalVerb::OpenPresetBrowser
-                | NormalVerb::AddPartParamLink
-                | NormalVerb::AuditionPart
-                | NormalVerb::PartReplaceOrRename
-                | NormalVerb::PartAddTransform
-                | NormalVerb::PartDelete
+                | NormalVerb::AuditionLane
+                | NormalVerb::LaneReplaceOrRename
+                | NormalVerb::LaneAddTransform
+                | NormalVerb::LaneDelete
+                | NormalVerb::ChainBypassOrJumpPrev
                 | NormalVerb::PlacementReplace
+                | NormalVerb::PlacementAddTransform
+                | NormalVerb::PlacementVary
                 | NormalVerb::PlacementFork
                 | NormalVerb::PlacementOpenLocal
                 | NormalVerb::PlacementClearExceptions
@@ -5038,8 +5094,8 @@ mod tests {
                 | NormalVerb::MacroClear
                 | NormalVerb::BankToggleMode
                 | NormalVerb::BankAddPartOrLane
-                | NormalVerb::BankEditLanePart
-                | NormalVerb::BankDropLanePart
+                | NormalVerb::BankEditLaunchable
+                | NormalVerb::BankDropLaunchable
                 | NormalVerb::BankAuditionPart
                 | NormalVerb::SampleScrubCoarsePrev
                 | NormalVerb::SampleScrubCoarseNext
@@ -5120,6 +5176,7 @@ mod tests {
             EditVerb::ToggleSolo,
             EditVerb::ToggleInsertBypass,
             EditVerb::ChannelBypassOrJumpPrev,
+            EditVerb::ChainBypassOrJumpPrev,
             EditVerb::InvertMacroRange,
             EditVerb::MacroSelectSlot(0),
             EditVerb::MacroSelectSlot(7),
@@ -5178,6 +5235,10 @@ mod tests {
                 direction: 1,
                 coarse: true,
             },
+            EditVerb::EditNoteProbability(1),
+            EditVerb::EditNoteProbability(-1),
+            EditVerb::EditNoteRetrigger(1),
+            EditVerb::EditNoteRetrigger(-1),
             EditVerb::EditAccidental(-1),
             EditVerb::EditAccidental(1),
             EditVerb::CycleStepCondition(1),
@@ -5255,6 +5316,7 @@ mod tests {
                 | EditVerb::ToggleSolo
                 | EditVerb::ToggleInsertBypass
                 | EditVerb::ChannelBypassOrJumpPrev
+                | EditVerb::ChainBypassOrJumpPrev
                 | EditVerb::InvertMacroRange
                 | EditVerb::MacroSelectSlot(_)
                 | EditVerb::CycleCableNext
@@ -5276,6 +5338,8 @@ mod tests {
                 | EditVerb::EditNotePitch { .. }
                 | EditVerb::EditNoteGate { .. }
                 | EditVerb::EditNoteVelocity { .. }
+                | EditVerb::EditNoteProbability(_)
+                | EditVerb::EditNoteRetrigger(_)
                 | EditVerb::EditAccidental(_)
                 | EditVerb::CycleStepCondition(_)
                 | EditVerb::StackChordVoice
@@ -5633,8 +5697,8 @@ mod tests {
     }
 
     #[test]
-    fn supports_edit_mode_covers_exact_21_editable_and_6_non_editable_scopes() {
-        assert_eq!(NormalScope::ALL.len(), 27);
+    fn supports_edit_mode_covers_exact_21_editable_and_5_non_editable_scopes() {
+        assert_eq!(NormalScope::ALL.len(), 26);
         let editable: Vec<NormalScope> = NormalScope::ALL
             .iter()
             .copied()
@@ -5650,7 +5714,6 @@ mod tests {
             non_editable,
             vec![
                 NormalScope::ArrangeEvaluated,
-                NormalScope::PatternMini,
                 NormalScope::BankMaterial,
                 NormalScope::Take,
                 NormalScope::GraphSignal,
@@ -5707,12 +5770,12 @@ mod tests {
                     | NormalVerb::ToggleChannelMute
                     | NormalVerb::ToggleChannelSolo
                     | NormalVerb::ToggleEffectBypass
-                    | NormalVerb::PartDelete
+                    | NormalVerb::LaneDelete
                     | NormalVerb::TakeDiscard
                     | NormalVerb::GraphUnlinkAll
                     | NormalVerb::MidiClearUserMappings
                     | NormalVerb::MacroClear
-                    | NormalVerb::BankDropLanePart
+                    | NormalVerb::BankDropLaunchable
                     | NormalVerb::SampleClearSlices
                     | NormalVerb::RackDeleteInstrument
                     | NormalVerb::DeleteOrUnlink

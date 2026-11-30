@@ -104,14 +104,18 @@ impl App {
     pub(crate) fn song_context_label(&self, song_step: u64) -> Option<String> {
         let project = self.doc.project();
         let mut parts = Vec::new();
-        // The harmony at the playhead: a section may set its own.
+        // The harmony at the playhead: a section or instance may set its own.
         if let Some(harmony) = project
             .harmony_at(song_step)
-            .and_then(|(id, _)| project.pattern(id))
+            .and_then(|(id, _)| project.node(id))
         {
-            parts.push(format!("follows {}", harmony.name));
+            parts.push(format!("follows {}", harmony.display_name()));
         }
-        if let Some(feel) = project.feel {
+        let feel = project
+            .instance_at(song_step)
+            .and_then(|(inst, sec)| inst.conductor.feel.or(sec.conductor.feel))
+            .or(project.feel);
+        if let Some(feel) = feel.filter(|v| *v > 0.0) {
             parts.push(format!("swing {:.0}%", feel * 100.0));
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
@@ -121,25 +125,23 @@ impl App {
     pub(crate) fn harmony_candidates(&self) -> Vec<Id> {
         let project = self.doc.project();
         project
-            .patterns
+            .nodes
             .iter()
-            .filter(|pattern| {
-                project.pattern_type(pattern.id).ok()
-                    == Some(PatternType::Values(
-                        cadence_core::material::ValueUnit::Degrees,
-                    ))
+            .filter(|node| {
+                project.node_type(node.id).ok()
+                    == Some(NodeType::Values(cadence_core::material::ValueUnit::Degrees))
             })
-            .map(|pattern| pattern.id)
+            .map(|node| node.id)
             .collect()
     }
 
     /// Set or clear the harmony every lane follows.
-    pub(crate) fn set_song_harmony(&mut self, pattern: Option<Id>) -> Result<Outcome> {
-        let label = match pattern.and_then(|id| self.pattern(id)) {
-            Some(curve) => format!("Every lane follows {}", curve.name),
+    pub(crate) fn set_song_harmony(&mut self, node: Option<Id>) -> Result<Outcome> {
+        let label = match node.and_then(|id| self.node(id)) {
+            Some(curve) => format!("Every lane follows {}", curve.display_name()),
             None => "No song harmony".into(),
         };
-        self.commit(vec![Edit::SetHarmony { pattern }], label)
+        self.commit(vec![Edit::SetHarmony { node }], label)
     }
 
     /// Set or clear the feel every lane plays with. Zero is straight.
@@ -195,8 +197,8 @@ impl App {
                     SongPropRow::Harmony => (
                         "Harmony",
                         p.harmony
-                            .and_then(|id| p.pattern(id))
-                            .map_or_else(|| "none".into(), |pattern| pattern.name.clone()),
+                            .and_then(|id| p.node(id))
+                            .map_or_else(|| "none".into(), |node| node.display_name()),
                         "A degree curve every lane follows unless its chain follows one of its own (e edit: h/l cycle)",
                         true,
                     ),

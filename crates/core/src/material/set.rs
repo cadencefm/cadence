@@ -1,37 +1,17 @@
-//! Live timing and lane part entries.
+//! Live timing and boundary parsing.
 //!
-//! Each lane stores the `LanePart` entries it can launch, and the project holds
+//! Each lane stores the `Launchable` nodes it can launch, and the project holds
 //! one launch-timing configuration. What is playing right now lives in
 //! `crate::live`, never in the song.
-use super::{Edit, Id, PhaseMode, Project, MAX_DERIVED_OFFSET};
+use super::{
+    Edit, Id, NodeType, Project, MAX_DERIVED_OFFSET, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const MAX_PARTS_ON_LANES: usize = 256;
-pub const MAX_LANE_PARTS: usize = 32;
 pub const MAX_BOUNDARY_BARS: u32 = 64;
 pub const MAX_LATE_TOLERANCE: u32 = 4;
-
-/// A launchable part on a lane: a part ID with its phase and offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LanePart {
-    pub part: Id,
-    pub phase: PhaseMode,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub offset_steps: i32,
-}
-
-impl LanePart {
-    pub fn new(part: Id) -> Self {
-        Self {
-            part,
-            phase: PhaseMode::Song,
-            offset_steps: 0,
-        }
-    }
-}
 
 /// Where a live change lands on the playing clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,9 +23,9 @@ pub enum Boundary {
     Bars {
         count: u32,
     },
-    /// The next step where this pattern's repeat period begins.
+    /// The next step where this node's repeat period begins.
     Cycle {
-        pattern: Id,
+        node: Id,
     },
 }
 
@@ -84,10 +64,6 @@ impl LiveTiming {
     }
 }
 
-fn is_zero(value: &i32) -> bool {
-    *value == 0
-}
-
 impl Boundary {
     /// Steps between boundaries, or `None` for `now`.
     pub fn quantum(self, project: &Project) -> Result<Option<u64>> {
@@ -96,35 +72,37 @@ impl Boundary {
             Self::Beat => Some(4),
             Self::Bar => Some(16),
             Self::Bars { count } => Some(u64::from(count.max(1)) * 16),
-            Self::Cycle { pattern } => Some(project.pattern_period(pattern)?.max(1)),
+            Self::Cycle { node } => Some(project.node_period(node)?.max(1)),
         })
     }
+
     pub fn label(self, project: &Project) -> String {
         match self {
             Self::Now => "now".into(),
             Self::Beat => "beat".into(),
             Self::Bar => "bar".into(),
             Self::Bars { count } => format!("{count} bars"),
-            Self::Cycle { pattern } => format!(
+            Self::Cycle { node } => format!(
                 "cycle {}",
-                project.pattern(pattern).map_or("?", |p| p.name.as_str())
+                project
+                    .node(node)
+                    .map_or_else(|| "?".to_string(), |n| n.display_name())
             ),
         }
     }
+
     /// Parses `now`, `beat`, `bar`, `4`, `4bars`, `4 bars` or `cycle NAME`.
     pub fn parse(text: &str, project: &Project) -> Result<Self> {
         let text = text.trim();
         let lower = text.to_ascii_lowercase();
         if let Some(name) = lower.strip_prefix("cycle") {
             let name = text[text.len() - name.len()..].trim().trim_matches('"');
-            let pattern = project
-                .patterns
+            let node = project
+                .nodes
                 .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(name))
-                .with_context(|| format!("No pattern named {name}"))?;
-            return Ok(Self::Cycle {
-                pattern: pattern.id,
-            });
+                .find(|n| n.name_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+                .with_context(|| format!("No node named {name}"))?;
+            return Ok(Self::Cycle { node: node.id });
         }
         let boundary = match lower.as_str() {
             "now" | "immediate" => Self::Now,
@@ -136,7 +114,7 @@ impl Boundary {
                     .trim_end_matches("bar")
                     .trim();
                 let count: u32 = digits.parse().with_context(|| {
-                    format!("Unknown boundary {text}; use now, beat, bar, N bars or cycle PATTERN")
+                    format!("Unknown boundary {text}; use now, beat, bar, N bars or cycle NODE")
                 })?;
                 if count == 1 {
                     Self::Bar
@@ -151,9 +129,30 @@ impl Boundary {
 
 pub fn edit_label(edit: &Edit) -> &'static str {
     match edit {
-        Edit::PutPattern { .. } => "pattern",
-        Edit::SetNote { .. } | Edit::SetRhythm { .. } | Edit::SetValue { .. } => "step",
-        Edit::PutPart { .. } => "part",
+        Edit::PutNode { .. }
+        | Edit::RemoveNode { .. }
+        | Edit::RenameNode { .. }
+        | Edit::ResizeNode { .. }
+        | Edit::ForkNode { .. }
+        | Edit::FreezeNode { .. }
+        | Edit::SetNodeBypass { .. } => "node",
+        Edit::SetNote { .. }
+        | Edit::SetRhythm { .. }
+        | Edit::SetValue { .. }
+        | Edit::SetVariationStep { .. }
+        | Edit::SetException { .. } => "step",
+        Edit::PutLane { .. }
+        | Edit::RemoveLane { .. }
+        | Edit::ReorderLane { .. }
+        | Edit::AddLaunchable { .. }
+        | Edit::DropLaunchable { .. } => "lane",
+        Edit::PutPlacement { .. } | Edit::RemovePlacement { .. } => "placement",
+        Edit::PutSection { .. }
+        | Edit::RemoveSection { .. }
+        | Edit::PutInstance { .. }
+        | Edit::RemoveInstance { .. }
+        | Edit::SetSectionValue { .. }
+        | Edit::SetInstanceValue { .. } => "section",
         Edit::CreateInstrument { .. }
         | Edit::UpdateInstrumentMeta { .. }
         | Edit::UpdateRackPatch { .. }
@@ -167,7 +166,8 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::DisconnectCable { .. }
         | Edit::SetCableAmount { .. }
         | Edit::PinPanelControl { .. }
-        | Edit::UnpinPanelControl { .. } => "instrument",
+        | Edit::UnpinPanelControl { .. }
+        | Edit::RemoveInstrument { .. } => "instrument",
         Edit::CreateChannel { .. }
         | Edit::UpdateChannelMeta { .. }
         | Edit::RemoveChannel { .. } => "channel",
@@ -175,48 +175,63 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::RemoveEffect { .. }
         | Edit::MoveEffect { .. }
         | Edit::UpdateEffect { .. } => "effect",
+        Edit::SetParam { .. } => "param",
+        Edit::PutModulation { .. } | Edit::RemoveModulation { .. } => "modulation",
+        Edit::PutDuck { .. } | Edit::RemoveDuck { .. } => "duck",
+        Edit::SetMacroValue { .. } | Edit::PutMacro { .. } | Edit::RemoveMacro { .. } => "macro",
         Edit::SetTempo { .. } => "tempo",
         Edit::SetKey { .. } => "key",
-        _ => "song",
+        Edit::SetHarmony { .. } => "harmony",
+        Edit::SetFeel { .. } => "feel",
+        Edit::SetEndRule { .. }
+        | Edit::SetBars { .. }
+        | Edit::RenameProject { .. }
+        | Edit::SetLiveTiming { .. } => "song",
     }
 }
 
 impl Project {
     pub(super) fn validate_live_setup(&self) -> Result<()> {
-        let mut total_lane_parts = 0usize;
+        let mut total_launchables = 0usize;
         for lane in &self.lanes {
             ensure!(
-                lane.parts.len() <= MAX_LANE_PARTS,
-                "Lane {} has more than {MAX_LANE_PARTS} parts",
+                lane.launch.len() <= MAX_LANE_LAUNCHABLES,
+                "Lane {} has more than {MAX_LANE_LAUNCHABLES} launch slots",
                 lane.name
             );
             let mut seen = HashSet::new();
-            for entry in &lane.parts {
+            for entry in &lane.launch {
                 ensure!(
-                    seen.insert(entry.part),
-                    "Lane {} lists part {} more than once",
+                    seen.insert(entry.node),
+                    "Lane {} lists node {} more than once",
                     lane.name,
-                    entry.part
+                    entry.node
                 );
-                let part = self.part(entry.part).with_context(|| {
-                    format!("Lane {} lists a missing part {}", lane.name, entry.part)
+                let node = self.node(entry.node).with_context(|| {
+                    format!("Lane {} lists a missing node {}", lane.name, entry.node)
                 })?;
                 ensure!(
-                    entry.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Part {} offset exceeds bounds",
-                    part.name
+                    self.node_type(entry.node)? == NodeType::Notes,
+                    "Lane {} launch node '{}' must produce notes",
+                    lane.name,
+                    node.display_name()
                 );
-                total_lane_parts += 1;
+                ensure!(
+                    entry.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                    "Launch node '{}' offset exceeds bounds",
+                    node.display_name()
+                );
+                total_launchables += 1;
             }
         }
         ensure!(
-            total_lane_parts <= MAX_PARTS_ON_LANES,
-            "Too many lane part entries"
+            total_launchables <= MAX_LAUNCHABLES,
+            "Too many lane launch entries (max {MAX_LAUNCHABLES})"
         );
         self.validate_boundary(self.timing.launch)?;
         ensure!(
             self.timing.late_tolerance_steps <= MAX_LATE_TOLERANCE,
-            "Late tolerance must be 0..{MAX_LATE_TOLERANCE} steps"
+            "Late tolerance must be 0..={MAX_LATE_TOLERANCE} steps"
         );
         Ok(())
     }
@@ -225,14 +240,88 @@ impl Project {
         match boundary {
             Boundary::Bars { count } => ensure!(
                 (1..=MAX_BOUNDARY_BARS).contains(&count),
-                "Boundary must be 1..{MAX_BOUNDARY_BARS} bars"
+                "Boundary must be 1..={MAX_BOUNDARY_BARS} bars"
             ),
-            Boundary::Cycle { pattern } => {
-                self.pattern(pattern)
-                    .context("Boundary names a missing pattern")?;
+            Boundary::Cycle { node } => {
+                self.node(node).context("Boundary names a missing node")?;
             }
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::{Launchable, Node, NodeBody};
+    use crate::params::{NodeParam, ParamAddress};
+
+    #[test]
+    fn boundary_cycle_parses_labels_and_computes_node_period() {
+        let project = Project::demo();
+        let parsed = Boundary::parse("cycle motif", &project).unwrap();
+        assert_eq!(parsed, Boundary::Cycle { node: 1 });
+        assert_eq!(parsed.label(&project), "cycle Motif");
+        assert_eq!(parsed.quantum(&project).unwrap(), Some(5));
+        assert!(Boundary::parse("cycle nonexistent", &project).is_err());
+
+        assert_eq!(Boundary::parse("now", &project).unwrap(), Boundary::Now);
+        assert_eq!(Boundary::parse("beat", &project).unwrap(), Boundary::Beat);
+        assert_eq!(Boundary::parse("bar", &project).unwrap(), Boundary::Bar);
+        assert_eq!(
+            Boundary::parse("4 bars", &project).unwrap(),
+            Boundary::Bars { count: 4 }
+        );
+    }
+
+    #[test]
+    fn edit_label_classifies_node_step_lane_section_and_param_edits() {
+        let node = Node::new(99, NodeBody::Rhythm { steps: vec![true] });
+        assert_eq!(edit_label(&Edit::PutNode { node }), "node");
+        assert_eq!(
+            edit_label(&Edit::SetNodeBypass {
+                node: 4,
+                bypassed: true,
+            }),
+            "node"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetVariationStep {
+                node: 4,
+                step: 0,
+                events: None,
+            }),
+            "step"
+        );
+        assert_eq!(
+            edit_label(&Edit::AddLaunchable {
+                lane: 1,
+                entry: Launchable::new(1),
+            }),
+            "lane"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetSectionValue {
+                section: 1,
+                address: ParamAddress::Node {
+                    node: 4,
+                    param: NodeParam::SwingAmount,
+                },
+                value: Some(0.2),
+            }),
+            "section"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetInstanceValue {
+                instance: 1,
+                address: ParamAddress::Node {
+                    node: 4,
+                    param: NodeParam::SwingAmount,
+                },
+                value: None,
+            }),
+            "section"
+        );
     }
 }

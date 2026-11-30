@@ -3,9 +3,9 @@
 {"id": "bars-initial", "action": {"op": "set_bars", "bars": 8}}
 {"id": "key", "action": {"op": "set_key", "root_midi": 62, "scale": [0, 2, 3, 5, 7, 8, 10]}}
 {"id": "end", "action": {"op": "set_end_rule", "rule": "loop"}}
-{"id": "motif", "action": {"op": "create_pattern", "name": "Motif", "kind": {"type": "notes", "steps": [{"active": true, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": true, "degree": 5, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": true, "degree": 3, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": true, "degree": 7, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": true, "degree": 8, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}]}}}
-{"id": "harmony", "action": {"op": "create_pattern", "name": "Harmony", "kind": {"type": "values", "unit": "degrees", "period": 64, "mode": "hold", "points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}}}
-{"id": "moving", "action": {"op": "create_pattern", "name": "Moving", "kind": {"type": "add_degrees", "notes": 1, "values": 2}}}
+{"id": "motif", "action": {"op": "create_node", "name": "Motif", "body": {"type": "notes", "length_steps": 5, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}, {"step": 1, "degree": 5, "velocity": 0.8, "gate": 0.75}, {"step": 2, "degree": 3, "velocity": 0.8, "gate": 0.75}, {"step": 3, "degree": 7, "velocity": 0.8, "gate": 0.75}, {"step": 4, "degree": 8, "velocity": 0.8, "gate": 0.75}]}}}
+{"id": "harmony", "action": {"op": "create_node", "name": "Harmony", "body": {"type": "values", "unit": "degrees", "period": 64, "mode": "hold", "points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}}}
+{"id": "moving", "action": {"op": "create_node", "name": "Moving", "body": {"type": "apply", "op": {"op": "follow"}, "main": 1, "side": [2]}}}
 {"id": "lead-instrument", "action": {"op": "create_instrument", "name": "Lead", "sound": {"preset": "pulse_lead"}}}
 {"id": "lead-vco-a-unison", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 1, "param": "unison_voices"}, "value": 3.0}}
 {"id": "lead-vco-a-detune", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 1, "param": "unison_detune"}, "value": 9.0}}
@@ -17,49 +17,49 @@
 {"id": "lead-filter-resonance", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 4, "param": "resonance"}, "value": 0.14}}
 {"id": "lead-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 4, "param": "drive"}, "value": 0.14}}
 {"id": "lead-sub-level", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 3, "param": "level"}, "value": 0.16}}
-{"id": "lead-part", "action": {"op": "create_part", "name": "LeadPart", "pattern": 3, "instrument": 4}}
-{"id": "lead-lane", "action": {"op": "create_lane", "name": "LeadLane"}}
-{"id": "lead-place-1", "action": {"op": "place", "part": 6, "lane": 7, "start_step": 0, "length_steps": 64, "phase": "song"}}
-{"id": "lead-place-2", "action": {"op": "place", "part": 6, "lane": 7, "start_step": 64, "length_steps": 64, "phase": "song"}}
-{"id": "lead-local-ending", "action": {"op": "edit", "edit": {"op": "set_exception", "placement": 9, "step": 63, "value": {"active": true, "degree": 8, "accidental": 0, "velocity": 0.85, "gate": 1.5, "condition": {"turn": 1, "every": 1}}}}}
-{"id": "offbeats", "action": {"op": "create_pattern", "name": "Offbeats", "kind": {"type": "rhythm", "steps": [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false]}}}
-{"id": "low", "action": {"op": "create_pattern", "name": "Low", "kind": {"type": "notes_from_values", "values": 2, "rhythm": 10, "degree_offset": -14, "velocity": 0.85, "gate": 1.25}}}
+{"id": "lead-lane", "action": {"op": "create_lane", "name": "Lead", "instrument": 4}}
+{"id": "lead-place-1", "action": {"op": "place_node", "lane": 6, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}}
+{"id": "lead-place-2", "action": {"op": "place_node", "lane": 6, "node": 3, "start_step": 64, "length_steps": 64, "phase": "song"}}
+{"id": "lead-local-ending", "action": {"op": "set_exception", "placement": 8, "step": 63, "events": [{"step": 63, "degree": 8, "velocity": 0.85, "gate": 1.5}]}}
+{"id": "offbeats", "action": {"op": "create_node", "name": "Offbeats", "body": {"type": "rhythm", "steps": [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false]}}}
+{"id": "low", "action": {"op": "create_node", "name": "Low", "body": {"type": "apply", "op": {"op": "notes_from_values", "degree_offset": -14, "velocity": 0.85, "gate": 1.25}, "main": 2, "side": [9]}}}
 {"id": "bass-instrument", "action": {"op": "create_instrument", "name": "Bass", "sound": {"preset": "sub_bass"}}}
-{"id": "bass-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 12, "zone": 1, "module": 3, "param": "drive"}, "value": 0.24}}
-{"id": "bass-part", "action": {"op": "create_part", "name": "BassPart", "pattern": 11, "instrument": 12}}
-{"id": "bass-lane", "action": {"op": "create_lane", "name": "BassLane"}}
-{"id": "bass-place", "action": {"op": "place", "part": 14, "lane": 15, "start_step": 0, "length_steps": 128, "phase": "song"}}
-{"id": "pulse-part", "action": {"op": "placed_part", "name": "Pulse", "sound": {"preset": "kick"}, "notes": [{"active": true, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}]}}
-{"id": "spark-part", "action": {"op": "placed_part", "name": "Spark", "sound": {"preset": "closed_hat"}, "notes": [{"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": true, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}, {"active": false, "degree": 1, "accidental": 0, "velocity": 0.8, "gate": 0.75, "condition": {"turn": 1, "every": 1}}]}}
+{"id": "bass-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 11, "zone": 1, "module": 3, "param": "drive"}, "value": 0.24}}
+{"id": "bass-lane", "action": {"op": "create_lane", "name": "Bass", "instrument": 11}}
+{"id": "bass-place", "action": {"op": "place_node", "lane": 13, "node": 10, "start_step": 0, "length_steps": 128, "phase": "song"}}
+{"id": "pulse-lane", "action": {"op": "placed_lane", "name": "Pulse", "sound": {"preset": "kick"}, "length_steps": 4, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
+{"id": "spark-lane", "action": {"op": "placed_lane", "name": "Spark", "sound": {"preset": "closed_hat"}, "length_steps": 4, "events": [{"step": 2, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
 {"id": "music-group", "action": {"op": "create_channel", "name": "Music", "kind": "group"}}
-{"id": "route-lead", "action": {"op": "set_channel_output", "channel": 5, "output": {"kind": "channel", "id": 29}}}
-{"id": "route-bass", "action": {"op": "set_channel_output", "channel": 13, "output": {"kind": "channel", "id": 29}}}
+{"id": "route-lead", "action": {"op": "set_channel_output", "channel": 5, "output": {"kind": "channel", "id": 25}}}
+{"id": "route-bass", "action": {"op": "set_channel_output", "channel": 12, "output": {"kind": "channel", "id": 25}}}
 {"id": "trim-lead", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 5}, "param": "gain"}, "value": 0.72}}
-{"id": "trim-bass", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 13}, "param": "gain"}, "value": 0.92}}
-{"id": "trim-pulse", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 20}, "param": "gain"}, "value": 1.0}}
-{"id": "trim-spark", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 26}, "param": "gain"}, "value": 0.52}}
+{"id": "trim-bass", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 12}, "param": "gain"}, "value": 0.92}}
+{"id": "trim-pulse", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 18}, "param": "gain"}, "value": 1.0}}
+{"id": "trim-spark", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 23}, "param": "gain"}, "value": 0.52}}
 {"id": "trim-master", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "master"}, "param": "gain"}, "value": 0.88}}
 {"id": "echo-return", "action": {"op": "create_channel", "name": "Echo", "kind": "return"}}
-{"id": "echo-delay", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 30}, "kind": "delay"}}
-{"id": "echo-time", "action": {"op": "set_param", "address": {"kind": "effect", "device": 31, "param": "time"}, "value": 3.0}}
-{"id": "echo-feedback", "action": {"op": "set_param", "address": {"kind": "effect", "device": 31, "param": "feedback"}, "value": 0.38}}
-{"id": "send-lead-echo", "action": {"op": "set_channel_send", "channel": 5, "target": 30, "amount": 0.28}}
-{"id": "trim-echo", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 30}, "param": "gain"}, "value": 0.68}}
+{"id": "echo-delay", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 26}, "kind": "delay"}}
+{"id": "echo-time", "action": {"op": "set_param", "address": {"kind": "effect", "device": 27, "param": "time"}, "value": 3.0}}
+{"id": "echo-feedback", "action": {"op": "set_param", "address": {"kind": "effect", "device": 27, "param": "feedback"}, "value": 0.38}}
+{"id": "send-lead-echo", "action": {"op": "set_channel_send", "channel": 5, "target": 26, "amount": 0.28}}
+{"id": "trim-echo", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 26}, "param": "gain"}, "value": 0.68}}
 {"id": "space-return", "action": {"op": "create_channel", "name": "Space", "kind": "return"}}
-{"id": "space-reverb", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 32}, "kind": "reverb"}}
-{"id": "space-size", "action": {"op": "set_param", "address": {"kind": "effect", "device": 33, "param": "size"}, "value": 0.68}}
-{"id": "space-decay", "action": {"op": "set_param", "address": {"kind": "effect", "device": 33, "param": "decay"}, "value": 2.5}}
-{"id": "space-damping", "action": {"op": "set_param", "address": {"kind": "effect", "device": 33, "param": "damping"}, "value": 5200.0}}
-{"id": "send-lead-space", "action": {"op": "set_channel_send", "channel": 5, "target": 32, "amount": 0.24}}
-{"id": "trim-space", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 32}, "param": "gain"}, "value": 0.72}}
-{"id": "duck-breath", "action": {"op": "create_duck", "name": "Breath", "source_part": 21, "target": {"kind": "channel", "id": 29}, "depth": 0.66, "recovery_ms": 160.0}}
-{"id": "energy", "action": {"op": "create_pattern", "name": "Energy", "kind": {"type": "values", "unit": "normalized", "period": 128, "mode": "ramp", "points": [{"step": 0, "value": 0.72}, {"step": 32, "value": 0.9}, {"step": 64, "value": 1.0}, {"step": 112, "value": 0.8}]}}}
-{"id": "mod-contour", "action": {"op": "create_modulation", "name": "Contour", "target": {"type": "channel_gain", "channel": {"kind": "channel", "id": 29}}, "pattern": 35}}
-{"id": "pan-seed", "action": {"op": "create_pattern", "name": "Pan", "kind": {"type": "seeded_values", "unit": "normalized", "period": 16, "seed": 771, "min": 0.3, "max": 0.7}}}
-{"id": "link-lead-pan", "action": {"op": "add_part_param_link", "part": 6, "param": "pan", "source": 37}}
-{"id": "harmony-edit", "action": {"op": "edit", "edit": {"op": "set_value", "pattern": 2, "step": 24, "value": -3.0}}}
-{"id": "fork-moving", "action": {"op": "fork", "source": 3, "name": "MovingCopy"}}
-{"id": "freeze-eight-beats", "action": {"op": "freeze", "source": 3, "name": "EightBeats", "start": 0, "length": 32}}
+{"id": "space-reverb", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 28}, "kind": "reverb"}}
+{"id": "space-size", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "size"}, "value": 0.68}}
+{"id": "space-decay", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "decay"}, "value": 2.5}}
+{"id": "space-damping", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "damping"}, "value": 5200.0}}
+{"id": "send-lead-space", "action": {"op": "set_channel_send", "channel": 5, "target": 28, "amount": 0.24}}
+{"id": "trim-space", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 28}, "param": "gain"}, "value": 0.72}}
+{"id": "duck-breath", "action": {"op": "add_duck", "name": "Breath", "source_lane": 16, "target": {"kind": "channel", "id": 25}, "depth": 0.66, "recovery_ms": 160.0}}
+{"id": "energy", "action": {"op": "create_node", "name": "Energy", "body": {"type": "values", "unit": "normalized", "period": 128, "mode": "ramp", "points": [{"step": 0, "value": 0.72}, {"step": 32, "value": 0.9}, {"step": 64, "value": 1.0}, {"step": 112, "value": 0.8}]}}}
+{"id": "mod-contour", "action": {"op": "add_modulation", "name": "Contour", "target": {"kind": "channel", "channel": {"kind": "channel", "id": 25}, "param": "gain"}, "node": 31}}
+{"id": "pan-seed", "action": {"op": "create_node", "name": "Pan", "body": {"type": "seeded_values", "unit": "normalized", "period": 16, "seed": 771, "min": 0.3, "max": 0.7}}}
+{"id": "lead-pan-control", "action": {"op": "create_node", "name": "MovingPan", "body": {"type": "apply", "op": {"op": "control", "target": "pan"}, "main": 3, "side": [33]}}}
+{"id": "lead-place-1-pan", "action": {"op": "update_placement", "placement": 7, "node": 34}}
+{"id": "lead-place-2-pan", "action": {"op": "update_placement", "placement": 8, "node": 34}}
+{"id": "harmony-edit", "action": {"op": "set_value", "node": 2, "step": 24, "value": -3.0}}
+{"id": "fork-moving", "action": {"op": "fork_node", "source": 3, "name": "MovingCopy"}}
+{"id": "freeze-eight-beats", "action": {"op": "freeze_node", "source": 3, "name": "EightBeats", "start": 0, "length": 32}}
 {"id": "section-seed", "action": {"op": "create_section", "name": "Seed", "start_step": 0, "length_steps": 64}}
 {"id": "section-bloom", "action": {"op": "create_section", "name": "Bloom", "start_step": 64, "length_steps": 64}}
 {"id": "bars-final", "action": {"op": "set_bars", "bars": 10}}

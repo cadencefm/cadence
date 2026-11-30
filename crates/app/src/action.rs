@@ -36,8 +36,8 @@ pub enum SampleEditOp {
     },
 }
 
-/// What a placed part plays: an instrument that exists, shared with every lane that already
-/// plays it, or a new instrument on its own channel.
+/// What a placed lane plays: an existing instrument (shared with any lanes already naming it),
+/// or a new instrument created on its own audio channel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlacedSound {
@@ -46,12 +46,14 @@ pub enum PlacedSound {
     New(workflow::SoundChoice),
 }
 
-/// What reads a chain: a part's pattern, or the main input of a derived pattern.
+/// What reads a chain: a placement on any sheet, the main input of another node, or a lane's
+/// launch slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChainSite {
-    Part(Id),
-    Pattern(Id),
+    Placement(Id),
+    Node(Id),
+    Launch { lane: Id, slot: usize },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,7 +86,7 @@ pub enum Action {
     },
     Inspect {
         #[serde(default)]
-        pattern: Option<Id>,
+        node: Option<Id>,
     },
     Edit {
         edit: Edit,
@@ -92,12 +94,125 @@ pub enum Action {
     Transaction {
         edits: Vec<Edit>,
     },
-    CreatePattern {
-        name: String,
-        kind: PatternKind,
+    /// Create a musical node (`Notes`, `Rhythm`, `Values`, `SeededValues`, `Euclidean`, `Apply`,
+    /// or `Variation`), optionally named.
+    CreateNode {
+        #[serde(default)]
+        name: Option<String>,
+        body: NodeBody,
     },
-    CreateLane {
-        name: String,
+    /// Rename a node, or clear its name (`None`) so single-consumer nodes render inline.
+    RenameNode {
+        node: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    DeleteNode {
+        node: Id,
+    },
+    /// Resize a literal `Notes`, `Rhythm`, `Values`, or `Euclidean` node to `length` steps.
+    ResizeNode {
+        node: Id,
+        length: usize,
+    },
+    /// Bypass or re-enable a bypassable transform (`NodeBody::Apply`) node.
+    SetNodeBypass {
+        node: Id,
+        bypassed: bool,
+    },
+    /// Replace all authored [`NoteEvent`]s on `step` of a literal `Notes` node (empty clears the step).
+    SetNote {
+        node: Id,
+        step: u32,
+        #[serde(default)]
+        events: Vec<NoteEvent>,
+    },
+    /// Toggle one step on a literal `Rhythm` node.
+    SetRhythm {
+        node: Id,
+        step: usize,
+        active: bool,
+    },
+    /// Set or clear (`None`) a breakpoint on `step` of a literal `Values` node.
+    SetValue {
+        node: Id,
+        step: u32,
+        #[serde(default)]
+        value: Option<f32>,
+    },
+    /// Set interpolation mode (`Hold` or `Ramp`) on a `Values` node.
+    SetValueMode {
+        node: Id,
+        mode: ValueMode,
+    },
+    /// Create a `Variation` node following `base` with empty initial step changes.
+    VaryNode {
+        base: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Materialize a `Variation` (or derived node) into an independent literal copy that no longer
+    /// follows its base.
+    DetachNode {
+        node: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Set (`Some(events)`) or clear (`None`, reverting to base) a step override on a `Variation` node.
+    SetVariationStep {
+        node: Id,
+        step: u32,
+        #[serde(default)]
+        events: Option<Vec<NoteEvent>>,
+    },
+    /// Duplicate a node with a fresh ID while keeping its upstream inputs shared.
+    ForkNode {
+        source: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Freeze a finite evaluated range `[start, start + length)` of `source` into a literal node.
+    FreezeNode {
+        source: Id,
+        #[serde(default)]
+        name: Option<String>,
+        start: i64,
+        length: usize,
+    },
+    /// Extract a literal `Rhythm` node from a `Notes` node.
+    ExtractRhythm {
+        source: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Extract a literal `Values(Degrees)` contour from a `Notes` node.
+    ExtractContour {
+        source: Id,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Wrap the node read by `site` in a new `NodeBody::Apply { op: transform, side, .. }` stage.
+    /// Unnamed wraps render inline at 1 pointer unless `name` is supplied.
+    Wrap {
+        site: ChainSite,
+        transform: TransformOp,
+        #[serde(default)]
+        side: Vec<Id>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Remove transform `stage` from the chain read by `site` so its consumer reads `stage`'s
+    /// main input directly. Unreferenced unnamed stages are collected automatically.
+    Unwrap {
+        site: ChainSite,
+        stage: Id,
+    },
+    /// Move transform `stage` earlier (`direction < 0`, toward source) or later
+    /// (`direction > 0`, toward `site`) inside `site`'s chain. Refuses when shared or incompatible.
+    ReorderChain {
+        site: ChainSite,
+        stage: Id,
+        direction: i32,
     },
     CreateInstrument {
         name: String,
@@ -105,84 +220,59 @@ pub enum Action {
         #[serde(default)]
         channel: Option<Id>,
     },
-    CreatePart {
+    /// Create a lane naming an existing instrument.
+    CreateLane {
         name: String,
-        pattern: Id,
         instrument: Id,
-        #[serde(default)]
-        transpose: Option<i8>,
-        #[serde(default)]
-        velocity_scale: Option<f32>,
     },
-    Place {
-        part: Id,
+    /// Update a lane's instrument or voice slots (`transpose`, `dynamics`, local `feel`).
+    UpdateLane {
         lane: Id,
-        start_step: u32,
+        #[serde(default)]
+        instrument: Option<Id>,
+        #[serde(default)]
+        voice: Option<VoiceSlots>,
+    },
+    /// Create a `Notes` node, optional instrument/channel, lane, and placement in one transaction.
+    PlacedLane {
+        name: String,
+        sound: PlacedSound,
+        length_steps: u32,
+        #[serde(default)]
+        events: Vec<NoteEvent>,
+        #[serde(default)]
+        start_step: i32,
+        #[serde(default)]
+        duration_steps: Option<u32>,
+        #[serde(default)]
+        phase: PhaseMode,
+        #[serde(default)]
+        voice: VoiceSlots,
+    },
+    /// Place an existing node onto `lane` on the song sheet.
+    PlaceNode {
+        lane: Id,
+        node: Id,
+        start_step: i32,
         length_steps: u32,
         #[serde(default)]
         phase: PhaseMode,
         #[serde(default)]
         offset_steps: i32,
-    },
-    PlacedPart {
-        name: String,
-        sound: PlacedSound,
-        notes: Vec<Step>,
         #[serde(default)]
-        start_step: u32,
+        context: ContextMode,
         #[serde(default)]
-        length_steps: Option<u32>,
+        voice: VoiceSlots,
+    },
+    /// Set (`Some(events)`) or clear (`None`) a one-off placement-relative step exception.
+    SetException {
+        placement: Id,
+        step: u32,
         #[serde(default)]
-        transpose: Option<i8>,
-        #[serde(default)]
-        velocity_scale: Option<f32>,
+        events: Option<Vec<NoteEvent>>,
     },
-    Fork {
-        source: Id,
-        name: String,
-    },
-    Freeze {
-        source: Id,
-        name: String,
-        start: i64,
-        length: usize,
-    },
-    /// Add a transform between `site` and what it reads. The main input of `kind` is
-    /// replaced by what `site` reads now; without a `name` one is made from that input
-    /// and the transform.
-    Wrap {
-        site: ChainSite,
-        kind: PatternKind,
-        #[serde(default)]
-        name: Option<String>,
-    },
-    /// Remove the transform `site` reads, so that `site` reads the transform's main input.
-    /// The transform is deleted when nothing else reads it.
-    Unwrap {
-        site: ChainSite,
-    },
-    /// Swap two adjacent compatible transforms in the chain read by `site` (`delta` `-1` moves
-    /// earlier toward the source, `+1` moves later toward `site`). Refuses when either transform
-    /// is shared by more than one reader or when the swapped order is type-incompatible.
-    ReorderChain {
-        site: ChainSite,
-        index: usize,
-        delta: i8,
-    },
-    /// Extract a literal `Rhythm` pattern from a `Notes` pattern into a new pattern.
-    ExtractRhythm {
-        pattern: Id,
-        #[serde(default)]
-        name: Option<String>,
-    },
-    /// Extract a literal `Values(Degrees)` contour from a `Notes` pattern into a new pattern.
-    ExtractContour {
-        pattern: Id,
-        #[serde(default)]
-        name: Option<String>,
-    },
-    SelectPattern {
-        pattern: Id,
+    SelectNode {
+        node: Id,
     },
     SelectLane {
         lane: Id,
@@ -198,9 +288,6 @@ pub enum Action {
     },
     SelectEffect {
         device: Id,
-    },
-    SelectPart {
-        part: Id,
     },
     SetParam {
         address: ParamAddress,
@@ -257,14 +344,6 @@ pub enum Action {
         instrument: Id,
         name: String,
     },
-    RenamePattern {
-        pattern: Id,
-        name: String,
-    },
-    RenamePart {
-        part: Id,
-        name: String,
-    },
     RenameLane {
         lane: Id,
         name: String,
@@ -275,12 +354,6 @@ pub enum Action {
     },
     DeleteInstrument {
         instrument: Id,
-    },
-    DeletePattern {
-        pattern: Id,
-    },
-    DeletePart {
-        part: Id,
     },
     DeleteLane {
         lane: Id,
@@ -297,25 +370,13 @@ pub enum Action {
     DeleteDuck {
         duck: Id,
     },
-    /// Update one or more properties of an existing part.
-    UpdatePart {
-        part: Id,
-        #[serde(default)]
-        pattern: Option<Id>,
-        #[serde(default)]
-        instrument: Option<Id>,
-        #[serde(default)]
-        transpose: Option<i16>,
-        #[serde(default)]
-        velocity_scale: Option<f32>,
-    },
     /// Update one or more properties of an existing sidechain duck.
     UpdateDuck {
         duck: Id,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
-        source_part: Option<Id>,
+        source_lane: Option<Id>,
         #[serde(default)]
         target: Option<ChannelRef>,
         #[serde(default)]
@@ -419,11 +480,42 @@ pub enum Action {
         #[serde(default)]
         key: Option<cadence_core::material::Key>,
     },
-    /// Set or clear a section's harmony pattern override (`None` inherits song harmony).
+    /// Set or clear a section's harmony node override (`None` inherits song harmony).
     SetSectionHarmony {
         section: Id,
         #[serde(default)]
         harmony: Option<Id>,
+    },
+    /// Set or clear a section's tempo override (`None` inherits song tempo).
+    SetSectionTempo {
+        section: Id,
+        #[serde(default)]
+        bpm: Option<f64>,
+    },
+    /// Set or clear a section's feel/swing override (`None` inherits song feel).
+    SetSectionFeel {
+        section: Id,
+        #[serde(default)]
+        amount: Option<f32>,
+    },
+    /// Pin (`Some(native)`) or clear (`None`) a section-level parameter value across all instances.
+    SetSectionValue {
+        section: Id,
+        address: ParamAddress,
+        #[serde(default)]
+        value: Option<f32>,
+    },
+    /// Replace a section instance's local conductor slot overrides.
+    SetInstanceConductor {
+        instance: Id,
+        conductor: ConductorSlots,
+    },
+    /// Pin (`Some(native)`) or clear (`None`) an instance-local parameter value override.
+    SetInstanceValue {
+        instance: Id,
+        address: ParamAddress,
+        #[serde(default)]
+        value: Option<f32>,
     },
     /// Capture what the song plays at `at_step` (or under the Arrange cursor) into `section`.
     CaptureSection {
@@ -467,15 +559,19 @@ pub enum Action {
     UpdatePlacement {
         placement: Id,
         #[serde(default)]
+        node: Option<Id>,
+        #[serde(default)]
         start_step: Option<i32>,
         #[serde(default)]
         length_steps: Option<u32>,
         #[serde(default)]
-        part: Option<Id>,
-        #[serde(default)]
         phase: Option<PhaseMode>,
         #[serde(default)]
         offset_steps: Option<i32>,
+        #[serde(default)]
+        context: Option<ContextMode>,
+        #[serde(default)]
+        voice: Option<VoiceSlots>,
     },
     /// Set the song tempo in BPM.
     SetTempo {
@@ -503,37 +599,16 @@ pub enum Action {
         #[serde(default)]
         late_tolerance_steps: Option<u32>,
     },
-    /// Set interpolation mode (`Hold` or `Ramp`) on a normalized `Values` pattern.
-    SetValueMode {
-        pattern: Id,
-        mode: ValueMode,
-    },
-    /// Resize a literal `Notes`, `Rhythm`, or `Values` pattern to `length` steps.
-    ResizePattern {
-        pattern: Id,
-        length: u32,
-    },
-    /// Set or clear a Filter effect's rhythmic envelope pattern source (`None` uses the Groove Bank).
+    /// Set or clear a Filter effect's rhythmic envelope node source (`None` uses the Groove Bank).
     SetFilterEnvSource {
         device: Id,
         #[serde(default)]
-        pattern: Option<Id>,
+        node: Option<Id>,
     },
-    /// Bind a normalized `Values` pattern to a per-note instrument parameter on a part.
-    AddPartParamLink {
-        part: Id,
-        param: String,
-        source: Id,
-    },
-    /// Remove a per-note parameter link from a part.
-    RemovePartParamLink {
-        part: Id,
-        param: String,
-    },
-    /// Set or clear the song's harmony pattern (`None` clears song harmony).
+    /// Set or clear the song's harmony node (`None` clears song harmony).
     SetSongHarmony {
         #[serde(default)]
-        pattern: Option<Id>,
+        node: Option<Id>,
     },
     /// Set or clear the song's feel/swing amount (`None` resets to straight).
     SetSongFeel {
@@ -559,14 +634,16 @@ pub enum Action {
     LoopSection {
         section: Id,
     },
-    CreateModulation {
+    /// Drive any automatable [`ParamAddress`] from a normalized `Values` node.
+    AddModulation {
         name: String,
-        target: ModulationTarget,
-        pattern: Id,
+        target: ParamAddress,
+        node: Id,
     },
-    CreateDuck {
+    /// Create a sidechain duck triggered by `source_lane` attenuating `target`.
+    AddDuck {
         name: String,
-        source_part: Id,
+        source_lane: Id,
         target: ChannelRef,
         depth: f32,
         recovery_ms: f32,
@@ -576,7 +653,7 @@ pub enum Action {
         channel: Option<ChannelRef>,
     },
     Audition {
-        pattern: Id,
+        node: Id,
         #[serde(default)]
         length: Option<usize>,
     },
@@ -637,18 +714,20 @@ pub enum Action {
         #[serde(default)]
         bars: Option<u32>,
     },
-    AddLanePart {
+    /// Add or update a launchable node slot on `lane`.
+    AddLaunchable {
         lane: Id,
-        entry: LanePart,
+        entry: Launchable,
     },
-    DropLanePart {
+    /// Remove `node` from `lane`'s launch slots.
+    DropLaunchable {
         lane: Id,
-        part: Id,
+        node: Id,
     },
-    /// Launch a part on a lane at the launch boundary, or at `at`.
+    /// Launch a node on `lane` at the launch boundary, or at `at`.
     Launch {
         lane: Id,
-        part: LanePart,
+        entry: Launchable,
         #[serde(default)]
         at: Option<cadence_core::material::Boundary>,
     },
@@ -661,7 +740,7 @@ pub enum Action {
         #[serde(default)]
         at: Option<cadence_core::material::Boundary>,
     },
-    /// Release a playing lane, or relaunch its last part.
+    /// Release a playing lane, or relaunch its last node.
     ToggleLane {
         lane: Id,
         #[serde(default)]
@@ -809,7 +888,7 @@ pub enum Action {
         slices: Vec<cadence_core::sampler::SampleSlice>,
     },
     /// Convert a Sampler module's slice markers into a multi-zone chromatic Rack Kit
-    /// (with optional sequential slice Pattern + Arrange Placement in one undoable transaction).
+    /// (with optional sequential slice `Notes` node + lane placement in one undoable transaction).
     SliceToRackKit {
         instrument: Id,
         zone: u16,
@@ -817,7 +896,7 @@ pub enum Action {
         #[serde(default)]
         replace_existing: bool,
         #[serde(default)]
-        create_pattern: bool,
+        create_node: bool,
         #[serde(default)]
         choke_group: Option<u8>,
         #[serde(default)]
@@ -837,7 +916,7 @@ pub enum Action {
         module: u16,
         edit: SampleEditOp,
     },
-    /// Resample / bounce a part, pattern, or bar range to a portable WAV + playable `Sampler`
+    /// Resample / bounce a lane, node, or bar range to a portable WAV + playable `Sampler`
     /// or directly into a Rack zone.
     Bounce {
         #[serde(default)]
@@ -845,7 +924,7 @@ pub enum Action {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
-        create_part: bool,
+        create_lane: bool,
         #[serde(default)]
         target: Option<BounceTarget>,
     },
@@ -902,15 +981,28 @@ pub enum Action {
         index: u8,
         value: f32,
     },
-    /// Give a driven parameter a live value (`0.0..=1.0`) heard in place of its curve, or
-    /// release it to the curve when `value` is absent. Not an edit: the song is unchanged.
+    /// Give any valid parameter address a live value (`0.0..=1.0`) heard in place of its written
+    /// or driven value, or release it when `value` is absent. Not an edit: the song is unchanged.
     LiveValue {
-        target: ModulationTarget,
+        target: ParamAddress,
         #[serde(default)]
         value: Option<f32>,
     },
-    /// Release every live value, returning each parameter to its curve.
+    /// Release every live value, returning each parameter to its written or driven value.
     ReleaseLiveValues,
+    /// Keep one live value into the document: by default (`flatten: false`) inserts a held
+    /// breakpoint at the current step if a curve drives `target` or writes the constant otherwise;
+    /// when `flatten: true`, writes the constant directly.
+    KeepLiveValue {
+        target: ParamAddress,
+        #[serde(default)]
+        flatten: bool,
+    },
+    /// Keep all active live values into the document (same `flatten` semantics as `KeepLiveValue`).
+    KeepAllLiveValues {
+        #[serde(default)]
+        flatten: bool,
+    },
     /// Rename (or initialize) an assignable Project Macro (`0..8`).
     RenameMacro {
         index: u8,

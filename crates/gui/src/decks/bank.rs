@@ -236,12 +236,19 @@ pub fn draw_bank(
     let visible = ((inner.bottom() - y) / item_h).floor().max(1.0) as usize;
     let sel_idx = view.patterns.iter().position(|p| p.selected).unwrap_or(0);
     let first = sel_idx.saturating_sub(visible / 2);
+    let pill_font = (theme.font.small - 1.5).max(8.5);
+    let pill_cw = theme.char_width(pill_font);
     for pat in view.patterns.iter().skip(first).take(visible) {
         if y + item_h > inner.bottom() + 2.0 {
             break;
         }
         let r = Rect::new(inner.x, y, inner.w, item_h - 3.0);
-        let col = theme.track_color(pat.id as usize);
+        let is_bypassed = pat.kind_label.contains("(bypassed)");
+        let col = if is_bypassed {
+            theme.badges.bypass
+        } else {
+            theme.track_color(pat.id as usize)
+        };
         if pat.selected && mat_active {
             dl.panel(
                 r,
@@ -261,26 +268,74 @@ pub fn draw_bank(
             );
         }
         dl.fill(Rect::new(r.x + 1.0, r.y + 3.0, 3.0, r.h - 6.0), col);
-        let max_c = ((r.w - 16.0) / theme.char_width(theme.font.small)) as usize;
+
+        // Right-aligned compact status/pointer pills (`×N`, `UNUSED`, `BYP`).
+        let mut right_pills: Vec<(&str, crate::theme::Color)> = Vec::with_capacity(2);
+        if pat.unused {
+            right_pills.push(("UNUSED", theme.badges.warning));
+        } else if let Some(pb) = pat.pointer_badge.as_deref() {
+            right_pills.push((pb, theme.badges.pointer));
+        }
+        if is_bypassed {
+            right_pills.push(("BYP", theme.badges.bypass));
+        }
+        let mut pill_right = r.right() - 5.0;
+        let pill_h = 14.0;
+        let pill_y = r.y + 2.0;
+        for (lbl, pcol) in right_pills.iter().rev() {
+            let pw = (lbl.chars().count() as f32 * pill_cw + 8.0).clamp(22.0, 56.0);
+            if pill_right - pw < r.x + 68.0 {
+                break;
+            }
+            let pr = Rect::new(pill_right - pw, pill_y, pw, pill_h);
+            dl.panel(
+                pr,
+                pcol.with_alpha(0.18),
+                pcol.with_alpha(0.75),
+                theme.radii.badge,
+                0.9,
+                0.0,
+            );
+            dl.text(pr, *lbl, pill_font, true, *pcol, TextAlign::Center);
+            pill_right -= pw + 4.0;
+        }
+
+        let name_w = (pill_right - (r.x + 10.0) - 2.0).max(20.0);
+        let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
+        let display_name = if pat.named {
+            pat.name.clone()
+        } else {
+            format!("· {}", pat.name)
+        };
         dl.text(
-            Rect::new(r.x + 10.0, r.y + 1.0, r.w - 14.0, 16.0),
-            trim_label(&pat.name, max_c),
+            Rect::new(r.x + 10.0, r.y + 1.0, name_w, 16.0),
+            trim_label(&display_name, max_c),
             theme.font.small,
             pat.selected,
             if pat.selected {
                 col
+            } else if !pat.named {
+                theme.text.secondary
             } else {
                 theme.text.primary
             },
             TextAlign::Left,
         );
+        let kind_clean = pat
+            .kind_label
+            .strip_suffix(" (bypassed)")
+            .unwrap_or(&pat.kind_label);
+        let sub_text = if pat.unused {
+            format!("{kind_clean} · {} steps · unused", pat.period)
+        } else if !pat.named && pat.pointer_count >= 2 {
+            format!("{kind_clean} · {} steps · shared", pat.period)
+        } else {
+            format!("{kind_clean} · {} steps", pat.period)
+        };
+        let sub_max = ((r.w - 14.0) / theme.char_width(theme.font.small - 1.0)) as usize;
         dl.text(
             Rect::new(r.x + 10.0, r.y + 16.0, r.w - 14.0, 14.0),
-            if pat.unused {
-                format!("{} · {} steps · unused", pat.kind_label, pat.period)
-            } else {
-                format!("{} · {} steps", pat.kind_label, pat.period)
-            },
+            trim_label(&sub_text, sub_max),
             theme.font.small - 1.0,
             false,
             if pat.unused {
@@ -635,7 +690,7 @@ fn draw_lane_row_header(
     }
 
     if zoomed || hdr.h >= 32.0 {
-        let sub = if lane.total_parts == 0 {
+        let count_str = if lane.total_parts == 0 {
             "empty".into()
         } else if zoomed && lane.total_parts > lane.parts.len() && !lane.parts.is_empty() {
             let first = lane.parts.first().map_or(1, |p| p.slot_num);
@@ -653,10 +708,18 @@ fn draw_lane_row_header(
             format!("{lt}{first}–{last}/{}{rt}", lane.total_parts)
         } else {
             format!(
-                "{} part{}",
+                "{} slot{}",
                 lane.total_parts,
                 if lane.total_parts == 1 { "" } else { "s" }
             )
+        };
+        let sub = if !lane.instrument_name.is_empty()
+            && lane.instrument_name != "?"
+            && !lane.instrument_name.eq_ignore_ascii_case(&lane.lane_name)
+        {
+            format!("{} · {count_str}", lane.instrument_name)
+        } else {
+            count_str
         };
         let sub_max = (sub_w / theme.char_width(theme.font.small - 1.0)) as usize;
         let sub_y = if zoomed { hdr.y + 24.0 } else { hdr.y + 17.0 };
@@ -998,7 +1061,7 @@ fn draw_part_card(
         let max_c = (inner_w / theme.char_width(theme.font.small)) as usize;
         dl.text(
             Rect::new(cr.x + pad, top_y, inner_w, top_h),
-            trim_label(&format!("{} {}", part.slot_num, part.part_name), max_c),
+            trim_label(&format!("{} {}", part.slot_num, part.node_name), max_c),
             theme.font.small,
             true,
             if is_cur {
@@ -1067,7 +1130,7 @@ fn draw_part_card(
         let max_c = (name_w / theme.char_width(theme.font.small)) as usize;
         dl.text(
             Rect::new(cr.x + pad, cr.y, name_w, cr.h),
-            trim_label(&format!("{} {}", part.slot_num, part.part_name), max_c),
+            trim_label(&format!("{} {}", part.slot_num, part.node_name), max_c),
             theme.font.small,
             is_cur || part.status != BankPartStatus::Idle,
             if is_cur {
@@ -1284,8 +1347,8 @@ mod tests {
     fn sample_part(slot: usize, name: &str, status: BankPartStatus) -> BankPartEntry {
         BankPartEntry {
             slot_num: slot,
-            part_id: slot as u64,
-            part_name: name.into(),
+            node_id: slot as u64,
+            node_name: name.into(),
             phase: PhaseMode::Song,
             offset_steps: 0,
             status,
@@ -1299,6 +1362,8 @@ mod tests {
         BankLaneGroup {
             lane_id: id,
             lane_name: name.into(),
+            instrument_id: id,
+            instrument_name: name.into(),
             key_char: Some(key),
             muted: false,
             solo: false,
@@ -1324,8 +1389,11 @@ mod tests {
             patterns: vec![BankPatternItem {
                 id: 1,
                 name: "Lead Hook".into(),
+                named: true,
                 kind_label: "Notes".into(),
                 period: 16,
+                pointer_count: 2,
+                pointer_badge: Some("×2".into()),
                 selected: true,
                 unused: false,
             }],

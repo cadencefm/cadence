@@ -5,9 +5,9 @@ use cadence_app::{
     Action, App, EditScope, Focus, PlacedSound, Workspace,
 };
 use cadence_core::{
-    material::{Edit, PatternKind, ValuePoint, ValueUnit},
+    material::{Edit, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots},
     mixer::ChannelParam,
-    music::{Pitch, Step},
+    music::NoteEvent,
     params::{ParamAddress, ValueMode},
     rack::RackTemplate,
 };
@@ -15,30 +15,27 @@ use cadence_core::{
 fn app() -> App {
     empty_app()
 }
-fn add_init_part(app: &mut App, name: &str) {
-    app.apply(Action::PlacedPart {
+fn add_init_lane(app: &mut App, name: &str) {
+    app.apply(Action::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
-        notes: vec![Step {
-            active: true,
-            pitch: Pitch::degree(1),
-            ..Step::default()
-        }],
+        length_steps: 1,
+        events: vec![NoteEvent::degree(0, 1)],
         start_step: 0,
-        length_steps: None,
-        transpose: None,
-        velocity_scale: None,
+        duration_steps: None,
+        phase: PhaseMode::Song,
+        voice: VoiceSlots::default(),
     })
     .unwrap();
 }
 fn values(app: &App, name: &str) -> Vec<ValuePoint> {
-    let PatternKind::Values { points, .. } = &app
+    let NodeBody::Values { points, .. } = &app
         .project()
-        .patterns
+        .nodes
         .iter()
-        .find(|p| p.name == name)
+        .find(|n| n.name_str() == Some(name))
         .unwrap()
-        .kind
+        .body
     else {
         panic!("Expected values");
     };
@@ -87,9 +84,9 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
     );
     let mut typed = app();
     typed
-        .apply(Action::CreatePattern {
-            name: "Harmony".into(),
-            kind: PatternKind::Values {
+        .apply(Action::CreateNode {
+            name: Some("Harmony".into()),
+            body: NodeBody::Values {
                 unit: ValueUnit::Degrees,
                 period: 64,
                 mode: ValueMode::Hold,
@@ -100,12 +97,12 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
             },
         })
         .unwrap();
-    let id = typed.selected_pattern.unwrap();
+    let id = typed.selected_node.unwrap();
     for (step, value) in [(24, -2.0), (32, 2.0), (56, -1.0)] {
         typed
             .apply(Action::Edit {
                 edit: Edit::SetValue {
-                    pattern: id,
+                    node: id,
                     step,
                     value: Some(value),
                 },
@@ -132,15 +129,15 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    let motif = a.selected_pattern.unwrap();
+    let motif = a.selected_node.unwrap();
     harmony(&mut a);
-    let harmony = a.selected_pattern.unwrap();
+    let harmony = a.selected_node.unwrap();
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys([
         cadence_app::KeyStep::text("dMoving"),
         cadence_app::KeyStep::stroke("Enter"),
-        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("l"),
     ])
     .unwrap();
     let choice = a.authoring_view().unwrap();
@@ -155,31 +152,37 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
     a.press_keys(["Enter"]).unwrap();
     assert!(a.authoring_view().is_none());
     assert_eq!(a.revision(), revision + 1);
-    let moving = a.selected_pattern.unwrap();
+    let moving = a.selected_node.unwrap();
     assert_eq!(
-        a.project().pattern(moving).unwrap().kind,
-        PatternKind::AddDegrees {
-            notes: motif,
-            values: harmony
+        a.project().node(moving).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: motif,
+            side: vec![harmony],
         }
     );
-    assert_eq!(a.project().pattern_period(moving).unwrap(), 320);
+    assert_eq!(a.project().node_period(moving).unwrap(), 320);
     a.press_keys(["r", "t", "Enter", "1", "2", "Enter"])
         .unwrap();
-    assert_eq!(a.project().pattern(moving).unwrap().name, "Moving");
+    assert_eq!(a.project().node(moving).unwrap().name_str(), Some("Moving"));
     assert_eq!(
-        a.project().pattern(moving).unwrap().kind,
-        PatternKind::Transpose {
-            source: motif,
-            semitones: 12
+        a.project().node(moving).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 12 },
+            bypassed: false,
+            main: motif,
+            side: Vec::new(),
         }
     );
     a.press_keys(["u"]).unwrap();
     assert_eq!(
-        a.project().pattern(moving).unwrap().kind,
-        PatternKind::AddDegrees {
-            notes: motif,
-            values: harmony
+        a.project().node(moving).unwrap().body,
+        NodeBody::Apply {
+            op: TransformOp::Follow,
+            bypassed: false,
+            main: motif,
+            side: vec![harmony],
         }
     );
 }
@@ -226,9 +229,9 @@ fn cancelling_and_invalid_creation_preserve_score_and_navigation() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let new = a.project().pattern(a.selected_pattern.unwrap()).unwrap();
-    assert_eq!(new.name, "Renamed");
-    assert!(matches!(new.kind, PatternKind::Values { period: 32, .. }));
+    let new = a.project().node(a.selected_node.unwrap()).unwrap();
+    assert_eq!(new.name_str(), Some("Renamed"));
+    assert!(matches!(new.body, NodeBody::Values { period: 32, .. }));
 }
 
 #[test]
@@ -324,7 +327,7 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
 #[test]
 fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     let mut a = app();
-    add_init_part(&mut a, "Tone");
+    add_init_lane(&mut a, "Tone");
     harmony(&mut a);
     let before = a.project().clone();
     let revision = a.revision();
@@ -354,10 +357,10 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
     .unwrap();
     assert_eq!(
         a.project()
-            .pattern(a.selected_pattern.unwrap())
+            .node(a.selected_node.unwrap())
             .unwrap()
-            .name,
-        "zmwjk"
+            .name_str(),
+        Some("zmwjk")
     );
     assert_eq!(a.revision(), revision + 1);
     a.press_keys(["u"]).unwrap();
@@ -367,8 +370,8 @@ fn counts_and_unmodified_workspace_leader_do_not_steal_text_or_mute() {
 #[test]
 fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     let mut a = app();
-    add_init_part(&mut a, "One");
-    add_init_part(&mut a, "Two");
+    add_init_lane(&mut a, "One");
+    add_init_lane(&mut a, "Two");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let first = a.selected_channel;
     let before = a.project().clone();
@@ -423,7 +426,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     };
 
     let mut a = app();
-    add_init_part(&mut a, "One");
+    add_init_lane(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let ch = a.selected_channel;
     let gain = |a: &App| match ch {
@@ -563,7 +566,7 @@ fn value_entry_keeps_home_global_and_blocks_unrelated_musical_history() {
 #[test]
 fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     let mut a = app();
-    add_init_part(&mut a, "One");
+    add_init_lane(&mut a, "One");
     a.press_keys([cadence_app::KeyStep::text("gmgg")]).unwrap();
     let channel = a.selected_channel;
     a.press_keys(["e"]).unwrap();

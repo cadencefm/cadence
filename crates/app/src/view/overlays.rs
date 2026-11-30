@@ -3,8 +3,8 @@
 //! Tutorial, and Prefix key legends).
 use crate::authoring::DraftView;
 use crate::{
-    App, BrowserView, EventInspectionView, GrooveBrowserView, MiniEditorView, Mode, PaletteView,
-    PickerView, PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
+    App, BrowserView, EventInspectionView, GrooveBrowserView, Mode, PaletteView, PickerView,
+    PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
 };
 use cadence_core::music::note_name;
 
@@ -14,7 +14,6 @@ pub enum OverlayView {
     PresetBrowser(PresetBrowserView),
     GrooveBrowser(GrooveBrowserView),
     SongProperties(SongPropertiesView),
-    MiniEditor(MiniEditorView),
     Palette(PaletteView),
     Authoring(DraftView),
     ValueInput(ValueInputView),
@@ -50,7 +49,7 @@ pub enum HelpTab {
     All,
     Navigate,
     Compose,
-    MiniAlgebra,
+    Algebra,
     SoundFx,
     LiveJam,
     FilesCli,
@@ -61,7 +60,7 @@ impl HelpTab {
         Self::All,
         Self::Navigate,
         Self::Compose,
-        Self::MiniAlgebra,
+        Self::Algebra,
         Self::SoundFx,
         Self::LiveJam,
         Self::FilesCli,
@@ -72,7 +71,7 @@ impl HelpTab {
             Self::All => "All",
             Self::Navigate => "Navigate",
             Self::Compose => "Compose",
-            Self::MiniAlgebra => "Mini & Algebra",
+            Self::Algebra => "Node Algebra",
             Self::SoundFx => "Sound & FX",
             Self::LiveJam => "Live & Jam",
             Self::FilesCli => "Files & CLI",
@@ -156,7 +155,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::Navigate,
         category: "PALETTE",
         keys: ": · Ctrl+Shift+p · ↑/↓ · Tab · Enter · Esc",
-        summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, pattern, part, channel, lane or modulation",
+        summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, node, lane, channel, macro or modulation",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -191,8 +190,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "COMPOSITION",
-        keys: "gG then v · hjkl · Enter · e edit (h/l param) · d · x · r · v",
-        summary: "Sources, each stage of transforms, parts, lanes and instruments · solid cable main input, dashed side input · press e to sculpt a transform where it sits",
+        keys: "gG then v · hjkl · Enter · e edit (h/l param) · d · b · x · r · v",
+        summary: "Sources, each stage of transforms, lanes and instruments · solid cable main input, dashed side input · unnamed 1-pointer transforms fold inline · e sculpts, b bypasses",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -234,57 +233,57 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Compose,
         category: "CHAIN",
-        keys: "Part deck · d add transform · x remove · e EDIT (h/l parameter) · r edit · Enter open",
-        summary: "The CHAIN rows list what a part plays, source first · add a transform above the focused row without naming or rebinding · remove one",
+        keys: "Placement/Lane deck · d wrap · b bypass · J/K reorder · x unwrap · e EDIT (h/l param) · Enter open",
+        summary: "The CHAIN rows list what a placement plays, source first · wrap transforms inline without naming · bypass, reorder, unwrap, or sculpt parameters with live preview",
     },
     HelpEntry {
         tab: HelpTab::Compose,
         category: "VALUES",
         keys: "h/l · {/} bar · w/b · e EDIT (j/k value · h/l slide · m Hold/Ramp · x del) · Enter exact · & consumers",
-        summary: "Browse steps/breakpoints · press e to sculpt values/slide/Hold-Ramp directly · exact ValueInput · inspect Mod/Link consumers (&)",
+        summary: "Browse steps/breakpoints · press e to sculpt values/slide/Hold-Ramp directly · exact ValueInput · inspect Mod/Control consumers (&)",
     },
     HelpEntry {
         tab: HelpTab::Compose,
         category: "CREATE & EDIT",
         keys: "n · d · r · [N]y/p/P · ; repeat · u/Ctrl+z · U/Ctrl+r/Ctrl+Shift+z",
-        summary: "Create all 22 PatternKinds & objects · derive any operator · edit in-place · repeat last step edit (;) · undo/redo",
+        summary: "Create sources, transforms, variations, lanes & sections · wrap any transform · edit in-place · repeat last step edit (;) · undo/redo",
     },
-    // Mini-Notation & Pattern Algebra
+    // Node Algebra, Context & Variations
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
-        category: "MINI CODE",
-        keys: "Enter (on Mini) · n→m (New Mini) · Esc",
-        summary: "Dedicated Mini-Notation Editor modal with live keystroke parse validation & Cycle 1 preview (Enter commits when valid)",
-    },
-    HelpEntry {
-        tab: HelpTab::MiniAlgebra,
-        category: "MINI SYNTAX",
-        keys: "c4 eb3 ~ [a b] [c,e,g] <a b> *N /N (k,n) ?p !",
-        summary: "Notes/degrees · rests · subdivisions · chords · alternation · repeat/slow · Euclid · chance · accent",
+        tab: HelpTab::Algebra,
+        category: "VARIATION",
+        keys: "Vary Node (Palette) · Detach Node · o local (Placement)",
+        summary: "A Variation follows its base node and stores only changed/rested steps; Placement exceptions apply to one occurrence; Detach materializes a full copy",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
+        category: "CONTEXT",
+        keys: "Conductor (Song → Section → Instance) · Voice (Lane → Placement) · Follow/Own/Instance",
+        summary: "Key, harmony, tempo and feel inherit from the conductor by time; transpose, dynamics and local feel come from the lane and placement",
+    },
+    HelpEntry {
+        tab: HelpTab::Algebra,
         category: "EUCLIDEAN",
         keys: "n→e (New Euclidean) · r edit · F freeze",
         summary: "Generate Bjorklund Euclidean rhythm (pulses, steps, rotation) via Create workflow · r edits parameters · F freezes to literal",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "HARMONY",
-        keys: "d (Derive) · add · mask · transpose · from · fold",
-        summary: "Shift degrees by Harmony · mask by Rhythm · transpose · notes from values · octave range-fold",
+        keys: "d (Wrap) · follow · mask · transpose · velocity · control · from · fold",
+        summary: "Follow degree curve · mask by rhythm · transpose · scale velocity · attach per-note Control curve · notes from values · octave range-fold",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "TIME & GROOVE",
-        keys: "d (Derive) · arp · swing · ratchet · fast · slow",
-        summary: "Arpeggiate held chords (up/down/updown/random) · micro-swing · sub-step ratchets · time scale",
+        keys: "d (Wrap) · arp · swing · ratchet · time scale · shift · reverse",
+        summary: "Arpeggiate held chords (up/down/up-down/random) · micro-swing · sub-step ratchets · rational time scale · rotate · mirror",
     },
     HelpEntry {
-        tab: HelpTab::MiniAlgebra,
+        tab: HelpTab::Algebra,
         category: "STRUCTURE",
-        keys: "d (Derive) · every · concat · stack · shape · reverse · shift · chance",
-        summary: "Cycle alternation · sequence parts · poly-stack · velocity/gate envelope · mirror · rotate · seeded chance",
+        keys: "d (Wrap) · every · concat · stack · shape · chance · b bypass",
+        summary: "Cycle alternation · sequence nodes · poly-stack · velocity/gate envelope · seeded chance · bypass any type/period-preserving transform",
     },
     // Sound & Studio FX
     HelpEntry {
@@ -333,7 +332,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::SoundFx,
         category: "BOUNCE",
         keys: "tb · Bounce Selection (Palette)",
-        summary: "Resample part, pattern, or bars into a new Sampler Rack or directly into any Rack zone's Sampler module",
+        summary: "Resample lane, node, or bars into a new Sampler Rack or directly into any Rack zone's Sampler module",
     },
     HelpEntry {
         tab: HelpTab::SoundFx,
@@ -387,8 +386,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::LiveJam,
         category: "LAUNCHPAD",
-        keys: "gb/Ctrl+b · v · zz · j/k lane · h/l part · e reorder · Enter/Shift+Enter · a/r/X · A audition · x release · m/s",
-        summary: "Row-oriented Launchpad (lanes=rows, parts=horizontal cards) · launch (Shift+Enter now) · add/edit phase/drop · audition · release",
+        keys: "gb/Ctrl+b · v · zz · j/k lane · h/l slot · e reorder · Enter/Shift+Enter · a/r/X · A audition · x release · m/s",
+        summary: "Row-oriented Launchpad (lanes=rows, launchable nodes=horizontal cards) · launch (Shift+Enter now) · add/edit phase/drop · audition · release",
     },
     HelpEntry {
         tab: HelpTab::LiveJam,
@@ -443,7 +442,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::FilesCli,
         category: "RENAME",
         keys: "r (on any deck) · Palette → Rename",
-        summary: "Rename instrument, channel, fx, pattern, part, lane, section, module, pin, zone, or macro (all variants also available in : Palette)",
+        summary: "Rename instrument, channel, fx, node, lane, section, module, pin, zone, or macro (all variants also available in : Palette)",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
@@ -786,7 +785,7 @@ impl App {
                         badge: "SAVE",
                         label: "Save Current Project".into(),
                         value: save_label,
-                        detail: "Atomic write of definitions, parts, placements & mixer".into(),
+                        detail: "Atomic write of nodes, lanes, sections, placements & mixer".into(),
                         selected: hub.cursor == 0,
                         is_action: true,
                         is_dir: false,
@@ -1009,9 +1008,6 @@ impl App {
         }
         if let Some(sp) = self.song_properties_view() {
             return Some(OverlayView::SongProperties(sp));
-        }
-        if let Some(me) = self.mini_editor_view() {
-            return Some(OverlayView::MiniEditor(me));
         }
         if let Some(pal) = self.palette_view() {
             return Some(OverlayView::Palette(pal));

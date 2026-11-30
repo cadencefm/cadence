@@ -42,7 +42,7 @@ pub use instrument::{
     PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
     RackZoneView,
 };
-pub(crate) use live_params::{direct_mod_target, Driven};
+pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
 pub use midi::{
     AudioDeckRowView, AudioDeckView, AudioInputView, MidiDeckView, MidiDeviceRowView,
@@ -353,25 +353,25 @@ impl App {
         let bank_lanes = self.play_bank_lanes();
         let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self.live.lane_state(lane_id).map(|s| s.part.part);
+        let active_ov = self.live.lane_state(lane_id).map(|s| s.entry.node);
         let heard = self.song_step_heard();
         let arranged = self
             .project()
             .sheets()
             .at(lane_id, heard)
             .and_then(|played| played.as_play())
-            .map(|p| p.part);
+            .map(|p| p.node);
         let parts = lane
-            .parts
+            .launch
             .iter()
             .enumerate()
             .take(9)
-            .map(|(i, lp)| {
+            .map(|(i, entry)| {
                 let name = self
-                    .part(lp.part)
-                    .map_or_else(|| "?".into(), |p| p.name.clone());
-                let is_ov = active_ov == Some(lp.part);
-                let is_active = is_ov || (active_ov.is_none() && arranged == Some(lp.part));
+                    .node(entry.node)
+                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
+                let is_ov = active_ov == Some(entry.node);
+                let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
                 (i + 1, name, is_active, is_ov)
             })
             .collect();
@@ -479,7 +479,7 @@ impl App {
             follow_mode: self.follow_mode(),
             source_label,
             playing: snapshot.playing,
-            bpm: self.project().bpm,
+            bpm: self.project().tempo_at(song_step, self.live.live_values()),
             song_step,
             song_step_smooth,
             bar: song_step / 16 + 1,
@@ -520,9 +520,7 @@ impl App {
                 .iter()
                 .filter(|mc| {
                     self.project()
-                        .is_driven(cadence_core::material::ModulationTarget::Macro {
-                            index: mc.index,
-                        })
+                        .is_driven(cadence_core::params::ParamAddress::Macro { index: mc.index })
                 })
                 .count(),
             live_values: self.live.live_values().len(),
@@ -557,9 +555,9 @@ impl App {
         match deck.kind {
             DeckKind::Arrange => DeckView::Arrange(self.build_arrange_view(focused, snapshot)),
             DeckKind::Pattern => {
-                let pattern = match deck.target {
-                    Target::Pattern(id) => Some(id),
-                    _ => self.selected_pattern,
+                let node_id = match deck.target {
+                    Target::Node(id) => Some(id),
+                    _ => self.selected_node,
                 };
                 let (scope, cursor, source_cursor) = if focused {
                     (self.scope, self.cursor, self.source_cursor)
@@ -574,7 +572,7 @@ impl App {
                 };
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
-                        pattern_id: pattern,
+                        node_id,
                         scope,
                         cursor,
                         source_cursor,
@@ -633,10 +631,10 @@ impl App {
                 };
                 DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
             }
-            DeckKind::Placement | DeckKind::Part | DeckKind::Channel => {
+            DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
                 let detail = match deck.target {
                     Target::Placement(id) => Detail::Placement(id),
-                    Target::Part(id) => Detail::Part(id),
+                    Target::Lane(id) => Detail::Lane(id),
                     Target::Channel(ch) => Detail::Channel(ch),
                     _ => self.detail,
                 };

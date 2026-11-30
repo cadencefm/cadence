@@ -1,17 +1,15 @@
 use crate::common::{
-    load_demo_project, render_checked, reset_inserts_and_channel_gain_automation, with_gpu,
+    build_showcase_project, render_checked, reset_inserts_and_channel_gain_automation, with_gpu,
     DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App};
-use cadence_core::material::{
-    Modulation, ModulationTarget, Pattern, PatternKind, Project, ValuePoint, ValueUnit,
-};
+use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
     ChannelRef, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch,
     EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::FilterMode;
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
 use cadence_gui::theme::Theme;
@@ -19,7 +17,7 @@ use cadence_gui::theme::Theme;
 #[test]
 fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
-        let (mut project, demo_path) = load_demo_project();
+        let (mut project, demo_path) = build_showcase_project();
         reset_inserts_and_channel_gain_automation(&mut project);
 
         let base_id = project.max_id() + 1;
@@ -140,12 +138,12 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         }
 
         // Live PCF Cutoff modulation so Filter deck displays the live sweep ribbon + mod curve.
-        let next_pat_id = project.max_id() + 1;
-        let next_mod_id = next_pat_id + 1;
-        project.patterns.push(Pattern {
-            id: next_pat_id,
-            name: "PCF Sweep".into(),
-            kind: PatternKind::Values {
+        let next_node_id = project.max_id() + 1;
+        let next_mod_id = next_node_id + 1;
+        project.nodes.push(Node::named(
+            next_node_id,
+            "PCF Sweep",
+            NodeBody::Values {
                 unit: ValueUnit::Normalized,
                 period: 32,
                 mode: ValueMode::Ramp,
@@ -160,14 +158,14 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     },
                 ],
             },
-        });
+        ));
         project.modulations.push(Modulation {
             id: next_mod_id,
             name: "PCF Cutoff".into(),
-            pattern: next_pat_id,
-            target: ModulationTarget::Effect {
+            node: next_node_id,
+            target: ParamAddress::Effect {
                 device: filter_id,
-                parameter: EffectParam::Cutoff,
+                param: EffectParam::Cutoff,
             },
         });
 

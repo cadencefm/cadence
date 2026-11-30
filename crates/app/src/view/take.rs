@@ -25,7 +25,7 @@ pub struct TakeBarSummary {
     /// 1-based song bar heard during this take bar (if within arrangement).
     pub song_bar: Option<usize>,
     pub in_loop: bool,
-    /// Active live overrides `(lane_index, part_name)` audible in this bar.
+    /// Active live overrides `(lane_index, node_name)` audible in this bar.
     pub overrides: Vec<(usize, String)>,
     pub edited: bool,
     pub muted_lanes: usize,
@@ -105,8 +105,8 @@ impl App {
                                 .unwrap_or(0);
                             let name = state
                                 .project
-                                .part(ov.part.part)
-                                .map_or_else(|| "?".into(), |p| p.name.clone());
+                                .node(ov.entry.node)
+                                .map_or_else(|| "?".into(), |n| n.display_name());
                             (lane_idx, name)
                         })
                         .collect();

@@ -659,7 +659,7 @@ impl App {
         let subject = match &mut own_item {
             Item::Play { placement, .. } => {
                 placement.id = own_id;
-                self.part_name(placement.part)
+                self.node_name(placement.node)
             }
             Item::Silence { id, .. } => {
                 *id = own_id;
@@ -706,7 +706,7 @@ impl App {
         let lane = block.lane;
         let start_step = block.start_step().max(0) as u32;
         let subject = match &block.kind {
-            BlockKind::Play { placement, .. } => self.part_name(placement.part),
+            BlockKind::Play { placement, .. } => self.node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let status = format!(
@@ -746,9 +746,9 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn part_name(&self, part: Id) -> String {
-        self.part(part)
-            .map_or_else(|| "part".to_string(), |part| part.name.clone())
+    pub(crate) fn node_name(&self, node: Id) -> String {
+        self.node(node)
+            .map_or_else(|| "node".to_string(), |n| n.display_name())
     }
 
     /// The instance a block written to `home` is seen in, with its section.
@@ -771,9 +771,9 @@ impl App {
         })
     }
 
-    /// What a status line calls a block that plays `part` and is written to `home`:
+    /// What a status line calls a block that plays `node` and is written to `home`:
     /// `placement` on the song, `Lead in every Verse`, `Lead in this Verse`.
-    pub(crate) fn block_name(&self, home: Home, part: Id) -> String {
+    pub(crate) fn block_name(&self, home: Home, node: Id) -> String {
         let Some(placed) = self.placed_section_of(home) else {
             return "placement".into();
         };
@@ -782,13 +782,13 @@ impl App {
         } else {
             "every"
         };
-        format!("{} in {whose} {}", self.part_name(part), placed.name)
+        format!("{} in {whose} {}", self.node_name(node), placed.name)
     }
 
-    /// What a status line calls any `Block` (placed part or explicit silence).
+    /// What a status line calls any `Block` (placed node or explicit silence).
     pub(crate) fn block_label(&self, block: &Block) -> String {
         match &block.kind {
-            BlockKind::Play { placement, .. } => self.block_name(block.home, placement.part),
+            BlockKind::Play { placement, .. } => self.block_name(block.home, placement.node),
             BlockKind::Silence { .. } => match self.placed_section_of(block.home) {
                 Some(placed) => {
                     let whose = if matches!(block.home, Home::Instance(_)) {
@@ -872,7 +872,7 @@ impl App {
                 let mut captured = Item::from_placed(lane.id, &piece, start);
                 if let Item::Play { placement, .. } = &mut captured {
                     if placement.phase == PhaseMode::Section {
-                        if let Some(period) = project.strictly_periodic_period(placement.part) {
+                        if let Some(period) = project.strictly_periodic_period(placement.node) {
                             placement.offset_steps =
                                 i64::from(placement.offset_steps).rem_euclid(period as i64) as i32;
                         }
@@ -911,12 +911,7 @@ impl App {
         });
         if existing.is_none() {
             edits.push(Edit::PutInstance {
-                instance: SectionInstance {
-                    id: next_id,
-                    section,
-                    start_step: start,
-                    overrides: Vec::new(),
-                },
+                instance: SectionInstance::new(next_id, section, start),
             });
         }
         let out = self.apply(Action::Transaction { edits })?;
@@ -1033,23 +1028,33 @@ mod tests {
         let mut proj = Project::empty();
         proj.title = "Bank Test".into();
         proj.bars = section_count.max(4) * 2;
+        proj.mixer
+            .channels
+            .push(Channel::new(50, ChannelKind::Audio, "Main"));
+        proj.instruments.push(InstrumentInstance {
+            id: 51,
+            name: "Synth".into(),
+            rack: RackPatch::default_synth(),
+            channel: 50,
+        });
         for i in 0..lane_count {
             proj.lanes.push(cadence_core::material::Lane {
                 id: 100 + i as Id,
                 name: format!("Lane {}", i + 1),
+                instrument: 51,
+                voice: cadence_core::material::VoiceSlots::default(),
+                launch: Vec::new(),
                 placements: Vec::new(),
-                parts: Vec::new(),
             });
         }
         for i in 0..section_count {
             proj.sections
                 .push(Section::new(200 + i as Id, format!("Sec {}", i + 1), 32));
-            proj.instances.push(SectionInstance {
-                id: 400 + i as Id,
-                section: 200 + i as Id,
-                start_step: (i as u32) * 32,
-                overrides: Vec::new(),
-            });
+            proj.instances.push(SectionInstance::new(
+                400 + i as Id,
+                200 + i as Id,
+                (i as u32) * 32,
+            ));
         }
         let io = std::sync::Arc::new(crate::MemoryHostIo::new("/workspace"));
         App::new_with_host_io(proj, PathBuf::from("/workspace/bank-test.json"), io).unwrap()

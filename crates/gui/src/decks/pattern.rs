@@ -18,14 +18,23 @@ pub fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let accent = view
-        .pattern_id
-        .map_or(theme.accent.focus, |id| theme.track_color(id as usize));
+    let accent = if view.bypassed {
+        theme.badges.bypass
+    } else {
+        view.node_id
+            .map_or(theme.accent.focus, |id| theme.track_color(id as usize))
+    };
     let badge = if view.empty {
         String::new()
     } else {
+        let ptr_tag = if view.pointer_count >= 2 {
+            format!(" · ×{}", view.pointer_count)
+        } else {
+            String::new()
+        };
+        let byp_tag = if view.bypassed { " · BYP" } else { "" };
         format!(
-            "{} · {} · {} steps · zoom {:.0}% · {}",
+            "{} · {}{ptr_tag}{byp_tag} · {} steps · zoom {:.0}% · {}",
             view.kind_label,
             view.scope_label,
             view.period,
@@ -84,19 +93,29 @@ pub fn draw_pattern(
         let mut sx = src_row.x + 70.0;
         let cw = theme.char_width(theme.font.small);
         for chip in &view.sources {
+            let byp = if chip.bypassed { " · BYP" } else { "" };
             let lbl = if chip.selected {
-                format!("▸ {} ({})", chip.name, chip.kind_label)
+                format!("▸ {} ({}{byp})", chip.name, chip.kind_label)
             } else {
-                format!("{} ({})", chip.name, chip.kind_label)
+                format!("{} ({}{byp})", chip.name, chip.kind_label)
             };
             let w = (lbl.chars().count() as f32 * cw + 16.0).min(260.0);
             if sx + w > src_row.right() {
                 break;
             }
             let r = Rect::new(sx, src_row.y + 2.0, w, src_row.h - 4.0);
-            let ccol = theme.track_color(chip.id as usize);
+            let ccol = if chip.bypassed {
+                theme.badges.bypass
+            } else {
+                theme.track_color(chip.id as usize)
+            };
             let (bg, border, bw, glow) = if chip.selected && view.focused {
-                (ccol.with_alpha(0.28), ccol, 1.5, 0.22)
+                (
+                    ccol.with_alpha(0.28),
+                    ccol,
+                    1.5,
+                    if chip.bypassed { 0.08 } else { 0.22 },
+                )
             } else if chip.selected {
                 (ccol.with_alpha(0.14), ccol.with_alpha(0.72), 1.2, 0.0)
             } else {
@@ -111,6 +130,8 @@ pub fn draw_pattern(
                 chip.selected,
                 if chip.selected {
                     ccol
+                } else if chip.bypassed {
+                    theme.text.muted
                 } else {
                     theme.text.primary
                 },
@@ -275,54 +296,6 @@ pub fn draw_pattern(
         }
     }
 
-    // Inline Strudel/Tidal Mini-Notation code bar when viewing a Mini pattern.
-    if let Some(code) = &view.mini_code {
-        let (code_row, rest) = content_area.split_top(28.0);
-        content_area = rest;
-        let bar = Rect::new(code_row.x, code_row.y + 1.0, code_row.w, code_row.h - 4.0);
-        dl.panel(
-            bar,
-            theme.surface.recessed,
-            accent.with_alpha(0.70),
-            theme.radii.badge,
-            1.2,
-            0.16,
-        );
-        let badge_w = 54.0;
-        let badge_r = Rect::new(bar.x + 4.0, bar.y + 3.0, badge_w, bar.h - 6.0);
-        dl.rounded_glow(badge_r, accent.with_alpha(0.24), theme.radii.badge, 0.14);
-        dl.text(
-            badge_r,
-            "MINI ▸",
-            theme.font.small,
-            true,
-            accent,
-            TextAlign::Center,
-        );
-        let hint_w = 124.0;
-        let code_x = badge_r.right() + 8.0;
-        let code_w = (bar.right() - hint_w - code_x - 6.0).max(20.0);
-        let max_c = (code_w / theme.char_width(theme.font.body)) as usize;
-        dl.text(
-            Rect::new(code_x, bar.y, code_w, bar.h),
-            trim_label(code, max_c),
-            theme.font.body,
-            false,
-            theme.text.primary,
-            TextAlign::Left,
-        );
-        if bar.w >= 260.0 {
-            dl.text(
-                Rect::new(bar.right() - hint_w - 4.0, bar.y, hint_w, bar.h),
-                "Enter · edit",
-                theme.font.small - 0.5,
-                false,
-                theme.text.muted,
-                TextAlign::Right,
-            );
-        }
-    }
-
     match &view.content {
         PatternContentView::Empty => {}
         PatternContentView::Notes {
@@ -384,7 +357,7 @@ fn playhead_color(kind: PlaybackUse, theme: &Theme) -> Color {
         PlaybackUse::Placement => theme.accent.playhead,
         PlaybackUse::Override => theme.accent.override_bar,
         PlaybackUse::Audition => theme.accent.audition,
-        PlaybackUse::ParameterLink | PlaybackUse::Modulation => theme.accent.modulation,
+        PlaybackUse::Modulation => theme.accent.modulation,
     }
 }
 
@@ -524,28 +497,43 @@ fn draw_notes_roll(
     let (voice_bar, rest_area) = area.split_top(voice_bar_h);
     let vel_h = if rest_area.h >= 145.0 { 42.0 } else { 0.0 };
     let (top, vel_area) = rest_area.split_bottom(vel_h);
-    let (step_hdr, roll_body) = top.split_top(20.0);
+    let (step_hdr, after_hdr) = top.split_top(20.0);
+    let has_step_badges = steps
+        .iter()
+        .any(|s| s.event_badge.is_some() || s.overridden);
+    let badge_strip_h = if has_step_badges && after_hdr.h >= 84.0 {
+        16.0
+    } else {
+        0.0
+    };
+    let (badge_strip, roll_body) = after_hdr.split_top(badge_strip_h);
 
     // Focused step & polyphonic voice readout bar (`Voice 2/4 · A♭4 · len 1.50 · vel 88%`).
     if voice_bar_h >= 18.0 {
-        let literal_editable = view.editable_literal || view.is_placement_scope;
-        let mode_col = if view.insert_mode {
-            theme.accent.playhead
+        let step_editable = view.editable_literal || view.is_placement_scope || view.is_variation;
+        let (pill_lbl, pill_w, mode_col) = if view.insert_mode {
+            ("STEP INSERT", 92.0, theme.accent.playhead)
         } else if view.edit_mode {
-            theme.accent.edit
+            ("EDIT", 56.0, theme.accent.edit)
+        } else if view.bypassed {
+            ("BYPASSED", 76.0, theme.badges.bypass)
+        } else if view.is_variation {
+            ("VARIATION", 82.0, theme.badges.variation)
+        } else if step_editable {
+            ("SELECT", 68.0, theme.accent.focus)
         } else {
-            theme.accent.focus
+            ("DERIVED", 72.0, theme.accent.focus)
         };
         let bar_rect = Rect::new(voice_bar.x, voice_bar.y, voice_bar.w, voice_bar.h - 2.0);
         let readout = match &view.voice_readout {
             Some(r) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
-            None if literal_editable => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
+            None if view.is_variation => format!(
+                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert · x clear Δ",
                 view.cursor + 1,
                 view.period
             ),
-            None if view.mini_code.is_some() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  Enter edit mini · F freeze",
+            None if step_editable => format!(
+                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
                 view.cursor + 1,
                 view.period
             ),
@@ -559,17 +547,6 @@ fn draw_notes_roll(
                 view.cursor + 1,
                 view.period
             ),
-        };
-        let (pill_lbl, pill_w) = if view.insert_mode {
-            ("STEP INSERT", 92.0)
-        } else if view.edit_mode {
-            ("EDIT", 56.0)
-        } else if literal_editable {
-            ("SELECT", 68.0)
-        } else if view.mini_code.is_some() {
-            ("MINI", 56.0)
-        } else {
-            ("DERIVED", 72.0)
         };
         draw_pattern_sub_header(
             dl,
@@ -662,6 +639,8 @@ fn draw_notes_roll(
                 st.selected || i % 4 == 0,
                 if st.selected {
                     active_cur_col
+                } else if st.overridden {
+                    override_accent(view, theme)
                 } else if i % 4 == 0 {
                     theme.text.secondary
                 } else {
@@ -670,6 +649,97 @@ fn draw_notes_roll(
                 TextAlign::Center,
             );
         }
+    }
+
+    // Optional compact sparse event / Variation delta badge strip (`×N`, `?P%`, `rK`, `Δ`).
+    if badge_strip_h >= 12.0 {
+        dl.fill(badge_strip, theme.surface.recessed.with_alpha(0.82));
+        dl.fill(
+            Rect::new(
+                badge_strip.x,
+                badge_strip.bottom() - 1.0,
+                badge_strip.w,
+                1.0,
+            ),
+            theme.border.subtle.with_alpha(0.75),
+        );
+        let badge_gutter = Rect::new(
+            badge_strip.x + 2.0,
+            badge_strip.y,
+            (gutter_w - 6.0).max(8.0),
+            badge_strip.h,
+        );
+        let strip_label = if view.is_variation {
+            "Δ / EV"
+        } else if view.is_placement_scope {
+            "EXC"
+        } else {
+            "EVENTS"
+        };
+        let bfont = (theme.font.small - 2.0).max(8.5);
+        let max_g = (badge_gutter.w / theme.char_width(bfont)).floor().max(2.0) as usize;
+        dl.text(
+            badge_gutter,
+            trim_label(strip_label, max_g),
+            bfont,
+            true,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+
+        dl.push_clip(Rect::new(grid.x, badge_strip.y, grid.w, badge_strip.h));
+        let bcw = theme.char_width(bfont);
+        for (i, st) in steps.iter().enumerate() {
+            let sx = grid.x + i as f32 * step_w;
+            if st.selected {
+                dl.fill(
+                    Rect::new(sx, badge_strip.y, step_w, badge_strip.h),
+                    active_cur_col.with_alpha(0.14),
+                );
+            }
+            let badge_spec: Option<(String, Color)> = match (&st.event_badge, st.overridden) {
+                (Some(eb), true) => {
+                    let col = step_event_badge_color(st, theme);
+                    Some((format!("Δ {eb}"), col))
+                }
+                (Some(eb), false) => Some((eb.clone(), step_event_badge_color(st, theme))),
+                (None, true) => Some((
+                    if st.active {
+                        "Δ".into()
+                    } else {
+                        "Δ⊘".into()
+                    },
+                    override_accent(view, theme),
+                )),
+                (None, false) => None,
+            };
+            if let Some((lbl, col)) = badge_spec {
+                let pr = Rect::new(
+                    sx + 1.0,
+                    badge_strip.y + 1.5,
+                    (step_w - 2.0).max(10.0),
+                    (badge_strip.h - 3.5).max(10.0),
+                );
+                dl.panel(
+                    pr,
+                    col.with_alpha(0.18),
+                    col.with_alpha(0.75),
+                    theme.radii.badge,
+                    0.8,
+                    if st.selected { 0.16 } else { 0.0 },
+                );
+                let max_c = ((pr.w - 4.0) / bcw).floor().max(1.0) as usize;
+                dl.text(
+                    pr.inset(2.0, 0.0),
+                    trim_label(&lbl, max_c),
+                    bfont,
+                    true,
+                    col,
+                    TextAlign::Center,
+                );
+            }
+        }
+        dl.pop_clip();
     }
 
     // Pitch rows with scale-degree highlighting (or Kit pad-zone highlighting).
@@ -800,9 +870,15 @@ fn draw_notes_roll(
     }
     dl.pop_clip();
 
-    // Vertical step/beat grid lines + active cursor column.
+    // Vertical step/beat grid lines + active cursor / Variation override column wash.
     for (i, st) in steps.iter().enumerate() {
         let sx = grid.x + i as f32 * step_w;
+        if st.overridden {
+            dl.fill(
+                Rect::new(sx, grid.y, step_w, grid.h),
+                override_accent(view, theme).with_alpha(0.06),
+            );
+        }
         if st.selected {
             dl.fill(
                 Rect::new(sx, grid.y, step_w, grid.h),
@@ -819,24 +895,34 @@ fn draw_notes_roll(
         dl.fill(Rect::new(sx, grid.y, 1.0, grid.h), line_col);
     }
 
-    // Note pills: use fractional sub-step bars when algebra/mini-notation produces sub-step timing.
+    // Note pills: use fractional sub-step bars when sparse sub-step offsets/retriggers or algebra produce sub-step timing.
     dl.push_clip(grid);
     if !sub_notes.is_empty() {
         for ev in sub_notes {
             if ev.midi < lo || ev.midi > hi {
                 continue;
             }
+            let step_meta = steps.get(ev.step_rel);
+            let is_overridden = step_meta.is_some_and(|s| s.overridden);
+            let is_inherited = step_meta.is_some_and(|s| s.inherited);
             let sx = grid.x + (ev.step_rel as f32 + ev.offset) * step_w;
             let r_idx = hi.saturating_sub(ev.midi) as f32;
             let ny = grid.y + r_idx * row_h + 1.0;
             let nw = (step_w * ev.gate.max(0.18) - 1.5).max(4.0);
             let nr = Rect::new(sx + 0.5, ny, nw, (row_h - 2.0).max(4.0));
-            let base_col = if ev.offset > 0.001 {
+            let base_col = if is_overridden {
+                override_accent(view, theme)
+            } else if is_inherited {
+                theme.accent.routing
+            } else if ev.offset > 0.001 {
                 theme.accent.modulation.mix(accent, 0.55)
             } else {
                 accent
             };
-            let fill = base_col.scale_rgb(0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0));
+            let mut fill = base_col.scale_rgb(0.48 + 0.52 * ev.velocity.clamp(0.0, 1.0));
+            if is_inherited {
+                fill = fill.with_alpha(0.78);
+            }
             let hit = view.playheads.iter().any(|ph| {
                 let start = ev.step_index as f64 + f64::from(ev.offset);
                 let end = start + f64::from(ev.gate.max(0.12));
@@ -878,7 +964,7 @@ fn draw_notes_roll(
             }
             let sx = grid.x + i as f32 * step_w;
             let base_col = if st.overridden {
-                theme.accent.modulation
+                override_accent(view, theme)
             } else if st.inherited {
                 theme.accent.routing
             } else {
@@ -905,6 +991,9 @@ fn draw_notes_roll(
                         0.48 + 0.52 * v.velocity.clamp(0.0, 1.0)
                     };
                     let mut fill = base_col.scale_rgb(vel_scale);
+                    if st.inherited && !st.selected {
+                        fill = fill.with_alpha(0.78);
+                    }
                     let hit = is_step_sounding(&view.playheads, st.step_index, v.gate);
                     if hit {
                         fill = base_col.scale_rgb(1.25);
@@ -1016,6 +1105,24 @@ fn draw_notes_roll(
             }
         }
         draw_playheads(dl, vgrid, view, theme);
+    }
+}
+
+fn override_accent(view: &PatternDeckView, theme: &Theme) -> Color {
+    if view.is_variation {
+        theme.badges.variation
+    } else {
+        theme.accent.modulation
+    }
+}
+
+fn step_event_badge_color(st: &cadence_app::view::PatternNoteStep, theme: &Theme) -> Color {
+    if st.probability < 0.999 {
+        theme.accent.warning_key
+    } else if st.retrigger > 1 {
+        theme.accent.modulation
+    } else {
+        theme.badges.variation
     }
 }
 
@@ -1345,11 +1452,14 @@ mod tests {
     ) -> PatternDeckView {
         PatternDeckView {
             empty: false,
-            pattern_id: Some(1),
+            node_id: Some(1),
             name: "Test Pat".into(),
             kind_label: kind_label.into(),
             scope_label: scope_label.into(),
             editable_literal,
+            is_variation: false,
+            bypassed: false,
+            pointer_count: 1,
             is_placement_scope,
             zoom: 1.0,
             period: 16,
@@ -1370,7 +1480,6 @@ mod tests {
             sources: Vec::new(),
             consumers: Vec::new(),
             source_previews: Vec::new(),
-            mini_code: None,
             content,
         }
     }
@@ -1390,6 +1499,10 @@ mod tests {
                 inherited: false,
                 conditional: false,
                 condition_label: String::new(),
+                event_count: 0,
+                probability: 1.0,
+                retrigger: 1,
+                event_badge: None,
                 selected: i == 0,
             })
             .collect();
@@ -1454,29 +1567,43 @@ mod tests {
         draw_pattern(&mut dl_edit, area, &literal_edit, UiModeKind::Edit, &theme);
         assert!(dl_edit.base.texts.iter().any(|t| t.text == "EDIT"));
 
-        // 2. Mini pattern hides `e edit · i step insert` and shows `Enter edit mini`.
-        let mut mini = base_pattern_view(
-            "Mini",
-            "SHARED DEFINITION",
+        // 2. Variation pattern shows `VARIATION` pill, `clear Δ` cue, and step delta/event badges.
+        let mut var_steps = match empty_notes_content() {
+            PatternContentView::Notes { steps, .. } => steps,
+            _ => unreachable!(),
+        };
+        var_steps[0].active = true;
+        var_steps[0].overridden = true;
+        var_steps[0].event_count = 2;
+        var_steps[0].event_badge = Some("×2".into());
+        var_steps[4].active = true;
+        var_steps[4].inherited = true;
+        var_steps[4].probability = 0.6;
+        var_steps[4].event_badge = Some("?60%".into());
+        var_steps[8].active = false;
+        var_steps[8].overridden = true;
+        let mut variation = base_pattern_view(
+            "Variation",
+            "VARIATION",
             false,
             false,
-            empty_notes_content(),
+            PatternContentView::Notes {
+                steps: var_steps,
+                sub_notes: Vec::new(),
+                pitch_range: (55, 74),
+                zone_labels: Vec::new(),
+            },
         );
-        mini.mini_code = Some("c4 ~ e4 g4".into());
-        let mut dl_mini = DisplayList::new(960.0, 360.0, 1.0);
-        draw_pattern(&mut dl_mini, area, &mini, UiModeKind::Normal, &theme);
-        assert_eq!(dl_mini.current_clip(), dl_mini.viewport);
-        assert!(!dl_mini
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("e edit · i step insert")));
-        assert!(dl_mini
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Enter edit mini")));
-        assert!(dl_mini.base.texts.iter().any(|t| t.text == "Enter · edit"));
+        variation.is_variation = true;
+        variation.pointer_count = 3;
+        let mut dl_var = DisplayList::new(960.0, 360.0, 1.0);
+        draw_pattern(&mut dl_var, area, &variation, UiModeKind::Normal, &theme);
+        assert_eq!(dl_var.current_clip(), dl_var.viewport);
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "VARIATION"));
+        assert!(dl_var.base.texts.iter().any(|t| t.text.contains("×3")));
+        assert!(dl_var.base.texts.iter().any(|t| t.text.contains("Δ ×2")));
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "?60%"));
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "Δ⊘"));
 
         // 3. Derived Transpose pattern hides `e edit · i step insert` and shows `H/L source`.
         let mut derived = base_pattern_view(
@@ -1490,6 +1617,7 @@ mod tests {
             id: 2,
             name: "Lead".into(),
             kind_label: "Notes".into(),
+            bypassed: true,
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 360.0, 1.0);
@@ -1505,6 +1633,7 @@ mod tests {
             .texts
             .iter()
             .any(|t| t.text.contains("H/L source") && t.text.contains("Enter/gs open")));
+        assert!(dl_drv.base.texts.iter().any(|t| t.text.contains("BYP")));
 
         // 4. Placement local-occurrence scope retains `e edit · i step insert` even for derived patterns
         //    and relies on typed `is_placement_scope`, not display strings.
@@ -1601,6 +1730,7 @@ mod tests {
             id: 2,
             name: "Cutoff".into(),
             kind_label: "Values".into(),
+            bypassed: false,
             selected: true,
         });
         let mut dl_drv = DisplayList::new(960.0, 320.0, 1.0);
@@ -1666,6 +1796,10 @@ mod tests {
                 inherited: false,
                 conditional: false,
                 condition_label: String::new(),
+                event_count: usize::from(i == 0),
+                probability: 1.0,
+                retrigger: 1,
+                event_badge: None,
                 selected: i == 0,
             })
             .collect();
