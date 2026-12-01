@@ -142,6 +142,11 @@ fn build_chrome(
             .then_some(telemetry.health.cpu_load),
         master_peak: show_meter.then_some(telemetry.master_peak),
         master_clipped: telemetry.master_clipped,
+        master_waveform: if show_meter {
+            telemetry.master_waveform.clone()
+        } else {
+            Vec::new()
+        },
     }
 }
 

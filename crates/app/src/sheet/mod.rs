@@ -287,8 +287,13 @@ impl SheetSession {
                     return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
                 }
                 (KeyCode::Char(d @ '1'..='9'), _)
-                    if matches!(self.body, SheetBody::TaggedForm { .. })
-                        || key.modifiers.contains(KeyModifiers::ALT) =>
+                    if len > 1
+                        && (matches!(self.body, SheetBody::TaggedForm { .. })
+                            || matches!(
+                                &self.body,
+                                SheetBody::FilterList { query, .. } if query.is_empty()
+                            )
+                            || key.modifiers.contains(KeyModifiers::ALT)) =>
                 {
                     let idx = (d as usize) - ('1' as usize);
                     if idx < len {

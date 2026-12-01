@@ -94,6 +94,7 @@ pub struct ChromeBarView {
     pub cpu_load: Option<f32>,
     pub master_peak: Option<[f32; 2]>,
     pub master_clipped: bool,
+    pub master_waveform: Vec<f32>,
 }
 
 /// One unrolled section block in [`ScoreRibbonView`].
@@ -262,6 +263,8 @@ pub struct CurveDrawerView {
     pub node_id: NodeId,
     pub title: String,
     pub curve_samples: Vec<[f32; 2]>,
+    pub live_waveform: Vec<f32>,
+    pub audition_active: bool,
     pub points: Vec<CurvePointView>,
     pub selected_point: usize,
 }
@@ -465,6 +468,8 @@ pub struct SubgraphPreviewCard {
 pub struct AudioDiagCard {
     pub out_peak: [f32; 2],
     pub in_peak: [f32; 2],
+    pub out_waveform: Vec<f32>,
+    pub in_waveform: Vec<f32>,
     pub callback_ms: Option<f32>,
     pub round_trip_ms: Option<f32>,
     pub xruns: u64,

@@ -1232,3 +1232,184 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
         "interactive :w on unsaved project must emit HostCommand::PromptSaveProject"
     );
 }
+
+#[test]
+fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
+    use cadence_app::{AssetRootKind, SubgraphPresetEntry};
+    use cadence_core::graph::{
+        BusSpec, ClusterEndpoint, GroupScope, KitZoneSpec, ProjectGraph, SubgraphPreset,
+    };
+    use cadence_core::rack::{EnvModule, VcaModule};
+    use std::collections::BTreeSet;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    io.insert_sample(
+        "/virtual/factory/bd.wav",
+        make_mono_sample("bd.wav", 48_000, vec![0.6; 128]),
+    );
+
+    // 1. Register an instrument preset (`Acid Lead`, Poly group with explicit `exit_port`)
+    //    and a 2-pad `Kit` preset (`Electro Kit`, `exit_port: None`, zone audio outputs + Sampler).
+    let mut lead_g = ProjectGraph::new();
+    let l_vco = lead_g
+        .insert_node("VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let l_env = lead_g
+        .insert_node("Env", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let l_vca = lead_g
+        .insert_node("VCA", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    lead_g
+        .connect_wire(
+            (l_vco, OutPort::Out),
+            (l_vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    lead_g
+        .connect_wire(
+            (l_env, OutPort::Out),
+            (l_vca, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let lead_members = BTreeSet::from([l_vco, l_env, l_vca]);
+    let lead_gid = lead_g
+        .create_group(
+            "Acid Lead",
+            GroupScope::poly_default(),
+            lead_members.clone(),
+        )
+        .unwrap();
+    lead_g.group_mut(lead_gid).unwrap().folded = true;
+    let mut lead_preset =
+        SubgraphPreset::extract(&lead_g, "Acid Lead", Some("Synth".into()), &lead_members).unwrap();
+    lead_preset.entry_port = Some((l_vco, InPort::PitchCv));
+    lead_preset.exit_port = Some((l_vca, OutPort::Out));
+    lead_preset.validate().unwrap();
+
+    let mut kit_g = ProjectGraph::new();
+    let bd_smp = SamplerModule {
+        path: Some("/virtual/factory/bd.wav".into()),
+        ..SamplerModule::default()
+    };
+    let b_smp = kit_g.insert_node("BD", NodeBody::Sampler(bd_smp)).unwrap();
+    let s_vco = kit_g
+        .insert_node("SD", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let z_bd = BTreeSet::from([b_smp]);
+    let z_sd = BTreeSet::from([s_vco]);
+    let kit_members = BTreeSet::from([b_smp, s_vco]);
+    let kit_gid = kit_g
+        .create_group(
+            "Electro Kit",
+            GroupScope::Kit {
+                zones: vec![
+                    KitZoneSpec::single_pad("BD", 36, z_bd),
+                    KitZoneSpec::single_pad("SD", 38, z_sd),
+                ],
+            },
+            kit_members.clone(),
+        )
+        .unwrap();
+    kit_g.group_mut(kit_gid).unwrap().folded = true;
+    let kit_preset =
+        SubgraphPreset::extract(&kit_g, "Electro Kit", Some("Kit".into()), &kit_members).unwrap();
+
+    io.insert_preset(SubgraphPresetEntry {
+        name: "Acid Lead".into(),
+        category: "Synth".into(),
+        path: PathBuf::from("/virtual/presets/acid-lead.json"),
+        root: AssetRootKind::Factory,
+        preset: lead_preset,
+    });
+    io.insert_preset(SubgraphPresetEntry {
+        name: "Electro Kit".into(),
+        category: "Kit".into(),
+        path: PathBuf::from("/virtual/presets/electro-kit.json"),
+        root: AssetRootKind::Factory,
+        preset: kit_preset,
+    });
+
+    let mut app = App::with_host_io(io);
+    let master = app.project().graph.master_bus_id().unwrap();
+    let drums_bus = app
+        .apply(Action::CreateNode {
+            name: "Drums".into(),
+            body: NodeBody::Bus(BusSpec::default()),
+            group: None,
+        })
+        .unwrap()
+        .created_node
+        .unwrap();
+    app.apply(Action::ConnectWire {
+        from: (drums_bus, OutPort::Out),
+        to: (master, InPort::AudioIn),
+        payload: WirePayload::signal_default(),
+    })
+    .unwrap();
+
+    // Case A: Focused on Section (non-Bus) -> `g -> s -> 2 -> Enter` wires `Acid Lead` straight to `Master`!
+    assert!(!matches!(
+        app.project().graph.node(app.nav.center_id).map(|n| &n.body),
+        Some(NodeBody::Bus(_))
+    ));
+    let out_lead =
+        app.handle_key_sequence(&KeySequence::from_steps(["g", "s", "2", "Enter"]).unwrap());
+    let inserted_lead_gid = out_lead
+        .created_group
+        .expect("Acid Lead group created via Browser Sheet");
+    assert!(
+        out_lead.created_wire.is_some(),
+        "Browser Sheet preset insertion must auto-wire audio output"
+    );
+    let lead_group = app.project().graph.group(inserted_lead_gid).unwrap();
+    assert!(
+        app.project()
+            .graph
+            .wires()
+            .values()
+            .any(|w| lead_group.members.contains(&w.from.0) && w.to == (master, InPort::AudioIn)),
+        "Instrument preset inserted from non-Bus focus must wire straight to Master AudioIn"
+    );
+    assert_eq!(
+        app.nav.focus,
+        ClusterEndpoint::FoldedGroup(inserted_lead_gid)
+    );
+
+    // Case B: Focused on `Drums` Bus -> `g -> s -> 2 -> Down -> Enter` wires all `Electro Kit` zones to `Drums` Bus!
+    app.commit_center(drums_bus);
+    let out_kit = app
+        .handle_key_sequence(&KeySequence::from_steps(["g", "s", "2", "Down", "Enter"]).unwrap());
+    let inserted_kit_gid = out_kit
+        .created_group
+        .expect("Electro Kit group created via Browser Sheet");
+    let kit_group = app.project().graph.group(inserted_kit_gid).unwrap();
+    let drums_wires = app
+        .project()
+        .graph
+        .wires()
+        .values()
+        .filter(|w| kit_group.members.contains(&w.from.0) && w.to == (drums_bus, InPort::AudioIn))
+        .count();
+    assert_eq!(
+        drums_wires, 2,
+        "All Kit zones inserted while focused on Drums Bus must wire to Drums Bus AudioIn"
+    );
+    let bd_nid = kit_group
+        .members
+        .iter()
+        .copied()
+        .find(|&nid| {
+            matches!(
+                app.project().graph.node(nid).map(|n| &n.body),
+                Some(NodeBody::Sampler(_))
+            )
+        })
+        .expect("inserted Kit Sampler node");
+    assert!(
+        app.doc.sample_buffer(bd_nid).is_some(),
+        "Inserted preset Sampler buffer must be hydrated immediately"
+    );
+}

@@ -280,7 +280,7 @@ pub(crate) enum Command {
 #[derive(Parser, Debug)]
 pub(crate) struct McpArgs {
     /// Path to the running Cadence Unix control socket (auto-discovers `CADENCE_CTL_SOCK` or `<session_dir>/ctl.sock` if omitted).
-    #[arg(long, conflicts_with = "session_dir")]
+    #[arg(long, visible_alias = "ctl", conflicts_with = "session_dir")]
     pub sock: Option<PathBuf>,
     /// Resolve `<SESSION_DIR>/ctl.sock` explicitly.
     #[arg(long = "session-dir", conflicts_with = "sock")]
@@ -290,7 +290,7 @@ pub(crate) struct McpArgs {
 #[derive(Parser, Debug)]
 pub(crate) struct CtlArgs {
     /// Path to the running Cadence Unix control socket (auto-discovers `CADENCE_CTL_SOCK` or `<session_dir>/ctl.sock` if omitted).
-    #[arg(long, conflicts_with = "session_dir")]
+    #[arg(long, visible_alias = "ctl", conflicts_with = "session_dir")]
     pub sock: Option<PathBuf>,
     /// Resolve `<SESSION_DIR>/ctl.sock` explicitly.
     #[arg(long = "session-dir", conflicts_with = "sock")]
@@ -590,6 +590,16 @@ mod tests {
                 op: CtlCommand::Quit,
                 ..
             }))
+        ));
+
+        let mcp_ctl_alias =
+            Args::try_parse_from(["cadence", "mcp", "--ctl", "/tmp/live.sock"]).unwrap();
+        assert!(matches!(
+            mcp_ctl_alias.command,
+            Some(Command::Mcp(McpArgs {
+                sock: Some(ref p),
+                ..
+            })) if p == Path::new("/tmp/live.sock")
         ));
     }
 

@@ -1,5 +1,6 @@
 //! Top transport/telemetry chrome bar (`ChromeBarView`) and bottom contextual chord-hints bar.
 
+use crate::canvas::waveform::draw_oscilloscope_box;
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::{
@@ -85,6 +86,26 @@ pub fn draw_top_chrome_bar(dl: &mut DisplayList, rect: Rect, view: &WorkspaceVie
             theme,
         );
         rx -= 8.0;
+
+        if chrome.master_waveform.len() >= 8 && rx - 70.0 > rect.x + 420.0 {
+            let scope_w = 64.0;
+            let scope_h = (rect.h - 14.0).clamp(16.0, 22.0);
+            rx -= scope_w;
+            let scope_col = if chrome.audition_node.is_some() {
+                theme.accent.audition
+            } else {
+                theme.accent.playhead
+            };
+            draw_oscilloscope_box(
+                dl,
+                Rect::new(rx, rect.y + (rect.h - scope_h) * 0.5, scope_w, scope_h),
+                &chrome.master_waveform,
+                1.4,
+                scope_col,
+                theme,
+            );
+            rx -= 8.0;
+        }
     }
 
     if let Some(cpu) = chrome.cpu_load {

@@ -24,6 +24,7 @@ pub struct TelemetrySnapshot {
     pub project: Project,
     pub live_values: BTreeMap<ParamTarget, f32>,
     pub active_section: NodeId,
+    pub transport_playing: bool,
     pub transport_step: u64,
     pub step_fraction: f32,
     pub audition_node: Option<NodeId>,
@@ -44,6 +45,7 @@ impl TelemetrySnapshot {
             project: app.project().clone(),
             live_values: app.live_values.clone(),
             active_section: app.nav.active_section,
+            transport_playing: app.transport.playing,
             transport_step: app.transport.step,
             step_fraction: app.transport.step_fraction,
             audition_node: app.transport.audition_node,
@@ -68,6 +70,7 @@ impl TelemetrySnapshot {
             self.live_values = app.live_values.clone();
         }
         self.active_section = app.nav.active_section;
+        self.transport_playing = app.transport.playing;
         self.transport_step = app.transport.step;
         self.step_fraction = app.transport.step_fraction;
         self.audition_node = app.transport.audition_node;
@@ -180,16 +183,21 @@ pub fn project_telemetry_from_snapshot(
     populate_control_telemetry(ctx, snap, plan, &mut node_activity, &mut wire_activity);
     let sampler_playheads = compute_sampler_playheads(ctx, snap, plan, audition_plan);
     let audition_active = ctx.audition_node.is_some()
-        && (snap.playing || master_peak[0] > 1e-4 || master_peak[1] > 1e-4);
+        && (snap.playing || snap.pending || master_peak[0] > 1e-4 || master_peak[1] > 1e-4);
+    let effective_playing = if snap.pending {
+        ctx.transport_playing && ctx.audition_node.is_none()
+    } else {
+        snap.playing && ctx.audition_node.is_none()
+    };
 
     AudioTelemetry {
-        playing: snap.playing && ctx.audition_node.is_none(),
-        absolute_step: if ctx.audition_node.is_some() {
+        playing: effective_playing,
+        absolute_step: if ctx.audition_node.is_some() || snap.pending {
             ctx.transport_step
         } else {
             snap.absolute_step
         },
-        step_fraction: if ctx.audition_node.is_some() {
+        step_fraction: if ctx.audition_node.is_some() || snap.pending {
             0.0
         } else {
             snap.step_fraction

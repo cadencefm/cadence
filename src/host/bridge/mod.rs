@@ -424,7 +424,7 @@ impl EngineRuntimeState {
             let prev_step = self.last_observed_step.unwrap_or(snap.absolute_step);
             self.last_observed_step = Some(snap.absolute_step);
 
-            if snap.playing {
+            if snap.playing && !snap.pending {
                 app.transport.step = snap.absolute_step;
                 app.transport.step_fraction = snap.step_fraction;
 

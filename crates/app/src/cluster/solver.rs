@@ -321,11 +321,35 @@ impl ClusterSolver {
 
     pub fn primary_group_member(graph: &ProjectGraph, group_id: GroupId) -> Option<NodeId> {
         let group = graph.group(group_id)?;
-        group
-            .members
-            .iter()
-            .copied()
-            .min_by_key(|&nid| graph.node(nid).map_or(99, |n| body_kind_rank(&n.body)))
+        let is_voice_group = matches!(
+            group.scope,
+            GroupScope::Poly { .. } | GroupScope::Kit { .. }
+        );
+        group.members.iter().copied().min_by_key(|&nid| {
+            graph.node(nid).map_or((99, nid), |n| {
+                let rank = if is_voice_group {
+                    voice_group_member_rank(&n.body)
+                } else {
+                    body_kind_rank(&n.body)
+                };
+                (rank, nid)
+            })
+        })
+    }
+}
+
+fn voice_group_member_rank(body: &NodeBody) -> u8 {
+    match body {
+        NodeBody::Vco(_) => 1,
+        NodeBody::Sampler(_) => 2,
+        NodeBody::Resonator(_) => 3,
+        NodeBody::Noise(_) => 4,
+        NodeBody::AudioIn(_) => 5,
+        NodeBody::Filter(_) => 6,
+        NodeBody::Drive(_) => 7,
+        NodeBody::LoFi(_) => 8,
+        NodeBody::Vca(_) => 9,
+        other => 10 + body_kind_rank(other),
     }
 }
 

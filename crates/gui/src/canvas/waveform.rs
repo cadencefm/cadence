@@ -67,6 +67,79 @@ pub fn draw_waveform_peaks_box(
     }
 }
 
+/// Shared antialiased time-domain oscilloscope polyline renderer (`[-1.0, 1.0]` samples).
+pub fn draw_oscilloscope_trace(
+    dl: &mut DisplayList,
+    rect: Rect,
+    samples: &[f32],
+    stroke_width: f32,
+    wave_color: Color,
+    fill_alpha: Option<f32>,
+    theme: &Theme,
+) {
+    if rect.is_empty() || samples.len() < 2 {
+        return;
+    }
+    let step = (samples.len() / 128).max(1);
+    let mid_y = rect.y + rect.h * 0.5;
+    let half_h = rect.h * 0.46;
+    let count = samples.iter().step_by(step).count().max(2);
+    let denom = (count - 1) as f32;
+    let pts: Vec<(f32, f32)> = samples
+        .iter()
+        .step_by(step)
+        .enumerate()
+        .map(|(i, &s)| {
+            let xn = i as f32 / denom;
+            let clamped = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            (rect.x + rect.w * xn, mid_y - clamped * half_h)
+        })
+        .collect();
+    dl.polyline(
+        &pts,
+        stroke_width,
+        wave_color,
+        theme.glow.scope * 0.85,
+        fill_alpha.map(|a| (mid_y, a)),
+    );
+}
+
+/// Framed recessed oscilloscope box used in the top chrome bar and Audio I/O telemetry card.
+pub fn draw_oscilloscope_box(
+    dl: &mut DisplayList,
+    rect: Rect,
+    samples: &[f32],
+    stroke_width: f32,
+    wave_color: Color,
+    theme: &Theme,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    dl.panel(
+        rect,
+        theme.surface.recessed,
+        theme.border.subtle,
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+    let inner = rect.inset(2.5, 2.0);
+    if inner.is_empty() {
+        return;
+    }
+    let mid_y = inner.y + inner.h * 0.5;
+    dl.fill(
+        Rect::new(inner.x, mid_y - 0.5, inner.w, 1.0),
+        theme.border.grid_step,
+    );
+    draw_oscilloscope_trace(dl, inner, samples, stroke_width, wave_color, None, theme);
+}
+
 /// Render `WaveformDrawerView` and return the screen-space `[x, y]` of the selected slice or region.
 pub fn draw_waveform_drawer(
     dl: &mut DisplayList,

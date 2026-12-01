@@ -4,13 +4,17 @@
 use crate::action::{
     Action, AppOutcome, AudioInputConfig, AudioStreamConfig, HostCommand, ParamValueInput,
 };
+use crate::authoring::infer_best_connection;
 use crate::radial::SheetRequest;
 use crate::sheet::{
     builders, catalogs, FilterItemPayload, FormControl, FormFieldId, SheetKind, SheetStepOutcome,
 };
 use crate::App;
 use cadence_core::config::{ThemeId, TopBarMeterMode};
-use cadence_core::graph::{MacroSpec, NodeBody, ParamTarget};
+use cadence_core::graph::{
+    out_port_signal, ClusterEndpoint, GroupScope, InPort, MacroSpec, NodeBody, NodeId, OutPort,
+    ParamTarget, SignalKind, SubgraphPreset,
+};
 use cadence_core::midi_map::{MidiPadMode, MidiValueMode};
 use cadence_core::music::NAMED_SCALES;
 use cadence_core::runtime::{
@@ -343,10 +347,32 @@ fn activate_sheet_payload(
                 out
             }
         }
-        FilterItemPayload::SubgraphPreset(preset) => app.run_or_banner(Action::InsertPreset {
-            preset,
-            attach_to: None,
-        }),
+        FilterItemPayload::SubgraphPreset(preset) => {
+            let attach_to = infer_sheet_preset_attach_target(app, &preset);
+            let out = app.run_or_banner(Action::InsertPreset { preset, attach_to });
+            if let Some((dst_id, _)) = attach_to {
+                if let Some(gid) = out
+                    .created_group
+                    .filter(|&gid| app.doc.project().graph.group(gid).is_some_and(|g| g.folded))
+                {
+                    app.nav.commit_node(dst_id, app.doc.project());
+                    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+                } else if let Some(nid) = out.created_node {
+                    app.nav.commit_node(nid, app.doc.project());
+                }
+            } else if let Some(nid) = out.created_node.filter(|_| {
+                out.created_group.is_none_or(|gid| {
+                    app.doc
+                        .project()
+                        .graph
+                        .group(gid)
+                        .is_some_and(|g| !g.folded)
+                })
+            }) {
+                app.nav.commit_node(nid, app.doc.project());
+            }
+            out
+        }
         FilterItemPayload::FileAction(act) | FilterItemPayload::CommandAction(act) => {
             app.run_or_banner(act)
         }
@@ -365,6 +391,60 @@ fn activate_sheet_payload(
         }),
         FilterItemPayload::HelpEntry { .. } => app.empty_outcome(),
     }
+}
+
+fn infer_sheet_preset_attach_target(
+    app: &App,
+    preset: &SubgraphPreset,
+) -> Option<(NodeId, InPort)> {
+    let project = app.doc.project();
+    let has_audio_exit = preset.exit_port.is_some_and(|(nid, port)| {
+        preset
+            .graph
+            .node(nid)
+            .and_then(|n| out_port_signal(&n.body, port))
+            == Some(SignalKind::Audio)
+    });
+    let has_kit_audio = preset.graph.groups().values().any(|g| {
+        matches!(&g.scope, GroupScope::Kit { zones } if zones.iter().any(|z| {
+            z.nodes.iter().any(|&nid| {
+                preset
+                    .graph
+                    .node(nid)
+                    .and_then(|n| out_port_signal(&n.body, OutPort::Out))
+                    == Some(SignalKind::Audio)
+            })
+        }))
+    });
+    if has_audio_exit || has_kit_audio {
+        let focused_bus = app.nav.focus.as_node().filter(|&nid| {
+            matches!(
+                project.graph.node(nid).map(|n| &n.body),
+                Some(NodeBody::Bus(_))
+            )
+        });
+        return focused_bus
+            .or_else(|| project.graph.master_bus_id())
+            .map(|bus_id| (bus_id, InPort::AudioIn));
+    }
+
+    app.nav
+        .focus
+        .as_node()
+        .zip(preset.exit_port)
+        .and_then(|(dst_id, (exit_nid, exit_port))| {
+            let exit_body = &preset.graph.node(exit_nid)?.body;
+            let dst_body = &project.graph.node(dst_id)?.body;
+            let (_, in_port, _) = infer_best_connection(
+                exit_body,
+                (exit_nid, exit_port),
+                dst_body,
+                dst_id,
+                app.nav.last_sculpted_param,
+            )
+            .ok()?;
+            Some((dst_id, in_port))
+        })
 }
 
 fn execute_colon_command(app: &mut App, raw: &str) -> AppOutcome {

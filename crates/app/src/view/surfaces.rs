@@ -174,10 +174,23 @@ pub(super) fn build_drawer(
                     .collect(),
                 _ => Vec::new(),
             };
+            let is_audio_node =
+                crate::cluster::body_domain(&node.body) == cadence_core::graph::SignalKind::Audio;
+            let live_waveform = if is_audio_node
+                && (telemetry.audition_active
+                    || app.transport.audition_node.is_some()
+                    || telemetry.playing)
+            {
+                telemetry.master_waveform.clone()
+            } else {
+                Vec::new()
+            };
             Some(LeafDrawerView::Curve(CurveDrawerView {
                 node_id: nid,
                 title: node.name.clone(),
                 curve_samples,
+                live_waveform,
+                audition_active: telemetry.audition_active || app.transport.audition_node.is_some(),
                 points,
                 selected_point: app.leaf.selected_point,
             }))
@@ -511,6 +524,8 @@ fn build_sheet_preview(
             SheetPreviewView::AudioDiag(AudioDiagCard {
                 out_peak: telemetry.master_peak,
                 in_peak: telemetry.input.peak,
+                out_waveform: telemetry.master_waveform.clone(),
+                in_waveform: telemetry.input_waveform.clone(),
                 callback_ms: telemetry.health.buffer_latency_ms(sr),
                 round_trip_ms: telemetry.input.round_trip_latency_ms(
                     telemetry.health,

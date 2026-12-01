@@ -1,7 +1,7 @@
 //! Right-pane `SheetPreviewView` diagnostic and context cards (`45%` width of `SheetView`):
 //! `Waveform`, `SubgraphCard`, `AudioDiag`, `MidiMonitor`, `ThemePreview`, and `HelpDoc`.
 
-use crate::canvas::waveform::draw_waveform_peaks_box;
+use crate::canvas::waveform::{draw_oscilloscope_box, draw_waveform_peaks_box};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::{
@@ -233,7 +233,19 @@ fn draw_audio_diag_preview(dl: &mut DisplayList, rect: Rect, card: &AudioDiagCar
         );
     }
 
-    let diag_y = meter_card.bottom() + 12.0;
+    let mut diag_y = meter_card.bottom() + 10.0;
+    if card.out_waveform.len() >= 8 && rect.bottom() - diag_y > 190.0 {
+        let scope_rect = Rect::new(rect.x, diag_y, rect.w, 54.0);
+        draw_oscilloscope_box(
+            dl,
+            scope_rect,
+            &card.out_waveform,
+            1.6,
+            theme.accent.playhead,
+            theme,
+        );
+        diag_y = scope_rect.bottom() + 10.0;
+    }
     let diag_card = Rect::new(rect.x, diag_y, rect.w, (rect.bottom() - diag_y).max(0.0));
     draw_card_frame(dl, diag_card, CardFrameSpec::elevated(theme), theme);
     let cb_str = card

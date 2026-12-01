@@ -2,6 +2,7 @@
 //! (`Filter`, `Eq`, `Drive`, `Env`, `Curve`) plus interactive `CurvePointView` breakpoints.
 
 use crate::canvas::piano_roll::draw_drawer_shell;
+use crate::canvas::waveform::draw_oscilloscope_trace;
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::{draw_mono_text, draw_pill, measure_pill_width, PillStyle};
@@ -38,6 +39,12 @@ pub fn draw_curve_drawer(
             pt.value,
             shape_badge(pt.shape)
         )
+    } else if cv.live_waveform.len() >= 8 {
+        if cv.audition_active {
+            "DSP Transfer · Live Audition Scope".into()
+        } else {
+            "DSP Transfer · Live Output Scope".into()
+        }
     } else {
         "Analytical DSP Transfer Response".into()
     };
@@ -110,6 +117,23 @@ pub fn draw_curve_drawer(
             accent,
             theme.glow.scope,
             Some((inner_plot.bottom(), 0.22)),
+        );
+    }
+
+    if cv.live_waveform.len() >= 8 {
+        let scope_col = if cv.audition_active {
+            theme.accent.audition
+        } else {
+            theme.accent.playhead
+        };
+        draw_oscilloscope_trace(
+            dl,
+            inner_plot,
+            &cv.live_waveform,
+            1.7,
+            scope_col,
+            Some(0.10),
+            theme,
         );
     }
 
