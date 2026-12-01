@@ -6,11 +6,11 @@ This specification defines Cadence's external interfaces and on-disk contracts: 
 
 ---
 
-## 1. Graph Document Schema, `serde` Quarantine & Unified JSONL Host Protocol
+## 1. Graph Document Schema, Strong Typing & Unified JSONL Host Protocol
 
-### `serde` Quarantine & Project Graph Schema (`crates/core/src/store/`)
+### Strong Internal Types & Project Graph Schema (`crates/core/src/store/`)
 
-`serde::Serialize` and `serde::Deserialize` are strictly quarantined to `cadence-core::store` (project, preset, config, and take persistence) and `src/host/protocol.rs` (host wire JSON). Internal domain operations, `ParamSpec`s, `WorkspaceView`, and `cadence-gui` carry zero serialization bounds.
+All internal crate boundaries pass strongly typed Rust structs and enums — never untyped `serde_json::Value` payloads, stringly-typed target paths, or ad-hoc JSON round-trips. Deriving `Serialize`/`Deserialize` on domain types (and using `serde` for persistence, host protocols, presets, configs, or structured parameter/value parsing) is welcome wherever strong types are preserved.
 
 Saved `.cadence` / `project.json` documents use strict deserialization (`#[serde(deny_unknown_fields)]`):
 - **Top-level fields:** `version: 1`, `meta` (`title`, `bpm`, `time_signature`, `root_midi`, `scale`, `swing`, `end_rule`), `start_section: NodeId`, and `graph: ProjectGraph` (`nodes`, `wires`, `groups`).
