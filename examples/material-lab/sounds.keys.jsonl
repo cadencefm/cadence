@@ -1,2 +1,2 @@
-{"keys":["g","b","Esc"],"label":"Open Preset Browser Sheet and return to graph"}
-{"keys":["g","s","Esc"],"label":"Open Sample Browser Sheet and cancel cleanly"}
+{"keys":["g","s","Esc"],"label":"Open Sample & Preset Browser Sheet and cancel cleanly"}
+{"keys":["g","b","o"],"label":"Open Console Strip Drawer and toggle it closed"}

@@ -30,6 +30,6 @@ cargo run --release -- --project examples/shared-ground/project.json \
 | **Local groove preservation** | `Kick Groove` applies an explicit `TransformOp::Swing { amount: 0.16 }` stage, keeping its swung 909 pocket even when `Chorus` switches the section feel to straight (`0.0`). |
 | **Selective `SidechainTrig` ducking** | `Kick Groove`, `Hat Shimmer`, and `Clap Backbeat` all trigger the shared `TR-909 Kit` (`GroupScope::Kit` with hi-hat choke group `1`), while `Kick Groove` alone connects to `Music` (`InPort::SidechainTrig`) so hats and claps never falsely pump the mix. |
 
-Once open, press **`g` `r`** to inspect the `VoltaPass` / `LoopBack` arc on the **Score Ribbon**, **`g` `g`** to walk wires in the **Compass Cluster**, **`o`** to open any **Leaf Drawer**, or **`;`** to perform live in the **Jam HUD**.
+Once open, press **`c`** (**Cue radial**) or **`g`** (**Go & Surfaces** / section jump) to inspect the `VoltaPass` / `LoopBack` arc on the **Score Ribbon**, **`h` / `j` / `k` / `l`** and **`f`** (**Flash Jump**) to walk wires in the **Compass Cluster**, **`o`** to open any **Leaf Drawer**, or **`;`** to perform live in the **Jam HUD**.
 
 See [LICENSE.md](LICENSE.md).

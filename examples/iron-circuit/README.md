@@ -19,8 +19,8 @@ cargo run --release --example build-iron-circuit
 
 Once open:
 - Press **`Space`** to play from Bar 1, or press **`c`** (**Cue radial**) to jump on bar boundaries between **`Boot`**, **`Circuit`**, **`Acid Line`**, **`Overload`**, **`Voltage Drop`**, and **`Surge & Out`**.
-- Press **`g` `g`** in the **Compass Cluster** to trace the nested `Bus -> Bus` console DAG (`TR-808` + `TR-909` → `Percussion` → `Rhythm` ← `808 Kick` + `Fold Bass`, `Synths` ducked via `SidechainTrig` from `Electro Kick` / `Overload Kick`, plus `Dub Tape`, `PingPong`, and `Room` aux returns).
-- Focus **`TR-808`** or **`TR-909`** and press **`z` `f`** to unfold the kit subgraph or inspect its `SafeTag` `panel_pins`, or press **`o`** (**Leaf Drawer**) on **`Acid Main Cell`** / **`Acid Overload Cell`** to inspect `slide: true` glides, `vel = 1.0` accents, and per-hit cutoff `locks`.
+- Use **`h` / `j` / `k` / `l`** and **`f`** (**Flash Jump**) in the **Compass Cluster** to trace the nested `Bus -> Bus` console DAG (`TR-808` + `TR-909` → `Percussion` → `Rhythm` ← `808 Kick` + `Fold Bass`, `Synths` ducked via `SidechainTrig` from `Electro Kick` / `Overload Kick`, plus `Dub Tape`, `PingPong`, and `Room` aux returns).
+- Focus **`TR-808`** or **`TR-909`** and press **`z` `z`** (**Fold / Unfold Group**) to unfold the kit subgraph or inspect its `SafeTag` `panel_pins`, or press **`o`** (**Leaf Drawer**) on **`Acid Main Cell`** / **`Acid Overload Cell`** to inspect `slide: true` glides, `vel = 1.0` accents, and per-hit cutoff `locks`.
 - Press **`;`** (**Jam HUD**) to play live acid riffs or trigger drum pads directly from the computer keyboard.
 
 ## Musical Structure (6 Sections × 8 Bars = 48 Bars)

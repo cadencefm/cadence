@@ -48,6 +48,6 @@ cargo run --release -- --project examples/fivefold-live/project.json \
 | **`M3 Dub Echo`** | `35%` | `Dotted Echo` (`3/16`) & `Long Echo` (`5/16`) `WireParam` sends and feedback levels |
 | **`M4 Club Glue`** | `40%` | `Master Glue` & `Drum Glue` parallel compression mix + `Master Tape` saturation |
 
-Once open, press **`t` `f`** to follow the playhead, **`t` `v`** to toggle Vamp hold on the active section, **`c`** (**Cue radial**) to jump between sections on bar boundaries, **`;`** (**Jam HUD**) to play live notes, and **`e` `m`** to mute/unmute build layers live.
+Once open, press **`t` `f`** to follow the playhead, **`t` `v`** to toggle Vamp hold on the active section, **`c`** (**Cue radial**) to jump between sections on bar boundaries, **`;`** (**Jam HUD**) to play live notes, and **`m`** to mute/unmute build layers directly on the focused node.
 
 See [LICENSE.md](LICENSE.md).

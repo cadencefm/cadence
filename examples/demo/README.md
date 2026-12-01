@@ -22,9 +22,9 @@ cargo run --release --example build-demo -- --analyze
 
 Once open on the Unified Musical Graph:
 - Press **`Space`** to play from Bar 1, or press **`c`** (**Cue radial**) to jump to **`Intro`**, **`Hook Tease`**, **`Build`**, **`Drop`**, **`Breakdown`**, **`Climax`**, or **`Outro`** on the next bar boundary.
-- Press **`g` `r`** to focus the **Score Ribbon** and inspect the `VoltaPass` / `LoopBack` arc and `Δ` badges, or **`g` `g`** to navigate upstream/downstream neighborhoods in the **Compass Cluster**.
-- Focus any `Notes`, `Curve`, or `Bus` node and press **`o`** (**Leaf Drawer**) to edit piano-roll spans, per-hit `locks`, automation curves, or 32-bit float console faders and GR meters inline.
-- Focus **`M1 Filter Lift`** through **`M6 Gate Pump`** (or press **`:`** to jump to any `Macro` by name) and use **`e`** (**Edit radial**) or **`a`** (**Modulate radial**) to ride multi-target macro fan-outs in real time.
+- Use **`h` / `j` / `k` / `l`** to roam the **Compass Cluster** (**`Enter`** recenters on the focused satellite, **`f`** / **`f` `f`** invokes **Flash Jump**), or press **`g`** (**Go & Surfaces radial**) plus a section tag to jump directly to any `Section` node on the **Score Ribbon**.
+- Focus any `Notes`, `Curve`, or `Bus` node and press **`o`** (**Leaf Drawer**) to edit piano-roll spans, per-hit `locks`, automation curves, or 32-bit float console faders and GR meters inline (or press **`g` `b`** for the **Console Strip Drawer**).
+- Press **`g` `m`** to open the **Macros Sheet**, or focus **`M1 Filter Lift`** through **`M6 Gate Pump`** and use **`e`** (**Sculpt radial**) or **`W`** (**Parameter Bind**) to ride and wire multi-target macro fan-outs in real time.
 - Press **`;`** to toggle the **Jam HUD** and play chromatic or scale-degree melodies (`/` cycles chord voicings) into the focused `Poly` or `Kit` group.
 
 ## Score Roadmap (7 Section Nodes · 8 Unrolled Spans = 64 Bars)

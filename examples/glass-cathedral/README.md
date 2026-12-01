@@ -19,7 +19,7 @@ cargo run --release --example build-glass-cathedral -- --analyze
 
 Once open:
 - Press **`Space`** to play from Bar 1, or press **`c`** (**Cue radial**) to cue **`Nave`**, **`Refraction`** (`5/4`), **`Resonance`** (`5/4`), or **`Stillness`** (`4/4`) on the next bar boundary.
-- Press **`g` `g`** in the **Compass Cluster** on **`Glass Marimba`** or **`Crystal Chimes`** to inspect the cross-port wiring: pitched `Follow` streams feed `PitchCv` while coprime `Euclidean(5, 11)` and `Euclidean(7, 16)` generators fire `TrigIn` independently!
+- Use **`h` / `j` / `k` / `l`** and **`Enter`** (or **`f`** **Flash Jump**) in the **Compass Cluster** on **`Glass Marimba`** or **`Crystal Chimes`** to inspect the cross-port wiring: pitched `Follow` streams feed `PitchCv` while coprime `Euclidean(5, 11)` and `Euclidean(7, 16)` generators fire `TrigIn` independently!
 - Press **`o`** (**Leaf Drawer**) on **`Cathedral Harmony`**, **`Tap`**, **`Cathedral`**, or **`Master`** to inspect harmonic curves and studio bus metering, or press **`;`** (**Jam HUD**) to play live Dorian modal voicings into the cathedral vault.
 
 ## Musical Structure (4 Sections = 32 Bars / 544 Steps)

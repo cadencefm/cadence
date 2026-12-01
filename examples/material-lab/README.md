@@ -32,10 +32,10 @@ cargo run --release -- --project examples/material-lab/project.json \
 | Session | What it exercises |
 | --- | --- |
 | [build.jsonl](build.jsonl) | Builds *Signal Garden* from `--empty` using typed `cadence_app::Action` requests (`--script`) |
-| [authoring.keys.jsonl](authoring.keys.jsonl) | Exercises the **`f`** Add Node radial, **`g` `,`** Project Settings Sheet, and **`o`** Leaf Drawer (starts `--empty`) |
-| [sounds.keys.jsonl](sounds.keys.jsonl) | Opens and cancels the **`g` `b`** Preset Browser Sheet and **`g` `s`** Sample Browser Sheet cleanly (starts `--empty`) |
+| [authoring.keys.jsonl](authoring.keys.jsonl) | Exercises the **`a` `j`** Attach Sector radial, **`g` `,`** App Settings Sheet, and **`o`** Leaf Drawer toggle (starts `--empty`) |
+| [sounds.keys.jsonl](sounds.keys.jsonl) | Opens and closes the **`g` `s`** Sample & Preset Browser Sheet and **`g` `b`** Console Strip Drawer cleanly (starts `--empty`) |
 | [transport.keys.jsonl](transport.keys.jsonl) | Toggles Playhead Follow (**`t` `f`**) and Vamp (**`t` `v`**) via the **`t`** Transport radial, advances 2 bars, and returns to start |
-| [deck.keys.jsonl](deck.keys.jsonl) | Moves focus between the **Score Ribbon** (**`g` `r`**), **Leaf Drawer** (**`o`**), and **Compass Cluster** (**`g` `g`**) |
+| [surfaces.keys.jsonl](surfaces.keys.jsonl) | Jumps to `§ Tail` via **`g` `t`** to open its Ensemble Stave Leaf Drawer (**`o`**), then returns to `§ Garden` (**`g` `g`**) and closes the drawer |
 | [performance.keys.jsonl](performance.keys.jsonl) | Opens the **Jam HUD** (**`;`**), latches `Triad` voicings (**`/`**), edits a `Harmony` `CurvePoint`, and undoes cleanly (**`u`**) |
 
 See [LICENSE.md](LICENSE.md).
