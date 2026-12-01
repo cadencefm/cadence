@@ -377,7 +377,7 @@ fn eval_sampler_frame_at_step(
     let semis = f64::from(i16::from(midi_note) - i16::from(sm.root_midi))
         + f64::from(sm.coarse_semitones)
         + f64::from(sm.fine_cents) / 100.0;
-    let ratio = (semis / 12.0).exp2();
+    let ratio = cadence_core::dsp::semitones_to_ratio_f64(semis);
     let dt_sec = dt_steps * step_seconds_at_bpm(bpm);
     let adv_frames = (dt_sec * f64::from(sample_sr.max(8_000)) * ratio).floor() as usize;
     let start = sm.sample_start.min(total_frames.saturating_sub(1));

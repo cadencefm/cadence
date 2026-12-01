@@ -717,4 +717,189 @@ mod tests {
         );
         assert_eq!(lines[3]["quit"], true);
     }
+
+    #[test]
+    fn execute_listen_bars_slices_mixed_meter_and_tempo_bars_via_bar_map() {
+        use cadence_core::graph::{
+            InPort, NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, Project, ScoreEdge,
+            ScoreTransition, SectionSpec, WirePayload,
+        };
+        use cadence_core::music::TimeSignature;
+        use cadence_core::rack::{EnvModule, TriggerMode, VcaModule, VcoModule, Waveform};
+
+        let dir = tempfile::tempdir().unwrap();
+        let ear_path = dir.path().join("mixed.wav");
+
+        let mut p = Project::new("Mixed Meter");
+        let sec1 = p.start_section;
+        if let Some(NodeBody::Section(sec)) = p.graph.node_mut(sec1).map(|n| &mut n.body) {
+            sec.bars = 1;
+            sec.bpm = Some(180.0);
+            sec.time_signature = Some(TimeSignature::new(3, 4).unwrap());
+        }
+        let sec2 = p
+            .graph
+            .insert_node(
+                "Bar Two",
+                NodeBody::Section(SectionSpec {
+                    bars: 1,
+                    bpm: Some(90.0),
+                    time_signature: Some(TimeSignature::new(5, 4).unwrap()),
+                    ..SectionSpec::default()
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (sec1, OutPort::Out),
+                (sec2, InPort::ScoreIn),
+                WirePayload::Score(ScoreEdge {
+                    transition: ScoreTransition::Next,
+                    pickup_steps: 0,
+                }),
+            )
+            .unwrap();
+
+        let master = p.graph.master_bus_id().unwrap();
+        let vco = p
+            .graph
+            .insert_node(
+                "VCO",
+                NodeBody::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    ..VcoModule::default()
+                }),
+            )
+            .unwrap();
+        let env = p
+            .graph
+            .insert_node(
+                "Env",
+                NodeBody::Env(EnvModule {
+                    attack_ms: 1.0,
+                    decay_ms: 120.0,
+                    sustain: 0.6,
+                    release_ms: 40.0,
+                    trigger_mode: TriggerMode::Gate,
+                    ..EnvModule::default()
+                }),
+            )
+            .unwrap();
+        let vca = p
+            .graph
+            .insert_node(
+                "VCA",
+                NodeBody::Vca(VcaModule {
+                    gain: 0.7,
+                    ..VcaModule::default()
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (vca, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (env, OutPort::Out),
+                (vca, InPort::Cv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vca, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+
+        let notes = p
+            .graph
+            .insert_node(
+                "Phrase",
+                NodeBody::Notes(NotesSpec {
+                    length_steps: 20,
+                    events: vec![NoteSpan {
+                        gate: 8.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Midi(69))
+                    }],
+                    ..NotesSpec::default()
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (notes, OutPort::Out),
+                (vco, InPort::PitchCv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (notes, OutPort::Out),
+                (env, InPort::TrigIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        // Activate `notes` strictly in Bar 2 (`sec2`); Bar 1 (`sec1`) is silent.
+        p.graph
+            .connect_wire(
+                (sec2, OutPort::Activate),
+                (notes, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+
+        let mut app = App::from_project(p, Arc::new(MemoryHostIo::default()));
+        let mut runtime_state = EngineRuntimeState::default();
+        let mut ctx = HostRequestContext {
+            audio: None,
+            runtime_state: &mut runtime_state,
+            default_ear_path: ear_path.clone(),
+            default_eye_path: dir.path().join("eye.png"),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let mut hooks = HeadlessOutcomeHooks;
+        let out = execute_host_request(
+            &mut app,
+            HostRequest {
+                id: Some(serde_json::json!(1)),
+                listen: Some(ListenRequest::Bars {
+                    start_bar: 1,
+                    end_bar: 3,
+                    solo: Vec::new(),
+                    sample_rate: 24_000,
+                    out_path: Some(ear_path),
+                }),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::Immediate {
+            response, failed, ..
+        } = out
+        else {
+            panic!("expected immediate listen bars response");
+        };
+        assert!(!failed);
+        let bars = response["listen"]["bars"].as_array().unwrap();
+        assert_eq!(bars.len(), 2);
+        let bar1_peak_db = bars[0]["peak_db"].as_f64().unwrap();
+        let bar2_peak_db = bars[1]["peak_db"].as_f64().unwrap();
+        assert!(
+            bar1_peak_db <= -110.0,
+            "silent 3/4@180bpm bar 1 must not absorb bar 2 audio, got {bar1_peak_db} dB"
+        );
+        assert!(
+            bar2_peak_db > -24.0,
+            "5/4@90bpm bar 2 must contain the synth note, got {bar2_peak_db} dB"
+        );
+    }
 }

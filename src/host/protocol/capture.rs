@@ -409,11 +409,28 @@ pub(super) fn execute_listen_bars(
     let wav_stats = write_stereo_wav_16bit(&out_path, sample_rate, &f32_frames, true)?;
 
     let total_frames = f32_frames.len();
+    let base_frame = plan
+        .timeline
+        .bar_map
+        .step_to_frame(start_step as f64, sample_rate);
     let mut per_bar = Vec::with_capacity(bar_count as usize);
     let mut any_bar_clipped = false;
     for idx in 0..bar_count as usize {
-        let from = (idx * total_frames) / bar_count as usize;
-        let to = ((idx + 1) * total_frames) / bar_count as usize;
+        let bar_idx = (start_bar - 1) as usize + idx;
+        let bar_start_step = plan.timeline.bar_map.bar_start(bar_idx);
+        let bar_end_step = plan.timeline.bar_map.bar_end(bar_idx);
+        let from = (plan
+            .timeline
+            .bar_map
+            .step_to_frame(bar_start_step as f64, sample_rate)
+            .saturating_sub(base_frame) as usize)
+            .min(total_frames);
+        let to = (plan
+            .timeline
+            .bar_map
+            .step_to_frame(bar_end_step as f64, sample_rate)
+            .saturating_sub(base_frame) as usize)
+            .clamp(from, total_frames);
         let slice = &f32_frames[from..to];
         let mut bar_peak = 0.0_f64;
         let mut bar_sq = 0.0_f64;

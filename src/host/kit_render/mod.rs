@@ -9,7 +9,7 @@
 mod extract;
 
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::dsp::hann_fade_out;
+use cadence_core::dsp::{db_to_lin, hann_fade_out};
 use cadence_core::graph::{
     save_preset, GroupScope, InPort, KitZoneSpec, NodeBody, NodeId, OutPort, ParamId, ProjectGraph,
     SafeTag, SubgraphPreset, WirePayload, MAX_MACRO_PINS, SUBGRAPH_PRESET_VERSION,
@@ -23,8 +23,8 @@ use extract::{
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-/// -72 dBFS linear threshold for trailing silence trimming (`10^(-72/20)`).
-const TAIL_THRESHOLD: f32 = 0.000_251_188_64;
+/// Trailing silence trim floor in dBFS (`db_to_lin(TAIL_THRESHOLD_DBFS)`).
+const TAIL_THRESHOLD_DBFS: f32 = -72.0;
 /// Smooth half-cosine fade-out duration at the trimmed tail end (milliseconds).
 const TAIL_FADE_MS: f64 = 2.0;
 /// Stereo difference below which a voice is written as a compact mono WAV.
@@ -44,6 +44,7 @@ pub struct KitRenderOptions<'a> {
     pub kit_name_override: Option<&'a str>,
     pub sample_rate: u32,
     pub extra_sample_dirs: &'a [PathBuf],
+    pub sample_roots_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -253,6 +254,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
         let fade_frames =
             ((opts.sample_rate as f64 * TAIL_FADE_MS / 1000.0).round() as usize).max(16);
+        let tail_threshold = db_to_lin(TAIL_THRESHOLD_DBFS);
 
         let mut baked_graph = ProjectGraph::new();
         let mut baked_zones = Vec::with_capacity(pads.len());
@@ -267,6 +269,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 pad,
                 opts.source_project,
                 opts.extra_sample_dirs,
+                opts.sample_roots_only,
                 opts.sample_rate,
             )?;
 
@@ -282,7 +285,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 })?;
             let last_audible = frames
                 .iter()
-                .rposition(|f| f[0].abs().max(f[1].abs()) > TAIL_THRESHOLD)
+                .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
                 .unwrap_or(onset);
             let end = (last_audible + 1 + fade_frames).min(frames.len());
             ensure!(
@@ -532,10 +535,19 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         })?;
         let kit_slug = slugify_voice(&kit_name);
         voice_presets.reserve(pads.len());
+        let mut used_filenames = BTreeSet::new();
 
         for (idx, pad) in pads.iter().enumerate() {
             let preset_name = truncate_printable(&format!("{kit_name} {}", pad.name), 80, "Drum");
-            let filename = format!("{kit_slug}-{}.json", slugify_voice(&pad.name));
+            let slug = slugify_voice(&pad.name);
+            let base_filename = format!("{kit_slug}-{slug}.json");
+            let filename = if used_filenames.insert(base_filename.clone()) {
+                base_filename
+            } else {
+                let disambiguated = format!("{kit_slug}-{slug}-{}.json", idx + 1);
+                used_filenames.insert(disambiguated.clone());
+                disambiguated
+            };
             let voice_path = out_voices_dir.join(filename);
             let mut voice_preset = pad.preset.clone();
             voice_preset.name = preset_name.clone();
@@ -748,6 +760,7 @@ mod tests {
             kit_name_override: None,
             sample_rate: 24_000,
             extra_sample_dirs: &[],
+            sample_roots_only: false,
         })
         .unwrap();
 
@@ -781,5 +794,119 @@ mod tests {
             assert_eq!(loaded.version, SUBGRAPH_PRESET_VERSION);
             assert_eq!(loaded.category.as_deref(), Some("Drum"));
         }
+    }
+
+    #[test]
+    fn render_kit_disambiguates_colliding_voice_preset_slugs_and_honors_sample_roots_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_dir = dir.path().join("explicit-samples");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        let wav_path = root_dir.join("hit.wav");
+        let pulse: Vec<f32> = (0..256).map(|i| ((i as f32) * 0.25).sin() * 0.5).collect();
+        write_wav_with_metadata(
+            &wav_path,
+            &pulse,
+            None,
+            24_000,
+            &SampleMetadata {
+                root_midi: 38,
+                has_root: true,
+                ..SampleMetadata::default()
+            },
+        )
+        .unwrap();
+
+        let mut g = ProjectGraph::new();
+        let mut zones = Vec::new();
+        let mut members = BTreeSet::new();
+        let mut first_smp = None;
+        let mut first_vca = None;
+        for (pad_name, midi) in [("Perc!", 38u8), ("Perc?", 39u8)] {
+            let smp = g
+                .insert_node(
+                    pad_name,
+                    NodeBody::Sampler(SamplerModule {
+                        path: Some("hit.wav".into()),
+                        root_midi: midi,
+                        one_shot: true,
+                        ..SamplerModule::default()
+                    }),
+                )
+                .unwrap();
+            let vca = g
+                .insert_node(
+                    format!("{pad_name} VCA"),
+                    NodeBody::Vca(VcaModule::default()),
+                )
+                .unwrap();
+            g.connect_wire(
+                (smp, OutPort::Out),
+                (vca, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+            first_smp.get_or_insert(smp);
+            first_vca.get_or_insert(vca);
+            let pad_nodes = BTreeSet::from([smp, vca]);
+            members.extend(pad_nodes.iter().copied());
+            zones.push(KitZoneSpec::single_pad(pad_name, midi, pad_nodes));
+        }
+        g.create_group("Twin Kit", GroupScope::Kit { zones }, members)
+            .unwrap();
+        let src_path = dir.path().join("twin-kit.json");
+        save_preset(
+            &src_path,
+            &SubgraphPreset {
+                version: SUBGRAPH_PRESET_VERSION,
+                name: "Twin Kit".into(),
+                category: Some("Kit".into()),
+                graph: g,
+                entry_port: first_smp.map(|n| (n, InPort::TrigIn)),
+                exit_port: first_vca.map(|n| (n, OutPort::Out)),
+            },
+        )
+        .unwrap();
+
+        let out_samples = dir.path().join("factory-samples").join("twin");
+        let out_preset = dir.path().join("presets").join("kits").join("twin.json");
+        let out_voices = dir.path().join("presets").join("drums");
+
+        // With `sample_roots_only: true` and empty roots, `hit.wav` outside source dir fails.
+        assert!(render_kit(&KitRenderOptions {
+            source_project: &src_path,
+            out_samples: Some(&out_samples),
+            out_preset: Some(&out_preset),
+            out_synth_preset: None,
+            out_voices_dir: Some(&out_voices),
+            kit_name_override: None,
+            sample_rate: 24_000,
+            extra_sample_dirs: &[],
+            sample_roots_only: true,
+        })
+        .is_err());
+
+        // With explicit `root_dir`, both colliding slugs export distinct voice preset files.
+        let summary = render_kit(&KitRenderOptions {
+            source_project: &src_path,
+            out_samples: Some(&out_samples),
+            out_preset: Some(&out_preset),
+            out_synth_preset: None,
+            out_voices_dir: Some(&out_voices),
+            kit_name_override: None,
+            sample_rate: 24_000,
+            extra_sample_dirs: std::slice::from_ref(&root_dir),
+            sample_roots_only: true,
+        })
+        .unwrap();
+        assert_eq!(summary.voice_presets.len(), 2);
+        assert_ne!(summary.voice_presets[0].path, summary.voice_presets[1].path);
+        assert!(summary.voice_presets[0]
+            .path
+            .ends_with("twin-kit-perc.json"));
+        assert!(summary.voice_presets[1]
+            .path
+            .ends_with("twin-kit-perc-2.json"));
+        assert!(summary.voice_presets[0].path.is_file());
+        assert!(summary.voice_presets[1].path.is_file());
     }
 }

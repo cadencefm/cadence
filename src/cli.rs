@@ -382,6 +382,11 @@ pub(crate) fn has_top_level_session_flags(args: &Args) -> bool {
         || !args.preset_dir.is_empty()
         || args.sample_roots_only
         || args.render_kit.is_some()
+        || args.out_samples.is_some()
+        || args.out_preset.is_some()
+        || args.out_synth_preset.is_some()
+        || args.out_voices_dir.is_some()
+        || args.kit_name.is_some()
         || args.silent
         || args.theme.is_some()
         || args.no_follow
@@ -390,10 +395,13 @@ pub(crate) fn has_top_level_session_flags(args: &Args) -> bool {
         || args.buffer_size.is_some()
         || args.render.is_some()
         || args.stems.is_some()
+        || args.render_report.is_some()
         || args.bars.is_some()
         || args.record_take.is_some()
         || args.replay_take.is_some()
         || args.take.is_some()
+        || args.take_tail_bars != 2
+        || args.sample_rate != 48_000
         || args.write_demo.is_some()
         || args.script.is_some()
         || args.key_script.is_some()
@@ -406,6 +414,27 @@ pub(crate) fn has_top_level_session_flags(args: &Args) -> bool {
         || args.midi_in.is_some()
         || args.midi_out.is_some()
         || args.list_midi
+}
+
+pub(crate) fn validate_args(args: &Args) -> Result<()> {
+    if let Some(bars) = args.bars {
+        ensure!(
+            args.render.is_some() || args.stems.is_some(),
+            "--bars requires --render or --stems"
+        );
+        ensure!(bars >= 1, "--bars must be at least 1");
+    }
+    if let Some(frames) = args.buffer_size {
+        ensure!(
+            (cadence_core::runtime::MIN_AUDIO_BUFFER_FRAMES
+                ..=cadence_core::runtime::MAX_AUDIO_BUFFER_FRAMES)
+                .contains(&frames),
+            "--buffer-size must be between {} and {} frames",
+            cadence_core::runtime::MIN_AUDIO_BUFFER_FRAMES,
+            cadence_core::runtime::MAX_AUDIO_BUFFER_FRAMES
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
@@ -637,6 +666,60 @@ mod tests {
                 err.exit_code(),
                 2,
                 "expected clap conflict exit code 2 for {bad_args:?}, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_args_rejects_zero_bars_and_session_flag_detector_covers_all_options() {
+        let zero_render =
+            Args::try_parse_from(["cadence", "--render", "out.wav", "--bars", "0"]).unwrap();
+        assert!(validate_args(&zero_render)
+            .unwrap_err()
+            .to_string()
+            .contains("--bars must be at least 1"));
+
+        let orphan_bars = Args::try_parse_from(["cadence", "--bars", "4"]).unwrap();
+        assert!(validate_args(&orphan_bars)
+            .unwrap_err()
+            .to_string()
+            .contains("--bars requires --render or --stems"));
+
+        let valid_render =
+            Args::try_parse_from(["cadence", "--render", "out.wav", "--bars", "2"]).unwrap();
+        validate_args(&valid_render).unwrap();
+
+        let bare = Args::try_parse_from(["cadence"]).unwrap();
+        assert!(!has_top_level_session_flags(&bare));
+
+        for flag_set in [
+            vec!["cadence", "--sample-rate", "24000"],
+            vec!["cadence", "--take-tail-bars", "4"],
+            vec![
+                "cadence",
+                "--render",
+                "out.wav",
+                "--render-report",
+                "rep.json",
+            ],
+            vec![
+                "cadence",
+                "--render-kit",
+                "src.json",
+                "--out-samples",
+                "s",
+                "--out-preset",
+                "p.json",
+                "--out-voices-dir",
+                "v",
+                "--kit-name",
+                "Demo",
+            ],
+        ] {
+            let parsed = Args::try_parse_from(&flag_set).unwrap();
+            assert!(
+                has_top_level_session_flags(&parsed),
+                "expected has_top_level_session_flags == true for {flag_set:?}"
             );
         }
     }

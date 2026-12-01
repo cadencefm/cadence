@@ -30,6 +30,18 @@ fn default_headless_eye_path() -> PathBuf {
     std::env::temp_dir().join(format!("cadence-eye-{}.png", std::process::id()))
 }
 
+struct HeadlessTempGuard {
+    ear_path: PathBuf,
+    eye_path: PathBuf,
+}
+
+impl Drop for HeadlessTempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.ear_path);
+        let _ = std::fs::remove_file(&self.eye_path);
+    }
+}
+
 /// Read requests from `input` until it ends (or receives `quit`), writing one JSON
 /// response per line to `stdout`. Successful requests stay applied when a later one fails.
 pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
@@ -49,8 +61,12 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
     engine: Option<&mut AudioRuntime>,
     record_take: Option<&Path>,
 ) -> Result<()> {
-    let default_ear = default_headless_ear_path();
-    let default_eye = default_headless_eye_path();
+    let temp_guard = HeadlessTempGuard {
+        ear_path: default_headless_ear_path(),
+        eye_path: default_headless_eye_path(),
+    };
+    let default_ear = temp_guard.ear_path.clone();
+    let default_eye = temp_guard.eye_path.clone();
     let tap_busy = Arc::new(AtomicBool::new(false));
     let mut runtime_state = EngineRuntimeState::default();
     if let Some(take_path) = record_take {

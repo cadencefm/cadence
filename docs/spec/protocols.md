@@ -87,9 +87,9 @@ Launching the GUI with `--ctl [<SOCK>]` binds a local Unix domain control socket
 - **`cadence_state`** (`{ compact?: boolean }` — default `true`): inspect live `StateReport` and `revision`.
 - **`cadence_meters`** (`{}`): fetch real-time `Bus` peaks/headroom/clip flags, Compressor/Limiter gain reduction, `master` levels, transport, and audio health.
 - **`cadence_keys`** (`{ keys: KeySequence, expected_revision?: integer, full?: boolean }`): send zero-delimiter strokes, chords, literal text runs, or sustained `press`/`repeat`/`release` events.
-- **`cadence_screenshot`** (`{ out_path?: string, width?: integer, height?: integer, include_image?: boolean }`): render the live `WorkspaceView` to PNG offscreen and return structured JSON metadata plus an inline base64 `image/png` content block (`include_image` defaults to `true`).
+- **`cadence_screenshot`** (`{ out_path?: string, width?: integer, height?: integer, include_image?: boolean }`): render the live `WorkspaceView` to PNG offscreen and return structured JSON metadata plus an inline base64 `image/png` content block when within `16 MiB` (`include_image` defaults to `true`; files exceeding `16 MiB` return `inline_media_omitted: true` in metadata so callers read `path` from disk).
 - **`cadence_action`** (`{ action: Action, expected_revision?: integer, compact?: boolean }`): execute any typed `cadence_app::Action` JSON object (e.g. `{"op": "set_play", "playing": true}`) with optional `expected_revision` guard.
-- **`cadence_listen`** (`{ mode: "bars" | "live", start_bar?: integer, end_bar?: integer, solo?: string[], seconds?: number, sample_rate?: integer, out_path?: string, include_audio?: boolean }`): capture 16-bit stereo WAV and return structured JSON telemetry plus an inline base64 `audio/wav` content block (`include_audio` defaults to `true`, up to `16 MiB`).
+- **`cadence_listen`** (`{ mode: "bars" | "live", start_bar?: integer, end_bar?: integer, solo?: string[], seconds?: number, sample_rate?: integer, out_path?: string, include_audio?: boolean }`): capture 16-bit stereo WAV and return structured JSON telemetry plus an inline base64 `audio/wav` content block when within `16 MiB` (`include_audio` defaults to `true`; files exceeding `16 MiB` return `inline_media_omitted: true` in metadata so callers read `path` from disk).
 
 ---
 
@@ -202,7 +202,7 @@ cadence --render-kit presets/kits/electro-synth.json \
 
 For each pad/zone of the source `SubgraphPreset` (`cadence_core::graph::load_preset`, or a `cadence_core::graph::Project`):
 1. Renders the isolated pad in 32-bit float via `compile_audition_score` + `render_schedule_f32` (or `render_graph_project_f32` when rendering a soloed `Project` with arranged events), rejecting silent or clipped voices.
-2. Trims leading silence at `ONSET_THRESHOLD = 1e-6`, trims trailing silence at `TAIL_THRESHOLD = -72 dBFS` (`0.00025118864`) plus a `TAIL_FADE_MS = 2.0 ms` half-cosine fade-out (`dsp::hann_fade_out`), and writes compact mono WAVs when `|L - R| < MONO_EPSILON = 1e-5`.
+2. Trims leading silence at `ONSET_THRESHOLD = 1e-6`, trims trailing silence at `TAIL_THRESHOLD_DBFS = -72.0` (`dsp::db_to_lin(-72.0)`) plus a `TAIL_FADE_MS = 2.0 ms` half-cosine fade-out (`dsp::hann_fade_out`), and writes compact mono WAVs when `|L - R| < MONO_EPSILON = 1e-5`.
 3. Writes each 16-bit PCM WAV atomically via `cadence_core::sampler::write_wav_with_metadata`, embedding both **RIFF `inst`** and **RIFF `smpl`** MIDI root/key/velocity chunks.
 4. Anchors portable sample locators at `factory-samples/...` (or relative to `--out-preset`), constructs `[Sampler -> Vca]` pad sub-graphs inside a folded `GroupScope::Kit` (`KitZoneSpec` per pad, preserving choke groups), and writes validated `SubgraphPreset` JSON (`SUBGRAPH_PRESET_VERSION = 1`), plus optional multi-zone modular synth `GroupScope::Kit` `SubgraphPreset` (`--out-synth-preset`) and per-pad `"Drum"` `SubgraphPreset`s (`--out-voices-dir`).
 

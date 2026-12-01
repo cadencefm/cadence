@@ -532,47 +532,11 @@ fn execute_tool_call(
         }
 
         if include_screenshot_image {
-            if let Some(path_str) = response
-                .get("screenshot")
-                .and_then(|s| s.get("path"))
-                .and_then(Value::as_str)
-            {
-                let bytes =
-                    cadence_core::store::read_bounded(Path::new(path_str), MAX_INLINE_MEDIA_BYTES)
-                        .with_context(|| format!("Reading captured PNG {path_str}"))?;
-                let encoded = encode_base64(&bytes);
-                let meta_text = serde_json::to_string_pretty(&response)
-                    .unwrap_or_else(|_| response.to_string());
-                return Ok(json!({
-                    "content": [
-                        { "type": "text", "text": meta_text },
-                        { "type": "image", "data": encoded, "mimeType": "image/png" }
-                    ],
-                    "isError": false,
-                }));
-            }
+            return attach_inline_media_or_fallback(response, "screenshot", "image", "image/png");
         }
 
         if include_listen_audio {
-            if let Some(path_str) = response
-                .get("listen")
-                .and_then(|l| l.get("path"))
-                .and_then(Value::as_str)
-            {
-                let bytes =
-                    cadence_core::store::read_bounded(Path::new(path_str), MAX_INLINE_MEDIA_BYTES)
-                        .with_context(|| format!("Reading captured WAV {path_str}"))?;
-                let encoded = encode_base64(&bytes);
-                let meta_text = serde_json::to_string_pretty(&response)
-                    .unwrap_or_else(|_| response.to_string());
-                return Ok(json!({
-                    "content": [
-                        { "type": "text", "text": meta_text },
-                        { "type": "audio", "data": encoded, "mimeType": "audio/wav" }
-                    ],
-                    "isError": false,
-                }));
-            }
+            return attach_inline_media_or_fallback(response, "listen", "audio", "audio/wav");
         }
 
         Ok(tool_text_ok(&response))
@@ -581,6 +545,69 @@ fn execute_tool_call(
     match result {
         Ok(val) => val,
         Err(err) => tool_error(format!("{err:#}")),
+    }
+}
+
+/// Attach an inline base64 media content block (`image/png` or `audio/wav`) when the
+/// captured file fits within [`MAX_INLINE_MEDIA_BYTES`]; otherwise omit the inline
+/// payload cleanly (`inline_media_omitted: true`) and return `tool_text_ok` so callers
+/// can read `path` from disk without failing valid large captures.
+fn attach_inline_media_or_fallback(
+    mut response: Value,
+    section_key: &str,
+    media_type: &str,
+    mime_type: &str,
+) -> Result<Value> {
+    let Some(path_str) = response
+        .get(section_key)
+        .and_then(|s| s.get("path"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Ok(tool_text_ok(&response));
+    };
+    let path = Path::new(&path_str);
+    let file_len = std::fs::metadata(path)
+        .with_context(|| format!("Inspecting captured {media_type} {path_str}"))?
+        .len();
+    if file_len > MAX_INLINE_MEDIA_BYTES {
+        if let Some(section) = response.get_mut(section_key).and_then(Value::as_object_mut) {
+            section.insert("inline_media_omitted".into(), Value::Bool(true));
+            section.insert(
+                "inline_media_max_bytes".into(),
+                json!(MAX_INLINE_MEDIA_BYTES),
+            );
+        }
+        return Ok(tool_text_ok(&response));
+    }
+    match cadence_core::store::read_bounded(path, MAX_INLINE_MEDIA_BYTES) {
+        Ok(bytes) => {
+            let encoded = encode_base64(&bytes);
+            let meta_text =
+                serde_json::to_string_pretty(&response).unwrap_or_else(|_| response.to_string());
+            Ok(json!({
+                "content": [
+                    { "type": "text", "text": meta_text },
+                    { "type": media_type, "data": encoded, "mimeType": mime_type }
+                ],
+                "isError": false,
+            }))
+        }
+        Err(_)
+            if std::fs::metadata(path)
+                .map(|m| m.len() > MAX_INLINE_MEDIA_BYTES)
+                .unwrap_or(false) =>
+        {
+            if let Some(section) = response.get_mut(section_key).and_then(Value::as_object_mut) {
+                section.insert("inline_media_omitted".into(), Value::Bool(true));
+                section.insert(
+                    "inline_media_max_bytes".into(),
+                    json!(MAX_INLINE_MEDIA_BYTES),
+                );
+            }
+            Ok(tool_text_ok(&response))
+        }
+        Err(err) => Err(err).with_context(|| format!("Reading captured {media_type} {path_str}")),
     }
 }
 
@@ -679,5 +706,52 @@ mod tests {
         );
         assert_eq!(lines[3]["id"], 4);
         assert_eq!(lines[3]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn mcp_omits_inline_media_cleanly_when_capture_exceeds_16_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let small_wav = dir.path().join("small.wav");
+        std::fs::write(&small_wav, b"RIFFdemo").unwrap();
+        let inlined = attach_inline_media_or_fallback(
+            json!({
+                "ok": true,
+                "listen": { "mode": "live", "path": small_wav.display().to_string() }
+            }),
+            "listen",
+            "audio",
+            "audio/wav",
+        )
+        .unwrap();
+        assert_eq!(inlined["isError"], false);
+        assert_eq!(inlined["content"].as_array().unwrap().len(), 2);
+        assert_eq!(inlined["content"][1]["type"], "audio");
+        assert_eq!(inlined["content"][1]["mimeType"], "audio/wav");
+
+        let large_wav = dir.path().join("large.wav");
+        let file = std::fs::File::create(&large_wav).unwrap();
+        file.set_len(MAX_INLINE_MEDIA_BYTES + 1).unwrap();
+        drop(file);
+
+        let fallback = attach_inline_media_or_fallback(
+            json!({
+                "ok": true,
+                "listen": { "mode": "live", "path": large_wav.display().to_string() }
+            }),
+            "listen",
+            "audio",
+            "audio/wav",
+        )
+        .unwrap();
+        assert_eq!(fallback["isError"], false);
+        let content = fallback["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "text");
+        let payload: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["listen"]["inline_media_omitted"], true);
+        assert_eq!(
+            payload["listen"]["inline_media_max_bytes"],
+            MAX_INLINE_MEDIA_BYTES
+        );
     }
 }

@@ -11,7 +11,7 @@ use cadence_core::{
 };
 use cadence_engine::audio;
 use clap::Parser;
-use cli::{has_top_level_session_flags, run_ctl_client, Args, Command};
+use cli::{has_top_level_session_flags, run_ctl_client, validate_args, Args, Command};
 use std::{
     fs::File,
     io::{self, BufReader},
@@ -95,19 +95,7 @@ fn run() -> Result<()> {
         }
     }
 
-    if args.bars.is_some() && args.render.is_none() && args.stems.is_none() {
-        bail!("--bars requires --render or --stems");
-    }
-    if let Some(frames) = args.buffer_size {
-        ensure!(
-            (cadence_core::runtime::MIN_AUDIO_BUFFER_FRAMES
-                ..=cadence_core::runtime::MAX_AUDIO_BUFFER_FRAMES)
-                .contains(&frames),
-            "--buffer-size must be between {} and {} frames",
-            cadence_core::runtime::MIN_AUDIO_BUFFER_FRAMES,
-            cadence_core::runtime::MAX_AUDIO_BUFFER_FRAMES
-        );
-    }
+    validate_args(&args)?;
 
     let chosen_project_path = args.project.clone().or_else(|| args.path.clone());
     let project_is_import = chosen_project_path.as_deref().is_some_and(is_rbs_path);
@@ -167,6 +155,7 @@ fn run() -> Result<()> {
             kit_name_override: args.kit_name.as_deref(),
             sample_rate: args.sample_rate,
             extra_sample_dirs: &args.sample_dir,
+            sample_roots_only: args.sample_roots_only,
         })?;
         if let Some(preset_path) = &summary.preset_path {
             println!(
@@ -480,7 +469,7 @@ fn run() -> Result<()> {
                 args.sample_rate,
             )?;
             let bank = host::build_sample_bank_for_plan(&app, &render_plan).bank;
-            let steps = render_plan.timeline.bar_map.bar_start(bars as usize).max(1);
+            let steps = render_plan.timeline.bar_map.bar_start(bars as usize);
             audio::render_schedule_report(
                 &[(0, &render_plan.score)],
                 0,
@@ -515,7 +504,7 @@ fn run() -> Result<()> {
         }
         let bars = args.bars.unwrap_or(plan.timeline.total_bars as u32);
         let stem_steps = if args.bars.is_some() {
-            plan.timeline.bar_map.bar_start(bars as usize).max(1)
+            plan.timeline.bar_map.bar_start(bars as usize)
         } else {
             plan.timeline.total_steps.max(1)
         };

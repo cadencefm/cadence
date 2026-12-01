@@ -309,9 +309,14 @@ pub(super) fn render_pad_stem(
     pad: &SourcePad,
     source_path: &Path,
     extra_sample_dirs: &[PathBuf],
+    sample_roots_only: bool,
     sample_rate: u32,
 ) -> Result<Vec<[f32; 2]>> {
-    let mut library = SampleLibrary::discover(extra_sample_dirs, Some(source_path));
+    let mut library = if sample_roots_only {
+        SampleLibrary::from_roots(extra_sample_dirs, Some(source_path))
+    } else {
+        SampleLibrary::discover(extra_sample_dirs, Some(source_path))
+    };
 
     // When the source is a full `Project` with arranged events driving this voice's nodes,
     // render the soloed project directly via `render_graph_project_f32`; otherwise synthesize
