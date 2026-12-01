@@ -60,7 +60,7 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
                 app.doc.project(),
                 app.nav.center_id,
                 dir,
-                solved.hub.rect.port_anchor(dir),
+                crate::view::RadialAnchor::Cluster(solved.hub.rect.port_anchor(dir)),
             );
         }
         return app.empty_outcome();
@@ -128,11 +128,13 @@ fn route_cluster(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
     let Some(ch) = key.plain_char() else {
         return app.empty_outcome();
     };
-    let anchor = solved
-        .all_cards()
-        .into_iter()
-        .find(|c| c.endpoint == app.nav.focus)
-        .map_or_else(|| solved.hub.rect.center(), |c| c.rect.center());
+    let anchor = crate::view::RadialAnchor::Cluster(
+        solved
+            .all_cards()
+            .into_iter()
+            .find(|c| c.endpoint == app.nav.focus)
+            .map_or_else(|| solved.hub.rect.center(), |c| c.rect.center()),
+    );
 
     match ch {
         ';' => {
@@ -211,20 +213,20 @@ fn route_cluster(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         'g' => {
             app.radial = Some(global_menus::build_go_radial(
                 app.doc.project(),
-                solved.hub.rect.center(),
+                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
             ));
             app.empty_outcome()
         }
         'c' => {
             app.radial = Some(global_menus::build_cue_radial(
                 app.doc.project(),
-                solved.hub.rect.center(),
+                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
             ));
             app.empty_outcome()
         }
         't' => {
             app.radial = Some(global_menus::build_transport_radial(
-                solved.hub.rect.center(),
+                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
             ));
             app.empty_outcome()
         }

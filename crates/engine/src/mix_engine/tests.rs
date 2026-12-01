@@ -1,11 +1,11 @@
 use super::*;
-use cadence_core::material::{InstrumentInstance, Project};
 use cadence_core::mixer::{
     Channel, ChannelKind, ChannelSend, ChorusPatch, DelayPatch, DrivePatch, Duck, EffectDevice,
-    EffectKind, EqPatch, MixerAutomation, MixerBreakpoint, ReverbPatch,
+    EffectKind, EqPatch, Mixer, MixerAutomation, MixerBreakpoint, ReverbPatch,
 };
-use cadence_core::params::ValueMode;
+use cadence_core::music::{EndRule, TimeSignature};
 use cadence_core::rack::RackPatch;
+use cadence_core::score::{ScoreInstrument, ValueMode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -71,31 +71,56 @@ fn close(actual: f32, expected: f32) {
     );
 }
 
+fn score_inst(id: u64, name: &str, channel: u64) -> ScoreInstrument {
+    let mut inst = ScoreInstrument {
+        id,
+        name: name.into(),
+        rack: RackPatch::default_synth(),
+        compiled_zones: Vec::new(),
+        channel,
+    };
+    inst.compile_zones().expect("compile zones");
+    inst
+}
+
+fn build_mixer_score(bars: usize, mixer: Mixer, instruments: Vec<ScoreInstrument>) -> ScoreWindow {
+    let steps = bars * 16;
+    let score = ScoreWindow {
+        title: String::new(),
+        bpm: 120.0,
+        time_signature: TimeSignature::COMMON,
+        root_midi: 60,
+        scale: vec![0, 2, 4, 5, 7, 9, 11],
+        bars,
+        end_rule: EndRule::Loop,
+        live_window: None,
+        instruments,
+        mixer,
+        events: Vec::new(),
+        step_ranges: vec![(0, 0); steps],
+        step_bpm: Vec::new(),
+        locks: Vec::new(),
+        mod_lanes: Vec::new(),
+        required_instrument_ids: Vec::new(),
+    };
+    score.validate().expect("valid mixer test score");
+    score
+}
+
 fn stereo_score() -> ScoreWindow {
-    let mut p = Project::empty();
-    p.bars = 4;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer.channels = vec![
+    let mut mixer = Mixer::default();
+    mixer.master.strip.gain = 1.0;
+    mixer.channels = vec![
         Channel::new(1, ChannelKind::Audio, "Lead"),
         Channel::new(2, ChannelKind::Audio, "Bass"),
         Channel::new(3, ChannelKind::Group, "Music"),
         Channel::new(4, ChannelKind::Return, "Echo"),
     ];
-    p.instruments = vec![
-        InstrumentInstance {
-            id: 1,
-            name: "Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        },
-        InstrumentInstance {
-            id: 2,
-            name: "Bass".into(),
-            rack: RackPatch::default_synth(),
-            channel: 2,
-        },
-    ];
-    p.compile().unwrap()
+    build_mixer_score(
+        4,
+        mixer,
+        vec![score_inst(1, "Lead", 1), score_inst(2, "Bass", 2)],
+    )
 }
 
 fn meter(mixer: &MixerEngine, channel: ChannelRef) -> ChannelMeter {
@@ -705,9 +730,8 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     //   ch1 (Audio) -> ch3 (Group A, gain 0.5) -> ch4 (Group B, gain 0.5) -> Master
     //   ch2 (Audio) -> Master (direct parallel path)
     // Put ch4 BEFORE ch3 in `channels` to prove topological ordering does not depend on vec order!
-    let mut p = Project::empty();
-    p.bars = 4;
-    p.mixer.master.strip.gain = 1.0;
+    let mut mixer = Mixer::default();
+    mixer.master.strip.gain = 1.0;
     let mut ch1 = Channel::new(1, ChannelKind::Audio, "Drum");
     ch1.strip.gain = 1.0;
     ch1.output = ChannelRef::Channel(3);
@@ -720,23 +744,12 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     let mut grp_a = Channel::new(3, ChannelKind::Group, "DrumsBus");
     grp_a.strip.gain = 0.5;
     grp_a.output = ChannelRef::Channel(4);
-    p.mixer.channels = vec![ch1, ch2, grp_b, grp_a];
-    p.instruments = vec![
-        InstrumentInstance {
-            id: 1,
-            name: "Drum".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        },
-        InstrumentInstance {
-            id: 2,
-            name: "Direct".into(),
-            rack: RackPatch::default_synth(),
-            channel: 2,
-        },
-    ];
-    p.validate().unwrap();
-    let score = p.compile().unwrap();
+    mixer.channels = vec![ch1, ch2, grp_b, grp_a];
+    let score = build_mixer_score(
+        4,
+        mixer,
+        vec![score_inst(1, "Drum", 1), score_inst(2, "Direct", 2)],
+    );
     let mut engine = MixerEngine::new(&score, RATE);
     engine.update_controls(&score, 0.0, 0.0, score.bpm);
     engine.snap_smoothers();
@@ -784,9 +797,9 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
     // 4. Chained PDC: put a Limiter on Group A AND a Limiter on Group B (2x lookahead),
     // verify an impulse fed simultaneously into ch1 (via Group A -> Group B) and ch2 (direct)
     // lands on the EXACT same Master output frame!
-    let mut pdc_proj = p.clone();
+    let mut pdc_score = score.clone();
     for id in [3u64, 4u64] {
-        let ch = pdc_proj
+        let ch = pdc_score
             .mixer
             .channels
             .iter_mut()
@@ -800,7 +813,7 @@ fn group_to_group_chained_routing_pdc_and_mute_solo_ancestry() {
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
     }
-    let pdc_score = pdc_proj.compile().unwrap();
+    pdc_score.validate().unwrap();
     let mut pdc_eng = MixerEngine::new(&pdc_score, RATE);
     pdc_eng.update_controls(&pdc_score, 0.0, 0.0, pdc_score.bpm);
     pdc_eng.snap_smoothers();
@@ -919,9 +932,12 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
 #[test]
 fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     use cadence_core::dsp::{db_to_lin, norm_to_channel_gain, MAX_CHANNEL_GAIN};
-    use cadence_core::macros::{MacroBinding, MacroControl};
-    use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::eval::compile_execution_plan;
+    use cadence_core::graph::{
+        BusRole, BusSpec, CurveClock, CurveDomain, CurvePoint, CurveSpec, InPort, MacroSpec,
+        NodeBody, OutPort, ParamId, Project as GraphProject, SegmentShape,
+    };
+    use cadence_core::rack::VcoModule;
 
     // 1. +6 dB boost doubles internal 32-bit float bus cleanly: Audio & Group are `hot` (never `clipped`),
     //    Master only sets `clipped` when Master post-fader output exceeds 1.0!
@@ -997,69 +1013,105 @@ fn fader_headroom_boost_channel_gain_scale_and_automated_macro_sweep() {
     let y_lo = settle(&mut scaled_mix, sources);
     close(y_lo[0], boost_3db * 0.5);
 
-    // 3. Automated Project Macro targeting ChannelParam::Gain compiles and sweeps 0.0 -> +6.02 dB
+    // 3. Automated Project Macro targeting Bus Gain compiles and sweeps 0.0 -> +6.02 dB
     //    with zero RT allocations!
-    let mut proj = Project::empty();
-    proj.bars = 1;
-    proj.mixer.master.strip.gain = 1.0;
-    proj.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    proj.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
-    let target_ch = 1;
-    let ch_ref = ChannelRef::Channel(target_ch);
-    let ramp_id = proj.max_id() + 1;
-    proj.nodes.push(Node::named(
-        ramp_id,
-        "FaderBoostRamp",
-        NodeBody::Values {
-            unit: ValueUnit::Normalized,
-            period: 16,
-            mode: ValueMode::Ramp,
-            points: vec![
-                ValuePoint {
-                    step: 0,
-                    value: 0.0,
-                },
-                ValuePoint {
-                    step: 8,
-                    value: 1.0,
-                },
-            ],
-        },
-    ));
-    proj.macros.push(MacroControl {
-        index: 0,
-        name: "Boost".into(),
-        value: 0.0,
-        bindings: vec![MacroBinding::new(
-            ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Gain,
+    let mut proj = GraphProject::new("MacroSweep");
+    let sec = proj.start_section;
+    let master_nid = proj.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = proj.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+    let vco = proj
+        .graph
+        .insert_node("Lead", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let lead_bus = proj
+        .graph
+        .insert_node(
+            "LeadBus",
+            NodeBody::Bus(BusSpec {
+                role: BusRole::Group,
+                gain: 0.0,
+                pan: 0.0,
+                width: 1.0,
+                duck_release_ms: 180.0,
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (lead_bus, InPort::AudioIn),
+            cadence_core::graph::WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lead_bus, OutPort::Out),
+            (master_nid, InPort::AudioIn),
+            cadence_core::graph::WirePayload::signal_default(),
+        )
+        .unwrap();
+    let ramp = proj
+        .graph
+        .insert_node(
+            "FaderBoostRamp",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.0,
+                        shape: SegmentShape::Linear,
+                    },
+                    CurvePoint {
+                        step_pos: 8.0,
+                        value: 1.0,
+                        shape: SegmentShape::Hold,
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+    let mac = proj
+        .graph
+        .insert_node(
+            "Boost",
+            NodeBody::Macro(MacroSpec {
+                value: 0.0,
+                bipolar: false,
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (ramp, OutPort::Out),
+            (mac, InPort::Param(ParamId(0))),
+            cadence_core::graph::WirePayload::Signal {
+                mode: cadence_core::graph::CombineMode::Set,
+                amount: 1.0,
+                range: None,
+                curve: cadence_core::graph::WireCurve::Linear,
             },
-            0.0,
-            1.0,
-        )],
-    });
-    let mod_id = proj.max_id() + 2;
-    proj.modulations.push(Modulation {
-        id: mod_id,
-        name: "M1 Boost".into(),
-        target: ParamAddress::Macro { index: 0 },
-        node: ramp_id,
-    });
-    let macro_score = proj.compile().unwrap();
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (mac, OutPort::Out),
+            (lead_bus, InPort::Param(ParamId(0))),
+            cadence_core::graph::WirePayload::Signal {
+                mode: cadence_core::graph::CombineMode::Set,
+                amount: 1.0,
+                range: None,
+                curve: cadence_core::graph::WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    let macro_score = compile_execution_plan(&proj, RATE).unwrap().score;
     let mut macro_mix = MixerEngine::new(&macro_score, RATE);
-    let inst_idx = macro_score
-        .instruments
-        .iter()
-        .position(|i| i.channel == target_ch)
-        .expect("instrument routed to target channel");
+    let inst_idx = 0usize;
     let mut macro_sources = [[0.0; 2]; MAX_INSTRUMENTS];
     macro_sources[inst_idx] = [0.5, 0.5];
 

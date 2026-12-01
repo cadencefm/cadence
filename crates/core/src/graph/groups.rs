@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_GROUP_MEMBERS: usize = 256;
-pub const MAX_MODULES_PER_ZONE: usize = crate::rack::MAX_MODULES_PER_ZONE;
+pub const MAX_ZONE_MEMBERS: usize = crate::rack::MAX_ZONE_MEMBERS;
+pub const MAX_MODULES_PER_ZONE: usize = MAX_ZONE_MEMBERS;
 pub const MAX_MACRO_PINS: usize = 16;
 pub const MAX_POLY_VOICES_PER_GROUP: u8 = 32;
 pub const MAX_KIT_ZONES: usize = 32;

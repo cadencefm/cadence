@@ -120,11 +120,11 @@ pub fn populate_display_list(
     if view.radial.is_some() || view.sheet.is_some() {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {
-            let from_drawer = view.cluster.drawer_has_focus && (halo.anchor[1] - 560.0).abs() < 1.0;
-            let screen_anchor = if from_drawer {
-                drawer_anchor.unwrap_or_else(|| cluster_xform.map_point(halo.anchor))
-            } else {
-                cluster_xform.map_point(halo.anchor)
+            let screen_anchor = match halo.anchor {
+                cadence_app::view::RadialAnchor::Cluster(pt) => cluster_xform.map_point(pt),
+                cadence_app::view::RadialAnchor::Drawer => {
+                    drawer_anchor.unwrap_or_else(|| workspace_area.center())
+                }
             };
             draw_radial_halo(dl, halo, screen_anchor, workspace_area, theme);
         }

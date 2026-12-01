@@ -14,17 +14,15 @@ mod voices;
 
 pub use render::{
     finalize_recording_wav, render_bounce_wav, render_graph_project, render_graph_project_f32,
-    render_graph_project_measure, render_measure_report, render_rack_activity_snapshot,
-    render_schedule_f32, render_schedule_measure, render_schedule_pcm, render_schedule_report,
-    render_stems_with_samples_report, render_wav_with_samples, render_wav_with_samples_report,
-    write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport,
-    RenderEffectReport, RenderReport, RenderSignalReport, StemExportSummary,
+    render_graph_project_measure, render_plan_f32, render_plan_measure,
+    render_rack_activity_snapshot, render_schedule_f32, render_schedule_measure,
+    render_schedule_pcm, render_schedule_report, write_stereo_wav_16bit, write_stereo_wav_24bit,
+    RecordedWavStats, RenderChannelReport, RenderEffectReport, RenderReport, RenderSignalReport,
 };
 pub use runtime::{AudioDeviceChange, AudioRuntime, AudioTapHandle};
-pub use shared::{build_sample_bank, AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
+pub use shared::{AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
 
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::assets::load_project_samples;
 use cadence_core::mixer::{ChannelRef, MAX_CHANNELS};
 use cadence_core::music::EndRule;
 use cadence_core::runtime::{AudioSnapshot, ChannelMeter, SampleBank, TransportIntent};

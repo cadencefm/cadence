@@ -1,11 +1,10 @@
 //! Effect mode enums, insert patch structs, `EffectKind`, `EffectDevice`, and `dispatch_effect_kind!`.
 
 use super::validate::validate_name;
-use super::{EffectParam, EffectParamDescriptor, ParameterUnit};
-use crate::filter_patterns::{step_filter_groove_id, FILTER_ENV_PATTERN_COUNT};
-use crate::params::{nudge_log, nudge_quantized};
+use super::EffectParam;
+use crate::filter_patterns::FILTER_ENV_PATTERN_COUNT;
 use crate::rack::FilterMode;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 crate::define_choice_enum! {
@@ -530,26 +529,6 @@ impl EffectDevice {
         EffectKindTag::Limiter.default_device(id)
     }
 
-    /// Construct a default `EffectDevice` from a canonical or alias kind name.
-    pub fn from_kind_name(id: u64, kind: &str) -> Option<Self> {
-        EffectKindTag::parse(kind).map(|tag| tag.default_device(id))
-    }
-
-    /// Whether `kind` is a recognized effect kind alias for `AddEffect`.
-    pub fn is_kind_name(kind: &str) -> bool {
-        EffectKindTag::parse(kind).is_some()
-    }
-
-    /// Usage hint listing all effect kind names.
-    pub fn kind_names_hint() -> &'static str {
-        "delay, reverb, eq, chorus, drive, filter, comp, limiter"
-    }
-
-    /// Whether inserting this device directly on a non-return channel defaults to a subtle 30% wet mix.
-    pub fn prefers_subtle_insert_mix(&self) -> bool {
-        matches!(self.kind, EffectKind::Delay(_) | EffectKind::Reverb(_))
-    }
-
     /// Processing latency in sample frames at `sample_rate` Hz (e.g. Limiter lookahead).
     pub fn latency_frames(&self, sample_rate: u32) -> u32 {
         match self.kind {
@@ -562,10 +541,6 @@ impl EffectDevice {
 
     pub fn params(&self) -> &'static [EffectParam] {
         self.kind.params()
-    }
-
-    pub fn parse_param(&self, input: &str) -> Option<EffectParam> {
-        EffectParam::parse_for_kind(&self.kind, input)
     }
 
     pub fn supports_param(&self, param: EffectParam) -> bool {
@@ -603,86 +578,6 @@ impl EffectDevice {
             "Effect value must be normalized 0..1"
         );
         self.write_native(param, param.denormalize(n))
-    }
-
-    pub fn nudge(&mut self, param: EffectParam, direction: i8, coarse: bool) -> Result<()> {
-        let next = self.nudge_native(param, direction, coarse)?;
-        self.write_native(param, next)
-    }
-
-    pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
-        let current = self
-            .native_value(param)
-            .context("Parameter is unsupported")?;
-        let (min, max) = param.range();
-        let next = match param.unit() {
-            ParameterUnit::Ratio | ParameterUnit::BipolarRatio => {
-                nudge_quantized(current, direction, 100.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::SixteenthSteps => {
-                nudge_quantized(current, direction, 4.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::Seconds | ParameterUnit::Octaves => {
-                nudge_quantized(current, direction, 10.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::Milliseconds => {
-                if param == EffectParam::EnvDecay {
-                    nudge_log(current, direction, 1.12, 1.4, coarse).round()
-                } else {
-                    nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
-                }
-            }
-            ParameterUnit::Hertz => nudge_log(current, direction, 1.08, 1.35, coarse),
-            ParameterUnit::Decibels => {
-                if param == EffectParam::Ceiling {
-                    nudge_quantized(current, direction, 10.0, 1.0, 10.0, coarse)
-                } else {
-                    nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-                }
-            }
-            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
-                current.round() + f32::from(direction)
-            }
-            ParameterUnit::CompressionRatio => {
-                nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::FilterPattern => {
-                let step = isize::from(direction) * if coarse { 5 } else { 1 };
-                let cur = current
-                    .round()
-                    .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
-                    as u8;
-                f32::from(step_filter_groove_id(cur, step))
-            }
-            ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
-        };
-        Ok(next.clamp(min, max))
-    }
-
-    pub fn parameter_descriptors(&self) -> Vec<EffectParamDescriptor> {
-        let defaults = self.kind.tag().default_device(0);
-        self.params()
-            .iter()
-            .filter_map(|&param| {
-                let (native_min, native_max) = param.range();
-                let normalized = self.read_normalized(param)?;
-                let native_default = defaults.native_value(param)?;
-                let native_value = self.native_value(param)?;
-                Some(EffectParamDescriptor {
-                    param,
-                    name: param.name(),
-                    unit: param.unit(),
-                    native_min,
-                    native_max,
-                    native_default,
-                    native_value,
-                    normalized,
-                    formatted: param.format_normalized(normalized),
-                    automatable: true,
-                    per_note_automation: false,
-                })
-            })
-            .collect()
     }
 
     pub fn validate(&self) -> Result<()> {

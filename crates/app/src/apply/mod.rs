@@ -9,8 +9,8 @@ use crate::document::CoalesceKey;
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::graph::{
-    serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort, Project,
-    ProjectMeta, ScaleSpec, WirePayload, MAX_PROJECT_BYTES,
+    out_port_signal, serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort,
+    Project, ProjectMeta, ScaleSpec, SignalKind, WirePayload, MAX_PROJECT_BYTES,
 };
 use cadence_core::runtime::TransportIntent;
 
@@ -308,23 +308,62 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
             return execute_action(app, Action::InsertPreset { preset, attach_to });
         }
         Action::InsertPreset { preset, attach_to } => {
-            let (first_node, wired) = app.doc.commit("Insert Subgraph", None, |p, _| {
-                let ins = p.graph.insert_preset(&preset)?;
-                let mut attached_wire = None;
-                if let Some((target_nid, target_port)) = attach_to {
-                    if let Some((exit_nid, exit_port)) = ins.exit_port {
-                        let wid = p.graph.connect_wire(
-                            (exit_nid, exit_port),
-                            (target_nid, target_port),
-                            WirePayload::signal_default(),
-                        )?;
-                        attached_wire = Some(wid);
+            let (first_node, first_group, wired) =
+                app.doc.commit("Insert Subgraph", None, |p, _| {
+                    let ins = p.graph.insert_preset(&preset)?;
+                    let mut attached_wire = None;
+                    if let Some((target_nid, target_port)) = attach_to {
+                        let mut exit_sources: Vec<(NodeId, OutPort)> = Vec::new();
+                        if let Some(ep) = ins.exit_port {
+                            exit_sources.push(ep);
+                        }
+                        if target_port == InPort::AudioIn {
+                            for &gid in ins.group_map.values() {
+                                let Some(GroupScope::Kit { zones }) =
+                                    p.graph.group(gid).map(|g| &g.scope)
+                                else {
+                                    continue;
+                                };
+                                for zone in zones {
+                                    for &nid in &zone.nodes {
+                                        let is_audio =
+                                            p.graph.node(nid).and_then(|n| {
+                                                out_port_signal(&n.body, OutPort::Out)
+                                            }) == Some(SignalKind::Audio);
+                                        let has_internal_audio_out =
+                                            p.graph.wires().values().any(|w| {
+                                                !w.muted
+                                                    && w.from == (nid, OutPort::Out)
+                                                    && zone.nodes.contains(&w.to.0)
+                                                    && w.to.1 == InPort::AudioIn
+                                            });
+                                        if is_audio
+                                            && !has_internal_audio_out
+                                            && !exit_sources.contains(&(nid, OutPort::Out))
+                                        {
+                                            exit_sources.push((nid, OutPort::Out));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for src in exit_sources {
+                            let wid = p.graph.connect_wire(
+                                src,
+                                (target_nid, target_port),
+                                WirePayload::signal_default(),
+                            )?;
+                            if attached_wire.is_none() {
+                                attached_wire = Some(wid);
+                            }
+                        }
                     }
-                }
-                let primary = ins.node_map.values().next().copied();
-                Ok((primary, attached_wire))
-            })?;
+                    let primary = ins.node_map.values().next().copied();
+                    let primary_group = ins.group_map.values().next().copied();
+                    Ok((primary, primary_group, attached_wire))
+                })?;
             out.created_node = first_node;
+            out.created_group = first_group;
             out.created_wire = wired;
         }
         Action::SetNodeMute { node, muted } => {

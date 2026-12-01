@@ -40,20 +40,7 @@ fn issue_label(inst_name: &str, zone_count: usize, zone_name: &str) -> String {
     }
 }
 
-/// Prepare all available sampler assets, retaining precise failures for repair.
-/// An unloaded sampler module is a valid editable device, but is not render-ready.
-pub fn load_project_samples(score: &ScoreWindow, library: &mut SampleLibrary) -> SampleLoadReport {
-    load_project_samples_with(
-        score,
-        library,
-        |p| p.is_file(),
-        |p| Ok(p.canonicalize()?),
-        |p, lbl| load_sample_file(p, lbl),
-    )
-}
-
-/// Host-I/O-injectable variant of [`load_project_samples`] performing zero direct OS filesystem reads.
-pub fn load_project_samples_with(
+fn load_score_samples_with(
     score: &ScoreWindow,
     library: &mut SampleLibrary,
     is_file: impl Fn(&Path) -> bool,
@@ -92,30 +79,6 @@ pub fn load_project_samples_with(
                 path: path.map(str::to_string),
                 message,
             });
-        }
-    }
-    sort_sample_bank(&mut report.bank);
-    report
-}
-
-/// Prepare and merge all sampler assets across a sequence of compiled [`ScoreWindow`]s
-/// (such as every segment of a recorded [`crate::take::Take`]), preserving samples from
-/// earlier segments whose sampler instruments were later replaced or removed.
-pub fn load_schedule_samples<'a>(
-    scores: impl IntoIterator<Item = &'a ScoreWindow>,
-    library: &mut SampleLibrary,
-) -> SampleLoadReport {
-    let mut report = SampleLoadReport {
-        bank: Vec::new(),
-        issues: Vec::new(),
-    };
-    for score in scores {
-        let segment = load_project_samples(score, library);
-        report.bank.extend(segment.bank);
-        for issue in segment.issues {
-            if !report.issues.contains(&issue) {
-                report.issues.push(issue);
-            }
         }
     }
     sort_sample_bank(&mut report.bank);
@@ -187,9 +150,7 @@ pub fn load_graph_samples_with(
     load_file: impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
 ) -> SampleLoadReport {
     let mut report = match crate::eval::compile_graph_project(project) {
-        Ok(score) => {
-            load_project_samples_with(&score, library, &is_file, &canonicalize, &load_file)
-        }
+        Ok(score) => load_score_samples_with(&score, library, &is_file, &canonicalize, &load_file),
         Err(_) => SampleLoadReport {
             bank: Vec::new(),
             issues: Vec::new(),
@@ -239,8 +200,9 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{InstrumentInstance, Project};
-    use crate::rack::RackPatch;
+    use crate::eval::compile_graph_project;
+    use crate::graph::{InPort, NodeBody, OutPort, Project, WirePayload};
+    use crate::rack::{SamplerModule, VcoModule};
     use std::fs;
 
     #[test]
@@ -248,33 +210,41 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let invalid = folder.path().join("broken.wav");
         fs::write(&invalid, b"not an audio file").unwrap();
-        let mut project = Project::empty();
-        project.mixer.channels.push(crate::mixer::Channel::new(
-            1,
-            crate::mixer::ChannelKind::Audio,
-            "Kit",
-        ));
-        let ch = project.mixer.channels[0].id;
-        for (id, path) in [
+
+        let mut project = Project::new("Sampler Issues");
+        let master = project
+            .graph
+            .nodes()
+            .iter()
+            .find_map(|(&id, n)| matches!(n.body, NodeBody::Bus(_)).then_some(id))
+            .unwrap();
+        for (idx, path) in [
             (1, Some("./missing.wav")),
             (2, Some("./broken.wav")),
             (3, None),
         ] {
-            let mut rack = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-                smp.path = path.map(str::to_string);
-            }
-            project.instruments.push(InstrumentInstance {
-                id,
-                name: format!("Sampler {id}"),
-                rack,
-                channel: ch,
-            });
+            let smp = project
+                .graph
+                .insert_node(
+                    format!("Sampler {idx}"),
+                    NodeBody::Sampler(SamplerModule {
+                        path: path.map(str::to_string),
+                        ..SamplerModule::default()
+                    }),
+                )
+                .unwrap();
+            project
+                .graph
+                .connect_wire(
+                    (smp, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
         }
-        let score = project.compile().unwrap();
-        let before = score.clone();
+        let before = project.clone();
         let mut library = SampleLibrary::from_roots(&[], Some(&folder.path().join("project.json")));
-        let report = load_project_samples(&score, &mut library);
+        let report = load_graph_samples(&project, &mut library);
         assert!(report.bank.is_empty());
         assert_eq!(report.issues.len(), 3);
         assert!(report.issues[0].message.contains("not found"));
@@ -290,15 +260,34 @@ mod tests {
                 && error.contains("broken.wav")
                 && error.contains("unassigned")
         );
-        assert_eq!(score, before);
+        assert_eq!(project, before);
     }
 
     #[test]
     fn successful_sample_preparation_and_synth_only_projects_are_ready() {
-        let project = Project::demo();
-        let score = project.compile().unwrap();
+        let mut project = Project::new("Synth Only");
+        let master = project
+            .graph
+            .nodes()
+            .iter()
+            .find_map(|(&id, n)| matches!(n.body, NodeBody::Bus(_)).then_some(id))
+            .unwrap();
+        let vco = project
+            .graph
+            .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        project
+            .graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+
+        let score = compile_graph_project(&project).unwrap();
         let mut library = SampleLibrary::from_roots_only(&[], None);
-        let report = load_project_samples(&score, &mut library);
+        let report = load_graph_samples(&project, &mut library);
         assert!(report.issues.is_empty());
         assert!(report.ensure_ready().is_ok());
         assert!(ensure_sample_bank_ready(&score, &report.bank).is_ok());

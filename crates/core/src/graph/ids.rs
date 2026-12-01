@@ -1,6 +1,7 @@
 //! Strongly typed graph identifiers, unified parameter targets, and the
 //! `{h, j, k, l}`-free [`SafeTag`] alphabet and deterministic allocator.
 
+use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::num::NonZeroU64;
@@ -12,7 +13,7 @@ pub const MAX_SAFE_ID: u64 = (1_u64 << 53) - 1;
 macro_rules! define_nonzero_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(pub NonZeroU64);
 
@@ -28,6 +29,49 @@ macro_rules! define_nonzero_id {
             #[inline]
             pub const fn get(self) -> u64 {
                 self.0.get()
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct IdVisitor;
+
+                impl Visitor<'_> for IdVisitor {
+                    type Value = $name;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("a positive non-zero u64 integer or numeric string")
+                    }
+
+                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                        $name::new(v).ok_or_else(|| {
+                            E::invalid_value(de::Unexpected::Unsigned(v), &self)
+                        })
+                    }
+
+                    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                        u64::try_from(v)
+                            .ok()
+                            .and_then($name::new)
+                            .ok_or_else(|| E::invalid_value(de::Unexpected::Signed(v), &self))
+                    }
+
+                    fn visit_u128<E: de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                        u64::try_from(v)
+                            .ok()
+                            .and_then($name::new)
+                            .ok_or_else(|| E::custom("ID overflows u64"))
+                    }
+
+                    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        v.parse::<u64>()
+                            .ok()
+                            .and_then($name::new)
+                            .ok_or_else(|| E::invalid_value(de::Unexpected::Str(v), &self))
+                    }
+                }
+
+                deserializer.deserialize_any(IdVisitor)
             }
         }
 

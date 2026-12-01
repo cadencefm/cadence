@@ -28,7 +28,7 @@ pub fn build_note_sculpt_radial(
     node: NodeId,
     step: u16,
     pitch: PitchSpec,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
     let mk = |tag: SafeTag, label: &str, field: NoteSculptField, scale: ValueScale, def: f32| {
         RadialPetal {
@@ -90,7 +90,12 @@ pub fn build_note_sculpt_radial(
             SafeTag::O,
             "Octave",
             NoteSculptField::Octave,
-            ValueScale::Semitones { min: -5, max: 5 },
+            ValueScale::Linear {
+                min: -5.0,
+                max: 5.0,
+                step: 1.0,
+                unit: "oct",
+            },
             0.5,
         ),
         mk(
@@ -133,7 +138,7 @@ pub fn build_curve_point_radial(
     project: &Project,
     node: NodeId,
     index: usize,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> Option<RadialSession> {
     let NodeBody::Curve(curve) = &project.graph.node(node)?.body else {
         return None;
@@ -208,7 +213,7 @@ pub fn build_slice_radial(
     node: NodeId,
     slice_index: Option<usize>,
     total_frames: usize,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> Option<RadialSession> {
     let NodeBody::Sampler(_) = &project.graph.node(node)?.body else {
         return None;

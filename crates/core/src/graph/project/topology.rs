@@ -3,16 +3,16 @@
 
 use super::mutate::node_allowed_in_scope;
 use super::{ProjectGraph, ProjectMeta, MAX_NODES, MAX_WIRES};
+use crate::eval::control::{resolve_target_norm_with_signals, ControlEvalCtx};
 use crate::graph::groups::{GroupScope, MAX_MODULES_PER_ZONE};
-use crate::graph::ids::{NodeId, ParamId, ParamTarget, WireId};
+use crate::graph::ids::{NodeId, ParamTarget, WireId};
 use crate::graph::nodes::{
     BusRole, MacroSpec, Node, NodeBody, ResolvedSection, SectionDelta, SectionSpec,
     MAX_SECTION_INHERITANCE_DEPTH,
 };
 use crate::graph::ports::{can_connect, out_port_signal, InPort, OutPort, SignalKind};
 use crate::graph::wires::{
-    resolve_effective_param, CombineMode, IncomingControlWire, ScoreEdge, SmartWire, WireCurve,
-    WirePayload, WIRE_PARAM_AMOUNT, WIRE_PARAM_RANGE_MAX, WIRE_PARAM_RANGE_MIN,
+    CombineMode, ScoreEdge, SmartWire, WireCurve, WirePayload, WIRE_AMOUNT_MAX, WIRE_AMOUNT_MIN,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,19 +50,12 @@ fn heal_wire_payload(up: WirePayload, down: WirePayload) -> WirePayload {
             },
         ) => WirePayload::Signal {
             mode,
-            amount: (ua * da).clamp(-2.0, 2.0),
+            amount: (ua * da).clamp(WIRE_AMOUNT_MIN, WIRE_AMOUNT_MAX),
             range,
             curve,
         },
         (_, other) => other,
     }
-}
-
-#[derive(Clone, Copy)]
-struct ParamEvalCtx<'a> {
-    pins: Option<&'a BTreeMap<ParamTarget, f32>>,
-    live: Option<&'a BTreeMap<ParamTarget, f32>>,
-    signals: Option<&'a BTreeMap<NodeId, f32>>,
 }
 
 impl ProjectGraph {
@@ -353,8 +346,8 @@ impl ProjectGraph {
         Ok(res)
     }
 
-    /// Evaluate the effective normalized `[0.0, 1.0]` value of `target`, resolving upstream
-    /// `Macro` nodes (and `Curve`/`Lfo`/`Env -> Macro -> Target` chains) via [`resolve_effective_param`].
+    /// Evaluate the effective normalized `[0.0, 1.0]` value of `target`, delegating directly to
+    /// [`crate::eval::control::resolve_target_norm_with_signals`] (`Base -> Section Pin -> LiveValue -> ordered SmartWires`).
     pub fn resolve_param(
         &self,
         target: ParamTarget,
@@ -362,119 +355,9 @@ impl ProjectGraph {
         live_values: Option<&BTreeMap<ParamTarget, f32>>,
         source_signals: Option<&BTreeMap<NodeId, f32>>,
     ) -> Option<f32> {
-        let ctx = ParamEvalCtx {
-            pins: section_pins,
-            live: live_values,
-            signals: source_signals,
-        };
-        self.resolve_param_depth(target, ctx, 0)
-    }
-
-    fn has_incoming_control_wire(&self, dest: (NodeId, InPort)) -> bool {
-        self.wires.values().any(|w| !w.muted && w.to == dest)
-    }
-
-    fn resolve_wire_subparam(
-        &self,
-        wire: &SmartWire,
-        param: ParamId,
-        fallback: f32,
-        ctx: ParamEvalCtx<'_>,
-        depth: usize,
-    ) -> f32 {
-        let target = ParamTarget::wire(wire.id, param);
-        let dest = (
-            wire.to.0,
-            InPort::WireParam {
-                wire: wire.id,
-                param,
-            },
-        );
-        if ctx.pins.is_some_and(|p| p.contains_key(&target))
-            || ctx.live.is_some_and(|l| l.contains_key(&target))
-            || self.has_incoming_control_wire(dest)
-        {
-            self.resolve_param_depth(target, ctx, depth + 1)
-                .and_then(|n| wire.param_spec(param).map(|s| s.denormalize(n)))
-                .unwrap_or(fallback)
-        } else {
-            fallback
-        }
-    }
-
-    fn resolve_param_depth(
-        &self,
-        target: ParamTarget,
-        ctx: ParamEvalCtx<'_>,
-        depth: usize,
-    ) -> Option<f32> {
-        if depth > 8 {
-            return None;
-        }
-        let (base, dest) = match target {
-            ParamTarget::Node { node, param } => (
-                self.nodes.get(&node)?.body.read_param_norm(param)?,
-                (node, InPort::Param(param)),
-            ),
-            ParamTarget::Wire { wire, param } => {
-                let w = self.wires.get(&wire)?;
-                (
-                    w.read_param_norm(param)?,
-                    (w.to.0, InPort::WireParam { wire, param }),
-                )
-            }
-        };
-        let pin = ctx.pins.and_then(|m| m.get(&target).copied());
-        let lv = ctx.live.and_then(|m| m.get(&target).copied());
-
-        let mut incoming = Vec::new();
-        for (&wid, wire) in &self.wires {
-            if wire.muted || wire.to != dest {
-                continue;
-            }
-            let WirePayload::Signal {
-                mode,
-                amount,
-                range,
-                curve,
-            } = wire.payload
-            else {
-                continue;
-            };
-            let Some(src) = self.nodes.get(&wire.from.0) else {
-                continue;
-            };
-            let signal = if let Some(&ext) = ctx.signals.and_then(|s| s.get(&wire.from.0)) {
-                ext
-            } else if let NodeBody::Macro(mac) = &src.body {
-                let mn = self
-                    .resolve_param_depth(
-                        ParamTarget::node(wire.from.0, MacroSpec::PARAM_VALUE),
-                        ctx,
-                        depth + 1,
-                    )
-                    .unwrap_or(mac.value);
-                MacroSpec::signal_output(mn, mac.bipolar)
-            } else if let NodeBody::Curve(c) = &src.body {
-                c.sample(0.0)
-            } else {
-                0.0
-            };
-            let eff_amt = self.resolve_wire_subparam(wire, WIRE_PARAM_AMOUNT, amount, ctx, depth);
-            let eff_range = range.map(|(rmin, rmax)| {
-                let lo = self.resolve_wire_subparam(wire, WIRE_PARAM_RANGE_MIN, rmin, ctx, depth);
-                let hi = self.resolve_wire_subparam(wire, WIRE_PARAM_RANGE_MAX, rmax, ctx, depth);
-                (lo.min(hi), lo.max(hi))
-            });
-            incoming.push(IncomingControlWire {
-                wire_id: wid,
-                signal,
-                mode,
-                amount: eff_amt,
-                range: eff_range,
-                curve,
-            });
-        }
-        Some(resolve_effective_param(base, pin, lv, &incoming))
+        let ctx = ControlEvalCtx::at_song_step(0.0, 120.0)
+            .with_section(0.0, section_pins)
+            .with_live(live_values);
+        resolve_target_norm_with_signals(self, target, &ctx, source_signals)
     }
 }

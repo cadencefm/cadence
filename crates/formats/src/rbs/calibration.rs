@@ -27,7 +27,9 @@ pub(super) fn write_node_native(body: &mut NodeBody, pid: ParamId, native: f32) 
 pub(super) fn norm_wire_amount(amount: f32) -> f32 {
     wire_param_specs()
         .get(usize::from(WIRE_PARAM_AMOUNT.0))
-        .map_or(0.75, |spec| spec.normalize(amount))
+        .map_or(cadence_core::graph::WIRE_AMOUNT_DEFAULT_NORM, |spec| {
+            spec.normalize(amount)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -64,7 +66,7 @@ pub(super) fn rbs_303_resonance(v: u8) -> f32 {
 }
 
 /// Maps ReBirth 303 `EnvMod` (`0..=127`) onto `Filter Env -> Filter.Cv` `SmartWire` amount
-/// (`0.25..=2.00`, strictly within `WirePayload::Signal` `-2.0..=2.0` bounds).
+/// (`0.25..=2.00`, strictly within `WirePayload::Signal` `-4.0..=4.0` bounds).
 pub(super) fn rbs_303_env_mod_wire_amount(v: u8) -> f32 {
     (0.25 + (f32::from(v.min(127)) / 127.0) * 1.75).clamp(0.0, 2.0)
 }

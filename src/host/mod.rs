@@ -34,12 +34,12 @@ pub use protocol::{
 pub use recording::{replay_take_into_app, HostRecorder, HostTakeRecorder};
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use cadence_app::App;
 use cadence_core::assets::{load_graph_samples_with, SampleIssue, SampleLoadReport};
 use cadence_core::bundle::{load_bundle, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE};
 use cadence_core::eval::{compile_execution_plan_with_live, ExecutionPlan};
-use cadence_core::graph::{load_project, save_project, NodeBody, Project};
+use cadence_core::graph::{load_project, NodeBody, Project};
 use cadence_core::rack::module_sample_key;
 use cadence_core::runtime::{sort_sample_bank, AudioStreamRequest};
 use cadence_core::sampler::SampleData;
@@ -78,7 +78,7 @@ impl RecoverySync {
             let rev = app.revision();
             if self.last_revision != Some(rev)
                 && self.last_write.elapsed() >= Duration::from_secs(2)
-                && save_project(&session.recovery_path(), app.project()).is_ok()
+                && session.write_recovery(app.project()).is_ok()
             {
                 self.last_revision = Some(rev);
                 self.last_write = Instant::now();
@@ -121,13 +121,7 @@ pub fn load_graph_project_or_bundle(path: &Path) -> Result<(Project, PathBuf)> {
 
 /// Load a crash-recovery graph [`Project`] snapshot from `session` if present.
 pub fn load_session_recovery_project(session: &SessionDir) -> Result<Option<Project>> {
-    let path = session.recovery_path();
-    if !path.is_file() {
-        return Ok(None);
-    }
-    load_project(&path)
-        .context("Invalid crash-recovery graph snapshot")
-        .map(Some)
+    session.load_recovery()
 }
 
 /// Build a sorted [`SampleBank`] + readiness diagnostics for an [`ExecutionPlan`],
@@ -388,7 +382,7 @@ mod tests {
             .unwrap();
 
         let proj_path = dir.path().join("song.json");
-        save_project(&proj_path, &proj).unwrap();
+        cadence_core::graph::save_project(&proj_path, &proj).unwrap();
         let mut app = App::from_project(proj, Arc::new(CoreHostIo));
         app.doc.set_project_path(Some(proj_path));
         app.apply(Action::LoadSample {

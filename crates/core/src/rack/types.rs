@@ -1,23 +1,21 @@
 //! Core Modular Rack domain types, shared enums, zone/module/cable containers,
 //! sample-bank key derivation, and unified parameter access.
 
-use crate::params::{InstrumentParam, RackParam, ZoneParam};
-use crate::rack::modules::{
-    cable_amount_range, format_cable_amount, nudge_cable_amount, parse_cable_amount, ModuleKind,
-    ModuleKindTag, SamplerModule,
-};
-use crate::rack::params::ModuleParam;
-use crate::sampler::{parse_filename_midi, ParamDescriptor, SampleData, SampleMetadata};
-use anyhow::{bail, ensure, Context, Result};
+use crate::rack::modules::{cable_amount_range, ModuleKind, ModuleKindTag, SamplerModule};
+use crate::rack::params::{InstrumentParam, ModuleParam, RackParam};
+use crate::sampler::{parse_filename_midi, SampleData, SampleMetadata};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
 pub const MAX_CHOKE_GROUPS: u8 = 8;
-pub const MAX_MODULES_PER_ZONE: usize = 24;
+/// Maximum user-authored modular nodes in a single [`RackZone`] or [`crate::graph::KitZoneSpec`].
+pub const MAX_ZONE_MEMBERS: usize = 24;
+/// Maximum modules in a lowered [`RackZone`] (`MAX_ZONE_MEMBERS` user modules + 1 synthetic `Out`).
+pub const MAX_MODULES_PER_ZONE: usize = MAX_ZONE_MEMBERS + 1;
 pub const MAX_RESONATORS_PER_ZONE: usize = 4;
 pub const MAX_CABLES_PER_ZONE: usize = 64;
-pub const MAX_PANEL_PINS: usize = 16;
 
 /// Standard MIDI note map shared across factory Kit presets and song importers.
 pub mod drum_midi {
@@ -212,44 +210,6 @@ impl UpdatePolicy {
     }
 }
 
-/// Physical unit shared across Rack, Zone, Module, and Cable parameter formatting/parsing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Plain,
-    Percent,
-    Hz,
-    Ms,
-    Semitones,
-    Cents,
-    Degrees,
-    Octaves,
-    Note,
-    Db,
-    Pan,
-    Bits,
-}
-
-crate::define_choice_enum! {
-    /// Neutral bare engine templates for new instruments and bare default presets.
-    pub enum RackTemplate {
-        Synth => ("synth", "Synth", ["syn", "init", "init_synth"]),
-        Sampler => ("sampler", "Sampler", ["smp", "sample", "blank_sampler"]),
-        Kit => ("kit", "Kit", ["drums", "blank_kit"]),
-        Modular => ("modular", "Modular", ["mod", "blank", "blank_modular", "rack"]),
-    }
-}
-
-impl RackTemplate {
-    pub fn default_preset_name(self) -> &'static str {
-        match self {
-            Self::Synth => "Init Synth",
-            Self::Sampler => "Blank Sampler",
-            Self::Kit => "Blank Kit",
-            Self::Modular => "Blank Modular",
-        }
-    }
-}
-
 crate::define_choice_enum! {
     /// Input port on a Eurorack [`RackModule`].
     pub enum InPort {
@@ -374,57 +334,6 @@ impl PatchCable {
             to_module,
             to_port,
             amount,
-        }
-    }
-}
-
-/// One curated quick-control pinned to the Rack's top-level Performance Panel.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PanelPin {
-    pub target: InstrumentParam,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub label: String,
-}
-
-impl PanelPin {
-    pub fn module(zone: u16, module: u16, param: ModuleParam, label: impl Into<String>) -> Self {
-        Self {
-            target: InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            },
-            label: label.into(),
-        }
-    }
-
-    pub fn cable(zone: u16, cable: u16, label: impl Into<String>) -> Self {
-        Self {
-            target: InstrumentParam::Cable { zone, cable },
-            label: label.into(),
-        }
-    }
-
-    pub fn zone(zone: u16, param: ZoneParam, label: impl Into<String>) -> Self {
-        Self {
-            target: InstrumentParam::Zone { zone, param },
-            label: label.into(),
-        }
-    }
-
-    pub fn rack(param: RackParam, label: impl Into<String>) -> Self {
-        Self {
-            target: InstrumentParam::Rack { param },
-            label: label.into(),
-        }
-    }
-
-    pub fn display_label(&self) -> &str {
-        if self.label.trim().is_empty() {
-            self.target.short_label()
-        } else {
-            self.label.as_str()
         }
     }
 }
@@ -980,7 +889,7 @@ impl RackZone {
     }
 }
 
-/// Unified modular Eurorack instrument (`InstrumentInstance.rack`).
+/// Unified modular Eurorack instrument (`ScoreInstrument.rack`).
 ///
 /// Single-sound synths and samplers are 1-zone Racks; drum kits and multisamples
 /// are N-zone Racks with key/velocity splits and choke groups.
@@ -1000,8 +909,6 @@ pub struct RackPatch {
     pub cutoff_hz: f32,
     #[serde(default)]
     pub resonance: f32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub panel_pins: Vec<PanelPin>,
 }
 
 impl Default for RackPatch {
@@ -1246,21 +1153,6 @@ impl RackPatch {
         Ok(())
     }
 
-    /// Remove any `panel_pins` whose targets no longer exist on this Rack.
-    pub fn prune_invalid_pins(&mut self) {
-        let keep: Vec<bool> = self
-            .panel_pins
-            .iter()
-            .map(|pin| self.contains_param(pin.target))
-            .collect();
-        let mut idx = 0usize;
-        self.panel_pins.retain(|_| {
-            let ok = keep[idx];
-            idx += 1;
-            ok
-        });
-    }
-
     /// Read any Rack/Zone/Module/Cable parameter in its native physical unit.
     pub fn read_param_native(&self, target: InstrumentParam) -> Option<f32> {
         match target {
@@ -1422,161 +1314,6 @@ impl RackPatch {
                 }
             }
         }
-    }
-
-    /// Format a parameter's current value in human-readable native units.
-    pub fn format_param(&self, target: InstrumentParam, total_frames: usize) -> Option<String> {
-        match target {
-            InstrumentParam::Rack { param } => Some(param.format_native(param.read_native(self))),
-            InstrumentParam::Zone { zone, param } => {
-                let z = self.zone(zone)?;
-                Some(param.format_native(param.read_native(z)))
-            }
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self
-                .zone(zone)?
-                .module(module)?
-                .kind
-                .format_param(param, total_frames),
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(format_cable_amount(to_kind, c.to_port, c.amount))
-            }
-        }
-    }
-
-    /// Format a normalized `0.0..=1.0` value for `target` in the context of this Rack.
-    pub fn format_param_normalized(
-        &self,
-        target: InstrumentParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> String {
-        match target {
-            InstrumentParam::Rack { param } => param.format_normalized(norm),
-            InstrumentParam::Zone { param, .. } => param.format_normalized(norm),
-            InstrumentParam::Module { param, .. } => param.format_normalized(norm, total_frames),
-            InstrumentParam::Cable { zone, cable } => {
-                if let Some(z) = self.zone(zone) {
-                    if let Some(c) = z.cable(cable) {
-                        if let Some(m) = z.module(c.to_module) {
-                            let native = crate::rack::modules::denormalize_cable_amount(
-                                m.kind.tag(),
-                                c.to_port,
-                                norm,
-                            );
-                            return format_cable_amount(m.kind.tag(), c.to_port, native);
-                        }
-                    }
-                }
-                let amt = -2.0 + norm.clamp(0.0, 1.0) * 4.0;
-                format!("{:+.0}%", amt * 100.0)
-            }
-        }
-    }
-
-    /// Parse a user-supplied native-unit string for `target` on this Rack.
-    pub fn parse_param_value_native(&self, target: InstrumentParam, input: &str) -> Result<f32> {
-        match target {
-            InstrumentParam::Rack { param } => param.parse_value_native(input),
-            InstrumentParam::Zone { param, .. } => param.parse_value_native(input),
-            InstrumentParam::Module { param, .. } => param.parse_value_native(input),
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let c = z
-                    .cable(cable)
-                    .with_context(|| format!("Cable c{cable} does not exist"))?;
-                let to_kind = z
-                    .module(c.to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                parse_cable_amount(to_kind, c.to_port, input)
-            }
-        }
-    }
-
-    /// Nudge any Rack/Zone/Module/Cable parameter in place and return its new native value.
-    pub fn nudge_param(
-        &mut self,
-        target: InstrumentParam,
-        dir: i8,
-        coarse: bool,
-        total_frames: usize,
-    ) -> Result<f32> {
-        match target {
-            InstrumentParam::Rack { param } => {
-                let next = param.nudge_native(param.read_native(self), dir, coarse);
-                param.write_native(self, next)?;
-                Ok(next)
-            }
-            InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let next = param.nudge_native(param.read_native(z), dir, coarse);
-                param.write_native(z, next)?;
-                Ok(next)
-            }
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z
-                    .module_mut(module)
-                    .with_context(|| format!("Module m{module} does not exist"))?;
-                let next = m.kind.nudge_param(param, dir, coarse, total_frames)?;
-                if param == ModuleParam::RootMidi {
-                    z.root_midi = next.round().clamp(0.0, 127.0) as u8;
-                }
-                Ok(next)
-            }
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let (to_module, to_port, current) = {
-                    let c = z
-                        .cable(cable)
-                        .with_context(|| format!("Cable c{cable} does not exist"))?;
-                    (c.to_module, c.to_port, c.amount)
-                };
-                let to_kind = z
-                    .module(to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                let next = nudge_cable_amount(to_kind, to_port, current, dir, coarse);
-                if let Some(c) = z.cable_mut(cable) {
-                    c.amount = next;
-                }
-                Ok(next)
-            }
-        }
-    }
-
-    pub fn descriptors(&self) -> Vec<ParamDescriptor> {
-        RackParam::ALL
-            .into_iter()
-            .map(|p| ParamDescriptor {
-                id: p.id(),
-                module: p.module(),
-                name: p.label(),
-                display: p.format_native(p.read_native(self)),
-                normalized: p.read_normalized(self),
-            })
-            .collect()
     }
 
     /// Build a multi-sampled `RackPatch` from decoded `(name, rel_path, meta, frames)` entries,
@@ -1745,7 +1482,6 @@ impl RackPatch {
             tune_semitones: 0.0,
             cutoff_hz: default_cutoff(),
             resonance: 0.0,
-            panel_pins: Vec::new(),
         };
         patch.validate()?;
         Ok(patch)
@@ -1842,7 +1578,6 @@ impl RackPatch {
             tune_semitones: 0.0,
             cutoff_hz: default_cutoff(),
             resonance: 0.0,
-            panel_pins: Vec::new(),
         };
         patch.validate()?;
         Ok(patch)
@@ -1875,25 +1610,6 @@ impl RackPatch {
                 zone.id
             );
         }
-        ensure!(
-            self.panel_pins.len() <= MAX_PANEL_PINS,
-            "Rack exceeds maximum of {MAX_PANEL_PINS} panel pins"
-        );
-        let mut seen_pins = HashSet::with_capacity(self.panel_pins.len());
-        for pin in &self.panel_pins {
-            ensure!(
-                pin.label.chars().count() <= 32 && !pin.label.chars().any(char::is_control),
-                "Panel pin label must be <= 32 printable characters"
-            );
-            ensure!(
-                self.contains_param(pin.target),
-                "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
-                pin.display_label()
-            );
-            if !seen_pins.insert(pin.target) {
-                bail!("Duplicate panel pin for the same target");
-            }
-        }
         Ok(())
     }
 }
@@ -1915,7 +1631,6 @@ mod tests {
         let unnamed_pad_kit = RackPatch {
             kit_name: String::new(),
             zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
-            panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(
@@ -1926,7 +1641,6 @@ mod tests {
         let named_pad_kit = RackPatch {
             kit_name: "TR-909".into(),
             zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
-            panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(named_pad_kit.is_kit());
@@ -1934,7 +1648,6 @@ mod tests {
         let blank_named_kit = RackPatch {
             kit_name: "Blank Kit".into(),
             zones: vec![RackZone::blank_sample(1, "Pad 1")],
-            panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(blank_named_kit.is_kit());
@@ -1954,7 +1667,6 @@ mod tests {
         let multisample = RackPatch {
             kit_name: "Grand Piano".into(),
             zones: vec![low, high],
-            panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(!multisample.is_kit());
@@ -1962,7 +1674,6 @@ mod tests {
         let empty_zones = RackPatch {
             kit_name: "Empty".into(),
             zones: Vec::new(),
-            panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(!empty_zones.is_kit());

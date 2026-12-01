@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 const AUDIO_HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
-const UNSAVED_SAVE_ERR_PREFIX: &str = "Save requires a destination path";
 
 struct GuiOutcomeHooks {
     #[cfg(feature = "midi")]
@@ -195,11 +194,10 @@ impl HostBridge for GuiHostBridge<'_> {
     }
 
     fn apply_outcome(&mut self, app: &mut App, outcome: &AppOutcome) -> Result<()> {
-        if app.doc.project_path().is_none()
-            && app
-                .status
-                .as_deref()
-                .is_some_and(|s| s.starts_with(UNSAVED_SAVE_ERR_PREFIX))
+        if outcome
+            .commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::PromptSaveProject))
             && std::env::var_os("CADENCE_NO_FILE_DIALOG").is_none()
         {
             let default_name = format!(

@@ -2,8 +2,8 @@
 //! depth resolution, harmonic degree sampling, and the Single Parameter Evaluation Law.
 
 use super::bar_map::step_seconds_at_bpm;
+use super::det_hash;
 use crate::dsp::ModularEnv;
-use crate::evaluate::det_hash;
 use crate::graph::{
     resolve_effective_param, CombineMode, CurveClock, CurveSpec, InPort, IncomingControlWire,
     MacroSpec, NodeBody, NodeId, ParamId, ParamTarget, ProjectGraph, SmartWire, WireCurve,
@@ -156,17 +156,21 @@ pub fn evaluate_control_node(
     node_id: NodeId,
     ctx: &ControlEvalCtx<'_>,
 ) -> f32 {
-    evaluate_control_node_depth(graph, node_id, ctx, 0)
+    evaluate_control_node_depth(graph, node_id, ctx, None, 0)
 }
 
 fn evaluate_control_node_depth(
     graph: &ProjectGraph,
     node_id: NodeId,
     ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
     depth: usize,
 ) -> f32 {
     if depth > MAX_CONTROL_DEPTH {
         return 0.0;
+    }
+    if let Some(&ext) = external_signals.and_then(|s| s.get(&node_id)) {
+        return ext;
     }
     let Some(node) = graph.node(node_id) else {
         return 0.0;
@@ -186,6 +190,7 @@ fn evaluate_control_node_depth(
                 graph,
                 ParamTarget::node(node_id, MacroSpec::PARAM_VALUE),
                 ctx,
+                external_signals,
                 depth + 1,
             )
             .unwrap_or(mac.value);
@@ -248,7 +253,16 @@ pub fn resolve_target_norm(
     target: ParamTarget,
     ctx: &ControlEvalCtx<'_>,
 ) -> Option<f32> {
-    resolve_target_norm_depth(graph, target, ctx, 0)
+    resolve_target_norm_depth(graph, target, ctx, None, 0)
+}
+
+pub(crate) fn resolve_target_norm_with_signals(
+    graph: &ProjectGraph,
+    target: ParamTarget,
+    ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
+) -> Option<f32> {
+    resolve_target_norm_depth(graph, target, ctx, external_signals, 0)
 }
 
 /// Evaluate and denormalize `ParamTarget::Node { node, param }` into its native physical domain at `ctx`.
@@ -273,13 +287,14 @@ pub fn resolve_signal_wire_payload(
     wire: &SmartWire,
     ctx: &ControlEvalCtx<'_>,
 ) -> Option<ResolvedSignalWire> {
-    resolve_signal_wire_payload_depth(graph, wire, ctx, 0)
+    resolve_signal_wire_payload_depth(graph, wire, ctx, None, 0)
 }
 
 fn resolve_signal_wire_payload_depth(
     graph: &ProjectGraph,
     wire: &SmartWire,
     ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
     depth: usize,
 ) -> Option<ResolvedSignalWire> {
     let WirePayload::Signal {
@@ -292,24 +307,51 @@ fn resolve_signal_wire_payload_depth(
         return None;
     };
 
-    let eff_amount = resolve_wire_subparam(graph, wire, WIRE_PARAM_AMOUNT, amount, ctx, depth);
-    let eff_mode = resolve_wire_subparam_opt(graph, wire, WIRE_PARAM_MODE, ctx, depth)
-        .map_or(mode, |v| {
-            CombineMode::from_index(v.round().max(0.0) as usize)
-        });
+    let eff_amount = resolve_wire_subparam(
+        graph,
+        wire,
+        WIRE_PARAM_AMOUNT,
+        amount,
+        ctx,
+        external_signals,
+        depth,
+    );
+    let eff_mode =
+        resolve_wire_subparam_opt(graph, wire, WIRE_PARAM_MODE, ctx, external_signals, depth)
+            .map_or(mode, |v| {
+                CombineMode::from_index(v.round().max(0.0) as usize)
+            });
     let eff_curve =
-        resolve_wire_subparam_opt(graph, wire, WIRE_PARAM_CURVE, ctx, depth).map_or(curve, |v| {
-            WireCurve::from_index(v.round().max(0.0) as usize)
-        });
+        resolve_wire_subparam_opt(graph, wire, WIRE_PARAM_CURVE, ctx, external_signals, depth)
+            .map_or(
+                curve,
+                |v| WireCurve::from_index(v.round().max(0.0) as usize),
+            );
 
     let has_rmin = has_wire_subparam_mod(graph, wire, WIRE_PARAM_RANGE_MIN, ctx);
     let has_rmax = has_wire_subparam_mod(graph, wire, WIRE_PARAM_RANGE_MAX, ctx);
     let eff_range = if range.is_some() || has_rmin || has_rmax {
         let (base_lo, base_hi) = range.unwrap_or((0.0, 1.0));
-        let lo = resolve_wire_subparam(graph, wire, WIRE_PARAM_RANGE_MIN, base_lo, ctx, depth)
-            .clamp(0.0, 1.0);
-        let hi = resolve_wire_subparam(graph, wire, WIRE_PARAM_RANGE_MAX, base_hi, ctx, depth)
-            .clamp(0.0, 1.0);
+        let lo = resolve_wire_subparam(
+            graph,
+            wire,
+            WIRE_PARAM_RANGE_MIN,
+            base_lo,
+            ctx,
+            external_signals,
+            depth,
+        )
+        .clamp(0.0, 1.0);
+        let hi = resolve_wire_subparam(
+            graph,
+            wire,
+            WIRE_PARAM_RANGE_MAX,
+            base_hi,
+            ctx,
+            external_signals,
+            depth,
+        )
+        .clamp(0.0, 1.0);
         Some((lo.min(hi), lo.max(hi)))
     } else {
         None
@@ -345,13 +387,14 @@ fn resolve_wire_subparam_opt(
     wire: &SmartWire,
     param: ParamId,
     ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
     depth: usize,
 ) -> Option<f32> {
     if !has_wire_subparam_mod(graph, wire, param, ctx) {
         return None;
     }
     let target = ParamTarget::wire(wire.id, param);
-    let norm = resolve_target_norm_depth(graph, target, ctx, depth + 1)?;
+    let norm = resolve_target_norm_depth(graph, target, ctx, external_signals, depth + 1)?;
     wire.param_spec(param).map(|s| s.denormalize(norm))
 }
 
@@ -361,15 +404,17 @@ fn resolve_wire_subparam(
     param: ParamId,
     fallback: f32,
     ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
     depth: usize,
 ) -> f32 {
-    resolve_wire_subparam_opt(graph, wire, param, ctx, depth).unwrap_or(fallback)
+    resolve_wire_subparam_opt(graph, wire, param, ctx, external_signals, depth).unwrap_or(fallback)
 }
 
 fn resolve_target_norm_depth(
     graph: &ProjectGraph,
     target: ParamTarget,
     ctx: &ControlEvalCtx<'_>,
+    external_signals: Option<&BTreeMap<NodeId, f32>>,
     depth: usize,
 ) -> Option<f32> {
     if depth > MAX_CONTROL_DEPTH {
@@ -397,11 +442,12 @@ fn resolve_target_norm_depth(
             continue;
         }
         let Some((mode, amount, range, curve)) =
-            resolve_signal_wire_payload_depth(graph, wire, ctx, depth)
+            resolve_signal_wire_payload_depth(graph, wire, ctx, external_signals, depth)
         else {
             continue;
         };
-        let signal = evaluate_control_node_depth(graph, wire.from.0, ctx, depth + 1);
+        let signal =
+            evaluate_control_node_depth(graph, wire.from.0, ctx, external_signals, depth + 1);
         incoming.push(IncomingControlWire {
             wire_id: wid,
             signal,

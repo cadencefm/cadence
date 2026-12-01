@@ -338,7 +338,7 @@ fn body_to_effect_kind(body: &NodeBody) -> Option<EffectKind> {
             ..
         }) => Some(EffectKind::Filter(FilterPatch {
             mode: *mode,
-            cutoff_hz: cutoff_hz.clamp(20.0, 18_000.0),
+            cutoff_hz: cutoff_hz.clamp(20.0, 20_000.0),
             resonance: *resonance,
             drive: *drive,
             mix: *mix,

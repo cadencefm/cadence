@@ -102,6 +102,8 @@ pub enum TakeChange {
     CueSection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<NodeId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<u8>,
     },
     /// Toggle or set Vamp section-loop hold.
     SetVamp { vamp: bool },
@@ -185,6 +187,7 @@ pub struct TakeState {
     pub project: Arc<Project>,
     pub active_section: Option<NodeId>,
     pub cued_section: Option<NodeId>,
+    pub cued_pass: Option<u8>,
     pub vamp: bool,
     pub live_values: BTreeMap<ParamTarget, f32>,
 }
@@ -195,6 +198,7 @@ impl TakeState {
             project: Arc::new((*header.project).clone()),
             active_section: header.active_section,
             cued_section: None,
+            cued_pass: None,
             vamp: header.vamp,
             live_values: header.live_values.clone(),
         }
@@ -217,7 +221,7 @@ impl TakeState {
                     }
                 }
             }
-            TakeChange::CueSection { section } => {
+            TakeChange::CueSection { section, pass } => {
                 if let Some(sec) = *section {
                     ensure!(
                         matches!(
@@ -228,6 +232,7 @@ impl TakeState {
                     );
                 }
                 self.cued_section = *section;
+                self.cued_pass = if section.is_some() { *pass } else { None };
                 if section.is_some() {
                     self.active_section = *section;
                 }
@@ -290,6 +295,7 @@ impl TakeState {
                     )
                 }) {
                     self.cued_section = None;
+                    self.cued_pass = None;
                 }
                 self.project = Arc::new(next);
             }
@@ -1038,6 +1044,7 @@ mod tests {
             "cue chorus",
             TakeChange::CueSection {
                 section: Some(sec_b),
+                pass: Some(2),
             },
         );
         journal.record(24, "vamp on", TakeChange::SetVamp { vamp: true });
@@ -1079,6 +1086,7 @@ mod tests {
         assert_eq!(final_state.live_values.get(&node_target), Some(&0.8));
         assert_eq!(final_state.live_values.get(&wire_target), Some(&0.6));
         assert_eq!(final_state.cued_section, Some(sec_b));
+        assert_eq!(final_state.cued_pass, Some(2));
         assert!(final_state.vamp);
         assert!(final_state.project.graph.node(mac).unwrap().muted);
         assert!(final_state.project.graph.node(notes).unwrap().solo);
@@ -1235,5 +1243,28 @@ mod tests {
             }
             _ => panic!("expected Notes node"),
         }
+
+        // 3. `TakeEvent` carrying `TakeChange::ReplaceProject` (internally tagged `#[serde(tag = "op")]`
+        //    with `BTreeMap<NodeId, _>`, `BTreeMap<WireId, _>`, `BTreeMap<GroupId, _>`) round-trips
+        //    `serde_json::from_str` cleanly through Serde's map-key buffering!
+        let mut proj_with_group = (*header.project).clone();
+        proj_with_group
+            .graph
+            .create_group(
+                "Rig",
+                crate::graph::GroupScope::Visual,
+                std::collections::BTreeSet::from([mac, notes]),
+            )
+            .unwrap();
+        let replace_ev = TakeEvent {
+            at: 48,
+            label: "replace_project".into(),
+            change: TakeChange::ReplaceProject {
+                project: Box::new(proj_with_group),
+            },
+        };
+        let encoded = serde_json::to_string(&replace_ev).unwrap();
+        let decoded: TakeEvent = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, replace_ev);
     }
 }

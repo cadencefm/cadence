@@ -3,8 +3,8 @@
 //! `locks`, and deterministic SplitMix64 seeding).
 
 use super::control::{resolve_node_param_denorm, sample_harmony_degrees, ControlEvalCtx};
+use super::det_hash;
 use super::transforms::{apply_swing_window, apply_transform_op, lcm_period};
-use crate::evaluate::det_hash;
 use crate::graph::{
     ChordVoicing, EuclidSpec, InPort, NodeBody, NodeId, NotesSpec, ParamId, ParamTarget, PitchSpec,
     ProjectGraph, ScaleSpec, TransformOp,

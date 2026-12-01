@@ -218,7 +218,6 @@ pub fn compile_execution_plan_with_live(
         locks: locks_pool,
         mod_lanes,
         required_instrument_ids: required_ids.into_iter().collect(),
-        provenance: Vec::new(),
     };
     score.validate()?;
 

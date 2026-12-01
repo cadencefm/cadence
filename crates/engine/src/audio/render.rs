@@ -4,23 +4,13 @@ use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{sanitize_sample, AUDIO_SUB_BLOCK_FRAMES};
-use cadence_core::mixer::{ChannelRef, EffectKind, MAX_MIXER_CHANNELS};
+use cadence_core::mixer::{ChannelRef, EffectKind};
 use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry, SampleBank};
 use cadence_core::score::ScoreWindow;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-
-pub fn render_wav_with_samples(
-    project: &ScoreWindow,
-    samples: SampleBank,
-    path: impl AsRef<Path>,
-    bars: u32,
-    sample_rate: u32,
-) -> Result<()> {
-    render_wav_with_samples_report(project, samples, path, bars, sample_rate).map(|_| ())
-}
 
 /// Compile and render a unified [`cadence_core::graph::Project`] to a 16-bit PCM WAV file,
 /// returning pre-protection channel telemetry and PCM signal statistics.
@@ -43,8 +33,7 @@ pub fn render_graph_project_f32(
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[f32; 2]>)> {
     let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
-    let steps = plan.timeline.total_steps.max(1);
-    render_schedule_f32(&[(0, &plan.score)], 0, steps, samples, sample_rate)
+    render_plan_f32(&plan, samples, sample_rate)
 }
 
 /// Compile and measure a unified [`cadence_core::graph::Project`] in memory without
@@ -55,6 +44,26 @@ pub fn render_graph_project_measure(
     sample_rate: u32,
 ) -> Result<RenderReport> {
     let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    render_plan_measure(&plan, samples, sample_rate)
+}
+
+/// Render a pre-compiled [`cadence_core::eval::ExecutionPlan`] in memory into sanitized
+/// 32-bit float stereo frames plus a [`RenderReport`].
+pub fn render_plan_f32(
+    plan: &cadence_core::eval::ExecutionPlan,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[f32; 2]>)> {
+    let steps = plan.timeline.total_steps.max(1);
+    render_schedule_f32(&[(0, &plan.score)], 0, steps, samples, sample_rate)
+}
+
+/// Measure a pre-compiled [`cadence_core::eval::ExecutionPlan`] in memory without writing a WAV file.
+pub fn render_plan_measure(
+    plan: &cadence_core::eval::ExecutionPlan,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<RenderReport> {
     let steps = plan.timeline.total_steps.max(1);
     render_schedule_measure(&[(0, &plan.score)], 0, steps, samples, sample_rate)
 }
@@ -140,57 +149,6 @@ impl RenderSignalAccumulator {
             full_scale_samples: self.full_scale_samples,
         }
     }
-}
-
-fn score_steps_for_bars(project: &ScoreWindow, bars: u32) -> u64 {
-    if usize::try_from(bars).ok() == Some(project.bars()) {
-        project.arrangement_steps() as u64
-    } else {
-        u64::from(bars) * project.time_signature.steps_per_bar() as u64
-    }
-}
-
-/// Render through the production engine and report pre-protection channel
-/// overloads plus exact PCM statistics. No normalization or corrective audio
-/// processing is added. Preparation and report allocation stay off the callback.
-pub fn render_wav_with_samples_report(
-    project: &ScoreWindow,
-    samples: SampleBank,
-    path: impl AsRef<Path>,
-    bars: u32,
-    sample_rate: u32,
-) -> Result<RenderReport> {
-    if !(1..=1_024).contains(&bars) {
-        bail!("WAV length must be between 1 and 1024 bars");
-    }
-    render_schedule_report(
-        &[(0, project)],
-        0,
-        score_steps_for_bars(project, bars),
-        samples,
-        path,
-        sample_rate,
-    )
-}
-
-/// Render through the production engine and report pre-protection channel
-/// overloads plus exact PCM statistics without creating a WAV file.
-pub fn render_measure_report(
-    project: &ScoreWindow,
-    samples: SampleBank,
-    bars: u32,
-    sample_rate: u32,
-) -> Result<RenderReport> {
-    if !(1..=1_024).contains(&bars) {
-        bail!("WAV length must be between 1 and 1024 bars");
-    }
-    render_schedule_measure(
-        &[(0, project)],
-        0,
-        score_steps_for_bars(project, bars),
-        samples,
-        sample_rate,
-    )
 }
 
 /// Renders `steps` steps from `start_step` in memory and returns its report.
@@ -667,181 +625,6 @@ pub fn render_bounce_wav(
     sample_rate: u32,
 ) -> Result<RenderReport> {
     render_schedule_report(&[(0, score)], start_step, steps, samples, path, sample_rate)
-}
-
-/// Output paths and master telemetry from a multi-track stem export.
-#[derive(Clone, Debug)]
-pub struct StemExportSummary {
-    pub master_path: std::path::PathBuf,
-    pub stem_paths: Vec<std::path::PathBuf>,
-    pub master_report: RenderReport,
-}
-
-fn sanitize_stem_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-        } else if (ch.is_whitespace() || ch == '-' || ch == '_')
-            && !out.ends_with('-')
-            && !out.is_empty()
-        {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "Channel".into()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
-/// (`01-<Name>.wav`, `02-<Name>.wav`, ...) through the exact production mixer & FX graph.
-///
-/// Compiles all stem jobs deterministically upfront and renders independent WAVs in
-/// parallel across scoped worker threads capped to [`std::thread::available_parallelism`],
-/// preserving deterministic filenames, `stem_paths` order, and error propagation.
-pub fn render_stems_with_samples_report(
-    project: &cadence_core::material::Project,
-    flags: &cadence_core::mixer::LiveFlags,
-    samples: SampleBank,
-    out_dir: impl AsRef<Path>,
-    start_step: u64,
-    steps: u64,
-    sample_rate: u32,
-) -> Result<StemExportSummary> {
-    use std::sync::atomic::AtomicUsize;
-
-    let dir = out_dir.as_ref();
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("Creating stems directory {}", dir.display()))?;
-
-    let master_score = project.compile_with_flags(flags)?;
-    let master_path = dir.join("00-Master.wav");
-
-    let is_ancestor_group_muted = |mut out: ChannelRef| -> bool {
-        for _ in 0..MAX_MIXER_CHANNELS {
-            let ChannelRef::Channel(gid) = out else {
-                return false;
-            };
-            if flags.channel_muted(ChannelRef::Channel(gid)) {
-                return true;
-            }
-            let Some(group) = project.mixer.channels.iter().find(|c| c.id == gid) else {
-                return false;
-            };
-            if group.kind != cadence_core::mixer::ChannelKind::Group {
-                return false;
-            }
-            out = group.output;
-        }
-        false
-    };
-
-    let mut jobs: Vec<(ScoreWindow, std::path::PathBuf)> = Vec::new();
-    jobs.push((master_score, master_path.clone()));
-
-    let mut stem_paths = Vec::new();
-    let mut stem_idx = 1usize;
-    for ch in &project.mixer.channels {
-        if ch.kind != cadence_core::mixer::ChannelKind::Audio {
-            continue;
-        }
-        if flags.channel_muted(ChannelRef::Channel(ch.id)) || is_ancestor_group_muted(ch.output) {
-            continue;
-        }
-        let mut solo_flags = flags.clone();
-        solo_flags.solo_channels.clear();
-        solo_flags.solo_channels.insert(ch.id);
-        let stem_score = project.compile_with_flags(&solo_flags)?;
-        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&ch.name));
-        let stem_path = dir.join(filename);
-        stem_paths.push(stem_path.clone());
-        jobs.push((stem_score, stem_path));
-        stem_idx += 1;
-    }
-
-    let worker_count = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .clamp(1, jobs.len());
-
-    let mut outcomes: Vec<Option<Result<RenderReport>>> = (0..jobs.len()).map(|_| None).collect();
-    if worker_count <= 1 {
-        for (idx, (score, path)) in jobs.iter().enumerate() {
-            outcomes[idx] = Some(render_schedule_report(
-                &[(0, score)],
-                start_step,
-                steps,
-                samples.clone(),
-                path,
-                sample_rate,
-            ));
-        }
-    } else {
-        type StemJobOutcome = (usize, Result<RenderReport>);
-        let next_job = AtomicUsize::new(0);
-        let jobs_ref = &jobs;
-        let samples_ref = &samples;
-        let batches: Vec<Result<Vec<StemJobOutcome>>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..worker_count)
-                .map(|_| {
-                    let next_job = &next_job;
-                    scope.spawn(move || {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next_job.fetch_add(1, Ordering::Relaxed);
-                            let Some((score, path)) = jobs_ref.get(idx) else {
-                                break;
-                            };
-                            let res = render_schedule_report(
-                                &[(0, score)],
-                                start_step,
-                                steps,
-                                samples_ref.clone(),
-                                path,
-                                sample_rate,
-                            );
-                            local.push((idx, res));
-                        }
-                        local
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .map_err(|_| anyhow::anyhow!("Stem export worker panicked"))
-                })
-                .collect()
-        });
-        for batch in batches {
-            for (idx, res) in batch? {
-                if let Some(slot) = outcomes.get_mut(idx) {
-                    *slot = Some(res);
-                }
-            }
-        }
-    }
-
-    let mut master_report = None;
-    for (idx, outcome) in outcomes.into_iter().enumerate() {
-        let report =
-            outcome.with_context(|| format!("Missing render result for stem job {idx}"))??;
-        if idx == 0 {
-            master_report = Some(report);
-        }
-    }
-    let master_report = master_report.context("Missing master render report")?;
-
-    Ok(StemExportSummary {
-        master_path,
-        stem_paths,
-        master_report,
-    })
 }
 
 /// Atomically write stereo 32-bit float frames to a 16-bit PCM WAV file, applying

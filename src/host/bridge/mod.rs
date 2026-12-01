@@ -360,7 +360,8 @@ impl EngineRuntimeState {
                     | HostCommand::ExportWav { .. }
                     | HostCommand::ReconfigureAudioStream(_)
                     | HostCommand::ReconfigureAudioInput { .. }
-                    | HostCommand::SetCaptureArmed(true) => {}
+                    | HostCommand::SetCaptureArmed(true)
+                    | HostCommand::PromptSaveProject => {}
                 }
             }
         }

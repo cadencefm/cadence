@@ -414,6 +414,7 @@ pub enum HostCommand {
     },
     SetCaptureArmed(bool),
     TriggerTestTone,
+    PromptSaveProject,
     Quit,
 }
 

@@ -125,7 +125,7 @@ pub(super) fn build_rack_zone(
                 from_mid,
                 vca_id,
                 RackInPort::Cv,
-                wire_amt.clamp(-2.0, 2.0),
+                scale_wire_to_cable_amount(ModuleKindTag::Vca, RackInPort::Cv, wire_amt),
             ));
             cables.push(PatchCable::new(
                 next_cid + 2,
@@ -230,8 +230,12 @@ fn collect_boundary_emitters(
             .collect();
         if !ext_wires.is_empty() {
             let amt = if ext_wires.len() == 1 {
-                resolve_signal_wire_payload(graph, ext_wires[0], init_ctx)
-                    .map_or(1.0, |(_, a, _, _)| a.clamp(-2.0, 2.0))
+                resolve_signal_wire_payload(graph, ext_wires[0], init_ctx).map_or(
+                    1.0,
+                    |(_, a, _, _)| {
+                        scale_wire_to_cable_amount(ModuleKindTag::Out, RackInPort::In, a)
+                    },
+                )
             } else {
                 1.0
             };

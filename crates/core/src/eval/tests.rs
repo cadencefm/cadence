@@ -1130,3 +1130,183 @@ fn events_audition_follows_transitive_transform_chains_and_mutes_unrelated_drone
     assert_eq!(xpose_aud.step_events(0).len(), 1);
     assert_eq!(xpose_aud.step_events(0)[0].midi, 60);
 }
+
+#[test]
+fn full_24_member_zone_full_range_cables_and_20khz_studio_filter_lower_cleanly() {
+    use crate::rack::{FilterModule, VcaModule};
+    let mut proj = Project::new("Full Zone & Cable Range");
+    let master = proj
+        .graph
+        .nodes()
+        .iter()
+        .find_map(|(&id, n)| matches!(n.body, NodeBody::Bus(_)).then_some(id))
+        .unwrap();
+
+    // 24 user modules inside a single Poly voice group (+ 1 synthetic Out = 25 modules).
+    let vco_carrier = proj
+        .graph
+        .insert_node("Carrier", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let vco_mod = proj
+        .graph
+        .insert_node("Modulator", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let flt = proj
+        .graph
+        .insert_node("Voice Filter", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let env = proj
+        .graph
+        .insert_node("Mod Env", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let vca = proj
+        .graph
+        .insert_node("Out VCA", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+
+    let mut members = BTreeSet::from([vco_carrier, vco_mod, flt, env, vca]);
+    for idx in 0..(crate::graph::MAX_ZONE_MEMBERS - members.len()) {
+        let extra = proj
+            .graph
+            .insert_node(
+                format!("Extra LFO {idx}"),
+                NodeBody::Lfo(LfoModule::default()),
+            )
+            .unwrap();
+        members.insert(extra);
+    }
+    assert_eq!(members.len(), 24);
+
+    proj.graph
+        .connect_wire(
+            (vco_carrier, OutPort::Out),
+            (flt, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (flt, OutPort::Out),
+            (vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (vca, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    // Full-range cables: +48 st PitchCv (amount = 4.0), +6 oct Filter.Cv (amount = 3.0), +1.0 FmIn (amount = 3.0).
+    proj.graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (vco_carrier, InPort::PitchCv),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 4.0,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (flt, InPort::Cv),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 3.0,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco_mod, OutPort::Out),
+            (vco_carrier, InPort::FmIn),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 3.0,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    proj.graph
+        .create_group("Full 24 Rig", GroupScope::poly_default(), members)
+        .unwrap();
+
+    // Studio insert filter at 20,000 Hz ceiling between voice group and Master.
+    let studio_flt = proj
+        .graph
+        .insert_node(
+            "Studio Air Filter",
+            NodeBody::Filter(FilterModule {
+                cutoff_hz: 20_000.0,
+                ..FilterModule::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vca, OutPort::Out),
+            (studio_flt, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (studio_flt, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let plan = compile_execution_plan(&proj, 48_000).unwrap();
+    assert_eq!(plan.score.instruments.len(), 1);
+    let zone = &plan.score.instruments[0].rack.zones[0];
+    assert_eq!(
+        zone.modules.len(),
+        25,
+        "24 user modules + 1 synthetic Out must fit cleanly in MAX_MODULES_PER_ZONE"
+    );
+
+    let pitch_cable = zone
+        .cables
+        .iter()
+        .find(|c| c.to_port == crate::rack::InPort::PitchCv)
+        .unwrap();
+    assert!((pitch_cable.amount - 48.0).abs() < 1e-5);
+
+    let fm_cable = zone
+        .cables
+        .iter()
+        .find(|c| c.to_port == crate::rack::InPort::FmIn)
+        .unwrap();
+    assert!((fm_cable.amount - 1.0).abs() < 1e-5);
+
+    let flt_mid = zone
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, crate::rack::ModuleKind::Filter(_)))
+        .unwrap()
+        .id;
+    let flt_cv = zone
+        .cables
+        .iter()
+        .find(|c| c.to_module == flt_mid && c.to_port == crate::rack::InPort::Cv)
+        .unwrap();
+    assert!((flt_cv.amount - 6.0).abs() < 1e-5);
+
+    let (_, dev) = plan.score.find_device(1).expect("lowered studio Filter");
+    match dev.kind {
+        crate::mixer::EffectKind::Filter(p) => {
+            assert!((p.cutoff_hz - 20_000.0).abs() < 1e-2, "got {}", p.cutoff_hz);
+        }
+        other => panic!("expected studio Filter, got {other:?}"),
+    }
+}

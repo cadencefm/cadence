@@ -5,14 +5,13 @@ use crate::dsp::env::{EnvMode, ModularEnvParams};
 use crate::mixer::{DriveMode, DrivePatch};
 use crate::rack::params::{ModuleParam, LFO_DIVISIONS};
 use crate::rack::types::{
-    FilterMode, InPort, LfoShape, NoiseColor, PitchTracking, ResonatorMode, TriggerMode, Unit,
-    Waveform,
+    FilterMode, InPort, LfoShape, NoiseColor, PitchTracking, ResonatorMode, TriggerMode, Waveform,
 };
 use crate::sampler::{
-    normalize_slices, parse_filename_midi, ParamDescriptor, SampleData, SampleLoopMode,
-    SampleMetadata, SampleSlice, MAX_SAMPLE_SLICES,
+    normalize_slices, parse_filename_midi, SampleData, SampleLoopMode, SampleMetadata, SampleSlice,
+    MAX_SAMPLE_SLICES,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 
 fn default_vco_waveform() -> Waveform {
@@ -1370,129 +1369,6 @@ impl ModuleKind {
         self.write_native(param, param.denormalize(n, total_frames))
             .is_ok()
     }
-
-    pub fn format_param(&self, param: ModuleParam, total_frames: usize) -> Option<String> {
-        if let Self::Sampler(smp) = self {
-            if param.is_frame_based() {
-                let eff = smp.params().effective_frame(param, total_frames);
-                return Some(format!("{eff}"));
-            }
-        }
-        Some(param.format_native(self.read_native(param)?, total_frames))
-    }
-
-    pub fn nudge_param(
-        &mut self,
-        param: ModuleParam,
-        dir: i8,
-        coarse: bool,
-        total_frames: usize,
-    ) -> Result<f32> {
-        ensure!(
-            self.supports_param(param),
-            "{} module does not support parameter {}",
-            self.label(),
-            param.label()
-        );
-        if let Self::Sampler(smp) = self {
-            let frame_cap = total_frames.max(1);
-            let frame_step = if coarse {
-                (frame_cap / 25).max(64)
-            } else {
-                (frame_cap / 250).max(8)
-            };
-            match param {
-                ModuleParam::LoopMode => {
-                    smp.loop_mode = smp.loop_mode.cycle(i32::from(dir));
-                    if smp.loop_mode != SampleLoopMode::Off {
-                        smp.one_shot = false;
-                        if smp.loop_end <= smp.loop_start && total_frames > 1 {
-                            smp.loop_end = total_frames;
-                        }
-                    }
-                    return Ok(smp.loop_mode.to_index() as f32);
-                }
-                ModuleParam::SampleStart => {
-                    let end = if smp.sample_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.sample_end
-                    };
-                    smp.sample_start = if dir >= 0 {
-                        (smp.sample_start + frame_step).min(end.saturating_sub(1))
-                    } else {
-                        smp.sample_start.saturating_sub(frame_step)
-                    };
-                    return Ok(smp.sample_start as f32);
-                }
-                ModuleParam::SampleEnd => {
-                    let cur = if smp.sample_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.sample_end
-                    };
-                    smp.sample_end = if dir >= 0 {
-                        (cur + frame_step).min(frame_cap)
-                    } else {
-                        cur.saturating_sub(frame_step)
-                            .max(smp.sample_start.saturating_add(1).min(frame_cap))
-                    };
-                    return Ok(smp.sample_end as f32);
-                }
-                ModuleParam::LoopStart => {
-                    let end = if smp.loop_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.loop_end
-                    };
-                    smp.loop_start = if dir >= 0 {
-                        (smp.loop_start + frame_step).min(end.saturating_sub(1))
-                    } else {
-                        smp.loop_start.saturating_sub(frame_step)
-                    };
-                    return Ok(smp.loop_start as f32);
-                }
-                ModuleParam::LoopEnd => {
-                    let cur = if smp.loop_end == 0 {
-                        frame_cap
-                    } else {
-                        smp.loop_end
-                    };
-                    smp.loop_end = if dir >= 0 {
-                        (cur + frame_step).min(frame_cap)
-                    } else {
-                        cur.saturating_sub(frame_step)
-                            .max(smp.loop_start.saturating_add(1).min(frame_cap))
-                    };
-                    return Ok(smp.loop_end as f32);
-                }
-                _ => {}
-            }
-        }
-        let cur = self
-            .read_native(param)
-            .context("Missing module parameter")?;
-        let next = param.nudge_native(cur, dir, coarse);
-        self.write_native(param, next)?;
-        Ok(next)
-    }
-
-    pub fn descriptors(&self, total_frames: usize) -> Vec<ParamDescriptor> {
-        let group = self.tag().short_badge();
-        self.params()
-            .iter()
-            .enumerate()
-            .map(|(id, &param)| ParamDescriptor {
-                id,
-                module: group,
-                name: param.label(),
-                display: self
-                    .format_param(param, total_frames)
-                    .unwrap_or_else(|| "-".into()),
-                normalized: self.read_normalized(param, total_frames).unwrap_or(0.0),
-            })
-            .collect()
-    }
 }
 
 /// Authoritative native attenuverter range `(min, max)` for a [`crate::rack::PatchCable`]
@@ -1511,17 +1387,6 @@ pub const fn cable_amount_range(target_kind: ModuleKindTag, to_port: InPort) -> 
             (-1.0, 1.0)
         }
         _ => (-2.0, 2.0),
-    }
-}
-
-/// Physical unit for displaying and parsing a patch cable's attenuverter depth.
-#[inline]
-pub const fn cable_amount_unit(target_kind: ModuleKindTag, to_port: InPort) -> Unit {
-    match (target_kind, to_port) {
-        (_, InPort::PitchCv) => Unit::Semitones,
-        (ModuleKindTag::Filter, InPort::Cv) => Unit::Octaves,
-        (_, InPort::TrigIn) => Unit::Plain,
-        _ => Unit::Percent,
     }
 }
 
@@ -1593,82 +1458,10 @@ pub fn denormalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, nor
     (lo + n * (hi - lo)).clamp(lo, hi)
 }
 
-pub fn format_cable_amount(target_kind: ModuleKindTag, to_port: InPort, amount: f32) -> String {
-    match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => format!("{amount:+.1} st"),
-        Unit::Octaves => format!("{amount:+.2} oct"),
-        Unit::Percent => format!("{:+.0}%", amount * 100.0),
-        _ => format!("{amount:+.2}"),
-    }
-}
-
-pub fn parse_cable_amount(target_kind: ModuleKindTag, to_port: InPort, input: &str) -> Result<f32> {
-    let raw = input.trim();
-    let lower = raw.to_ascii_lowercase().replace(' ', "");
-    let unit = cable_amount_unit(target_kind, to_port);
-    let (num, scale) = match unit {
-        Unit::Semitones => (lower.strip_suffix("st").unwrap_or(&lower), 1.0),
-        Unit::Octaves => (lower.strip_suffix("oct").unwrap_or(&lower), 1.0),
-        Unit::Percent => {
-            if let Some(v) = lower.strip_suffix('%') {
-                (v, 0.01)
-            } else {
-                (lower.as_str(), 1.0)
-            }
-        }
-        _ => (lower.as_str(), 1.0),
-    };
-    let val = num
-        .parse::<f32>()
-        .with_context(|| format!("Invalid cable amount '{raw}'"))?
-        * scale;
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    ensure!(
-        val.is_finite() && (lo..=hi).contains(&val),
-        "Cable amount must be finite and within {lo}..={hi}"
-    );
-    Ok(if val == 0.0 { 0.0 } else { val })
-}
-
-pub fn nudge_cable_amount(
-    target_kind: ModuleKindTag,
-    to_port: InPort,
-    current: f32,
-    dir: i8,
-    coarse: bool,
-) -> f32 {
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    let d = f32::from(dir);
-    let next = match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => {
-            let step = if coarse { 12.0 } else { 1.0 };
-            current.round() + d * step
-        }
-        Unit::Octaves => {
-            let step_tw = if coarse { 10.0 } else { 1.0 };
-            ((current * 20.0).round() + d * step_tw) / 20.0
-        }
-        Unit::Percent => {
-            let step_pct = if coarse { 10.0 } else { 2.0 };
-            ((current * 100.0).round() + d * step_pct) / 100.0
-        }
-        _ => {
-            let step = if coarse { 0.25 } else { 0.05 };
-            ((current * 20.0).round() + d * step * 20.0) / 20.0
-        }
-    };
-    let clamped = next.clamp(lo, hi);
-    if clamped.abs() < 1e-6 {
-        0.0
-    } else {
-        clamped
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::ChoiceEnum;
+    use crate::ChoiceEnum;
 
     fn assert_choice_contract<T: ChoiceEnum + std::fmt::Debug + serde::Serialize>() {
         let n = T::ALL.len();
