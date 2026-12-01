@@ -32,7 +32,7 @@ pub struct ProjectGraph {
 ### 1.2 Bounded Capacities
 
 All graph collections enforce deterministic hard bounds at validation and deserialization boundaries:
-- `MAX_NODES = 1_024`, `MAX_WIRES = 4_096`, `MAX_GROUPS = 128`, `MAX_GROUP_MEMBERS = 32`, `MAX_MACRO_PINS = 16`.
+- `MAX_NODES = 1_024`, `MAX_WIRES = 4_096`, `MAX_GROUPS = 128`, `MAX_GROUP_MEMBERS = 256` (`MAX_MODULES_PER_ZONE = 24` per `Poly` group or `KitZoneSpec`), `MAX_MACRO_PINS = 16`.
 - `MAX_BARS = 2_048`, `MAX_STEPS_PER_PATTERN = 512`, `MAX_CHORD_TONES = 8`, `MAX_RATCHET = 8`.
 - `MAX_POLY_VOICES_PER_GROUP = 32` (within the engine's global `VOICES = 256` pool), `MAX_KIT_ZONES = 32`, `MAX_CHOKE_GROUPS = 8`.
 

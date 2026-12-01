@@ -1,8 +1,9 @@
 //! Four signal port domains ([`SignalKind`]), typed endpoints ([`OutPort`], [`InPort`]),
 //! and static boundary coercion rules ([`can_connect`], [`coerce_port`]).
 
-use crate::graph::ids::ParamId;
+use crate::graph::ids::{ParamId, WireId};
 use crate::graph::nodes::{BusRole, NodeBody, TransformOp};
+use crate::graph::wires::wire_param_specs;
 use serde::{Deserialize, Serialize};
 
 /// Signal domain carried across a [`crate::graph::SmartWire`].
@@ -38,6 +39,9 @@ pub enum OutPort {
 pub enum InPort {
     /// Any modulatable `ParamSpec` (`policy != Structural`) on the target node.
     Param(ParamId),
+    /// Any modulatable `ParamSpec` on an existing [`crate::graph::SmartWire`] terminating at
+    /// this destination node (`wire.to.0 == target_wire.to.0`).
+    WireParam { wire: WireId, param: ParamId },
     /// Stereo audio input on processors and buses (multiple wires sum linearly).
     AudioIn,
     /// `1V/Oct` / semitone pitch input (`Vco`, `Sampler`, `Resonator`).
@@ -164,6 +168,17 @@ pub fn coerce_port(
             .param_spec(pid)
             .filter(|spec| spec.is_modulatable())
             .map(|_| PortCoercion::Identity(SignalKind::Control)),
+
+        // Control -> any modulatable WireParam on a Signal wire terminating at `target`
+        // (target wire existence and endpoint ownership are verified by `ProjectGraph`).
+        (SignalKind::Control, target, InPort::WireParam { param, .. })
+            if !matches!(target, NodeBody::Notes(_) | NodeBody::Curve(_)) =>
+        {
+            wire_param_specs()
+                .get(usize::from(param.0))
+                .filter(|spec| spec.id == param && spec.is_modulatable())
+                .map(|_| PortCoercion::Identity(SignalKind::Control))
+        }
 
         // Control -> Section.HarmonyIn.
         (SignalKind::Control, NodeBody::Section(_), InPort::HarmonyIn) => {

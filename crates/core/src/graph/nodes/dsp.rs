@@ -541,6 +541,13 @@ impl NodeSpec for SamplerModule {
                 self.sample_end
             );
         }
+        if self.loop_end > 0 && self.loop_start >= self.loop_end {
+            bail!(
+                "Sampler loop_start ({}) must be < loop_end ({}) when loop_end > 0",
+                self.loop_start,
+                self.loop_end
+            );
+        }
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 //! and 4-domain port coercions.
 
 mod topology_and_io;
+mod wire_param_and_invariants;
 
 use super::*;
 use crate::dsp::gain::{CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN};

@@ -84,12 +84,27 @@ impl SubgraphPreset {
             }
         }
 
-        let mut inc_wires = BTreeSet::new();
-        for (&wid, w) in &source.wires {
-            if selection.contains(&w.from.0) && selection.contains(&w.to.0) {
-                sub.wires.insert(wid, *w);
-                inc_wires.insert(wid);
+        let mut inc_wires: BTreeSet<WireId> = source
+            .wires
+            .iter()
+            .filter_map(|(&wid, w)| {
+                (selection.contains(&w.from.0) && selection.contains(&w.to.0)).then_some(wid)
+            })
+            .collect();
+        // Fixed-point prune any WireParam wire whose target wire was outside `selection`.
+        loop {
+            let before = inc_wires.len();
+            let snapshot = inc_wires.clone();
+            inc_wires.retain(|wid| match source.wires[wid].to.1 {
+                InPort::WireParam { wire: target, .. } => snapshot.contains(&target),
+                _ => true,
+            });
+            if inc_wires.len() == before {
+                break;
             }
+        }
+        for &wid in &inc_wires {
+            sub.wires.insert(wid, source.wires[&wid]);
         }
         retain_refs(
             &mut sub.nodes,
@@ -129,6 +144,16 @@ impl SubgraphPreset {
                 "SubgraphPreset entry_port ({nid}, {in_p:?}) is not accepted by {}",
                 n.body.kind_label()
             );
+            if let InPort::WireParam { wire, param } = in_p {
+                let tw = self
+                    .graph
+                    .wire(wire)
+                    .context("Preset entry_port WireParam target wire missing")?;
+                ensure!(
+                    tw.to.0 == nid && tw.param_spec(param).is_some_and(|s| s.is_modulatable()),
+                    "Preset entry_port WireParam ({wire}, {param}) invalid for node {nid}"
+                );
+            }
         }
         if let Some((nid, out_p)) = self.exit_port {
             let n = self
@@ -215,6 +240,13 @@ impl ProjectGraph {
             self.nodes.insert(new_nid, c);
         }
 
+        let remap_in_port = |p: InPort| match p {
+            InPort::WireParam { wire, param } => InPort::WireParam {
+                wire: wire_map[&wire],
+                param,
+            },
+            other => other,
+        };
         for (&old_wid, w) in &preset.graph.wires {
             let id = wire_map[&old_wid];
             self.wires.insert(
@@ -222,7 +254,7 @@ impl ProjectGraph {
                 SmartWire {
                     id,
                     from: (node_map[&w.from.0], w.from.1),
-                    to: (node_map[&w.to.0], w.to.1),
+                    to: (node_map[&w.to.0], remap_in_port(w.to.1)),
                     payload: w.payload,
                     muted: w.muted,
                 },
@@ -248,7 +280,9 @@ impl ProjectGraph {
         }
 
         Ok(PresetInsertion {
-            entry_port: preset.entry_port.map(|(n, p)| (node_map[&n], p)),
+            entry_port: preset
+                .entry_port
+                .map(|(n, p)| (node_map[&n], remap_in_port(p))),
             exit_port: preset.exit_port.map(|(n, p)| (node_map[&n], p)),
             node_map,
             wire_map,

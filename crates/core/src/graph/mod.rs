@@ -15,9 +15,12 @@ mod tests;
 
 pub use groups::{
     effective_cluster_node, ClusterEndpoint, Group, GroupScope, KitZoneSpec, MAX_CHOKE_GROUPS,
-    MAX_GROUP_MEMBERS, MAX_KIT_ZONES, MAX_MACRO_PINS, MAX_POLY_VOICES_PER_GROUP,
+    MAX_GROUP_MEMBERS, MAX_KIT_ZONES, MAX_MACRO_PINS, MAX_MODULES_PER_ZONE,
+    MAX_POLY_VOICES_PER_GROUP,
 };
-pub use ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
+pub use ids::{
+    GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId, MAX_SAFE_ID,
+};
 pub use io::{
     load_preset, load_project, parse_preset_json, parse_project_json, save_preset, save_project,
     serialize_preset_json, serialize_project_json, MAX_PROJECT_BYTES, MAX_SUBGRAPH_PRESET_BYTES,

@@ -35,6 +35,17 @@ pub enum CurveDomain {
     Degrees,
 }
 
+impl CurveDomain {
+    #[inline]
+    pub const fn value_bounds(self) -> (f32, f32) {
+        match self {
+            Self::Unipolar => (0.0, 1.0),
+            Self::Bipolar => (-1.0, 1.0),
+            Self::Degrees => (MIN_DEGREE as f32, MAX_DEGREE as f32),
+        }
+    }
+}
+
 /// Segment interpolation shape between adjacent [`CurvePoint`]s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -104,11 +115,21 @@ impl CurveSpec {
             next - 1
         };
         let (a, b) = (self.points[prev], self.points[next]);
-        let span = (b.step_pos - a.step_pos).rem_euclid(len);
+        let (span, elapsed) = if next == 0 {
+            let wrap_span = (len - a.step_pos) + b.step_pos;
+            let wrap_elapsed = if pos >= a.step_pos {
+                pos - a.step_pos
+            } else {
+                (len - a.step_pos) + pos
+            };
+            (wrap_span, wrap_elapsed)
+        } else {
+            (b.step_pos - a.step_pos, pos - a.step_pos)
+        };
         if span <= 1e-6 {
             return a.value;
         }
-        let t = ((pos - a.step_pos).rem_euclid(len) / span).clamp(0.0, 1.0);
+        let t = (elapsed / span).clamp(0.0, 1.0);
         let shaped = match a.shape {
             SegmentShape::Hold => return a.value,
             SegmentShape::Linear => t,
@@ -179,7 +200,11 @@ impl NodeSpec for CurveSpec {
 
     fn write_denorm_param(&mut self, id: u16, v: f32) -> bool {
         match id {
-            0 => self.length_steps = v.round().clamp(1.0, MAX_STEPS_PER_PATTERN as f32) as u16,
+            0 => {
+                self.length_steps = v.round().clamp(1.0, MAX_STEPS_PER_PATTERN as f32) as u16;
+                let max_pos = f32::from(self.length_steps);
+                self.points.retain(|pt| pt.step_pos <= max_pos);
+            }
             1 => {
                 self.clock = match v.round() as usize {
                     1 => CurveClock::Song,
@@ -192,6 +217,10 @@ impl NodeSpec for CurveSpec {
                     1 => CurveDomain::Bipolar,
                     2 => CurveDomain::Degrees,
                     _ => CurveDomain::Unipolar,
+                };
+                let (vmin, vmax) = self.domain.value_bounds();
+                for pt in &mut self.points {
+                    pt.value = pt.value.clamp(vmin, vmax);
                 }
             }
             _ => return false,
@@ -208,11 +237,7 @@ impl NodeSpec for CurveSpec {
             self.points.len()
         );
         let max_pos = f32::from(self.length_steps);
-        let (vmin, vmax) = match self.domain {
-            CurveDomain::Unipolar => (0.0, 1.0),
-            CurveDomain::Bipolar => (-1.0, 1.0),
-            CurveDomain::Degrees => (f32::from(MIN_DEGREE), f32::from(MAX_DEGREE)),
-        };
+        let (vmin, vmax) = self.domain.value_bounds();
         let mut prev = -1.0_f32;
         for pt in &self.points {
             ensure!(

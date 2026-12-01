@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::num::NonZeroU64;
 
+/// Maximum permitted identifier value (`2^53 - 1`, exact IEEE-754 integer ceiling for portable
+/// JSON tooling and monotonic allocation headroom preventing `u64::MAX` saturation collisions).
+pub const MAX_SAFE_ID: u64 = (1_u64 << 53) - 1;
+
 macro_rules! define_nonzero_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*

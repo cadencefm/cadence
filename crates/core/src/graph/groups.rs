@@ -8,7 +8,8 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const MAX_GROUP_MEMBERS: usize = 32;
+pub const MAX_GROUP_MEMBERS: usize = 256;
+pub const MAX_MODULES_PER_ZONE: usize = crate::rack::MAX_MODULES_PER_ZONE;
 pub const MAX_MACRO_PINS: usize = 16;
 pub const MAX_POLY_VOICES_PER_GROUP: u8 = 32;
 pub const MAX_KIT_ZONES: usize = 32;
@@ -54,6 +55,12 @@ impl KitZoneSpec {
 
     pub fn validate(&self) -> Result<()> {
         validate_printable_name(&self.name, 32, "Kit zone")?;
+        ensure!(
+            self.nodes.len() <= MAX_MODULES_PER_ZONE,
+            "Kit zone '{}' exceeds {MAX_MODULES_PER_ZONE} modules (got {})",
+            self.name,
+            self.nodes.len()
+        );
         ensure!(
             self.low_midi <= self.high_midi && self.high_midi <= 127 && self.root_midi <= 127,
             "Kit zone MIDI bounds must satisfy 0 <= low_midi <= high_midi <= 127 and root_midi <= 127"
@@ -104,6 +111,30 @@ impl GroupScope {
             legato: false,
             glide_ms: 0.0,
         }
+    }
+
+    #[inline]
+    pub const fn max_members(&self) -> usize {
+        match self {
+            Self::Visual | Self::Kit { .. } => MAX_GROUP_MEMBERS,
+            Self::Poly { .. } => MAX_MODULES_PER_ZONE,
+        }
+    }
+
+    pub fn validate_members(&self, members: &BTreeSet<NodeId>) -> Result<()> {
+        let cap = self.max_members();
+        ensure!(
+            members.len() <= cap,
+            "Group exceeds maximum of {cap} members (got {})",
+            members.len()
+        );
+        if let Self::Kit { zones } = self {
+            ensure!(
+                zones.iter().all(|z| z.nodes.is_subset(members)),
+                "Kit zone references nodes outside group members"
+            );
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {

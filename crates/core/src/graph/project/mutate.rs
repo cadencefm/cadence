@@ -1,8 +1,8 @@
 //! Validated node, smart-wire, and transparent group mutations with atomic reference pruning.
 
-use super::validate::validate_wire_endpoints;
+use super::validate::{validate_wire_endpoints, validate_wire_param_target};
 use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
-use crate::graph::groups::{Group, GroupScope, MAX_GROUP_MEMBERS, MAX_MACRO_PINS};
+use crate::graph::groups::{Group, GroupScope, MAX_MACRO_PINS};
 use crate::graph::ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
 use crate::graph::nodes::{validate_printable_name, BusRole, Node, NodeBody, SectionDelta};
 use crate::graph::ports::{InPort, OutPort};
@@ -12,10 +12,81 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn node_allowed_in_scope(body: &NodeBody, scope: &GroupScope) -> bool {
     match scope {
-        GroupScope::Visual => !matches!(body, NodeBody::Bus(b) if b.role == BusRole::Master),
-        GroupScope::Poly { .. } | GroupScope::Kit { .. } => {
-            !matches!(body, NodeBody::Section(_) | NodeBody::Bus(_))
+        GroupScope::Visual => match body {
+            NodeBody::Section(_) => false,
+            NodeBody::Bus(b) => b.role != BusRole::Master,
+            NodeBody::Notes(_)
+            | NodeBody::Euclidean(_)
+            | NodeBody::Curve(_)
+            | NodeBody::Macro(_)
+            | NodeBody::Transform(_)
+            | NodeBody::Vco(_)
+            | NodeBody::Sampler(_)
+            | NodeBody::Noise(_)
+            | NodeBody::AudioIn(_)
+            | NodeBody::Env(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Vca(_)
+            | NodeBody::Eq(_)
+            | NodeBody::Compressor(_)
+            | NodeBody::Limiter(_)
+            | NodeBody::Chorus(_)
+            | NodeBody::Delay(_)
+            | NodeBody::Reverb(_) => true,
+        },
+        GroupScope::Poly { .. } | GroupScope::Kit { .. } => match body {
+            NodeBody::Vco(_)
+            | NodeBody::Sampler(_)
+            | NodeBody::Noise(_)
+            | NodeBody::Env(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Vca(_)
+            | NodeBody::Eq(_)
+            | NodeBody::Compressor(_)
+            | NodeBody::Limiter(_)
+            | NodeBody::Chorus(_)
+            | NodeBody::Delay(_)
+            | NodeBody::Reverb(_) => true,
+            NodeBody::Section(_)
+            | NodeBody::Notes(_)
+            | NodeBody::Euclidean(_)
+            | NodeBody::Curve(_)
+            | NodeBody::Macro(_)
+            | NodeBody::Transform(_)
+            | NodeBody::AudioIn(_)
+            | NodeBody::Bus(_) => false,
+        },
+    }
+}
+
+pub(super) fn expand_dependent_wires(
+    wires: &BTreeMap<WireId, SmartWire>,
+    mut dead: BTreeSet<WireId>,
+) -> BTreeSet<WireId> {
+    loop {
+        let more: Vec<WireId> = wires
+            .iter()
+            .filter_map(|(&wid, w)| match w.to.1 {
+                InPort::WireParam { wire: target, .. }
+                    if !dead.contains(&wid) && dead.contains(&target) =>
+                {
+                    Some(wid)
+                }
+                _ => None,
+            })
+            .collect();
+        if more.is_empty() {
+            return dead;
         }
+        dead.extend(more);
     }
 }
 
@@ -100,6 +171,7 @@ impl ProjectGraph {
             .get(&to.0)
             .with_context(|| format!("Destination node {} does not exist", to.0))?;
         validate_wire_endpoints(&from_node.body, from, &to_node.body, to, &payload)?;
+        validate_wire_param_target(&self.wires, None, to)?;
         ensure!(
             matches!(payload, WirePayload::Score(_))
                 || !self.wires.values().any(|w| w.from == from && w.to == to),
@@ -124,16 +196,21 @@ impl ProjectGraph {
         Ok(id)
     }
 
-    /// Disconnect `wire_id` and prune any parameter pins or note locks targeting it.
+    /// Disconnect `wire_id`, cascade-removing any `InPort::WireParam` wires targeting it,
+    /// and prune any parameter pins or note locks referencing removed wires.
     pub fn disconnect_wire(&mut self, wire_id: WireId) -> Option<SmartWire> {
-        let removed = self.wires.remove(&wire_id)?;
-        retain_refs(&mut self.nodes, |_| true, |w| w != wire_id);
+        let removed = self.wires.get(&wire_id).copied()?;
+        let dead_wires = expand_dependent_wires(&self.wires, BTreeSet::from([wire_id]));
+        for &wid in &dead_wires {
+            self.wires.remove(&wid);
+        }
+        retain_refs(&mut self.nodes, |_| true, |w| !dead_wires.contains(&w));
         Some(removed)
     }
 
     /// Remove `node_id` (forbidding `Master` bus deletion) and atomically prune all
-    /// incident wires, group memberships, macro pins, kit zones, section `base_section` /
-    /// `SectionDelta` references, and `NoteSpan.locks`.
+    /// incident and dependent `WireParam` wires, group memberships, macro pins, kit zones,
+    /// section `base_section` / `SectionDelta` references, and `NoteSpan.locks`.
     pub fn remove_node(&mut self, node_id: NodeId) -> Result<Node> {
         let Some(target) = self.nodes.get(&node_id) else {
             bail!("Node {node_id} does not exist");
@@ -148,11 +225,12 @@ impl ProjectGraph {
         };
         let removed = self.nodes.remove(&node_id).expect("verified present");
 
-        let dead_wires: BTreeSet<WireId> = self
+        let incident: BTreeSet<WireId> = self
             .wires
             .iter()
             .filter_map(|(&wid, w)| (w.from.0 == node_id || w.to.0 == node_id).then_some(wid))
             .collect();
+        let dead_wires = expand_dependent_wires(&self.wires, incident);
         for &wid in &dead_wires {
             self.wires.remove(&wid);
         }
@@ -195,11 +273,8 @@ impl ProjectGraph {
         );
         let name = name.into();
         validate_printable_name(&name, 64, "Group")?;
-        ensure!(
-            members.len() <= MAX_GROUP_MEMBERS,
-            "Group exceeds {MAX_GROUP_MEMBERS} members"
-        );
         scope.validate()?;
+        scope.validate_members(&members)?;
         for &nid in &members {
             let node = self
                 .nodes
@@ -207,14 +282,8 @@ impl ProjectGraph {
                 .with_context(|| format!("Group member {nid} does not exist"))?;
             ensure!(
                 node_allowed_in_scope(&node.body, &scope),
-                "{} node cannot belong to a non-Visual voice/kit group",
+                "{} node is not permitted inside this group scope",
                 node.body.kind_label()
-            );
-        }
-        if let GroupScope::Kit { zones } = &scope {
-            ensure!(
-                zones.iter().all(|z| z.nodes.is_subset(&members)),
-                "Kit zone references nodes outside group members"
             );
         }
 

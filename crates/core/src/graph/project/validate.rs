@@ -2,8 +2,8 @@
 
 use super::mutate::node_allowed_in_scope;
 use super::{ProjectGraph, MAX_GROUPS, MAX_NODES, MAX_WIRES};
-use crate::graph::groups::{GroupScope, MAX_GROUP_MEMBERS, MAX_MACRO_PINS};
-use crate::graph::ids::{NodeId, ParamTarget, SafeTagAllocator, WireId};
+use crate::graph::groups::MAX_MACRO_PINS;
+use crate::graph::ids::{NodeId, ParamTarget, SafeTagAllocator, WireId, MAX_SAFE_ID};
 use crate::graph::nodes::{
     validate_printable_name, BusRole, Node, NodeBody, SectionDelta, SectionSpec,
     MAX_SECTION_INHERITANCE_DEPTH,
@@ -62,6 +62,42 @@ pub(super) fn validate_wire_endpoints(
     }
 }
 
+pub(super) fn validate_wire_param_target(
+    wires: &BTreeMap<WireId, SmartWire>,
+    self_wid: Option<WireId>,
+    to: (NodeId, InPort),
+) -> Result<()> {
+    let InPort::WireParam {
+        wire: target_wid,
+        param,
+    } = to.1
+    else {
+        return Ok(());
+    };
+    ensure!(
+        Some(target_wid) != self_wid,
+        "Wire {target_wid} cannot target its own WireParam"
+    );
+    let target_wire = wires
+        .get(&target_wid)
+        .with_context(|| format!("Target wire {target_wid} for WireParam does not exist"))?;
+    ensure!(
+        target_wire.to.0 == to.0,
+        "WireParam wire {target_wid} belongs to destination node {}, not {}",
+        target_wire.to.0,
+        to.0
+    );
+    let spec = target_wire
+        .param_spec(param)
+        .with_context(|| format!("Wire {target_wid} does not expose parameter {param}"))?;
+    ensure!(
+        spec.is_modulatable(),
+        "Wire parameter '{}' on wire {target_wid} is Structural and cannot be modulated",
+        spec.name
+    );
+    Ok(())
+}
+
 fn check_dag(
     nodes: &BTreeMap<NodeId, Node>,
     wires: &BTreeMap<WireId, SmartWire>,
@@ -118,6 +154,10 @@ impl ProjectGraph {
         let mut master_count = 0usize;
         for (&id, node) in &self.nodes {
             ensure!(id == node.id, "Node map key {id} mismatches node.id");
+            ensure!(
+                id.get() <= MAX_SAFE_ID,
+                "NodeId {id} exceeds MAX_SAFE_ID ({MAX_SAFE_ID})"
+            );
             validate_printable_name(&node.name, 64, "Node")?;
             node.body
                 .validate()
@@ -157,6 +197,10 @@ impl ProjectGraph {
         let mut seen_pairs = BTreeSet::new();
         for (&wid, wire) in &self.wires {
             ensure!(wid == wire.id, "Wire map key {wid} mismatches wire.id");
+            ensure!(
+                wid.get() <= MAX_SAFE_ID,
+                "WireId {wid} exceeds MAX_SAFE_ID ({MAX_SAFE_ID})"
+            );
             let from_n = self
                 .nodes
                 .get(&wire.from.0)
@@ -166,6 +210,7 @@ impl ProjectGraph {
                 .get(&wire.to.0)
                 .with_context(|| format!("Wire {wid} target node missing"))?;
             validate_wire_endpoints(&from_n.body, wire.from, &to_n.body, wire.to, &wire.payload)?;
+            validate_wire_param_target(&self.wires, Some(wid), wire.to)?;
             if !matches!(wire.payload, WirePayload::Score(_)) {
                 ensure!(
                     seen_pairs.insert((wire.from, wire.to)),
@@ -179,22 +224,17 @@ impl ProjectGraph {
         for (&gid, group) in &self.groups {
             ensure!(
                 gid == group.id
-                    && group.members.len() <= MAX_GROUP_MEMBERS
+                    && gid.get() <= MAX_SAFE_ID
                     && group.macro_pins.len() <= MAX_MACRO_PINS,
                 "Group {gid} bounds invalid"
             );
             validate_printable_name(&group.name, 64, "Group")?;
             group.scope.validate()?;
+            group.scope.validate_members(&group.members)?;
             for &nid in &group.members {
                 ensure!(
                     self.nodes.get(&nid).and_then(|n| n.group) == Some(gid),
                     "Group {gid} member {nid} link mismatch"
-                );
-            }
-            if let GroupScope::Kit { zones } = &group.scope {
-                ensure!(
-                    zones.iter().all(|z| z.nodes.is_subset(&group.members)),
-                    "Group {gid} kit zone references node outside group.members"
                 );
             }
             let mut tags = SafeTagAllocator::new();
@@ -286,9 +326,26 @@ impl ProjectGraph {
             &self.nodes,
             &self.wires,
             |n| matches!(n.body, NodeBody::Macro(_)),
-            |w| matches!(w.to.1, InPort::Param(_)),
+            |w| matches!(w.to.1, InPort::Param(_) | InPort::WireParam { .. }),
             "Macro Control",
         )?;
+        for (&wid, wire) in &self.wires {
+            let mut cursor = match wire.to.1 {
+                InPort::WireParam { wire: target, .. } => Some(target),
+                _ => None,
+            };
+            let mut visited = BTreeSet::from([wid]);
+            while let Some(next_wid) = cursor {
+                ensure!(
+                    visited.insert(next_wid),
+                    "Cycle detected in WireParam modulation involving wire {next_wid}"
+                );
+                cursor = match self.wires.get(&next_wid).map(|w| w.to.1) {
+                    Some(InPort::WireParam { wire: target, .. }) => Some(target),
+                    _ => None,
+                };
+            }
+        }
         check_dag(
             &self.nodes,
             &self.wires,

@@ -227,7 +227,10 @@ fn alloc_raw<K: Copy + Ord, V>(
     to_u64: fn(K) -> u64,
 ) -> u64 {
     let floor = map.last_key_value().map_or(0, |(k, _)| to_u64(*k));
-    *watermark = (*watermark).max(floor).saturating_add(1);
+    *watermark = (*watermark)
+        .max(floor)
+        .checked_add(1)
+        .expect("graph ID watermark overflow");
     *watermark
 }
 

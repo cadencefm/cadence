@@ -3,8 +3,8 @@
 
 use super::mutate::node_allowed_in_scope;
 use super::{ProjectGraph, ProjectMeta, MAX_NODES, MAX_WIRES};
-use crate::graph::groups::MAX_GROUP_MEMBERS;
-use crate::graph::ids::{NodeId, ParamTarget, WireId};
+use crate::graph::groups::{GroupScope, MAX_MODULES_PER_ZONE};
+use crate::graph::ids::{NodeId, ParamId, ParamTarget, WireId};
 use crate::graph::nodes::{
     BusRole, MacroSpec, Node, NodeBody, ResolvedSection, SectionDelta, SectionSpec,
     MAX_SECTION_INHERITANCE_DEPTH,
@@ -12,7 +12,7 @@ use crate::graph::nodes::{
 use crate::graph::ports::{can_connect, out_port_signal, InPort, OutPort, SignalKind};
 use crate::graph::wires::{
     resolve_effective_param, CombineMode, IncomingControlWire, ScoreEdge, SmartWire, WireCurve,
-    WirePayload, WIRE_PARAM_AMOUNT,
+    WirePayload, WIRE_PARAM_AMOUNT, WIRE_PARAM_RANGE_MAX, WIRE_PARAM_RANGE_MIN,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +56,13 @@ fn heal_wire_payload(up: WirePayload, down: WirePayload) -> WirePayload {
         },
         (_, other) => other,
     }
+}
+
+#[derive(Clone, Copy)]
+struct ParamEvalCtx<'a> {
+    pins: Option<&'a BTreeMap<ParamTarget, f32>>,
+    live: Option<&'a BTreeMap<ParamTarget, f32>>,
+    signals: Option<&'a BTreeMap<NodeId, f32>>,
 }
 
 impl ProjectGraph {
@@ -118,30 +125,13 @@ impl ProjectGraph {
         };
 
         let new_id = self.insert_node(name, body)?;
-        self.disconnect_wire(wire_id);
+        self.wires.remove(&wire_id);
 
-        if let Some(gid) = shared_group {
-            if self.groups.get(&gid).is_some_and(|g| {
-                g.members.len() < MAX_GROUP_MEMBERS
-                    && node_allowed_in_scope(&self.nodes[&new_id].body, &g.scope)
-            }) {
-                if let Some(g) = self.groups.get_mut(&gid) {
-                    g.members.insert(new_id);
-                }
-                if let Some(n) = self.nodes.get_mut(&new_id) {
-                    n.group = Some(gid);
-                }
-            }
-        }
-
-        let rollback = |g: &mut Self| {
-            let _ = g.remove_node(new_id);
-            g.wires.insert(orig.id, orig);
-        };
         let w1 = match self.connect_wire_inner(orig.from, (new_id, new_in), up_payload, false) {
             Ok(w) => w,
             Err(e) => {
-                rollback(self);
+                self.nodes.remove(&new_id);
+                self.wires.insert(orig.id, orig);
                 return Err(e);
             }
         };
@@ -149,10 +139,75 @@ impl ProjectGraph {
         {
             Ok(w) => w,
             Err(e) => {
-                rollback(self);
+                self.wires.remove(&w1);
+                self.nodes.remove(&new_id);
+                self.wires.insert(orig.id, orig);
                 return Err(e);
             }
         };
+
+        // Repoint any WireParam edges, section pins, or note locks targeting `orig.id` onto `w2`
+        // (which preserves `orig.to` and `orig.payload` at the destination boundary).
+        for w in self.wires.values_mut() {
+            if let InPort::WireParam { wire, .. } = &mut w.to.1 {
+                if *wire == wire_id {
+                    *wire = w2;
+                }
+            }
+        }
+        for node in self.nodes.values_mut() {
+            match &mut node.body {
+                NodeBody::Section(sec) => {
+                    for delta in &mut sec.deltas {
+                        if let SectionDelta::Pin {
+                            target: ParamTarget::Wire { wire, .. },
+                            ..
+                        } = delta
+                        {
+                            if *wire == wire_id {
+                                *wire = w2;
+                            }
+                        }
+                    }
+                }
+                NodeBody::Notes(notes) => {
+                    for span in &mut notes.events {
+                        for (t, _) in &mut span.locks {
+                            if let ParamTarget::Wire { wire, .. } = t {
+                                if *wire == wire_id {
+                                    *wire = w2;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(gid) = shared_group {
+            if self.groups.get(&gid).is_some_and(|g| {
+                g.members.len() < g.scope.max_members()
+                    && node_allowed_in_scope(&self.nodes[&new_id].body, &g.scope)
+            }) {
+                if let Some(g) = self.groups.get_mut(&gid) {
+                    g.members.insert(new_id);
+                    if let GroupScope::Kit { zones } = &mut g.scope {
+                        for zone in zones {
+                            if zone.nodes.len() < MAX_MODULES_PER_ZONE
+                                && zone.nodes.contains(&orig.from.0)
+                                && zone.nodes.contains(&orig.to.0)
+                            {
+                                zone.nodes.insert(new_id);
+                            }
+                        }
+                    }
+                }
+                if let Some(n) = self.nodes.get_mut(&new_id) {
+                    n.group = Some(gid);
+                }
+            }
+        }
         Ok((new_id, w1, w2))
     }
 
@@ -307,35 +362,74 @@ impl ProjectGraph {
         live_values: Option<&BTreeMap<ParamTarget, f32>>,
         source_signals: Option<&BTreeMap<NodeId, f32>>,
     ) -> Option<f32> {
-        self.resolve_param_depth(target, section_pins, live_values, source_signals, 0)
+        let ctx = ParamEvalCtx {
+            pins: section_pins,
+            live: live_values,
+            signals: source_signals,
+        };
+        self.resolve_param_depth(target, ctx, 0)
+    }
+
+    fn has_incoming_control_wire(&self, dest: (NodeId, InPort)) -> bool {
+        self.wires.values().any(|w| !w.muted && w.to == dest)
+    }
+
+    fn resolve_wire_subparam(
+        &self,
+        wire: &SmartWire,
+        param: ParamId,
+        fallback: f32,
+        ctx: ParamEvalCtx<'_>,
+        depth: usize,
+    ) -> f32 {
+        let target = ParamTarget::wire(wire.id, param);
+        let dest = (
+            wire.to.0,
+            InPort::WireParam {
+                wire: wire.id,
+                param,
+            },
+        );
+        if ctx.pins.is_some_and(|p| p.contains_key(&target))
+            || ctx.live.is_some_and(|l| l.contains_key(&target))
+            || self.has_incoming_control_wire(dest)
+        {
+            self.resolve_param_depth(target, ctx, depth + 1)
+                .and_then(|n| wire.param_spec(param).map(|s| s.denormalize(n)))
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        }
     }
 
     fn resolve_param_depth(
         &self,
         target: ParamTarget,
-        pins: Option<&BTreeMap<ParamTarget, f32>>,
-        live: Option<&BTreeMap<ParamTarget, f32>>,
-        signals: Option<&BTreeMap<NodeId, f32>>,
+        ctx: ParamEvalCtx<'_>,
         depth: usize,
     ) -> Option<f32> {
         if depth > 8 {
             return None;
         }
-        let base = match target {
-            ParamTarget::Node { node, param } => {
-                self.nodes.get(&node)?.body.read_param_norm(param)?
+        let (base, dest) = match target {
+            ParamTarget::Node { node, param } => (
+                self.nodes.get(&node)?.body.read_param_norm(param)?,
+                (node, InPort::Param(param)),
+            ),
+            ParamTarget::Wire { wire, param } => {
+                let w = self.wires.get(&wire)?;
+                (
+                    w.read_param_norm(param)?,
+                    (w.to.0, InPort::WireParam { wire, param }),
+                )
             }
-            ParamTarget::Wire { wire, param } => self.wires.get(&wire)?.read_param_norm(param)?,
         };
-        let pin = pins.and_then(|m| m.get(&target).copied());
-        let lv = live.and_then(|m| m.get(&target).copied());
-        let ParamTarget::Node { node, param } = target else {
-            return Some(resolve_effective_param(base, pin, lv, &[]));
-        };
+        let pin = ctx.pins.and_then(|m| m.get(&target).copied());
+        let lv = ctx.live.and_then(|m| m.get(&target).copied());
 
         let mut incoming = Vec::new();
         for (&wid, wire) in &self.wires {
-            if wire.muted || wire.to != (node, InPort::Param(param)) {
+            if wire.muted || wire.to != dest {
                 continue;
             }
             let WirePayload::Signal {
@@ -350,15 +444,13 @@ impl ProjectGraph {
             let Some(src) = self.nodes.get(&wire.from.0) else {
                 continue;
             };
-            let signal = if let Some(&ext) = signals.and_then(|s| s.get(&wire.from.0)) {
+            let signal = if let Some(&ext) = ctx.signals.and_then(|s| s.get(&wire.from.0)) {
                 ext
             } else if let NodeBody::Macro(mac) = &src.body {
                 let mn = self
                     .resolve_param_depth(
                         ParamTarget::node(wire.from.0, MacroSpec::PARAM_VALUE),
-                        pins,
-                        live,
-                        signals,
+                        ctx,
                         depth + 1,
                     )
                     .unwrap_or(mac.value);
@@ -368,22 +460,18 @@ impl ProjectGraph {
             } else {
                 0.0
             };
-            let w_amt_target = ParamTarget::wire(wid, WIRE_PARAM_AMOUNT);
-            let eff_amt = if pins.is_some_and(|p| p.contains_key(&w_amt_target))
-                || live.is_some_and(|l| l.contains_key(&w_amt_target))
-            {
-                self.resolve_param_depth(w_amt_target, pins, live, signals, depth + 1)
-                    .and_then(|n| wire.param_spec(WIRE_PARAM_AMOUNT).map(|s| s.denormalize(n)))
-                    .unwrap_or(amount)
-            } else {
-                amount
-            };
+            let eff_amt = self.resolve_wire_subparam(wire, WIRE_PARAM_AMOUNT, amount, ctx, depth);
+            let eff_range = range.map(|(rmin, rmax)| {
+                let lo = self.resolve_wire_subparam(wire, WIRE_PARAM_RANGE_MIN, rmin, ctx, depth);
+                let hi = self.resolve_wire_subparam(wire, WIRE_PARAM_RANGE_MAX, rmax, ctx, depth);
+                (lo.min(hi), lo.max(hi))
+            });
             incoming.push(IncomingControlWire {
                 wire_id: wid,
                 signal,
                 mode,
                 amount: eff_amt,
-                range,
+                range: eff_range,
                 curve,
             });
         }
