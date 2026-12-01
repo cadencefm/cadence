@@ -1,70 +1,56 @@
 # Afterglow — Flagship Modern EDM Showcase
 
-**64 bars · 128 BPM · F natural minor · 2:00 full arrangement**
+**64 unrolled bars · 128 BPM · F natural minor · 2:00 full arrangement**
 
-*Afterglow* is Cadence's flagship demo composition — showing how small, clean musical cells compose through retained node algebra, reusable sections (`Build ×2`, `Drop ×2` with instance overrides and pinned section values), folded multi-lane kits on a 100% MIT `Rack` drum kit with per-note `Control` locks, a dedicated automated `FX Sweep` riser/downlifter lane, 6 playable & automated Project Macros, 5 lane-triggered sidechain ducks, and 20 studio bus & mastering FX into a punchy, club-ready modern melodic EDM track.
+*Afterglow* is Cadence's flagship composition on the Unified Musical Graph — showing how small polymorphic `Events` cells, `Transform` chains, `Section` `Δ` inheritance (`Hook Tease`, `Breakdown`, and `Outro` inheriting `Intro`; `Climax` inheriting `Drop`), non-linear `ScoreEdge` transitions (`VoltaPass` + `LoopBack`), a 9-zone `GroupScope::Kit` (`EDM Kit` referencing MIT `../../factory-samples/edm-kit/*.wav` with hi-hat choke group `1` and per-hit `locks`), 7 `GroupScope::Poly` synths, 6 multi-target `Macro`s (`M1..M6`), `SidechainTrig` kick ducking, and studio bus & mastering processors combine into a punchy, club-ready melodic EDM journey.
 
-![Afterglow Arrange View](../../docs/screenshots/01-arrange.png)
-
-## Play & Perform
+## Play, Inspect & Render
 
 ```sh
-# Open Afterglow in Cadence's GPU instrument
+# Open Afterglow in Cadence
 cargo run --release -- --project examples/demo/project.json
 
-# Verify project & repo-relative MIT sample assets
-cargo run --release -- --project examples/demo/project.json --sample-roots-only --check
+# Validate graph topology, sample readiness & unrolled 64-bar ScoreTimeline
+cargo run --release -- --project examples/demo/project.json --check
 
 # Render full 48 kHz stereo WAV
 cargo run --release -- --project examples/demo/project.json --render afterglow.wav
 
-# Rebuild project.json from the reproducible Rust score & inspect section loudness
+# Rebuild project.json from the reproducible Rust builder & inspect 48 kHz section loudness
 cargo run --release --example build-demo -- --analyze
 ```
 
-Once open:
-- Press **`Space`** to play from Bar 1, or press **`⌥4`** (`Drop`) / **`⌥7`** (`Drop` / Climax) to jump straight into the drops on the next bar boundary!
-- Press **`gk`** to open the **Macros Deck** and ride **`M3 Kit Crisp`**, **`M4 Bass Grit`**, **`M5 Space Air`**, or crank **`M6 Gate Pump`** in real time while `M1 Filter Lift` and `M2 Drop Wash` sweep the arrangement!
-- Press **`gm`** to inspect the 32-bit float **Mixer Console** (`0 dB` hairline, `+6 dB` headroom, sidechain ducks, and GR meters), or **`gG`** then **`zz`** for the entire 6-column **Signal Graph**!
-- Press **`gb`** then **`zz`** for the full-screen **Launchpad Matrix** — launch `Drop Stabs`, `Arp 32nd Lift`, `EDM Snare Build`, `Drop Kit Backbeat`, `Hook Climax`, `Build Riser`, or `Drop Impact` over the song!
-- Press **`gj`** (or **`Ctrl+Shift+j`**) to enter **Jam Mode**, press **`q`** to pop open the Lead lane layer, or play melodies on `z–,`!
-- Press **`:`** (Fuzzy Action Palette), type **`Bell Shimmer`**, and press **`Enter`** to inspect the sub-step and retrigger bell counter-melody!
+Once open on the Unified Musical Graph:
+- Press **`Space`** to play from Bar 1, or press **`c`** (**Cue radial**) to jump to **`Intro`**, **`Hook Tease`**, **`Build`**, **`Drop`**, **`Breakdown`**, **`Climax`**, or **`Outro`** on the next bar boundary.
+- Press **`g` `r`** to focus the **Score Ribbon** and inspect the `VoltaPass` / `LoopBack` arc and `Δ` badges, or **`g` `g`** to navigate upstream/downstream neighborhoods in the **Compass Cluster**.
+- Focus any `Notes`, `Curve`, or `Bus` node and press **`o`** (**Leaf Drawer**) to edit piano-roll spans, per-hit `locks`, automation curves, or 32-bit float console faders and GR meters inline.
+- Focus **`M1 Filter Lift`** through **`M6 Gate Pump`** (or press **`:`** to jump to any `Macro` by name) and use **`e`** (**Edit radial**) or **`a`** (**Modulate radial**) to ride multi-target macro fan-outs in real time.
+- Press **`;`** to toggle the **Jam HUD** and play chromatic or scale-degree melodies (`/` cycles chord voicings) into the focused `Poly` or `Kit` group.
 
-## Musical Structure (6 Reusable Sections · 8 Instances × 8 Bars)
+## Score Roadmap (7 Section Nodes · 8 Unrolled Spans = 64 Bars)
 
-`Chords` (`Lush Pad`) and `Arp` (`Arp Shimmer`) run across the Song sheet underneath the sections; `Build` silences both for the final half-bar pre-drop breath, and `Drop` covers `Chords` with `Drop Stabs`. `Build` and `Drop` are each defined once and placed twice, with instance-level pinned values and overrides shaping `Build #2` and the `Climax`.
+`Build` loops back after `Breakdown` via `ScoreEdge::LoopBack { repeats: 1 }`, branching into `Drop` on pass 1 (`VoltaPass { pass: 1 }`) and surging into `Climax` with a 2-step pickup anacrusis on pass 2 (`VoltaPass { pass: 2, pickup_steps: 2 }`).
 
-| Instance | Section | Bars | Key | Musical Arc |
-| --- | --- | --- | --- | --- |
-| **1** | **Intro** | 1–8 | `⌥1` | Warm chorused Fm7–Dbmaj7–Abmaj7–Eb pad + crystalline dotted-8th Arp + breathing Warm Sub |
-| **2** | **Hook Tease** | 9–16 | `⌥2` | Masked vocal-anthem hook enters + sculpted F1 Analog Kick + restrained Rolling Bass + swung `EDM Kit` hats, rimshot & backbeat clap |
-| **3** | **Build** (#1) | 17–24 | `⌥3` | Sub drops out, `FX Sweep` riser + `M1 Filter Lift` & `M2 Drop Wash` surge, driving 8th-note kick + 4-bar festival snare build (quarters → 8ths → 16ths → 32nd ratchet, `0 → +12 st` pitch sweep) → 1-beat vacuum breath & tom/snare drop fill |
-| **4** | **Drop** (#1) | 25–32 | `⌥4` | `FX Sweep` downlifter + Crash impact into pumping 5-voice wide supersaws, octave-stacked 5-voice anthem hook, F1 Analog Kick (`Kick Sculpt` EQ), rolling sub-locked bass, layered snare/clap, choked hats & stereo tom fills |
-| **5** | **Breakdown** | 33–40 | `⌥5` | Release crash & `FX Sweep` downlifter into hushed Sky Hall pad + shimmering sub-step `Bell Shimmer` counter-melody, with Warm Sub swelling in bars 37–40 |
-| **6** | **Build** (#2) | 41–48 | `⌥6` | Same `Build` section + instance value `Sparkle Arp.ArpRate = ×2` and unshaped `Arp 32nd Lift` override + `M6 Gate Pump` rhythmic `Music Filter` trance-gate + `FX Sweep` riser + 4-bar festival snare build |
-| **7** | **Drop** (Climax) | 49–56 | `⌥7` | Same `Drop` section + instance overrides adding velocity-halo octave-stacked `Hook Climax`, `Sparkle Arp.ArpRate = ×2`, silvery 8th-note `Climax Ride`, `Bell Shimmer`, full 8-bar `Euclidean(5,16)` Tech Perc, and 100% kit lane dynamics |
-| **8** | **Outro** | 57–64 | `⌥8` | Graceful groove wind-down into dotted-8th ping-pong stereo delay & Sky Hall reverb trails dissolving cleanly to silence |
+| Span | Section | Bars | Musical Arc |
+| --- | --- | --- | --- |
+| **1** | **Intro** | 1–8 | Chorused Fm7–Dbmaj7–Abmaj7–Eb `Supersaw` pad + dotted-8th `Sparkle Arp` + warm sub |
+| **2** | **Hook Tease** `[Δ Intro]` | 9–16 | Swaps `Warm Sub` -> `Rolling Bass` and activates `Anthem Hook`, `Four Kick`, and `Tease Kit` |
+| **3** | **Build** (pass 1/2) | 17–24 | `Build Riser` + `Riser Cutoff Arc`, 8th-note kick, 4-bar `Ratchet` festival snare build with per-hit pitch/cutoff `locks`, and `M1`/`M2` sweep |
+| **4** | **Drop** (`Volta 1`) | 25–32 | Crash impact into sidechain-ducked `Drop Stabs`, `Anthem Hook`, `Rolling Bass`, choked `EDM Kit` hats, and `Every(2)` stereo tom turnarounds |
+| **5** | **Breakdown** `[Δ Intro]` | 33–40 | Hushed `Sky Hall` pad + `Shimmer Bell` modal bar counter-melody (`ResonatorMode::Bar`) |
+| **6** | **Build** (pass 2/2) | 41–48 | Re-enters `Build` via `LoopBack(1)` and launches into `Climax` with a 2-step pickup |
+| **7** | **Climax** `[Δ Drop]` (`Volta 2`) | 49–56 | Inherits `Drop` via `Δ`, swaps `Anthem Hook` -> octave-stacked `Hook Climax`, pins `Arp` rate to `2×`, and activates `Climax Ride`, `Shimmer Bell`, and `Euclidean(5, 16)` rimshot |
+| **8** | **Outro** `[Δ Intro]` | 57–64 | Gentle groove wind-down into dotted-8th ping-pong `Echo` and `Sky Hall` reverb tails |
 
-## 6 Project Macros (`M1–M6`)
+## Six Multi-Target Project Macros (`M1`–`M6`)
 
-| Macro | Mode | What It Shapes |
+| Macro | Role | Targets |
 | --- | --- | --- |
-| **M1 Filter Lift** | Automated (64-bar arc) | Sweeps `Supersaw`, `Anthem Lead`, and `Glass Arp` cutoffs + `Supersaw` resonance together across builds, drops, and breakdown |
-| **M2 Drop Wash** | Automated (64-bar arc) | Swells `Chords`, `Lead`, and `EDM Kit` sends into `Hall` + `Echo` and lifts `Dotted 8th` feedback on build peaks, snapping razor-dry on both Drops |
-| **M3 Kit Crisp** | Playable (`72%`) | Shapes `EDM Kit` master cutoff, `CH`/`OH` zone filters, and `Drum Punch` EQ air shelf |
-| **M4 Bass Grit** | Playable (`45%`) | Sweeps `Sub Drive` filter cutoff, synth drive, and `Bass Drive` tape saturation & mix |
-| **M5 Space Air** | Playable (`44%`) | Expands `Sky Hall` decay, damping, and room size alongside `Shimmer Bell` FM brilliance |
-| **M6 Gate Pump** | Automated (Build #2) + playable | Engages the rhythmic `Gate Pulse` step-envelope `Music Filter` (inverted cutoff sweep + envelope depth + resonance) |
+| **`M1 Filter Lift`** | Section-pinned arc | `Supersaw`, `Anthem Lead`, and `Glass Arp` filter cutoffs + `Supersaw` resonance |
+| **`M2 Drop Wash`** | Section-pinned arc | `WireParam` send levels into `Sky Hall` & `Echo` + `Dotted 8th Delay` feedback (snaps dry on Drops) |
+| **`M3 Kit Crisp`** | Performance (`72%`) | `EDM Kit` `CH`/`OH` filters, `Supersaw` air filter, and `Drum Air EQ` high shelf |
+| **`M4 Bass Grit`** | Section-pinned + live | `Sub Drive` filter cutoff and `Drive::Tape` saturation |
+| **`M5 Space Air`** | Section-pinned + live | `Sky Hall` room size & decay + `Shimmer Bell` FM modulation `WireParam` depth |
+| **`M6 Gate Pump`** | Section-pinned + live | Inverse cutoff sweep (`-0.42`) + simultaneous resonance lift (`+0.32`) on `Music Gate Filter` |
 
-## How Simple Cells Create the Whole Track
-
-- **One 4-bar `Harmony` node** (`0, -2, +2, -1` in F minor) drives `Pad Chords` (`Follow`), `Drop Stabs` (`Follow` + `Mask`), `Sparkle Arp` (`Arp(UpDown)` + `Shape`, with `ArpRate` pinned to `×2` on Build #2 and Climax), `Rolling Bass` (`NotesFromValues` + `RangeFold(36..48)` + `Shape`), and `Warm Sub` (`RangeFold(36..48)` + `Velocity`). Edit one chord degree in `Harmony` and every harmonic layer follows in lockstep!
-- **MIT `Rack` `EDM Kit` + 7 Folded Lanes & Per-Note `Control` Locks:** 9 stereo-placed kit zones (`SD`, `CP`, `CH`, `OH`, `CR`, `RD`, `LT`, `HT`, `RS`) loaded from repo-relative MIT `../../factory-samples/edm-kit/` WAVs are sequenced across 7 focused lanes (`Crash`, `Snare`, `Clap`, `Hats`, `Open Hat`, `Ride`, `Rim`, folded to one instrument row in Arrange), with hi-hat choke group `1`, `Every(4)` stereo tom turnarounds (`HT → LT`), `Swing(0.14)` → `Chance(0.90)` hats, a 4-bar festival snare build (`Concat` + `Ratchet(2)` + `Shape(Crescendo)`), and per-note `Control` locks resolved via curated `panel_pins` pitching `SD` up an octave (`0 → +12 st`), sweeping `SD` cutoff (`4.2 → 18.5 kHz`), and panning `RS` rimshots across drops.
-- **Dedicated `FX Sweep` Riser & Downlifter Lane (16 Lanes Folding to 9 Instruments):** A 3-voice unison mono-legato noise + fifth-detuned saw synth driven by `Build Riser` and `Drop Impact` nodes plus three 64-bar modulation arcs (`Sweep Cutoff Arc`, `Sweep Pitch Arc` sweeping `+24 st` up into drops and `-12 st` down on impact, and `Sweep Gain Arc`), sculpted with `Sweep Sculpt` EQ, sent into `Hall` + `Echo`, and sidechain-ducked off the `Kick` lane.
-- **Studio Mixing & Mastering (20 FX Devices):** 8 sculpted Synth Racks (F1 Analog Kick, Tech Perc, Sub Drive, widened 5-voice `Supersaw`, octave-stacked 5-voice `Anthem Lead`, Glass Arp, Shimmer Bell, `FX Sweep`) + 1 multi-zone Kit `Rack` (`EDM Kit`) feeding 9 Audio channels → `Drums` (`Compressor` + `Drive(Tape)` + `Eq`) and `Music` (rhythmic `Filter` + `Compressor` + `Eq`) groups + `Echo` (`Delay(PingPong)` dotted-8th + `Eq`) and `Hall` (`Reverb` + `Eq`) returns + sculpted channel inserts (`Kick` `Kick Sculpt` Eq, `Bass` Drive+Eq, `Chords` Chorus+Eq, `Lead` Eq, `FX Sweep` `Sweep Sculpt` Eq) → `Master` (`Compressor` glue + `Eq` + `Limiter` at `-0.8 dBFS` ceiling), with 5 lane-triggered sidechain `Duck` envelopes off `Kick` and `Build Kick` (`Kick -> Music`, `Kick -> Bass`, `Kick -> Hall`, `Build Kick -> Music`, `Kick -> FX Sweep`). Run `--render-report` or `build-demo -- --analyze` to inspect loudness, stereo width, and bus telemetry.
-
-## Explore Further
-
-- **Screenshots:** [Arrange & Output](../../docs/screenshots/01-arrange.png) · [32-Bit Float Mixer](../../docs/screenshots/03-mixer.png) · [Anthem Lead Rack Panel](../../docs/screenshots/05-rack-panel.png) · [Jam HUD & Launchpad](../../docs/screenshots/09-jam-perform.png) · [Studio Light](../../docs/screenshots/10-studio-light.png)
-- **User Guide:** [Quick Tour](../../docs/guide/01-quick-tour.md) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [Mixing, FX & Routing](../../docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](../../docs/guide/05-macros-and-modulation.md)
-- See [LICENSE.md](LICENSE.md).
+See [LICENSE.md](LICENSE.md).

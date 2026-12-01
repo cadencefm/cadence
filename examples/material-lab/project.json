@@ -1,1925 +1,1634 @@
 {
-  "version": 2,
-  "title": "Signal Garden",
-  "bpm": 136.0,
-  "time_signature": {
-    "numerator": 4,
-    "denominator": 4
+  "version": 1,
+  "meta": {
+    "title": "Signal Garden",
+    "bpm": 136.0,
+    "time_signature": {
+      "numerator": 4,
+      "denominator": 4
+    },
+    "scale": {
+      "root_midi": 62,
+      "intervals": [
+        0,
+        2,
+        3,
+        5,
+        7,
+        8,
+        10
+      ]
+    },
+    "swing": 0.0,
+    "end_rule": "stop"
   },
-  "root_midi": 62,
-  "scale": [
-    0,
-    2,
-    3,
-    5,
-    7,
-    8,
-    10
-  ],
-  "bars": 10,
-  "nodes": [
-    {
-      "id": 1,
-      "name": "Motif",
-      "body": {
-        "type": "notes",
-        "length_steps": 5,
-        "events": [
-          {
-            "step": 0,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 1,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 2,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 3,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 4,
-            "degree": 8,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
+  "start_section": 1,
+  "graph": {
+    "nodes": {
+      "1": {
+        "id": 1,
+        "name": "Garden",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 8
           }
-        ]
-      }
-    },
-    {
-      "id": 2,
-      "name": "Harmony",
-      "body": {
-        "type": "values",
-        "unit": "degrees",
-        "period": 64,
-        "mode": "hold",
-        "points": [
-          {
-            "step": 0,
-            "value": 0.0
-          },
-          {
-            "step": 24,
-            "value": -3.0
-          },
-          {
-            "step": 32,
-            "value": 2.0
-          },
-          {
-            "step": 56,
-            "value": -1.0
-          }
-        ]
-      }
-    },
-    {
-      "id": 3,
-      "name": "Moving",
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "follow"
-        },
-        "main": 1,
-        "side": [
-          2
-        ]
-      }
-    },
-    {
-      "id": 9,
-      "name": "Offbeats",
-      "body": {
-        "type": "rhythm",
-        "steps": [
-          false,
-          false,
-          true,
-          false,
-          false,
-          false,
-          true,
-          false,
-          false,
-          false,
-          true,
-          false,
-          false,
-          false,
-          true,
-          false
-        ]
-      }
-    },
-    {
-      "id": 10,
-      "name": "Low",
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "notes_from_values",
-          "degree_offset": -14,
-          "velocity": 0.85,
-          "gate": 1.25
-        },
-        "main": 2,
-        "side": [
-          9
-        ]
-      }
-    },
-    {
-      "id": 15,
-      "body": {
-        "type": "notes",
-        "length_steps": 4,
-        "events": [
-          {
-            "step": 0,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          }
-        ]
-      }
-    },
-    {
-      "id": 20,
-      "body": {
-        "type": "notes",
-        "length_steps": 4,
-        "events": [
-          {
-            "step": 2,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          }
-        ]
-      }
-    },
-    {
-      "id": 31,
-      "name": "Energy",
-      "body": {
-        "type": "values",
-        "unit": "normalized",
-        "period": 128,
-        "mode": "ramp",
-        "points": [
-          {
-            "step": 0,
-            "value": 0.72
-          },
-          {
-            "step": 32,
-            "value": 0.9
-          },
-          {
-            "step": 64,
-            "value": 1.0
-          },
-          {
-            "step": 112,
-            "value": 0.8
-          }
-        ]
-      }
-    },
-    {
-      "id": 33,
-      "name": "Pan",
-      "body": {
-        "type": "seeded_values",
-        "unit": "normalized",
-        "period": 16,
-        "seed": 771,
-        "min": 0.3,
-        "max": 0.7
-      }
-    },
-    {
-      "id": 34,
-      "name": "MovingPan",
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "control",
-          "target": "pan"
-        },
-        "main": 3,
-        "side": [
-          33
-        ]
-      }
-    },
-    {
-      "id": 35,
-      "name": "MovingCopy",
-      "body": {
-        "type": "apply",
-        "op": {
-          "op": "follow"
-        },
-        "main": 1,
-        "side": [
-          2
-        ]
-      }
-    },
-    {
-      "id": 36,
-      "name": "EightBeats",
-      "body": {
-        "type": "notes",
-        "length_steps": 32,
-        "events": [
-          {
-            "step": 0,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 1,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 2,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 3,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 4,
-            "degree": 8,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 5,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 6,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 7,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 8,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 9,
-            "degree": 8,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 10,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 11,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 12,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 13,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 14,
-            "degree": 8,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 15,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 16,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 17,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 18,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 19,
-            "degree": 8,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 20,
-            "degree": 1,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 21,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 22,
-            "degree": 3,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 23,
-            "degree": 7,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 24,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 25,
-            "degree": -2,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 26,
-            "degree": 2,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 27,
-            "degree": 0,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 28,
-            "degree": 4,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 29,
-            "degree": 5,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 30,
-            "degree": -2,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          },
-          {
-            "step": 31,
-            "degree": 2,
-            "accidental": 0,
-            "velocity": 0.8,
-            "gate": 0.75
-          }
-        ]
-      }
-    }
-  ],
-  "instruments": [
-    {
-      "id": 4,
-      "name": "Lead",
-      "rack": {
-        "zones": [
-          {
-            "id": 1,
-            "name": "Pulse Lead",
-            "low_midi": 0,
-            "high_midi": 127,
-            "root_midi": 60,
-            "low_vel": 0.0,
-            "high_vel": 1.0,
-            "gain_db": 0.0,
-            "pan": 0.0,
-            "voice": {
-              "voice_mode": "mono",
-              "legato": true,
-              "glide_ms": 45.0,
-              "pitch_tracking": "chromatic",
-              "phase_reset": true
-            },
-            "modules": [
-              {
-                "id": 1,
-                "name": "VCO A",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "pulse",
-                  "tune_semitones": 0.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.42,
-                  "phase_deg": 0.0,
-                  "level": 0.65,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 3,
-                  "unison_detune_cents": 9.0,
-                  "unison_width": 0.75
-                }
-              },
-              {
-                "id": 2,
-                "name": "VCO B",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "saw",
-                  "tune_semitones": 0.0,
-                  "fine_cents": 5.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.3,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 3,
-                  "unison_detune_cents": 9.0,
-                  "unison_width": 0.75
-                }
-              },
-              {
-                "id": 3,
-                "name": "Sub",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "sine",
-                  "tune_semitones": -12.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.16,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 1,
-                  "unison_detune_cents": 12.0,
-                  "unison_width": 0.7
-                }
-              },
-              {
-                "id": 4,
-                "name": "Filter",
-                "kind": {
-                  "type": "filter",
-                  "mode": "low_pass",
-                  "cutoff_hz": 1750.0,
-                  "resonance": 0.14,
-                  "drive": 0.14,
-                  "key_tracking": 0.0,
-                  "vel_amount": 0.0,
-                  "mix": 1.0
-                }
-              },
-              {
-                "id": 5,
-                "name": "VCA",
-                "kind": {
-                  "type": "vca",
-                  "gain": 1.0,
-                  "bias": 0.0
-                }
-              },
-              {
-                "id": 6,
-                "name": "Amp Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 3.0,
-                  "hold_ms": 0.0,
-                  "decay_ms": 220.0,
-                  "sustain": 0.65,
-                  "release_ms": 240.0,
-                  "trigger_mode": "gate",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 7,
-                "name": "Filter Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 2.0,
-                  "hold_ms": 0.0,
-                  "decay_ms": 250.0,
-                  "sustain": 0.0,
-                  "release_ms": 150.0,
-                  "trigger_mode": "gate",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 8,
-                "name": "LFO",
-                "kind": {
-                  "type": "lfo",
-                  "shape": "sine",
-                  "rate_hz": 5.0,
-                  "sync": false,
-                  "division_steps": 16.0,
-                  "retrigger": true,
-                  "bipolar": true
-                }
-              },
-              {
-                "id": 9,
-                "name": "Out",
-                "kind": {
-                  "type": "out",
-                  "gain_db": 0.0,
-                  "pan": 0.0,
-                  "spread": 0.2
-                }
-              }
-            ],
-            "cables": [
-              {
-                "id": 1,
-                "from_module": 1,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 2,
-                "from_module": 2,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 3,
-                "from_module": 3,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 4,
-                "from_module": 4,
-                "from_port": "out",
-                "to_module": 5,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 5,
-                "from_module": 5,
-                "from_port": "out",
-                "to_module": 9,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 6,
-                "from_module": 6,
-                "from_port": "out",
-                "to_module": 5,
-                "to_port": "cv",
-                "amount": 1.0
-              },
-              {
-                "id": 7,
-                "from_module": 7,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "cv",
-                "amount": 1.0
-              },
-              {
-                "id": 8,
-                "from_module": 8,
-                "from_port": "out",
-                "to_module": 1,
-                "to_port": "pitch_cv",
-                "amount": 0.07
-              },
-              {
-                "id": 9,
-                "from_module": 8,
-                "from_port": "out",
-                "to_module": 2,
-                "to_port": "pitch_cv",
-                "amount": 0.07
-              },
-              {
-                "id": 10,
-                "from_module": 8,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "pitch_cv",
-                "amount": 0.07
-              },
-              {
-                "id": 11,
-                "from_module": 8,
-                "from_port": "out",
-                "to_module": 1,
-                "to_port": "pw_cv",
-                "amount": 0.08
-              }
-            ]
-          }
-        ],
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "tune_semitones": 0.0,
-        "cutoff_hz": 20000.0,
-        "resonance": 0.0,
-        "panel_pins": [
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 1,
-              "param": "waveform"
-            },
-            "label": "Wave"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 4,
-              "param": "cutoff"
-            },
-            "label": "Cutoff"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 4,
-              "param": "resonance"
-            },
-            "label": "Res"
-          },
-          {
-            "target": {
-              "scope": "cable",
-              "zone": 1,
-              "cable": 7
-            },
-            "label": "Env Mod"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 4,
-              "param": "drive"
-            },
-            "label": "Drive"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "level"
-            },
-            "label": "Sub Level"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "attack"
-            },
-            "label": "Attack"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "decay"
-            },
-            "label": "Decay"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "sustain"
-            },
-            "label": "Sustain"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "release"
-            },
-            "label": "Release"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 9,
-              "param": "pan"
-            },
-            "label": "Pan"
-          }
-        ]
-      },
-      "channel": 5
-    },
-    {
-      "id": 11,
-      "name": "Bass",
-      "rack": {
-        "zones": [
-          {
-            "id": 1,
-            "name": "Sub Bass",
-            "low_midi": 0,
-            "high_midi": 127,
-            "root_midi": 60,
-            "low_vel": 0.0,
-            "high_vel": 1.0,
-            "gain_db": 0.0,
-            "pan": 0.0,
-            "voice": {
-              "voice_mode": "mono",
-              "legato": true,
-              "glide_ms": 35.0,
-              "pitch_tracking": "chromatic",
-              "phase_reset": true
-            },
-            "modules": [
-              {
-                "id": 1,
-                "name": "VCO",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "sine",
-                  "tune_semitones": 0.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.9,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 1,
-                  "unison_detune_cents": 12.0,
-                  "unison_width": 0.7
-                }
-              },
-              {
-                "id": 2,
-                "name": "Sub",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "sine",
-                  "tune_semitones": -12.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.18,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 1,
-                  "unison_detune_cents": 12.0,
-                  "unison_width": 0.7
-                }
-              },
-              {
-                "id": 3,
-                "name": "Filter",
-                "kind": {
-                  "type": "filter",
-                  "mode": "low_pass",
-                  "cutoff_hz": 950.0,
-                  "resonance": 0.08,
-                  "drive": 0.24,
-                  "key_tracking": 0.0,
-                  "vel_amount": 0.0,
-                  "mix": 1.0
-                }
-              },
-              {
-                "id": 4,
-                "name": "VCA",
-                "kind": {
-                  "type": "vca",
-                  "gain": 1.0,
-                  "bias": 0.0
-                }
-              },
-              {
-                "id": 5,
-                "name": "Amp Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 3.0,
-                  "hold_ms": 0.0,
-                  "decay_ms": 220.0,
-                  "sustain": 0.9,
-                  "release_ms": 120.0,
-                  "trigger_mode": "gate",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 6,
-                "name": "Out",
-                "kind": {
-                  "type": "out",
-                  "gain_db": 0.0,
-                  "pan": 0.0,
-                  "spread": 0.0
-                }
-              }
-            ],
-            "cables": [
-              {
-                "id": 1,
-                "from_module": 1,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 2,
-                "from_module": 2,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 3,
-                "from_module": 3,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 4,
-                "from_module": 4,
-                "from_port": "out",
-                "to_module": 6,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 5,
-                "from_module": 5,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "cv",
-                "amount": 1.0
-              }
-            ]
-          }
-        ],
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "tune_semitones": 0.0,
-        "cutoff_hz": 20000.0,
-        "resonance": 0.0,
-        "panel_pins": [
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 1,
-              "param": "waveform"
-            },
-            "label": "Wave"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "cutoff"
-            },
-            "label": "Cutoff"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "resonance"
-            },
-            "label": "Res"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "drive"
-            },
-            "label": "Drive"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 2,
-              "param": "level"
-            },
-            "label": "Sub Level"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "attack"
-            },
-            "label": "Attack"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "decay"
-            },
-            "label": "Decay"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "sustain"
-            },
-            "label": "Sustain"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "release"
-            },
-            "label": "Release"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "pan"
-            },
-            "label": "Pan"
-          }
-        ]
-      },
-      "channel": 12
-    },
-    {
-      "id": 17,
-      "name": "Pulse sound",
-      "rack": {
-        "zones": [
-          {
-            "id": 1,
-            "name": "Deep Kick",
-            "low_midi": 0,
-            "high_midi": 127,
-            "root_midi": 33,
-            "low_vel": 0.0,
-            "high_vel": 1.0,
-            "gain_db": 0.0,
-            "pan": 0.0,
-            "voice": {
-              "voice_mode": "poly",
-              "legato": false,
-              "glide_ms": 0.0,
-              "pitch_tracking": "fixed",
-              "phase_reset": true
-            },
-            "modules": [
-              {
-                "id": 1,
-                "name": "VCO",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "sine",
-                  "tune_semitones": 0.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.98,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 1,
-                  "unison_detune_cents": 12.0,
-                  "unison_width": 0.7
-                }
-              },
-              {
-                "id": 2,
-                "name": "Sub",
-                "kind": {
-                  "type": "vco",
-                  "waveform": "sine",
-                  "tune_semitones": -12.0,
-                  "fine_cents": 0.0,
-                  "pulse_width": 0.5,
-                  "phase_deg": 0.0,
-                  "level": 0.06,
-                  "pitch_tracking": "chromatic",
-                  "fixed_hz": 440.0,
-                  "unison_voices": 1,
-                  "unison_detune_cents": 12.0,
-                  "unison_width": 0.7
-                }
-              },
-              {
-                "id": 3,
-                "name": "Filter",
-                "kind": {
-                  "type": "filter",
-                  "mode": "low_pass",
-                  "cutoff_hz": 11000.0,
-                  "resonance": 0.05,
-                  "drive": 0.12,
-                  "key_tracking": 0.0,
-                  "vel_amount": 0.0,
-                  "mix": 1.0
-                }
-              },
-              {
-                "id": 4,
-                "name": "VCA",
-                "kind": {
-                  "type": "vca",
-                  "gain": 1.0,
-                  "bias": 0.0
-                }
-              },
-              {
-                "id": 5,
-                "name": "Amp Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 0.4,
-                  "hold_ms": 0.0,
-                  "decay_ms": 340.0,
-                  "sustain": 0.0,
-                  "release_ms": 45.0,
-                  "trigger_mode": "one_shot",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 6,
-                "name": "Pitch Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "hold_decay",
-                  "attack_ms": 0.1,
-                  "hold_ms": 0.0,
-                  "decay_ms": 52.0,
-                  "sustain": 0.0,
-                  "release_ms": 20.0,
-                  "trigger_mode": "one_shot",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 7,
-                "name": "Noise",
-                "kind": {
-                  "type": "noise",
-                  "color": "white",
-                  "highpass_hz": 2800.0,
-                  "lowpass_hz": 11000.0,
-                  "level": 0.12
-                }
-              },
-              {
-                "id": 8,
-                "name": "Noise VCA",
-                "kind": {
-                  "type": "vca",
-                  "gain": 1.0,
-                  "bias": 0.0
-                }
-              },
-              {
-                "id": 9,
-                "name": "Noise Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 0.1,
-                  "hold_ms": 0.0,
-                  "decay_ms": 7.0,
-                  "sustain": 0.0,
-                  "release_ms": 5.0,
-                  "trigger_mode": "one_shot",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 10,
-                "name": "Out",
-                "kind": {
-                  "type": "out",
-                  "gain_db": 0.0,
-                  "pan": 0.0,
-                  "spread": 0.0
-                }
-              }
-            ],
-            "cables": [
-              {
-                "id": 1,
-                "from_module": 1,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 2,
-                "from_module": 2,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 3,
-                "from_module": 3,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 4,
-                "from_module": 4,
-                "from_port": "out",
-                "to_module": 10,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 5,
-                "from_module": 5,
-                "from_port": "out",
-                "to_module": 4,
-                "to_port": "cv",
-                "amount": 1.0
-              },
-              {
-                "id": 6,
-                "from_module": 6,
-                "from_port": "out",
-                "to_module": 1,
-                "to_port": "pitch_cv",
-                "amount": 31.0
-              },
-              {
-                "id": 7,
-                "from_module": 6,
-                "from_port": "out",
-                "to_module": 2,
-                "to_port": "pitch_cv",
-                "amount": 31.0
-              },
-              {
-                "id": 8,
-                "from_module": 7,
-                "from_port": "out",
-                "to_module": 8,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 9,
-                "from_module": 9,
-                "from_port": "out",
-                "to_module": 8,
-                "to_port": "cv",
-                "amount": 1.0
-              },
-              {
-                "id": 10,
-                "from_module": 8,
-                "from_port": "out",
-                "to_module": 10,
-                "to_port": "in",
-                "amount": 1.0
-              }
-            ]
-          }
-        ],
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "tune_semitones": 0.0,
-        "cutoff_hz": 20000.0,
-        "resonance": 0.0,
-        "panel_pins": [
-          {
-            "target": {
-              "scope": "cable",
-              "zone": 1,
-              "cable": 6
-            },
-            "label": "Sweep"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 6,
-              "param": "decay"
-            },
-            "label": "Pitch Dec"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "cutoff"
-            },
-            "label": "Cutoff"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "resonance"
-            },
-            "label": "Res"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 3,
-              "param": "drive"
-            },
-            "label": "Drive"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "decay"
-            },
-            "label": "Decay"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 7,
-              "param": "level"
-            },
-            "label": "Noise"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 9,
-              "param": "decay"
-            },
-            "label": "Noise Dec"
-          },
-          {
-            "target": {
-              "scope": "zone",
-              "zone": 1,
-              "param": "root_midi"
-            },
-            "label": "Root"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 10,
-              "param": "pan"
-            },
-            "label": "Pan"
-          }
-        ]
-      },
-      "channel": 18
-    },
-    {
-      "id": 22,
-      "name": "Spark sound",
-      "rack": {
-        "zones": [
-          {
-            "id": 1,
-            "name": "Closed Hat",
-            "low_midi": 0,
-            "high_midi": 127,
-            "root_midi": 84,
-            "low_vel": 0.0,
-            "high_vel": 1.0,
-            "gain_db": 0.0,
-            "pan": 0.0,
-            "voice": {
-              "voice_mode": "poly",
-              "legato": false,
-              "glide_ms": 0.0,
-              "pitch_tracking": "fixed",
-              "phase_reset": true
-            },
-            "modules": [
-              {
-                "id": 1,
-                "name": "Noise",
-                "kind": {
-                  "type": "noise",
-                  "color": "white",
-                  "highpass_hz": 5800.0,
-                  "lowpass_hz": 20000.0,
-                  "level": 0.75
-                }
-              },
-              {
-                "id": 2,
-                "name": "Filter",
-                "kind": {
-                  "type": "filter",
-                  "mode": "high_pass",
-                  "cutoff_hz": 4400.0,
-                  "resonance": 0.17,
-                  "drive": 0.07,
-                  "key_tracking": 0.0,
-                  "vel_amount": 0.0,
-                  "mix": 1.0
-                }
-              },
-              {
-                "id": 3,
-                "name": "VCA",
-                "kind": {
-                  "type": "vca",
-                  "gain": 1.0,
-                  "bias": 0.0
-                }
-              },
-              {
-                "id": 4,
-                "name": "Amp Env",
-                "kind": {
-                  "type": "env",
-                  "mode": "adsr",
-                  "attack_ms": 0.1,
-                  "hold_ms": 0.0,
-                  "decay_ms": 65.0,
-                  "sustain": 0.0,
-                  "release_ms": 5.0,
-                  "trigger_mode": "one_shot",
-                  "delay_ms": 0.0,
-                  "bursts": 1,
-                  "burst_spacing_ms": 10.0
-                }
-              },
-              {
-                "id": 5,
-                "name": "Out",
-                "kind": {
-                  "type": "out",
-                  "gain_db": 0.0,
-                  "pan": 0.0,
-                  "spread": 0.0
-                }
-              }
-            ],
-            "cables": [
-              {
-                "id": 1,
-                "from_module": 1,
-                "from_port": "out",
-                "to_module": 2,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 2,
-                "from_module": 2,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 3,
-                "from_module": 3,
-                "from_port": "out",
-                "to_module": 5,
-                "to_port": "in",
-                "amount": 1.0
-              },
-              {
-                "id": 4,
-                "from_module": 4,
-                "from_port": "out",
-                "to_module": 3,
-                "to_port": "cv",
-                "amount": 1.0
-              }
-            ]
-          }
-        ],
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "tune_semitones": 0.0,
-        "cutoff_hz": 20000.0,
-        "resonance": 0.0,
-        "panel_pins": [
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 2,
-              "param": "cutoff"
-            },
-            "label": "Cutoff"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 2,
-              "param": "resonance"
-            },
-            "label": "Res"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 2,
-              "param": "drive"
-            },
-            "label": "Drive"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 4,
-              "param": "decay"
-            },
-            "label": "Decay"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 1,
-              "param": "highpass_hz"
-            },
-            "label": "Noise HP"
-          },
-          {
-            "target": {
-              "scope": "module",
-              "zone": 1,
-              "module": 5,
-              "param": "pan"
-            },
-            "label": "Pan"
-          }
-        ]
-      },
-      "channel": 23
-    }
-  ],
-  "lanes": [
-    {
-      "id": 6,
-      "name": "Lead",
-      "instrument": 4,
-      "placements": [
-        {
-          "id": 7,
-          "node": 34,
-          "start_step": 0,
-          "length_steps": 64,
-          "phase": "song"
-        },
-        {
-          "id": 8,
-          "node": 34,
-          "start_step": 64,
-          "length_steps": 64,
-          "phase": "song",
-          "exceptions": [
-            {
-              "step": 63,
-              "events": [
-                {
-                  "step": 63,
-                  "degree": 8,
-                  "accidental": 0,
-                  "velocity": 0.85,
-                  "gate": 1.5
-                }
-              ]
-            }
-          ]
         }
-      ]
-    },
-    {
-      "id": 13,
-      "name": "Bass",
-      "instrument": 11,
-      "placements": [
-        {
-          "id": 14,
-          "node": 10,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 16,
-      "name": "Pulse",
-      "instrument": 17,
-      "placements": [
-        {
-          "id": 19,
-          "node": 15,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 21,
-      "name": "Spark",
-      "instrument": 22,
-      "placements": [
-        {
-          "id": 24,
-          "node": 20,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    }
-  ],
-  "sections": [
-    {
-      "id": 37,
-      "name": "Seed",
-      "length_steps": 64
-    },
-    {
-      "id": 39,
-      "name": "Bloom",
-      "length_steps": 64
-    },
-    {
-      "id": 41,
-      "name": "Tail",
-      "length_steps": 32
-    }
-  ],
-  "instances": [
-    {
-      "id": 38,
-      "section": 37,
-      "start_step": 0
-    },
-    {
-      "id": 40,
-      "section": 39,
-      "start_step": 64
-    },
-    {
-      "id": 42,
-      "section": 41,
-      "start_step": 128
-    }
-  ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 0.88,
-        "pan": 0.0
       },
-      "inserts": []
-    },
-    "channels": [
-      {
-        "id": 5,
-        "name": "Lead",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 25
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 26,
-            "amount": 0.28
-          },
-          {
-            "target": 28,
-            "amount": 0.24
+      "2": {
+        "id": 2,
+        "name": "Master",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "master",
+            "gain": 1.0,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0
           }
-        ]
+        }
       },
-      {
-        "id": 12,
-        "name": "Bass",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 25
-        },
-        "strip": {
-          "gain": 0.92,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
+      "3": {
+        "id": 3,
+        "name": "Master Limiter",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "limiter",
+          "spec": {
+            "ceiling_db": -0.8,
+            "input_drive_db": 1.5,
+            "release_ms": 75.0,
+            "mix": 1.0
+          }
+        }
       },
-      {
-        "id": 18,
-        "name": "Pulse",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 23,
-        "name": "Spark",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.52,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 25,
+      "4": {
+        "id": 4,
         "name": "Music",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "group",
+            "gain": 0.86,
+            "pan": 0.0,
+            "width": 1.08,
+            "duck_release_ms": 150.0
+          }
+        }
       },
-      {
-        "id": 26,
+      "5": {
+        "id": 5,
+        "name": "Drums",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "group",
+            "gain": 0.88,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
         "name": "Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.68,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 27,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.38,
-                "mix": 1.0
-              }
-            }
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "return",
+            "gain": 0.56,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0
           }
-        ],
-        "sends": []
+        }
       },
-      {
-        "id": 28,
+      "7": {
+        "id": 7,
+        "name": "Garden Delay",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "delay",
+          "spec": {
+            "mode": "ping_pong",
+            "steps": 3.0,
+            "feedback": 0.38,
+            "mix": 1.0
+          }
+        }
+      },
+      "8": {
+        "id": 8,
         "name": "Space",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 29,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.68,
-                "decay_seconds": 2.5,
-                "damping_hz": 5200.0,
-                "predelay_ms": 12.0,
-                "mix": 1.0,
-                "width": 0.8
-              }
-            }
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "bus",
+          "spec": {
+            "role": "return",
+            "gain": 0.54,
+            "pan": 0.0,
+            "width": 1.0,
+            "duck_release_ms": 180.0
           }
-        ],
-        "sends": []
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "Garden Reverb",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "reverb",
+          "spec": {
+            "size": 0.72,
+            "decay_seconds": 3.0,
+            "damping_hz": 6200.0,
+            "predelay_ms": 18.0,
+            "mix": 1.0,
+            "width": 0.92
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "Lead Unison Saw",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.56,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 3,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.78
+          }
+        }
+      },
+      "11": {
+        "id": 11,
+        "name": "Lead Filter",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 2900.0,
+            "resonance": 0.22,
+            "drive": 0.0,
+            "key_tracking": 0.45,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "12": {
+        "id": 12,
+        "name": "Lead Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 3.0,
+            "hold_ms": 0.0,
+            "decay_ms": 230.0,
+            "sustain": 0.3,
+            "release_ms": 190.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "13": {
+        "id": 13,
+        "name": "Lead VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.46,
+            "bias": 0.0
+          }
+        }
+      },
+      "14": {
+        "id": 14,
+        "name": "Bass Saw",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "saw",
+            "tune_semitones": -12.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.68,
+            "pitch_tracking": "chromatic",
+            "fixed_hz": 440.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "15": {
+        "id": 15,
+        "name": "Bass Filter",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "low_pass",
+            "cutoff_hz": 440.0,
+            "resonance": 0.2,
+            "drive": 0.22,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "16": {
+        "id": 16,
+        "name": "Bass Env",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 2.0,
+            "hold_ms": 0.0,
+            "decay_ms": 200.0,
+            "sustain": 0.65,
+            "release_ms": 85.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "17": {
+        "id": 17,
+        "name": "Bass VCA",
+        "muted": false,
+        "solo": false,
+        "group": 2,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.58,
+            "bias": 0.0
+          }
+        }
+      },
+      "18": {
+        "id": 18,
+        "name": "Pulse Sine",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.9,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 55.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 12.0,
+            "unison_width": 0.7
+          }
+        }
+      },
+      "19": {
+        "id": 19,
+        "name": "Pulse Pitch Env",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.3,
+            "hold_ms": 0.0,
+            "decay_ms": 40.0,
+            "sustain": 0.0,
+            "release_ms": 20.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "20": {
+        "id": 20,
+        "name": "Pulse Amp Env",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.5,
+            "hold_ms": 0.0,
+            "decay_ms": 260.0,
+            "sustain": 0.0,
+            "release_ms": 55.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "21": {
+        "id": 21,
+        "name": "Pulse VCA",
+        "muted": false,
+        "solo": false,
+        "group": 3,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.78,
+            "bias": 0.0
+          }
+        }
+      },
+      "22": {
+        "id": 22,
+        "name": "Spark Noise",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "white",
+            "highpass_hz": 7000.0,
+            "lowpass_hz": 16500.0,
+            "level": 0.62
+          }
+        }
+      },
+      "23": {
+        "id": 23,
+        "name": "Spark Env",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.5,
+            "hold_ms": 0.0,
+            "decay_ms": 68.0,
+            "sustain": 0.0,
+            "release_ms": 30.0,
+            "trigger_mode": "gate",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "24": {
+        "id": 24,
+        "name": "Spark VCA",
+        "muted": false,
+        "solo": false,
+        "group": 4,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.32,
+            "bias": 0.0
+          }
+        }
+      },
+      "25": {
+        "id": 25,
+        "name": "Motif",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_steps": 5,
+            "step_div": 4,
+            "events": [
+              {
+                "step": 0,
+                "micro": 0,
+                "gate": 0.8,
+                "pitch": {
+                  "degree": {
+                    "degree": 1,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.84,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 1,
+                "micro": 0,
+                "gate": 0.75,
+                "pitch": {
+                  "degree": {
+                    "degree": 5,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 2,
+                "micro": 0,
+                "gate": 0.75,
+                "pitch": {
+                  "degree": {
+                    "degree": 3,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.8,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 3,
+                "micro": 0,
+                "gate": 0.75,
+                "pitch": {
+                  "degree": {
+                    "degree": 7,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.76,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 4,
+                "micro": 0,
+                "gate": 0.8,
+                "pitch": {
+                  "degree": {
+                    "degree": 1,
+                    "accidental": 0,
+                    "octave": 1,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.86,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              }
+            ]
+          }
+        }
+      },
+      "26": {
+        "id": 26,
+        "name": "Harmony",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "curve",
+          "spec": {
+            "length_steps": 64,
+            "clock": "section",
+            "domain": "degrees",
+            "points": [
+              {
+                "step_pos": 0.0,
+                "value": 0.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 24.0,
+                "value": -2.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 32.0,
+                "value": 2.0,
+                "shape": "hold"
+              },
+              {
+                "step_pos": 56.0,
+                "value": -1.0,
+                "shape": "hold"
+              }
+            ]
+          }
+        }
+      },
+      "27": {
+        "id": 27,
+        "name": "Moving",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "follow",
+            "voice_lead": false
+          }
+        }
+      },
+      "28": {
+        "id": 28,
+        "name": "MovingCopy",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "follow",
+            "voice_lead": false
+          }
+        }
+      },
+      "29": {
+        "id": 29,
+        "name": "Bass Follow",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "transform",
+          "spec": {
+            "kind": "transpose",
+            "amount": -12,
+            "mode": "semitones"
+          }
+        }
+      },
+      "30": {
+        "id": 30,
+        "name": "EightBeats",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_steps": 32,
+            "step_div": 4,
+            "events": [
+              {
+                "step": 0,
+                "micro": 0,
+                "gate": 3.5,
+                "pitch": {
+                  "degree": {
+                    "degree": 1,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "fifth"
+                  }
+                },
+                "velocity": 0.78,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 8,
+                "micro": 0,
+                "gate": 3.5,
+                "pitch": {
+                  "degree": {
+                    "degree": 5,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "single"
+                  }
+                },
+                "velocity": 0.72,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 16,
+                "micro": 0,
+                "gate": 7.5,
+                "pitch": {
+                  "degree": {
+                    "degree": 3,
+                    "accidental": 0,
+                    "octave": 0,
+                    "chord": "triad"
+                  }
+                },
+                "velocity": 0.76,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              }
+            ]
+          }
+        }
+      },
+      "31": {
+        "id": 31,
+        "name": "Pulse Four",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "notes",
+          "spec": {
+            "length_steps": 16,
+            "step_div": 4,
+            "events": [
+              {
+                "step": 0,
+                "micro": 0,
+                "gate": 1.0,
+                "pitch": "trigger",
+                "velocity": 0.94,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 4,
+                "micro": 0,
+                "gate": 1.0,
+                "pitch": "trigger",
+                "velocity": 0.94,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 8,
+                "micro": 0,
+                "gate": 1.0,
+                "pitch": "trigger",
+                "velocity": 0.94,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              },
+              {
+                "step": 12,
+                "micro": 0,
+                "gate": 1.0,
+                "pitch": "trigger",
+                "velocity": 0.94,
+                "probability": 1.0,
+                "ratchet": 1,
+                "slide": false
+              }
+            ]
+          }
+        }
+      },
+      "32": {
+        "id": 32,
+        "name": "Spark Euclid",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "euclidean",
+          "spec": {
+            "pulses": 5,
+            "steps": 16,
+            "rotate": 2,
+            "pitch": "trigger",
+            "velocity": 0.74,
+            "accent": 0.16,
+            "gate": 0.5
+          }
+        }
+      },
+      "33": {
+        "id": 33,
+        "name": "Tail",
+        "muted": false,
+        "solo": false,
+        "body": {
+          "type": "section",
+          "spec": {
+            "bars": 2
+          }
+        }
       }
-    ]
-  },
-  "ducks": [
-    {
-      "id": 30,
-      "name": "Breath",
-      "source_lane": 16,
-      "target": {
-        "kind": "channel",
-        "id": 25
-      },
-      "depth": 0.66,
-      "recovery_ms": 160.0
-    }
-  ],
-  "modulations": [
-    {
-      "id": 32,
-      "name": "Contour",
-      "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
-          "id": 25
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          2,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
         },
-        "param": "gain"
+        "muted": false
       },
-      "node": 31
+      "2": {
+        "id": 2,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          7,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          9,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          10,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          11,
+          "out"
+        ],
+        "to": [
+          13,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          12,
+          "out"
+        ],
+        "to": [
+          13,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          13,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "12": {
+        "id": 12,
+        "from": [
+          13,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.32,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "13": {
+        "id": 13,
+        "from": [
+          13,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.28,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "14": {
+        "id": 14,
+        "from": [
+          14,
+          "out"
+        ],
+        "to": [
+          15,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "15": {
+        "id": 15,
+        "from": [
+          15,
+          "out"
+        ],
+        "to": [
+          17,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "16": {
+        "id": 16,
+        "from": [
+          16,
+          "out"
+        ],
+        "to": [
+          17,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "17": {
+        "id": 17,
+        "from": [
+          17,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "18": {
+        "id": 18,
+        "from": [
+          19,
+          "out"
+        ],
+        "to": [
+          18,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.8,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "19": {
+        "id": 19,
+        "from": [
+          18,
+          "out"
+        ],
+        "to": [
+          21,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "20": {
+        "id": 20,
+        "from": [
+          20,
+          "out"
+        ],
+        "to": [
+          21,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "21": {
+        "id": 21,
+        "from": [
+          21,
+          "out"
+        ],
+        "to": [
+          5,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "22": {
+        "id": 22,
+        "from": [
+          22,
+          "out"
+        ],
+        "to": [
+          24,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "23": {
+        "id": 23,
+        "from": [
+          23,
+          "out"
+        ],
+        "to": [
+          24,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "24": {
+        "id": 24,
+        "from": [
+          24,
+          "out"
+        ],
+        "to": [
+          5,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "25": {
+        "id": 25,
+        "from": [
+          25,
+          "out"
+        ],
+        "to": [
+          27,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "26": {
+        "id": 26,
+        "from": [
+          26,
+          "out"
+        ],
+        "to": [
+          27,
+          "side_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "27": {
+        "id": 27,
+        "from": [
+          27,
+          "out"
+        ],
+        "to": [
+          10,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "28": {
+        "id": 28,
+        "from": [
+          27,
+          "out"
+        ],
+        "to": [
+          12,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "29": {
+        "id": 29,
+        "from": [
+          28,
+          "out"
+        ],
+        "to": [
+          29,
+          "main_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "30": {
+        "id": 30,
+        "from": [
+          29,
+          "out"
+        ],
+        "to": [
+          14,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "31": {
+        "id": 31,
+        "from": [
+          29,
+          "out"
+        ],
+        "to": [
+          16,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "32": {
+        "id": 32,
+        "from": [
+          30,
+          "out"
+        ],
+        "to": [
+          10,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "33": {
+        "id": 33,
+        "from": [
+          30,
+          "out"
+        ],
+        "to": [
+          12,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "34": {
+        "id": 34,
+        "from": [
+          31,
+          "out"
+        ],
+        "to": [
+          19,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "35": {
+        "id": 35,
+        "from": [
+          31,
+          "out"
+        ],
+        "to": [
+          20,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "36": {
+        "id": 36,
+        "from": [
+          31,
+          "out"
+        ],
+        "to": [
+          4,
+          "sidechain_trig"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.75,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "37": {
+        "id": 37,
+        "from": [
+          32,
+          "out"
+        ],
+        "to": [
+          23,
+          "trig_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "38": {
+        "id": 38,
+        "from": [
+          1,
+          "activate"
+        ],
+        "to": [
+          27,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate"
+        },
+        "muted": false
+      },
+      "39": {
+        "id": 39,
+        "from": [
+          1,
+          "activate"
+        ],
+        "to": [
+          29,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate"
+        },
+        "muted": false
+      },
+      "40": {
+        "id": 40,
+        "from": [
+          1,
+          "activate"
+        ],
+        "to": [
+          31,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate"
+        },
+        "muted": false
+      },
+      "41": {
+        "id": 41,
+        "from": [
+          1,
+          "activate"
+        ],
+        "to": [
+          32,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate"
+        },
+        "muted": false
+      },
+      "42": {
+        "id": 42,
+        "from": [
+          26,
+          "out"
+        ],
+        "to": [
+          1,
+          "harmony_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "43": {
+        "id": 43,
+        "from": [
+          33,
+          "activate"
+        ],
+        "to": [
+          30,
+          "score_activate"
+        ],
+        "payload": {
+          "kind": "activate"
+        },
+        "muted": false
+      },
+      "44": {
+        "id": 44,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          33,
+          "score_in"
+        ],
+        "payload": {
+          "kind": "score",
+          "transition": {
+            "type": "next"
+          },
+          "pickup_steps": 0
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "Lead",
+        "scope": {
+          "kind": "poly",
+          "voices": 4,
+          "legato": false,
+          "glide_ms": 14.0
+        },
+        "members": [
+          10,
+          11,
+          12,
+          13
+        ],
+        "folded": false
+      },
+      "2": {
+        "id": 2,
+        "name": "Bass",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": true,
+          "glide_ms": 18.0
+        },
+        "members": [
+          14,
+          15,
+          16,
+          17
+        ],
+        "folded": false
+      },
+      "3": {
+        "id": 3,
+        "name": "Pulse",
+        "scope": {
+          "kind": "poly",
+          "voices": 1,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "members": [
+          18,
+          19,
+          20,
+          21
+        ],
+        "folded": false
+      },
+      "4": {
+        "id": 4,
+        "name": "Spark",
+        "scope": {
+          "kind": "poly",
+          "voices": 2,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "members": [
+          22,
+          23,
+          24
+        ],
+        "folded": false
+      }
     }
-  ],
-  "end": "loop"
+  }
 }

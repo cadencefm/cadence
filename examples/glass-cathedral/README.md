@@ -1,10 +1,10 @@
-# Glass Cathedral — Generative Ambient / IDM Showcase
+# Glass Cathedral — Modal Cross-Port & Mixed-Meter Showcase
 
-**32 bars · 108 BPM · D Dorian · ~1:11**
+**32 bars (544 steps across 4/4 & 5/4) · 108 BPM · D Dorian · ~1:16**
 
-*Glass Cathedral* highlights Cadence's contemplative, polymetric generative side — built from 100% pure synthesis, retained node algebra, playable ambient Macros (`M1..M4`), automated spatial `Send` swells, and lush native DSP (`Chorus`, polymetric 5/16 `Delay`, 5.8s `Reverb`, surgical `Eq`, and a 4-stage studio mastering chain).
+*Glass Cathedral* showcases Cadence's contemplative, generative, and cross-port modular capabilities on the Unified Musical Graph — built from 100% pure synthesis (`ResonatorMode::{Bell, Bar, String}` + chorused unison pads), **cross-port synthesis** where independent melodic `Notes` (`PitchCv`) and polymetric `Euclidean` rhythms (`TrigIn`) converge on the same modal `Poly` voice, mixed-meter `Section` overrides (`5/4` on `Refraction` and `Resonance`), playable `Macro`s (`M1..M4`), and lush spatial DSP (`Chorus`, `5/16` ping-pong `Delay`, `5.8s` `Reverb`, surgical `Eq`, and a 4-stage `Master` chain).
 
-## Play & Inspect
+## Play, Inspect & Render
 
 ```sh
 # Open in Cadence
@@ -13,48 +13,29 @@ cargo run --release -- --project examples/glass-cathedral/project.json
 # Render full 48 kHz stereo WAV
 cargo run --release -- --project examples/glass-cathedral/project.json --render glass-cathedral.wav
 
-# Rebuild project.json from the reproducible Rust score & inspect 48 kHz section dynamics
+# Rebuild project.json from the reproducible Rust builder & inspect 48 kHz audio metrics
 cargo run --release --example build-glass-cathedral -- --analyze
 ```
 
 Once open:
-- Press **`Space`** to play from Bar 1, or jump directly to **`⌥1` Nave**, **`⌥2` Refraction**, **`⌥3` Resonance**, or **`⌥4` Stillness** on the next bar boundary.
-- Press **`gk`** to open the **Macros Deck** and perform **`M2 Glass Shimmer`**, **`M3 Echo Orbit`**, and **`M4 Cello Depth`** in real time while **`M1 Vault Bloom`** glides across its automated 32-bar arc.
-- Press **`gG`** to inspect the Signal Graph, including the dedicated `Glass` / `Chimes` silk EQs, `Tap` 5/16 delay, `Cathedral` 5.8s reverb, and 4-stage `Master` chain.
-- Press **`:`** (Fuzzy Action Palette), type **`Cathedral Bells`**, and press **`Enter`** to inspect the sub-step crystalline chimes.
+- Press **`Space`** to play from Bar 1, or press **`c`** (**Cue radial**) to cue **`Nave`**, **`Refraction`** (`5/4`), **`Resonance`** (`5/4`), or **`Stillness`** (`4/4`) on the next bar boundary.
+- Press **`g` `g`** in the **Compass Cluster** on **`Glass Marimba`** or **`Crystal Chimes`** to inspect the cross-port wiring: pitched `Follow` streams feed `PitchCv` while coprime `Euclidean(5, 11)` and `Euclidean(7, 16)` generators fire `TrigIn` independently!
+- Press **`o`** (**Leaf Drawer**) on **`Cathedral Harmony`**, **`Tap`**, **`Cathedral`**, or **`Master`** to inspect harmonic curves and studio bus metering, or press **`;`** (**Jam HUD**) to play live Dorian modal voicings into the cathedral vault.
 
-## Musical Structure (4 Sections × 8 Bars)
+## Musical Structure (4 Sections = 32 Bars / 544 Steps)
 
-| Section | Bars | Key | Musical Arc |
+| Section | Bars | Meter | Musical Arc |
 | --- | --- | --- | --- |
-| **1. Nave** | 1–8 | `⌥1` | Chorused D-Dorian 9th pad opens inside the stone vault; mono legato Cello drone & 7×11 Glass Marimba enter at Bar 5 |
-| **2. Refraction** | 9–16 | `⌥2` | Celesta-voiced `Crystal Chime` bells (`Cathedral Bells`) enter on the right; `Euclidean(5,16)` Soft Pulse & swung Micro Dust arrive at Bar 13 |
-| **3. Resonance** | 17–24 | `⌥3` | `Glass Phasing` shifts into cascading `Triplet Rain` (`3/2` random arp); `M1 Vault Bloom` peaks with breathing 5/16 delay swells |
-| **4. Stillness** | 25–32 | `⌥4` | Layers recede gracefully into Pad + Cello; `Pad -> Cathedral` blooms on Bar 31 and Bar 32 dissolves naturally into the 5.8s reverb tail |
+| **1. Nave** | 1–8 | `4/4` | Chorused D-Dorian 9th `Cathedral Pad` opens inside the stone vault with bowed `String` `Warm Cello` drone and cross-port `Glass Marimba` (`PitchCv` × `Euclidean(5, 11)` `TrigIn`) |
+| **2. Refraction** | 9–16 | `5/4` | Meter expands to `5/4` (20 steps/bar); `Crystal Chimes` (`ResonatorMode::Bell`) and soft modal pulse enter |
+| **3. Resonance** `[Δ Refraction]` | 17–24 | `5/4` | Inherits `Refraction` via `Δ`, adds cascading `Triplet Rain` (`Arp` + `Stretch`), and peaks `M1 Vault Bloom` & `5/16` delay throws |
+| **4. Stillness** `[Δ Nave]` | 25–32 | `4/4` | Returns to `4/4`, receding gracefully into `Cathedral Pad` + `Warm Cello` dissolving into the `5.8s` reverb tail |
 
-## Playable Macros & Automated Spatial Sends
+## Macros & Spatial Processing
 
-| Control | Automation | Targets |
-| --- | --- | --- |
-| **`M1 Vault Bloom`** | Automated 32-bar ramp (`0.24 → 0.86 → 0.10`) | `Cathedral Pad` cutoff (`340–3200 Hz`), `Chimes -> Cathedral` (`0.36–0.78`), `Glass -> Cathedral` (`0.32–0.68`), `Vault Verb` damping (`2100–3900 Hz`) |
-| **`M2 Glass Shimmer`** | Performance macro (rests at `0.50`) | `Glass Marimba` cutoff (`1150–4600 Hz`), `Crystal Chime` cutoff (`1050–4200 Hz`), `Glass Silk` & `Chime Silk` high shelves |
-| **`M3 Echo Orbit`** | Performance macro (rests at `0.50`) | `Tap 5/16` feedback (`0.22–0.72`), `Tap` return gain trim, `Tap HPF` high shelf (`-4.0..0.0 dB`) |
-| **`M4 Cello Depth`** | Performance macro (rests at `0.50`) | `Warm Cello` cutoff (`240–1400 Hz`), `SubLevel` (`0.18–0.66`), `Cello Warm` low shelf (`-1.0..+4.0 dB`) |
-| **`Glass Tap Swell`** | Automated 8-bar `Send` ramp (`0.34–0.66`) | `Glass -> Tap` 5/16 delay send blooms organically at 4-bar and 8-bar harmonic cadences |
-| **`Pad Vault Swell`** | Automated 32-bar `Send` ramp (`0.50–0.74`) | `Pad -> Cathedral` reverb send opens gently across the song and floats the final Bar 31 chord into Bar 32 stillness |
+- **`M1 Vault Bloom`** — Section-pinned arc opening `Cathedral Pad` filter cutoff, `Vault Verb` room decay, and spatial `WireParam` sends.
+- **`M2 Glass Shimmer`** — Shapes modal `brightness` and silk filter cutoffs across `Glass Marimba` (`Bar`) and `Crystal Chimes` (`Bell`).
+- **`M3 Echo Orbit`** — Controls `Tap 5/16` ping-pong delay feedback and send depth.
+- **`M4 Cello Depth`** — Shapes `Warm Cello` (`ResonatorMode::String`) body damping and warm low-pass contour.
 
-## Key Generative Techniques
-
-- **Polymetric Phasing (`SeededValues(7)` × `Euclidean(5, 11)`):** A 7-step deterministic seeded melody paired with an 11-step Euclidean rhythm creates a 77-step evolving glass marimba canon, mirrored every 3rd cycle via **`Every(3, GlassStream, Reverse(GlassStream))`**.
-- **Triplet Rain (`TimeScale(3/2)` over `Arp(Random)`):** A random arpeggiator sampling sustained D-Dorian 9th chords (`Dm9 → G13 → Cmaj7 → Am7`) is time-compressed `3:2` into floating triplet raindrops, transposed `+12 st` and scaled to `52%` velocity in its transform chain.
-- **Dedicated Celesta-Voiced Chimes (`Cathedral Bells`):** Sub-step `NoteEvent` flourishes (half-step pairs and triplet triad arpeggiations) play through a dedicated softer `Crystal Chime` patch panned right against `Glass Marimba` left so the climax shimmers without upper-mid clash.
-- **Grounded Cello & Micro-Percussion:** `RangeFold(36..48)` keeps the mono legato Cello Drone locked in `C2..C3`, paired with an `Euclidean(5, 16)` warm D2 soft pulse and `Swing(0.22)` → `Chance(0.36)` bandpass micro-dust.
-
-## Studio Mix & Mastering Chain
-
-- **Spatial Returns:** `Tap` (`5/16` ping-pong `Delay` + `260 Hz` HPF / gentle `3.2 kHz` & high-shelf taming) and `Cathedral` (`5.8s` `Vault Verb`, `3200 Hz` damping + `190 Hz` HPF).
-- **Master Bus (4 Inserts):** `Tape Warmth` (`Drive(Tape)` whisper saturation) → `Cathedral Glue` (`Compressor`) → `Master Tone` (`Eq`, `26 Hz` HPF, gentle low warmth & `3.2 kHz` silk dip) → `Master Limiter` (`-1.5 dBFS` ceiling). Run `--render-report` or `build-glass-cathedral -- --analyze` to inspect section dynamics and gain reduction.
-
-## Explore Further
-
-- **User Guide:** [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [Mixing, FX & Routing](../../docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](../../docs/guide/05-macros-and-modulation.md)
+See [LICENSE.md](LICENSE.md).

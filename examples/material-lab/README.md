@@ -1,49 +1,41 @@
-# Signal Garden
+# Signal Garden — Authoring & Radial Key-Script Lab
 
-**10 bars (8 musical bars + 2-bar tail) · 136 BPM · D natural minor · ~0:18**
+**10 bars (8-bar `Garden` + 2-bar `Tail`) · 136 BPM · D natural minor · ~0:18**
 
-A compact, original construction lesson built through Cadence's typed action model and modal keyboard workflows: a five-step motif, independent 64-step harmony, shared lead and bass transforms, two drum lanes, a placement-local ending, seeded per-note pan control, native Delay and Reverb returns, and kick-triggered sidechain ducking.
+*Signal Garden* is a compact, self-contained construction lesson built 100% through `cadence_app::Action` (`build.jsonl`) and exercised by deterministic zero-delimiter key scripts (`*.keys.jsonl`) on the Unified Musical Graph: a 5-step polymetric `Motif`, an independent 64-step `Harmony` (`CurveDomain::Degrees`), a `Follow` transform (`Moving`) plus a linked `CloneSubgraph` fork (`MovingCopy`) driving `Bass Follow`, a frozen 32-step snapshot (`EightBeats`), `Euclidean(5, 16)` `Spark` percussion, `Pulse` kick feeding `SidechainTrig` ducking on `Music`, and `Echo` (`Delay::PingPong`) + `Space` (`Reverb`) returns into a `Master Limiter`.
 
-[Project](project.json) · [Build script](build.jsonl) · [User Guide](../../docs/guide/README.md) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [CLI & Scripting](../../docs/guide/08-cli-scripting-and-live-ctl.md)
+[Project](project.json) · [Build script](build.jsonl) · [Unified Graph Spec](../../docs/spec/graph-model.md) · [Protocols Specification](../../docs/spec/protocols.md)
 
-The project holds twelve nodes — including a per-note `Control` pan transform (`MovingPan`), a linked fork (`MovingCopy`) that keeps its dependency links, unnamed inline drum `Notes` nodes, and a deliberately frozen 32-step snapshot (`EightBeats`). Four lanes and five placements schedule four native Synth instruments; `Lead` uses a warm three-voice stereo unison patch.
-
-## Open, rebuild & render
+## Open, Rebuild & Render
 
 ```sh
 # Open Signal Garden in Cadence
-cargo run --release --locked -- --project examples/material-lab/project.json
+cargo run --release -- --project examples/material-lab/project.json
 
 # Rebuild project.json from scratch via typed JSONL actions in build.jsonl
-cargo run --release --locked -- --empty --sample-roots-only \
-  --script examples/material-lab/build.jsonl \
+cargo run --release -- --empty --script examples/material-lab/build.jsonl \
   --output /tmp/signal-garden.json --check
 
 # Render to 48 kHz stereo WAV with measurements
-cargo run --release --locked -- --project examples/material-lab/project.json --sample-roots-only \
+cargo run --release -- --project examples/material-lab/project.json \
   --render signal-garden.wav --render-report signal-garden.report.json
 ```
 
-[build.jsonl](build.jsonl) is the authoritative authoring source: every typed `Action` runs through Cadence's controller and reproduces the checked-in [project.json](project.json) deterministically.
+## Interactive Radial Explorations
 
-## What to try
+- Focus **`Harmony`** and press **`o`** (**Curve Drawer**) to edit step 24: both **`Moving`** (`Lead`) and its cloned fork **`MovingCopy`** (`Bass`) shift together in lockstep while **`EightBeats`** in `Tail` stays frozen as written.
+- Focus **`Music`** and press **`o`** (**Console Strip Drawer**) to adjust bus fader trim while `Pulse Four` drives `SidechainTrig` ducking.
+- Press **`;`** (**Jam HUD**), press **`/`** to latch `Triad` voicings, and play scale degrees `1`–`8` live.
 
-- Open `Harmony` and edit its point at step 25: `Lead` and `Bass` update together while the placement-local ending at bar 8 stays as written.
-- Open `MovingCopy` and inspect its sources: a fork keeps its retained links to `Motif` and `Harmony`.
-- Open `EightBeats`: freeze captured literal material independent of future edits.
-- Open the Mixer (`gm`): adjust `Music` trim in Edit mode (`e`, `h`/`l`) or open Links (`&`) while the kick-triggered `Breath` duck envelope and `Contour` gain modulation stay active.
+## Scripts & Key Sessions
 
-## Scripts & key sessions
-
-Run [build.jsonl](build.jsonl) with `--empty --script FILE`, and each interactive key session with `--key-script FILE` (add `--project examples/material-lab/project.json` unless it starts `--empty`):
-
-| Session | What it does |
+| Session | What it exercises |
 | --- | --- |
-| [build.jsonl](build.jsonl) | Builds Signal Garden from `--empty` with typed JSONL `Action`s (`--script`) |
-| [authoring.keys.jsonl](authoring.keys.jsonl) | Builds a small score through node dialogs, typed source pickers, exact point entry, placement forms, `Control` wrapping, `&` Links, and `Mode::Edit` mixer shaping (starts `--empty`) |
-| [sounds.keys.jsonl](sounds.keys.jsonl) | Creates a Sampler from bundled assets, auditions and cancels a replacement, creates a lane and placement, and follows playback (starts `--empty --sample-roots-only --sample-dir examples/demo/samples`) |
-| [transport.keys.jsonl](transport.keys.jsonl) | Exercises cueing, dry/final scopes, monitor visibility, and stop-to-start without editing |
-| [deck.keys.jsonl](deck.keys.jsonl) | Pins `Lead` beside source material and exercises Home/end navigation |
-| [performance.keys.jsonl](performance.keys.jsonl) | Opens the evaluated overview and piano roll, follows a source through provenance, edits and undoes the local ending |
+| [build.jsonl](build.jsonl) | Builds *Signal Garden* from `--empty` using typed `cadence_app::Action` requests (`--script`) |
+| [authoring.keys.jsonl](authoring.keys.jsonl) | Exercises the **`f`** Add Node radial, **`g` `,`** Project Settings Sheet, and **`o`** Leaf Drawer (starts `--empty`) |
+| [sounds.keys.jsonl](sounds.keys.jsonl) | Opens and cancels the **`g` `b`** Preset Browser Sheet and **`g` `s`** Sample Browser Sheet cleanly (starts `--empty`) |
+| [transport.keys.jsonl](transport.keys.jsonl) | Toggles Playhead Follow (**`t` `f`**) and Vamp (**`t` `v`**) via the **`t`** Transport radial, advances 2 bars, and returns to start |
+| [deck.keys.jsonl](deck.keys.jsonl) | Moves focus between the **Score Ribbon** (**`g` `r`**), **Leaf Drawer** (**`o`**), and **Compass Cluster** (**`g` `g`**) |
+| [performance.keys.jsonl](performance.keys.jsonl) | Opens the **Jam HUD** (**`;`**), latches `Triad` voicings (**`/`**), edits a `Harmony` `CurvePoint`, and undoes cleanly (**`u`**) |
 
-Original notes, patches, arrangement, and scripts are available under the repository's MIT license or CC0 1.0, at your choice; see [LICENSE.md](LICENSE.md).
+See [LICENSE.md](LICENSE.md).

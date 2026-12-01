@@ -2,313 +2,492 @@
   "version": 1,
   "name": "EDM Kit CP",
   "category": "Drum",
-  "patch": {
-    "zones": [
-      {
+  "graph": {
+    "nodes": {
+      "1": {
         "id": 1,
-        "name": "EDM CP",
-        "low_midi": 0,
-        "high_midi": 127,
-        "root_midi": 43,
-        "low_vel": 0.0,
-        "high_vel": 1.0,
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "voice": {
-          "voice_mode": "poly",
-          "legato": false,
-          "glide_ms": 0.0,
-          "pitch_tracking": "fixed",
-          "phase_reset": true
-        },
-        "modules": [
-          {
-            "id": 1,
-            "name": "Clap Noise",
-            "kind": {
-              "type": "noise",
-              "color": "white",
-              "highpass_hz": 480.0,
-              "lowpass_hz": 18500.0,
-              "level": 1.0
-            }
-          },
-          {
-            "id": 2,
-            "name": "Clap BP 1.25k",
-            "kind": {
-              "type": "filter",
-              "mode": "band_pass",
-              "cutoff_hz": 1250.0,
-              "resonance": 0.3,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 3,
-            "name": "Slap BP 3.2k",
-            "kind": {
-              "type": "filter",
-              "mode": "band_pass",
-              "cutoff_hz": 3200.0,
-              "resonance": 0.18,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 4,
-            "name": "Tail HPF 2.4k",
-            "kind": {
-              "type": "filter",
-              "mode": "high_pass",
-              "cutoff_hz": 2400.0,
-              "resonance": 0.05,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 5,
-            "name": "4x Slap Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.25,
-              "hold_ms": 0.0,
-              "decay_ms": 20.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 4,
-              "burst_spacing_ms": 11.0
-            }
-          },
-          {
-            "id": 6,
-            "name": "Slap VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 7,
-            "name": "Tail Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 4.0,
-              "hold_ms": 4.0,
-              "decay_ms": 295.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 32.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 8,
-            "name": "Tail VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 9,
-            "name": "Clap Crunch",
-            "kind": {
-              "type": "drive",
-              "mode": "tape",
-              "drive": 0.24,
-              "asymmetry": 0.05,
-              "tone_hz": 14500.0,
-              "output_db": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 10,
-            "name": "Out",
-            "kind": {
-              "type": "out",
-              "gain_db": 7.075757,
-              "pan": 0.0,
-              "spread": 0.4
-            }
+        "name": "Clap Noise",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "white",
+            "highpass_hz": 480.0,
+            "lowpass_hz": 18500.0,
+            "level": 1.0
           }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "Clap BP 1.25k",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "band_pass",
+            "cutoff_hz": 1250.0,
+            "resonance": 0.3,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Slap BP 3.2k",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "band_pass",
+            "cutoff_hz": 3200.0,
+            "resonance": 0.18,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "Tail HPF 2.4k",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "filter",
+          "spec": {
+            "mode": "high_pass",
+            "cutoff_hz": 2400.0,
+            "resonance": 0.05,
+            "drive": 0.0,
+            "key_tracking": 0.0,
+            "vel_amount": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "4x Slap Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.25,
+            "hold_ms": 0.0,
+            "decay_ms": 20.0,
+            "sustain": 0.0,
+            "release_ms": 20.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 4,
+            "burst_spacing_ms": 11.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Slap VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "Tail Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 4.0,
+            "hold_ms": 4.0,
+            "decay_ms": 295.0,
+            "sustain": 0.0,
+            "release_ms": 20.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 32.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "8": {
+        "id": 8,
+        "name": "Tail VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "Clap Crunch",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "tape",
+            "drive": 0.24,
+            "asymmetry": 0.05,
+            "tone_hz": 14500.0,
+            "output_db": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "Out VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.293474,
+            "bias": 0.0
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          1,
+          "out"
         ],
-        "cables": [
-          {
-            "id": 1,
-            "from_module": 1,
-            "from_port": "out",
-            "to_module": 2,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 2,
-            "from_module": 1,
-            "from_port": "out",
-            "to_module": 3,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 3,
-            "from_module": 1,
-            "from_port": "out",
-            "to_module": 4,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 4,
-            "from_module": 2,
-            "from_port": "out",
-            "to_module": 6,
-            "to_port": "in",
-            "amount": 1.05
-          },
-          {
-            "id": 5,
-            "from_module": 3,
-            "from_port": "out",
-            "to_module": 6,
-            "to_port": "in",
-            "amount": 0.72
-          },
-          {
-            "id": 6,
-            "from_module": 5,
-            "from_port": "out",
-            "to_module": 6,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 7,
-            "from_module": 2,
-            "from_port": "out",
-            "to_module": 8,
-            "to_port": "in",
-            "amount": 0.65
-          },
-          {
-            "id": 8,
-            "from_module": 3,
-            "from_port": "out",
-            "to_module": 8,
-            "to_port": "in",
-            "amount": 0.58
-          },
-          {
-            "id": 9,
-            "from_module": 4,
-            "from_port": "out",
-            "to_module": 8,
-            "to_port": "in",
-            "amount": 0.36
-          },
-          {
-            "id": 10,
-            "from_module": 7,
-            "from_port": "out",
-            "to_module": 8,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 11,
-            "from_module": 6,
-            "from_port": "out",
-            "to_module": 9,
-            "to_port": "in",
-            "amount": 1.15
-          },
-          {
-            "id": 12,
-            "from_module": 8,
-            "from_port": "out",
-            "to_module": 9,
-            "to_port": "in",
-            "amount": 0.85
-          },
-          {
-            "id": 13,
-            "from_module": 9,
-            "from_port": "out",
-            "to_module": 10,
-            "to_port": "in",
-            "amount": 0.92
-          }
+        "to": [
+          2,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          3,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.05,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          6,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.72,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          6,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          2,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.65,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.58,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          8,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.36,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          8,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          9,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.15,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "12": {
+        "id": 12,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          9,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.85,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "13": {
+        "id": 13,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.92,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "EDM Kit CP",
+        "scope": {
+          "kind": "poly",
+          "voices": 8,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "w",
+            "Spread",
+            5,
+            9
+          ],
+          [
+            "d",
+            "Tail Dec",
+            7,
+            3
+          ],
+          [
+            "g",
+            "Tail Lvl",
+            8,
+            0
+          ],
+          [
+            "c",
+            "Clap Hz",
+            2,
+            1
+          ],
+          [
+            "r",
+            "Crunch",
+            9,
+            1
+          ],
+          [
+            "e",
+            "Level",
+            10,
+            0
+          ]
         ]
       }
-    ],
-    "gain_db": -4.8406,
-    "pan": 0.0,
-    "tune_semitones": 0.0,
-    "cutoff_hz": 20000.0,
-    "resonance": 0.0,
-    "panel_pins": [
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 5,
-          "param": "burst_spacing_ms"
-        },
-        "label": "Spread"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 7,
-          "param": "decay"
-        },
-        "label": "Tail Dec"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 12
-        },
-        "label": "Tail Lvl"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 2,
-          "param": "cutoff"
-        },
-        "label": "Clap Hz"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 9,
-          "param": "drive"
-        },
-        "label": "Crunch"
-      }
-    ]
-  }
+    }
+  },
+  "entry_port": [
+    5,
+    "trig_in"
+  ],
+  "exit_port": [
+    10,
+    "out"
+  ]
 }

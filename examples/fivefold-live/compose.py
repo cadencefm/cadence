@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Build Fivefold Live's key scripts, canonicalize its project, and record its take.
+"""Generate Fivefold Live's setup and performance key scripts and validate the project.
 
-Fivefold Live is Fivefold Current played live over its own arrangement. Setup
-configures the Lift lane's noise riser to restart on launch and quantizes live
-edits to the launch boundary, through Cadence's real key controller. The
-performance loops the first section, moves through the sections with the number
-row (each change lands at the end of the current pass), plays clap builds and
-the noise lift over the arrangement with lane keys, edits the shared harmony
-live and undoes it, then saves the recorded take.
+Fivefold Live (*Fivefold Current*) spans nine sections over 60 bars on the Unified
+Musical Graph (136 BPM · D natural minor). `setup.keys.jsonl` enables playhead
+follow and holds the opening `Seed` section on Vamp; `perform.keys.jsonl` opens
+the Jam HUD (`;`), cues each section on bar boundaries (`cue_section`), unmutes
+and releases clap builds (`Clap Build Eighths`, `Clap Build Sixteenths`) and the
+`Two-bar Lift` noise riser (`set_node_mute`), lifts step 32 of `Harmonic Current`
+(`set_curve_point`) and undoes it (`undo`), rides `M1 Acid Bite` (`live_value`),
+and releases Vamp (`set_vamp`) into the `Afterglow` tail.
 
-Every gesture is timed by bars: `advance` drives the headless clock, `wait_ms`
-the real-time clock. Changes land on bar boundaries, so the music is the same
-whichever clock runs it.
+Run from the repository root:
 
-Run from the repository root after `cargo build --release --locked`:
-
-    python3 examples/fivefold-live/compose.py
+    python3 examples/fivefold-live/compose.py --write-only
 """
 import argparse
 import json
@@ -26,125 +23,151 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 BINARY = ROOT / "target/release/cadence"
 SOURCE = HERE / "project.json"
-BPM = 136.0
-STEP_MS = 60_000 / BPM / 4
-BAR_MS = STEP_MS * 16
-KEY_DELAY = 0.012  # seconds per key in real-time replay
 
-# Launchable slots configured on their lanes, (lane_id, node_id, phase):
-# Hands already holds [Clap Backbeat, Clap Build Eighths, Clap Build Sixteenths]
-# in song order from its placements, so u2 / u3 launch the two builds.
-# Lift (lane 8) holds [Two-bar Lift (node 19)]; set its phase to restart so i1 restarts the riser.
-LAUNCHABLES = [
-    (8, 19, "restart"),
-]
-HARMONIC_CURRENT_NODE_ID = 2
+HARMONIC_CURRENT_NODE = 48
+CURRENT_AIR_NODE = 53
+CLAP_BUILD_8_NODE = 60
+CLAP_BUILD_16_NODE = 61
+TWO_BAR_LIFT_NODE = 62
+M1_ACID_BITE_NODE = 63
+
+SEC_PULSE = 67
+SEC_WEIGHT = 68
+SEC_PRISM = 69
+SEC_UNFOLD = 70
+SEC_CURRENT = 71
+SEC_CREST = 72
+SEC_LANDING = 73
+SEC_AFTERGLOW = 74
 
 
 def setup_steps():
-    steps = [
+    return [
         {
-            "label": "Set the lift node to restart on launch",
-            "action": {
-                "op": "add_launchable",
-                "lane": lane_id,
-                "entry": {"node": node_id, "phase": phase},
-            },
-        }
-        for lane_id, node_id, phase in LAUNCHABLES
-    ]
-    steps.append(
-        {
-            "label": "Song edits made while playing land on the launch boundary",
-            "action": {"op": "set_timing", "edits": "launch"},
-        }
-    )
-    return steps
-
-
-# (bar to act in, label, keys_or_action). Gestures happen half a bar in; section keys
-# land at the end of the current pass, everything else on the next downbeat.
-# Lane keys: q Cell, w Pulse, e Prism, r Weight, t Spark, y Breath, u Hands,
-# i Lift.
-PERFORMANCE = [
-    (3, "Pulse waits for Seed's pass to end", {"keys": ["2"]}),
-    (7, "Weight: the tonic bass joins", {"keys": ["3"]}),
-    (13, "A clap build in eighths over Weight", {"keys": ["u", "2"]}),
-    (15, "Sixteenths and the noise lift; Prism waits for the pass", {"keys": [{"text": "u3i14"}]}),
-    (16, "Release the build as Prism arrives", {"keys": [{"text": "uuii"}]}),
-    (23, "Unfold: the breakdown exposes the 64-step harmony", {"keys": ["5"]}),
-    (
-        27,
-        "Live edit: lift Harmonic Current's third quarter",
-        {
-            "action": {
-                "op": "set_value",
-                "node": HARMONIC_CURRENT_NODE_ID,
-                "step": 32,
-                "value": 4.0,
-            }
+            "label": "Enable Playhead Follow and arm Seed Vamp hold",
+            "action": {"op": "set_follow", "enabled": True},
         },
-    ),
-    (31, "Current: rolling bass under the edited harmony", {"keys": ["6"]}),
-    (35, "Drop the air for two bars", {"keys": ["e", "Alt+m"]}),
-    (37, "Bring it back", {"keys": ["e", "Alt+m"]}),
-    (39, "Crest", {"keys": ["7"]}),
-    (43, "Undo the harmony edit, on the bar", {"action": {"op": "undo"}}),
-    (47, "Landing: withdraw to cell, kick and bass", {"keys": ["8"]}),
-    (55, "Afterglow", {"keys": ["9"]}),
-]
-END_BAR = 61
+        {
+            "label": "Hold current section on Vamp until next cue",
+            "action": {"op": "set_vamp", "enabled": True},
+        },
+    ]
 
 
 def perform_steps():
-    steps = [
+    return [
         {
-            "label": "Follow playback, loop Seed, and arm take recording",
-            "keys": [{"text": "tftltr"}],
-            "wait_ms": 1000,
+            "label": "Open Jam HUD and start Seed playback",
+            "keys": [";", "Space"],
+            "advance": "40 steps",
         },
-        {"label": "Jam", "keys": ["g", "j"], "expect": {"mode": "JAM"}, "wait_ms": 1000},
+        {
+            "label": "Cue Pulse at end of Seed pass",
+            "action": {"op": "cue_section", "section": SEC_PULSE},
+            "advance": "64 steps",
+        },
+        {
+            "label": "Cue Weight",
+            "action": {"op": "cue_section", "section": SEC_WEIGHT},
+            "advance": "96 steps",
+        },
+        {
+            "label": "Launch Clap Build Eighths over Weight",
+            "action": {"op": "set_node_mute", "node": CLAP_BUILD_8_NODE, "muted": False},
+            "advance": "32 steps",
+        },
+        {
+            "label": "Launch Clap Build Sixteenths & Two-bar Lift; cue Prism",
+            "actions": [
+                {"op": "set_node_mute", "node": CLAP_BUILD_16_NODE, "muted": False},
+                {"op": "set_node_mute", "node": TWO_BAR_LIFT_NODE, "muted": False},
+                {"op": "cue_section", "section": SEC_PRISM},
+            ],
+            "advance": "24 steps",
+        },
+        {
+            "label": "Release builds as Prism drops",
+            "actions": [
+                {"op": "set_node_mute", "node": CLAP_BUILD_8_NODE, "muted": True},
+                {"op": "set_node_mute", "node": CLAP_BUILD_16_NODE, "muted": True},
+                {"op": "set_node_mute", "node": TWO_BAR_LIFT_NODE, "muted": True},
+            ],
+            "advance": "120 steps",
+        },
+        {
+            "label": "Cue Unfold breakdown",
+            "action": {"op": "cue_section", "section": SEC_UNFOLD},
+            "advance": "56 steps",
+        },
+        {
+            "label": "Live edit: lift Harmonic Current step 32 to +4 degrees",
+            "action": {
+                "op": "set_curve_point",
+                "node": HARMONIC_CURRENT_NODE,
+                "point": {"step_pos": 32.0, "value": 4.0, "shape": "hold"},
+            },
+            "advance": "72 steps",
+        },
+        {
+            "label": "Cue Current",
+            "action": {"op": "cue_section", "section": SEC_CURRENT},
+            "advance": "56 steps",
+        },
+        {
+            "label": "Drop Refracted Air for two bars",
+            "action": {"op": "set_node_mute", "node": CURRENT_AIR_NODE, "muted": True},
+            "advance": "32 steps",
+        },
+        {
+            "label": "Restore Refracted Air",
+            "action": {"op": "set_node_mute", "node": CURRENT_AIR_NODE, "muted": False},
+            "advance": "40 steps",
+        },
+        {
+            "label": "Cue Crest & ride M1 Acid Bite",
+            "actions": [
+                {"op": "cue_section", "section": SEC_CREST},
+                {
+                    "op": "live_value",
+                    "target": {"kind": "node", "node": M1_ACID_BITE_NODE, "param": 0},
+                    "norm": 0.92,
+                },
+            ],
+            "advance": "56 steps",
+        },
+        {
+            "label": "Undo Harmonic Current edit on the bar",
+            "action": {"op": "undo"},
+            "advance": "72 steps",
+        },
+        {
+            "label": "Cue Landing & release live overrides",
+            "actions": [
+                {"op": "cue_section", "section": SEC_LANDING},
+                {"op": "release_live_values"},
+            ],
+            "advance": "128 steps",
+        },
+        {
+            "label": "Cue Afterglow & release Vamp",
+            "actions": [
+                {"op": "cue_section", "section": SEC_AFTERGLOW},
+                {"op": "set_vamp", "enabled": False},
+            ],
+            "advance": "96 steps",
+        },
+        {
+            "label": "Stop playback and close Jam HUD",
+            "keys": ["Space", "Esc"],
+        },
     ]
-    first = PERFORMANCE[0][0] - 1 + 0.5
-    steps.append(
-        {
-            "label": "Seed: the five-step cell alone",
-            "keys": [{"text": " "}],
-            "advance": f"{round(first * 16)} steps",
-            "wait_ms": round(first * BAR_MS),
-        }
-    )
-    position = first
-    for index, (bar, label, payload) in enumerate(PERFORMANCE):
-        target = PERFORMANCE[index + 1][0] - 1 + 0.5 if index + 1 < len(PERFORMANCE) else END_BAR - 1
-        bars = target - position
-        step = {"label": label, **payload}
-        step["advance"] = f"{round(bars * 16)} steps"
-        step["wait_ms"] = max(150, round(bars * BAR_MS))
-        steps.append(step)
-        position = target
-    steps.append(
-        {
-            "label": "Save the recorded take after one pass of Afterglow",
-            "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl"},
-            "wait_ms": 600,
-        }
-    )
-    steps.append(
-        {
-            "label": "Pause, leave Jam and return to the song",
-            "keys": [{"text": " "}, "Esc", "Home"],
-            "wait_ms": 1200,
-        }
-    )
-    return steps
 
 
-def write(path: Path, steps):
+def write_jsonl(path: Path, steps):
     path.write_text("".join(json.dumps(step) + "\n" for step in steps))
 
 
-def run(binary, *args):
+def run(binary: Path, *args: str):
     result = subprocess.run([str(binary), *args], cwd=ROOT, capture_output=True, text=True)
     if result.returncode != 0:
         raise SystemExit(result.stdout + result.stderr)
@@ -155,28 +178,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--source", type=Path, default=SOURCE)
+    parser.add_argument("--write-only", action="store_true")
     args = parser.parse_args()
+
+    write_jsonl(HERE / "setup.keys.jsonl", setup_steps())
+    write_jsonl(HERE / "perform.keys.jsonl", perform_steps())
+    if args.write_only:
+        print(f"Wrote {HERE / 'setup.keys.jsonl'} and {HERE / 'perform.keys.jsonl'}")
+        return
+
     binary = args.binary.resolve()
     source = args.source.resolve()
     assert binary.is_file(), f"binary not found: {binary}"
     assert source.is_file(), f"source project not found: {source}"
-    write(HERE / "setup.keys.jsonl", setup_steps())
     run(
         binary,
-        "--project", str(source.relative_to(ROOT)),
-        "--sample-roots-only",
-        "--key-script", str((HERE / "setup.keys.jsonl").relative_to(ROOT)),
-        "--output", str((HERE / "project.json").relative_to(ROOT)),
+        "--project",
+        str(source.relative_to(ROOT)),
+        "--key-script",
+        str((HERE / "setup.keys.jsonl").relative_to(ROOT)),
         "--check",
     )
-    write(HERE / "perform.keys.jsonl", perform_steps())
     run(
         binary,
-        "--project", str((HERE / "project.json").relative_to(ROOT)),
-        "--sample-roots-only",
-        "--key-script", str((HERE / "perform.keys.jsonl").relative_to(ROOT)),
+        "--project",
+        str(source.relative_to(ROOT)),
+        "--key-script",
+        str((HERE / "perform.keys.jsonl").relative_to(ROOT)),
     )
-    print(f"Wrote {HERE / 'project.json'}, {HERE / 'perform.keys.jsonl'}, and {HERE / 'takes/set.take.jsonl'}")
+    print(f"Verified {HERE / 'setup.keys.jsonl'} and {HERE / 'perform.keys.jsonl'}")
 
 
 if __name__ == "__main__":

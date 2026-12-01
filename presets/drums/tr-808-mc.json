@@ -2,333 +2,505 @@
   "version": 1,
   "name": "TR-808 MC",
   "category": "Drum",
-  "patch": {
-    "zones": [
-      {
+  "graph": {
+    "nodes": {
+      "1": {
         "id": 1,
-        "name": "808 MC",
-        "low_midi": 0,
-        "high_midi": 127,
-        "root_midi": 48,
-        "low_vel": 0.0,
-        "high_vel": 1.0,
-        "gain_db": 0.0,
-        "pan": 0.0,
-        "voice": {
-          "voice_mode": "poly",
-          "legato": false,
-          "glide_ms": 0.0,
-          "pitch_tracking": "fixed",
-          "phase_reset": true
-        },
-        "modules": [
-          {
-            "id": 1,
-            "name": "Bridged-T",
-            "kind": {
-              "type": "vco",
-              "waveform": "sine",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "pulse_width": 0.5,
-              "phase_deg": 0.0,
-              "level": 1.0,
-              "pitch_tracking": "fixed",
-              "fixed_hz": 281.2,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
-              "unison_width": 0.0
-            }
-          },
-          {
-            "id": 2,
-            "name": "Trig Blip",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 10.0,
-              "sustain": 0.0,
-              "release_ms": 4.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 3,
-            "name": "Body Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.2,
-              "hold_ms": 0.0,
-              "decay_ms": 280.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 4,
-            "name": "Body VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 5,
-            "name": "Knock",
-            "kind": {
-              "type": "vco",
-              "waveform": "triangle",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "pulse_width": 0.5,
-              "phase_deg": 0.0,
-              "level": 0.85,
-              "pitch_tracking": "fixed",
-              "fixed_hz": 560.0,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
-              "unison_width": 0.0
-            }
-          },
-          {
-            "id": 6,
-            "name": "Knock Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.1,
-              "hold_ms": 0.0,
-              "decay_ms": 4.0,
-              "sustain": 0.0,
-              "release_ms": 2.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 7,
-            "name": "Knock VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 8,
-            "name": "Shell Pink",
-            "kind": {
-              "type": "noise",
-              "color": "pink",
-              "highpass_hz": 450.0,
-              "lowpass_hz": 3200.0,
-              "level": 1.0
-            }
-          },
-          {
-            "id": 9,
-            "name": "Shell Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 0.2,
-              "hold_ms": 0.0,
-              "decay_ms": 24.0,
-              "sustain": 0.0,
-              "release_ms": 12.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 10,
-            "name": "Shell VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 11,
-            "name": "808 Tape",
-            "kind": {
-              "type": "drive",
-              "mode": "tape",
-              "drive": 0.08,
-              "asymmetry": 0.03,
-              "tone_hz": 6500.0,
-              "output_db": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 12,
-            "name": "Out",
-            "kind": {
-              "type": "out",
-              "gain_db": 3.6057568,
-              "pan": 0.0,
-              "spread": 0.0
-            }
+        "name": "Bridged-T",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "sine",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 1.0,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 281.2,
+            "unison_voices": 1,
+            "unison_detune_cents": 0.0,
+            "unison_width": 0.0
           }
+        }
+      },
+      "2": {
+        "id": 2,
+        "name": "Trig Blip",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.1,
+            "hold_ms": 0.0,
+            "decay_ms": 10.0,
+            "sustain": 0.0,
+            "release_ms": 4.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "3": {
+        "id": 3,
+        "name": "Body Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.2,
+            "hold_ms": 0.0,
+            "decay_ms": 280.0,
+            "sustain": 0.0,
+            "release_ms": 20.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "4": {
+        "id": 4,
+        "name": "Body VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "5": {
+        "id": 5,
+        "name": "Knock",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vco",
+          "spec": {
+            "waveform": "triangle",
+            "tune_semitones": 0.0,
+            "fine_cents": 0.0,
+            "pulse_width": 0.5,
+            "phase_deg": 0.0,
+            "level": 0.85,
+            "pitch_tracking": "fixed",
+            "fixed_hz": 560.0,
+            "unison_voices": 1,
+            "unison_detune_cents": 0.0,
+            "unison_width": 0.0
+          }
+        }
+      },
+      "6": {
+        "id": 6,
+        "name": "Knock Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.1,
+            "hold_ms": 0.0,
+            "decay_ms": 4.0,
+            "sustain": 0.0,
+            "release_ms": 2.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "7": {
+        "id": 7,
+        "name": "Knock VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "8": {
+        "id": 8,
+        "name": "Shell Pink",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "noise",
+          "spec": {
+            "color": "pink",
+            "highpass_hz": 450.0,
+            "lowpass_hz": 3200.0,
+            "level": 1.0
+          }
+        }
+      },
+      "9": {
+        "id": 9,
+        "name": "Shell Env",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "env",
+          "spec": {
+            "mode": "adsr",
+            "attack_ms": 0.2,
+            "hold_ms": 0.0,
+            "decay_ms": 24.0,
+            "sustain": 0.0,
+            "release_ms": 12.0,
+            "trigger_mode": "one_shot",
+            "delay_ms": 0.0,
+            "bursts": 1,
+            "burst_spacing_ms": 10.0
+          }
+        }
+      },
+      "10": {
+        "id": 10,
+        "name": "Shell VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 1.0,
+            "bias": 0.0
+          }
+        }
+      },
+      "11": {
+        "id": 11,
+        "name": "808 Tape",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "drive",
+          "spec": {
+            "mode": "tape",
+            "drive": 0.08,
+            "asymmetry": 0.03,
+            "tone_hz": 6500.0,
+            "output_db": 0.0,
+            "mix": 1.0
+          }
+        }
+      },
+      "12": {
+        "id": 12,
+        "name": "Out VCA",
+        "muted": false,
+        "solo": false,
+        "group": 1,
+        "body": {
+          "type": "vca",
+          "spec": {
+            "gain": 0.867477,
+            "bias": 0.0
+          }
+        }
+      }
+    },
+    "wires": {
+      "1": {
+        "id": 1,
+        "from": [
+          2,
+          "out"
         ],
-        "cables": [
-          {
-            "id": 1,
-            "from_module": 2,
-            "from_port": "out",
-            "to_module": 1,
-            "to_port": "pitch_cv",
-            "amount": 0.22
-          },
-          {
-            "id": 2,
-            "from_module": 1,
-            "from_port": "out",
-            "to_module": 4,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 3,
-            "from_module": 3,
-            "from_port": "out",
-            "to_module": 4,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 4,
-            "from_module": 5,
-            "from_port": "out",
-            "to_module": 7,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 5,
-            "from_module": 6,
-            "from_port": "out",
-            "to_module": 7,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 6,
-            "from_module": 8,
-            "from_port": "out",
-            "to_module": 10,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 7,
-            "from_module": 9,
-            "from_port": "out",
-            "to_module": 10,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 8,
-            "from_module": 4,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "in",
-            "amount": 0.92
-          },
-          {
-            "id": 9,
-            "from_module": 7,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "in",
-            "amount": 0.14
-          },
-          {
-            "id": 10,
-            "from_module": 10,
-            "from_port": "out",
-            "to_module": 11,
-            "to_port": "in",
-            "amount": 0.015
-          },
-          {
-            "id": 11,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 12,
-            "to_port": "in",
-            "amount": 0.9
-          }
+        "to": [
+          1,
+          "pitch_cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.018333,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "2": {
+        "id": 2,
+        "from": [
+          1,
+          "out"
+        ],
+        "to": [
+          4,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "3": {
+        "id": 3,
+        "from": [
+          3,
+          "out"
+        ],
+        "to": [
+          4,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "4": {
+        "id": 4,
+        "from": [
+          5,
+          "out"
+        ],
+        "to": [
+          7,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "5": {
+        "id": 5,
+        "from": [
+          6,
+          "out"
+        ],
+        "to": [
+          7,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "6": {
+        "id": 6,
+        "from": [
+          8,
+          "out"
+        ],
+        "to": [
+          10,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "7": {
+        "id": 7,
+        "from": [
+          9,
+          "out"
+        ],
+        "to": [
+          10,
+          "cv"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 1.0,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "8": {
+        "id": 8,
+        "from": [
+          4,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.92,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "9": {
+        "id": 9,
+        "from": [
+          7,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.14,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "10": {
+        "id": 10,
+        "from": [
+          10,
+          "out"
+        ],
+        "to": [
+          11,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.015,
+          "curve": "linear"
+        },
+        "muted": false
+      },
+      "11": {
+        "id": 11,
+        "from": [
+          11,
+          "out"
+        ],
+        "to": [
+          12,
+          "audio_in"
+        ],
+        "payload": {
+          "kind": "signal",
+          "mode": "add",
+          "amount": 0.9,
+          "curve": "linear"
+        },
+        "muted": false
+      }
+    },
+    "groups": {
+      "1": {
+        "id": 1,
+        "name": "TR-808 MC",
+        "scope": {
+          "kind": "poly",
+          "voices": 8,
+          "legato": false,
+          "glide_ms": 0.0
+        },
+        "members": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "folded": true,
+        "macro_pins": [
+          [
+            "x",
+            "Tuning",
+            1,
+            7
+          ],
+          [
+            "d",
+            "Decay",
+            3,
+            3
+          ],
+          [
+            "g",
+            "Knock",
+            7,
+            0
+          ],
+          [
+            "s",
+            "Shell Pink",
+            10,
+            0
+          ],
+          [
+            "r",
+            "Drive",
+            11,
+            1
+          ],
+          [
+            "e",
+            "Level",
+            12,
+            0
+          ]
         ]
       }
-    ],
-    "gain_db": -4.8406,
-    "pan": 0.0,
-    "tune_semitones": 0.0,
-    "cutoff_hz": 20000.0,
-    "resonance": 0.0,
-    "panel_pins": [
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 1,
-          "param": "fixed_hz"
-        },
-        "label": "Tuning"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 3,
-          "param": "decay"
-        },
-        "label": "Decay"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 9
-        },
-        "label": "Knock"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 10
-        },
-        "label": "Shell Pink"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 11,
-          "param": "drive"
-        },
-        "label": "Drive"
-      }
-    ]
-  }
+    }
+  },
+  "entry_port": [
+    2,
+    "trig_in"
+  ],
+  "exit_port": [
+    12,
+    "out"
+  ]
 }

@@ -1,2 +1,2 @@
-{"label": "Set the lift node to restart on launch", "action": {"op": "add_launchable", "lane": 8, "entry": {"node": 19, "phase": "restart"}}}
-{"label": "Song edits made while playing land on the launch boundary", "action": {"op": "set_timing", "edits": "launch"}}
+{"label": "Enable Playhead Follow and arm Seed Vamp hold", "action": {"op": "set_follow", "enabled": true}}
+{"label": "Hold current section on Vamp until next cue", "action": {"op": "set_vamp", "enabled": true}}

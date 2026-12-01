@@ -1,5 +1,3 @@
-{"label": "Play from song bar three", "keys": ["t", "g", "3", "Enter", "Space"], "wait_ms": 1200, "expect": {"revision": 0, "dirty": false, "playing": true}}
-{"label": "Independent instrument-dry and final-output scopes", "action": {"op": "select_instrument", "instrument": 4}, "keys": ["g", "i"], "wait_ms": 1200, "screen": ["INSTRUMENT SCOPE", "FINAL OUTPUT"]}
-{"label": "Hide the larger output scope; compact levels remain", "keys": ["g", "o"], "wait_ms": 600, "screen": ["FINAL L"], "expect": {"revision": 0}}
-{"label": "Restore the global output scope", "keys": ["g", "o"], "wait_ms": 600, "screen": ["FINAL OUTPUT"]}
-{"label": "Home stops and returns to Song start", "keys": ["Home"], "wait_ms": 600, "screen": ["001.1.1"], "expect": {"revision": 0, "dirty": false}}
+{"keys":["t","f","t","v"],"label":"Toggle Playhead Follow and Vamp via Transport radial"}
+{"advance":"2 bars","keys":["Space"],"label":"Start playback, advance 2 bars, and stop"}
+{"keys":["Space","Home"],"label":"Stop and return to start"}

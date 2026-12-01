@@ -1,66 +1,86 @@
-{"id": "title", "action": {"op": "set_title", "title": "Signal Garden"}}
-{"id": "bpm", "action": {"op": "set_tempo", "bpm": 136.0}}
-{"id": "bars-initial", "action": {"op": "set_bars", "bars": 8}}
-{"id": "key", "action": {"op": "set_key", "root_midi": 62, "scale": [0, 2, 3, 5, 7, 8, 10]}}
-{"id": "end", "action": {"op": "set_end_rule", "rule": "loop"}}
-{"id": "motif", "action": {"op": "create_node", "name": "Motif", "body": {"type": "notes", "length_steps": 5, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}, {"step": 1, "degree": 5, "velocity": 0.8, "gate": 0.75}, {"step": 2, "degree": 3, "velocity": 0.8, "gate": 0.75}, {"step": 3, "degree": 7, "velocity": 0.8, "gate": 0.75}, {"step": 4, "degree": 8, "velocity": 0.8, "gate": 0.75}]}}}
-{"id": "harmony", "action": {"op": "create_node", "name": "Harmony", "body": {"type": "values", "unit": "degrees", "period": 64, "mode": "hold", "points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}}}
-{"id": "moving", "action": {"op": "create_node", "name": "Moving", "body": {"type": "apply", "op": {"op": "follow"}, "main": 1, "side": [2]}}}
-{"id": "lead-instrument", "action": {"op": "create_instrument", "name": "Lead", "sound": {"preset": "pulse_lead"}}}
-{"id": "lead-vco-a-unison", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 1, "param": "unison_voices"}, "value": 3.0}}
-{"id": "lead-vco-a-detune", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 1, "param": "unison_detune"}, "value": 9.0}}
-{"id": "lead-vco-a-width", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 1, "param": "unison_width"}, "value": 0.75}}
-{"id": "lead-vco-b-unison", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 2, "param": "unison_voices"}, "value": 3.0}}
-{"id": "lead-vco-b-detune", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 2, "param": "unison_detune"}, "value": 9.0}}
-{"id": "lead-vco-b-width", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 2, "param": "unison_width"}, "value": 0.75}}
-{"id": "lead-filter-cutoff", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 4, "param": "cutoff"}, "value": 1750.0}}
-{"id": "lead-filter-resonance", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 4, "param": "resonance"}, "value": 0.14}}
-{"id": "lead-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 4, "param": "drive"}, "value": 0.14}}
-{"id": "lead-sub-level", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 4, "zone": 1, "module": 3, "param": "level"}, "value": 0.16}}
-{"id": "lead-lane", "action": {"op": "create_lane", "name": "Lead", "instrument": 4}}
-{"id": "lead-place-1", "action": {"op": "place_node", "lane": 6, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}}
-{"id": "lead-place-2", "action": {"op": "place_node", "lane": 6, "node": 3, "start_step": 64, "length_steps": 64, "phase": "song"}}
-{"id": "lead-local-ending", "action": {"op": "set_exception", "placement": 8, "step": 63, "events": [{"step": 63, "degree": 8, "velocity": 0.85, "gate": 1.5}]}}
-{"id": "offbeats", "action": {"op": "create_node", "name": "Offbeats", "body": {"type": "rhythm", "steps": [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false]}}}
-{"id": "low", "action": {"op": "create_node", "name": "Low", "body": {"type": "apply", "op": {"op": "notes_from_values", "degree_offset": -14, "velocity": 0.85, "gate": 1.25}, "main": 2, "side": [9]}}}
-{"id": "bass-instrument", "action": {"op": "create_instrument", "name": "Bass", "sound": {"preset": "sub_bass"}}}
-{"id": "bass-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "instrument": 11, "zone": 1, "module": 3, "param": "drive"}, "value": 0.24}}
-{"id": "bass-lane", "action": {"op": "create_lane", "name": "Bass", "instrument": 11}}
-{"id": "bass-place", "action": {"op": "place_node", "lane": 13, "node": 10, "start_step": 0, "length_steps": 128, "phase": "song"}}
-{"id": "pulse-lane", "action": {"op": "placed_lane", "name": "Pulse", "sound": {"preset": "kick"}, "length_steps": 4, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
-{"id": "spark-lane", "action": {"op": "placed_lane", "name": "Spark", "sound": {"preset": "closed_hat"}, "length_steps": 4, "events": [{"step": 2, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
-{"id": "music-group", "action": {"op": "create_channel", "name": "Music", "kind": "group"}}
-{"id": "route-lead", "action": {"op": "set_channel_output", "channel": 5, "output": {"kind": "channel", "id": 25}}}
-{"id": "route-bass", "action": {"op": "set_channel_output", "channel": 12, "output": {"kind": "channel", "id": 25}}}
-{"id": "trim-lead", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 5}, "param": "gain"}, "value": 0.72}}
-{"id": "trim-bass", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 12}, "param": "gain"}, "value": 0.92}}
-{"id": "trim-pulse", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 18}, "param": "gain"}, "value": 1.0}}
-{"id": "trim-spark", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 23}, "param": "gain"}, "value": 0.52}}
-{"id": "trim-master", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "master"}, "param": "gain"}, "value": 0.88}}
-{"id": "echo-return", "action": {"op": "create_channel", "name": "Echo", "kind": "return"}}
-{"id": "echo-delay", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 26}, "kind": "delay"}}
-{"id": "echo-time", "action": {"op": "set_param", "address": {"kind": "effect", "device": 27, "param": "time"}, "value": 3.0}}
-{"id": "echo-feedback", "action": {"op": "set_param", "address": {"kind": "effect", "device": 27, "param": "feedback"}, "value": 0.38}}
-{"id": "send-lead-echo", "action": {"op": "set_channel_send", "channel": 5, "target": 26, "amount": 0.28}}
-{"id": "trim-echo", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 26}, "param": "gain"}, "value": 0.68}}
-{"id": "space-return", "action": {"op": "create_channel", "name": "Space", "kind": "return"}}
-{"id": "space-reverb", "action": {"op": "add_effect", "channel": {"kind": "channel", "id": 28}, "kind": "reverb"}}
-{"id": "space-size", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "size"}, "value": 0.68}}
-{"id": "space-decay", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "decay"}, "value": 2.5}}
-{"id": "space-damping", "action": {"op": "set_param", "address": {"kind": "effect", "device": 29, "param": "damping"}, "value": 5200.0}}
-{"id": "send-lead-space", "action": {"op": "set_channel_send", "channel": 5, "target": 28, "amount": 0.24}}
-{"id": "trim-space", "action": {"op": "set_param", "address": {"kind": "channel", "channel": {"kind": "channel", "id": 28}, "param": "gain"}, "value": 0.72}}
-{"id": "duck-breath", "action": {"op": "add_duck", "name": "Breath", "source_lane": 16, "target": {"kind": "channel", "id": 25}, "depth": 0.66, "recovery_ms": 160.0}}
-{"id": "energy", "action": {"op": "create_node", "name": "Energy", "body": {"type": "values", "unit": "normalized", "period": 128, "mode": "ramp", "points": [{"step": 0, "value": 0.72}, {"step": 32, "value": 0.9}, {"step": 64, "value": 1.0}, {"step": 112, "value": 0.8}]}}}
-{"id": "mod-contour", "action": {"op": "add_modulation", "name": "Contour", "target": {"kind": "channel", "channel": {"kind": "channel", "id": 25}, "param": "gain"}, "node": 31}}
-{"id": "pan-seed", "action": {"op": "create_node", "name": "Pan", "body": {"type": "seeded_values", "unit": "normalized", "period": 16, "seed": 771, "min": 0.3, "max": 0.7}}}
-{"id": "lead-pan-control", "action": {"op": "create_node", "name": "MovingPan", "body": {"type": "apply", "op": {"op": "control", "target": "pan"}, "main": 3, "side": [33]}}}
-{"id": "lead-place-1-pan", "action": {"op": "update_placement", "placement": 7, "node": 34}}
-{"id": "lead-place-2-pan", "action": {"op": "update_placement", "placement": 8, "node": 34}}
-{"id": "harmony-edit", "action": {"op": "set_value", "node": 2, "step": 24, "value": -3.0}}
-{"id": "fork-moving", "action": {"op": "fork_node", "source": 3, "name": "MovingCopy"}}
-{"id": "freeze-eight-beats", "action": {"op": "freeze_node", "source": 3, "name": "EightBeats", "start": 0, "length": 32}}
-{"id": "section-seed", "action": {"op": "create_section", "name": "Seed", "start_step": 0, "length_steps": 64}}
-{"id": "section-bloom", "action": {"op": "create_section", "name": "Bloom", "start_step": 64, "length_steps": 64}}
-{"id": "bars-final", "action": {"op": "set_bars", "bars": 10}}
-{"id": "section-tail", "action": {"op": "create_section", "name": "Tail", "start_step": 128, "length_steps": 32}}
+{"action":{"op":"set_title","title":"Signal Garden"},"id":"title"}
+{"action":{"bpm":136.0,"op":"set_tempo"},"id":"tempo"}
+{"action":{"op":"set_key","scale":{"intervals":[0,2,3,5,7,8,10],"root_midi":62}},"id":"key"}
+{"action":{"end_rule":"stop","op":"set_end_rule"},"id":"end-rule"}
+{"action":{"name":"Garden","node":1,"op":"rename_node"},"id":"rename-sec"}
+{"action":{"op":"set_param","target":{"kind":"node","node":1,"param":0},"value":"8"},"id":"garden-bars"}
+{"action":{"body":{"spec":{"ceiling_db":-0.800000011920929,"input_drive_db":1.5,"mix":1.0,"release_ms":75.0},"type":"limiter"},"name":"Master Limiter","op":"create_node"},"id":"master-lim"}
+{"action":{"from":[3,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[2,"audio_in"]},"id":"lim-master"}
+{"action":{"body":{"spec":{"duck_release_ms":150.0,"gain":0.8600000143051147,"pan":0.0,"role":"group","width":1.0800000429153442},"type":"bus"},"name":"Music","op":"create_node"},"id":"music-bus"}
+{"action":{"from":[4,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[3,"audio_in"]},"id":"music-out"}
+{"action":{"body":{"spec":{"duck_release_ms":180.0,"gain":0.8799999952316284,"pan":0.0,"role":"group","width":1.0},"type":"bus"},"name":"Drums","op":"create_node"},"id":"drums-bus"}
+{"action":{"from":[5,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[3,"audio_in"]},"id":"drums-out"}
+{"action":{"body":{"spec":{"duck_release_ms":180.0,"gain":0.5600000023841858,"pan":0.0,"role":"return","width":1.0},"type":"bus"},"name":"Echo","op":"create_node"},"id":"echo-bus"}
+{"action":{"body":{"spec":{"feedback":0.3799999952316284,"mix":1.0,"mode":"ping_pong","steps":3.0},"type":"delay"},"name":"Garden Delay","op":"create_node"},"id":"echo-dly"}
+{"action":{"from":[6,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[7,"audio_in"]},"id":"echo-ins"}
+{"action":{"from":[7,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[3,"audio_in"]},"id":"echo-out"}
+{"action":{"body":{"spec":{"duck_release_ms":180.0,"gain":0.5400000214576721,"pan":0.0,"role":"return","width":1.0},"type":"bus"},"name":"Space","op":"create_node"},"id":"space-bus"}
+{"action":{"body":{"spec":{"damping_hz":6200.0,"decay_seconds":3.0,"mix":1.0,"predelay_ms":18.0,"size":0.7200000286102295,"width":0.9200000166893005},"type":"reverb"},"name":"Garden Reverb","op":"create_node"},"id":"space-rev"}
+{"action":{"from":[8,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[9,"audio_in"]},"id":"space-ins"}
+{"action":{"from":[9,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[3,"audio_in"]},"id":"space-out"}
+{"action":{"body":{"spec":{"fine_cents":0.0,"fixed_hz":440.0,"level":0.5600000023841858,"phase_deg":0.0,"pitch_tracking":"chromatic","pulse_width":0.5,"tune_semitones":0.0,"unison_detune_cents":12.0,"unison_voices":3,"unison_width":0.7799999713897705,"waveform":"saw"},"type":"vco"},"name":"Lead Unison Saw","op":"create_node"},"id":"lead-vco"}
+{"action":{"body":{"spec":{"cutoff_hz":2900.0,"drive":0.0,"key_tracking":0.44999998807907104,"mix":1.0,"mode":"low_pass","resonance":0.2199999988079071,"vel_amount":0.0},"type":"filter"},"name":"Lead Filter","op":"create_node"},"id":"lead-flt"}
+{"action":{"body":{"spec":{"attack_ms":3.0,"burst_spacing_ms":10.0,"bursts":1,"decay_ms":230.0,"delay_ms":0.0,"hold_ms":0.0,"mode":"adsr","release_ms":190.0,"sustain":0.30000001192092896,"trigger_mode":"gate"},"type":"env"},"name":"Lead Env","op":"create_node"},"id":"lead-env"}
+{"action":{"body":{"spec":{"bias":0.0,"gain":0.46000000834465027},"type":"vca"},"name":"Lead VCA","op":"create_node"},"id":"lead-vca"}
+{"action":{"from":[10,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[11,"audio_in"]},"id":"l1"}
+{"action":{"from":[11,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[13,"audio_in"]},"id":"l2"}
+{"action":{"from":[12,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[13,"cv"]},"id":"l3"}
+{"action":{"members":[10,11,12,13],"name":"Lead","op":"wrap_group","scope":{"glide_ms":14.0,"kind":"poly","legato":false,"voices":4}},"id":"wrap-lead"}
+{"action":{"from":[13,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[4,"audio_in"]},"id":"lead-music"}
+{"action":{"from":[13,"out"],"op":"connect_wire","payload":{"amount":0.3199999928474426,"curve":"linear","kind":"signal","mode":"add"},"to":[6,"audio_in"]},"id":"lead-echo"}
+{"action":{"from":[13,"out"],"op":"connect_wire","payload":{"amount":0.2800000011920929,"curve":"linear","kind":"signal","mode":"add"},"to":[8,"audio_in"]},"id":"lead-space"}
+{"action":{"body":{"spec":{"fine_cents":0.0,"fixed_hz":440.0,"level":0.6800000071525574,"phase_deg":0.0,"pitch_tracking":"chromatic","pulse_width":0.5,"tune_semitones":-12.0,"unison_detune_cents":12.0,"unison_voices":1,"unison_width":0.699999988079071,"waveform":"saw"},"type":"vco"},"name":"Bass Saw","op":"create_node"},"id":"bass-vco"}
+{"action":{"body":{"spec":{"cutoff_hz":440.0,"drive":0.2199999988079071,"key_tracking":0.0,"mix":1.0,"mode":"low_pass","resonance":0.20000000298023224,"vel_amount":0.0},"type":"filter"},"name":"Bass Filter","op":"create_node"},"id":"bass-flt"}
+{"action":{"body":{"spec":{"attack_ms":2.0,"burst_spacing_ms":10.0,"bursts":1,"decay_ms":200.0,"delay_ms":0.0,"hold_ms":0.0,"mode":"adsr","release_ms":85.0,"sustain":0.6499999761581421,"trigger_mode":"gate"},"type":"env"},"name":"Bass Env","op":"create_node"},"id":"bass-env"}
+{"action":{"body":{"spec":{"bias":0.0,"gain":0.5799999833106995},"type":"vca"},"name":"Bass VCA","op":"create_node"},"id":"bass-vca"}
+{"action":{"from":[14,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[15,"audio_in"]},"id":"b1"}
+{"action":{"from":[15,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[17,"audio_in"]},"id":"b2"}
+{"action":{"from":[16,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[17,"cv"]},"id":"b3"}
+{"action":{"members":[14,15,16,17],"name":"Bass","op":"wrap_group","scope":{"glide_ms":18.0,"kind":"poly","legato":true,"voices":1}},"id":"wrap-bass"}
+{"action":{"from":[17,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[4,"audio_in"]},"id":"bass-music"}
+{"action":{"body":{"spec":{"fine_cents":0.0,"fixed_hz":55.0,"level":0.8999999761581421,"phase_deg":0.0,"pitch_tracking":"fixed","pulse_width":0.5,"tune_semitones":0.0,"unison_detune_cents":12.0,"unison_voices":1,"unison_width":0.699999988079071,"waveform":"sine"},"type":"vco"},"name":"Pulse Sine","op":"create_node"},"id":"kick-vco"}
+{"action":{"body":{"spec":{"attack_ms":0.30000001192092896,"burst_spacing_ms":10.0,"bursts":1,"decay_ms":40.0,"delay_ms":0.0,"hold_ms":0.0,"mode":"adsr","release_ms":20.0,"sustain":0.0,"trigger_mode":"gate"},"type":"env"},"name":"Pulse Pitch Env","op":"create_node"},"id":"kick-penv"}
+{"action":{"body":{"spec":{"attack_ms":0.5,"burst_spacing_ms":10.0,"bursts":1,"decay_ms":260.0,"delay_ms":0.0,"hold_ms":0.0,"mode":"adsr","release_ms":55.0,"sustain":0.0,"trigger_mode":"gate"},"type":"env"},"name":"Pulse Amp Env","op":"create_node"},"id":"kick-aenv"}
+{"action":{"body":{"spec":{"bias":0.0,"gain":0.7799999713897705},"type":"vca"},"name":"Pulse VCA","op":"create_node"},"id":"kick-vca"}
+{"action":{"from":[19,"out"],"op":"connect_wire","payload":{"amount":1.7999999523162842,"curve":"linear","kind":"signal","mode":"add"},"to":[18,"pitch_cv"]},"id":"kp"}
+{"action":{"from":[18,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[21,"audio_in"]},"id":"ka"}
+{"action":{"from":[20,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[21,"cv"]},"id":"kc"}
+{"action":{"members":[18,19,20,21],"name":"Pulse","op":"wrap_group","scope":{"glide_ms":0.0,"kind":"poly","legato":false,"voices":1}},"id":"wrap-pulse"}
+{"action":{"from":[21,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[5,"audio_in"]},"id":"kick-drums"}
+{"action":{"body":{"spec":{"color":"white","highpass_hz":7000.0,"level":0.6200000047683716,"lowpass_hz":16500.0},"type":"noise"},"name":"Spark Noise","op":"create_node"},"id":"spark-noise"}
+{"action":{"body":{"spec":{"attack_ms":0.5,"burst_spacing_ms":10.0,"bursts":1,"decay_ms":68.0,"delay_ms":0.0,"hold_ms":0.0,"mode":"adsr","release_ms":30.0,"sustain":0.0,"trigger_mode":"gate"},"type":"env"},"name":"Spark Env","op":"create_node"},"id":"spark-env"}
+{"action":{"body":{"spec":{"bias":0.0,"gain":0.3199999928474426},"type":"vca"},"name":"Spark VCA","op":"create_node"},"id":"spark-vca"}
+{"action":{"from":[22,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[24,"audio_in"]},"id":"sn"}
+{"action":{"from":[23,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[24,"cv"]},"id":"se"}
+{"action":{"members":[22,23,24],"name":"Spark","op":"wrap_group","scope":{"glide_ms":0.0,"kind":"poly","legato":false,"voices":2}},"id":"wrap-spark"}
+{"action":{"from":[24,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[5,"audio_in"]},"id":"spark-drums"}
+{"action":{"body":{"spec":{"events":[{"gate":0.800000011920929,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":1,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":0,"velocity":0.8399999737739563},{"gate":0.75,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":5,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":1,"velocity":0.7799999713897705},{"gate":0.75,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":3,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":2,"velocity":0.800000011920929},{"gate":0.75,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":7,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":3,"velocity":0.7599999904632568},{"gate":0.800000011920929,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":1,"octave":1}},"probability":1.0,"ratchet":1,"slide":false,"step":4,"velocity":0.8600000143051147}],"length_steps":5,"step_div":4},"type":"notes"},"name":"Motif","op":"create_node"},"id":"motif"}
+{"action":{"body":{"spec":{"clock":"section","domain":"degrees","length_steps":64,"points":[{"shape":"hold","step_pos":0.0,"value":0.0},{"shape":"hold","step_pos":24.0,"value":-2.0},{"shape":"hold","step_pos":32.0,"value":2.0},{"shape":"hold","step_pos":56.0,"value":-1.0}]},"type":"curve"},"name":"Harmony","op":"create_node"},"id":"harmony"}
+{"action":{"body":{"spec":{"kind":"follow","voice_lead":false},"type":"transform"},"name":"Moving","op":"create_node"},"id":"moving"}
+{"action":{"from":[25,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[27,"main_in"]},"id":"m-main"}
+{"action":{"from":[26,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[27,"side_in"]},"id":"m-side"}
+{"action":{"from":[27,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[10,"pitch_cv"]},"id":"m-pitch"}
+{"action":{"from":[27,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[12,"trig_in"]},"id":"m-trig"}
+{"action":{"op":"clone_subgraph","source":{"kind":"node","node":27}},"id":"fork-moving"}
+{"action":{"name":"MovingCopy","node":28,"op":"rename_node"},"id":"rename-fork"}
+{"action":{"body":{"spec":{"amount":-12,"kind":"transpose","mode":"semitones"},"type":"transform"},"name":"Bass Follow","op":"create_node"},"id":"bass-line"}
+{"action":{"from":[28,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[29,"main_in"]},"id":"bf-in"}
+{"action":{"from":[29,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[14,"pitch_cv"]},"id":"bf-p"}
+{"action":{"from":[29,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[16,"trig_in"]},"id":"bf-t"}
+{"action":{"body":{"spec":{"events":[{"gate":3.5,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"fifth","degree":1,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":0,"velocity":0.7799999713897705},{"gate":3.5,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"single","degree":5,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":8,"velocity":0.7200000286102295},{"gate":7.5,"micro":0,"pitch":{"degree":{"accidental":0,"chord":"triad","degree":3,"octave":0}},"probability":1.0,"ratchet":1,"slide":false,"step":16,"velocity":0.7599999904632568}],"length_steps":32,"step_div":4},"type":"notes"},"name":"EightBeats","op":"create_node"},"id":"eight-beats"}
+{"action":{"from":[30,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[10,"pitch_cv"]},"id":"eb-p"}
+{"action":{"from":[30,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[12,"trig_in"]},"id":"eb-t"}
+{"action":{"body":{"spec":{"events":[{"gate":1.0,"micro":0,"pitch":"trigger","probability":1.0,"ratchet":1,"slide":false,"step":0,"velocity":0.9399999976158142},{"gate":1.0,"micro":0,"pitch":"trigger","probability":1.0,"ratchet":1,"slide":false,"step":4,"velocity":0.9399999976158142},{"gate":1.0,"micro":0,"pitch":"trigger","probability":1.0,"ratchet":1,"slide":false,"step":8,"velocity":0.9399999976158142},{"gate":1.0,"micro":0,"pitch":"trigger","probability":1.0,"ratchet":1,"slide":false,"step":12,"velocity":0.9399999976158142}],"length_steps":16,"step_div":4},"type":"notes"},"name":"Pulse Four","op":"create_node"},"id":"pulse-notes"}
+{"action":{"from":[31,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[19,"trig_in"]},"id":"pk1"}
+{"action":{"from":[31,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[20,"trig_in"]},"id":"pk2"}
+{"action":{"from":[31,"out"],"op":"connect_wire","payload":{"amount":0.75,"curve":"linear","kind":"signal","mode":"add"},"to":[4,"sidechain_trig"]},"id":"breath-duck"}
+{"action":{"body":{"spec":{"accent":0.1599999964237213,"gate":0.5,"pitch":"trigger","pulses":5,"rotate":2,"steps":16,"velocity":0.7400000095367432},"type":"euclidean"},"name":"Spark Euclid","op":"create_node"},"id":"spark-pat"}
+{"action":{"from":[32,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[23,"trig_in"]},"id":"sp-trig"}
+{"action":{"from":[1,"activate"],"op":"connect_wire","payload":{"kind":"activate"},"to":[27,"score_activate"]},"id":"act-garden"}
+{"action":{"from":[1,"activate"],"op":"connect_wire","payload":{"kind":"activate"},"to":[29,"score_activate"]},"id":"act-garden"}
+{"action":{"from":[1,"activate"],"op":"connect_wire","payload":{"kind":"activate"},"to":[31,"score_activate"]},"id":"act-garden"}
+{"action":{"from":[1,"activate"],"op":"connect_wire","payload":{"kind":"activate"},"to":[32,"score_activate"]},"id":"act-garden"}
+{"action":{"from":[26,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[1,"harmony_in"]},"id":"harm-garden"}
+{"action":{"body":{"spec":{"bars":2},"type":"section"},"name":"Tail","op":"create_node"},"id":"sec-tail"}
+{"action":{"from":[33,"activate"],"op":"connect_wire","payload":{"kind":"activate"},"to":[30,"score_activate"]},"id":"act-tail"}
+{"action":{"from":[1,"out"],"op":"connect_wire","payload":{"kind":"score","pickup_steps":0,"transition":{"type":"next"}},"to":[33,"score_in"]},"id":"score-edge"}
