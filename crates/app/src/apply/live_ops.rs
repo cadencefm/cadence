@@ -53,6 +53,9 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
                 .push(HostCommand::Transport(TransportIntent::Seek { step }));
         }
         Action::AuditionNode { node } => {
+            if let Some(nid) = node {
+                cadence_core::eval::compile_audition_plan(app.doc.project(), nid)?;
+            }
             app.transport.audition_node = node;
             out.commands.push(HostCommand::AuditionNode(node));
         }
@@ -75,6 +78,9 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
             }
         }
         Action::ArmMidiLearn { target } => {
+            if let Some(t) = target {
+                t.validate()?;
+            }
             app.midi.arm_learn(target);
         }
         Action::BindMidi {
@@ -82,10 +88,18 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
             mode,
             target,
         } => {
-            app.midi.bind(source, mode, target);
+            source.validate()?;
+            target.validate()?;
+            let lbl = app.midi.target_label(app.doc.project(), target);
+            app.midi.bind_labeled(source, mode, target, Some(lbl));
+            app.config.midi_mappings = app.midi.bindings.clone();
+            let _ = app.host_io.save_user_config(&app.config);
         }
         Action::UnbindMidi { id } => {
-            app.midi.unbind(id);
+            if app.midi.unbind(id) {
+                app.config.midi_mappings = app.midi.bindings.clone();
+                let _ = app.host_io.save_user_config(&app.config);
+            }
         }
         Action::ToggleAudioRecord { armed } => {
             let next = armed.unwrap_or(!app.transport.record_armed);

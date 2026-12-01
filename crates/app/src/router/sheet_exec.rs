@@ -257,6 +257,9 @@ fn apply_midi_or_macro_field(
         (FormFieldId::MidiProfile, FormControl::SegmentedChoice { options, selected }) => {
             if let Some(p) = options.get(selected) {
                 app.config.midi_profile = p.clone();
+                app.config.midi_profile_path = None;
+                app.midi
+                    .set_profile(cadence_core::midi_map::MidiProfile::by_id(p));
                 let _ = app.host_io.save_user_config(&app.config);
             }
             app.empty_outcome()

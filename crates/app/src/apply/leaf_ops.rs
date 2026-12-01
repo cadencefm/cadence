@@ -15,7 +15,6 @@ use cadence_core::graph::{
     WireCurve, WirePayload,
 };
 use cadence_core::sampler::{normalize_slices, SampleData, SampleSlice, PEAK_BINS};
-use std::path::Path;
 use std::sync::Arc;
 
 pub fn apply_leaf_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
@@ -464,7 +463,7 @@ fn rebuild_sample_data(
     let peaks = compute_waveform_peaks_window(&left, right.as_deref(), 0, frames, PEAK_BINS);
     Arc::new(SampleData {
         path_label: base.path_label.clone(),
-        resolved_path: Path::new(&base.path_label).to_path_buf(),
+        resolved_path: base.resolved_path.clone(),
         name: base.name.clone(),
         sample_rate: base.sample_rate,
         channels: if right.is_some() { 2 } else { 1 },

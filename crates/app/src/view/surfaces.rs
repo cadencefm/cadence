@@ -4,15 +4,18 @@
 use super::*;
 use crate::leaf::{LeafController, LeafMode};
 use crate::radial::{read_sculpt_norm, PetalRole};
+use crate::score_walk::resolve_live_param_norm;
 use crate::sheet::{FilterItemPayload, FormControl, SheetBody, SheetKind, SheetSession};
 use crate::App;
-use cadence_core::graph::{NodeBody, ParamTarget, PitchSpec, Project, ResolvedSection, ValueScale};
-use std::collections::BTreeMap;
+use cadence_core::eval::ControlEvalCtx;
+use cadence_core::graph::{
+    NodeBody, ParamTarget, PitchSpec, Project, ResolvedSection, UpdatePolicy, ValueScale,
+};
 
 pub(super) fn build_drawer(
     app: &App,
     project: &Project,
-    section_pins: Option<&BTreeMap<ParamTarget, f32>>,
+    eval_ctx: &ControlEvalCtx<'_>,
     cur_step: u64,
     step_fraction: f32,
     telemetry: &AudioTelemetry,
@@ -55,22 +58,37 @@ pub(super) fn build_drawer(
                     (ns.length_steps, ns.step_div)
                 }
                 NodeBody::Euclidean(eu) => {
-                    for st in 0..u16::from(eu.steps) {
-                        if eu.hit(i64::from(st)) {
+                    let mut eff_body = NodeBody::Euclidean(*eu);
+                    for spec in eff_body.param_specs() {
+                        if spec.policy != UpdatePolicy::Structural {
+                            if let Some(eff) = resolve_live_param_norm(
+                                &project.graph,
+                                ParamTarget::node(nid, spec.id),
+                                eval_ctx,
+                            ) {
+                                let _ = eff_body.write_param_norm(spec.id, eff);
+                            }
+                        }
+                    }
+                    let NodeBody::Euclidean(eff_eu) = eff_body else {
+                        unreachable!()
+                    };
+                    for st in 0..u16::from(eff_eu.steps) {
+                        if eff_eu.hit(i64::from(st)) {
                             notes.push(NoteCellView {
                                 step: st,
                                 micro: 0,
                                 midi_pitch: 36,
-                                pitch: eu.pitch,
-                                gate: eu.gate,
-                                velocity: eu.velocity,
+                                pitch: eff_eu.pitch,
+                                gate: eff_eu.gate,
+                                velocity: eff_eu.velocity,
                                 probability: 1.0,
                                 ratchet: 1,
                                 slide: false,
                             });
                         }
                     }
-                    (u16::from(eu.steps), 4)
+                    (u16::from(eff_eu.steps), 4)
                 }
                 _ => (16, 4),
             };
@@ -135,14 +153,8 @@ pub(super) fn build_drawer(
         }
         LeafMode::Curve(nid) => {
             let node = project.graph.node(nid)?;
-            let curve_samples = LeafController::compute_curve_samples(
-                project,
-                nid,
-                64,
-                section_pins,
-                Some(&app.live_values),
-                Some(&telemetry.node_activity),
-            );
+            let curve_samples =
+                LeafController::compute_curve_samples_with_ctx(project, nid, 64, eval_ctx);
             let points = match &node.body {
                 NodeBody::Curve(c) => c
                     .points
@@ -231,16 +243,13 @@ pub(super) fn build_drawer(
                         return None;
                     };
                     let resolve_bus_param = |pid: ParamId, fallback: f32| {
-                        project
-                            .graph
-                            .resolve_param(
-                                ParamTarget::node(bid, pid),
-                                section_pins,
-                                Some(&app.live_values),
-                                Some(&telemetry.node_activity),
-                            )
-                            .or_else(|| n.body.read_param_norm(pid))
-                            .unwrap_or(fallback)
+                        resolve_live_param_norm(
+                            &project.graph,
+                            ParamTarget::node(bid, pid),
+                            eval_ctx,
+                        )
+                        .or_else(|| n.body.read_param_norm(pid))
+                        .unwrap_or(fallback)
                     };
                     let gain_norm = resolve_bus_param(ParamId(0), 0.75);
                     let pan_norm = resolve_bus_param(ParamId(1), 0.5);
@@ -329,8 +338,7 @@ pub(super) fn build_jam_hud(
 pub(super) fn build_radial(
     app: &App,
     project: &Project,
-    section_pins: Option<&BTreeMap<ParamTarget, f32>>,
-    telemetry: &AudioTelemetry,
+    eval_ctx: &ControlEvalCtx<'_>,
 ) -> Option<RadialHaloView> {
     let rad = app.radial.as_ref()?;
     let petals = rad
@@ -351,14 +359,7 @@ pub(super) fn build_radial(
                 let norm = read_sculpt_norm(project, *target, *scale).unwrap_or(0.0);
                 let eff = target
                     .as_param_target()
-                    .and_then(|pt| {
-                        project.graph.resolve_param(
-                            pt,
-                            section_pins,
-                            Some(&app.live_values),
-                            Some(&telemetry.node_activity),
-                        )
-                    })
+                    .and_then(|pt| resolve_live_param_norm(&project.graph, pt, eval_ctx))
                     .unwrap_or(norm);
                 RadialPetalView {
                     tag: p.tag.badge(),
@@ -524,18 +525,13 @@ fn build_sheet_preview(
         }
         (SheetKind::Settings, 2) | (SheetKind::Devices, _) => {
             SheetPreviewView::MidiMonitor(MidiMonitorCard {
-                profile: app.config.midi_profile.clone(),
+                profile: app.midi.profile.id.clone(),
                 in_port: app.config.midi_in_port.clone(),
                 out_port: app.config.midi_out_port.clone(),
                 encoder_mode: app.midi.encoder_mode.label().to_string(),
                 pickup: app.config.midi_pickup,
                 recent_events: app.midi.monitor_log.iter().cloned().collect(),
-                bindings: app
-                    .midi
-                    .bindings
-                    .iter()
-                    .map(|b| (b.id, b.source.display_label(), b.label.clone()))
-                    .collect(),
+                bindings: app.midi.display_bindings(app.doc.project()),
             })
         }
         (SheetKind::Settings | SheetKind::Macros, _) => {

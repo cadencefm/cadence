@@ -28,8 +28,8 @@ pub use cluster::{
 };
 pub use document::{CoalesceKey, Document, MAX_UNDO_HISTORY};
 pub use host_io::{
-    AssetRootKind, CoreHostIo, GraphBundleReport, HostIo, MemoryHostIo, SampleCatalogEntry,
-    SubgraphPresetEntry,
+    is_subgraph_preset_file, AssetRootKind, BundleReport, CoreHostIo, GraphBundleReport, HostIo,
+    MemoryHostIo, SampleCatalogEntry, SubgraphPresetEntry, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE,
 };
 pub use jam::{JamController, CHROMATIC_JAM_KEYS};
 pub use keys::{
@@ -37,11 +37,18 @@ pub use keys::{
     KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep,
 };
 pub use leaf::{LeafController, LeafMode};
-pub use midi::{GraphMidiBinding, GraphMidiTarget, MidiState};
+pub use midi::{
+    FeedbackProtocol, MidiDispatchCtx, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
+    MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
+    MAX_MIDI_PROFILE_BYTES,
+};
 pub use radial::{
     PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SheetRequest,
 };
-pub use score_walk::{parse_duration_in, walk_score, ScoreSectionSpan, ScoreTimeline};
+pub use score_walk::{
+    parse_duration_in, parse_duration_on_bar_map, resolve_endpoint_audition_target, walk_score,
+    walk_score_with_live, ScoreSectionSpan, ScoreTimeline,
+};
 pub use sheet::{SheetBody, SheetKind, SheetSession};
 pub use view::{
     AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LeafDrawerView, WorkspaceView,
@@ -49,10 +56,11 @@ pub use view::{
 
 use anyhow::{bail, ensure, Result};
 use cadence_core::config::UserConfig;
+use cadence_core::eval::{compile_audition_plan, compile_graph_project_with_live, AuditionPlan};
 use cadence_core::graph::{NodeBody, NodeId, ParamTarget, Project};
-use cadence_core::midi_map::MidiTransportAction;
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::SampleData;
+use cadence_core::score::ScoreWindow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -108,7 +116,16 @@ impl App {
     }
 
     pub fn from_project(project: Project, host_io: Arc<dyn HostIo>) -> Self {
+        Self::from_project_with_config(project, UserConfig::default(), host_io)
+    }
+
+    pub fn from_project_with_config(
+        project: Project,
+        config: UserConfig,
+        host_io: Arc<dyn HostIo>,
+    ) -> Self {
         let start = project.start_section;
+        let midi = MidiState::from_config(&config, host_io.as_ref());
         let mut app = Self {
             doc: Document::new(project),
             nav: NavState::new(start),
@@ -118,9 +135,9 @@ impl App {
             sheet: None,
             authoring: AuthoringRegisters::default(),
             transport: TransportState::default(),
-            midi: MidiState::new(),
+            midi,
             live_values: BTreeMap::new(),
-            config: UserConfig::default(),
+            config,
             host_io,
             status: None,
         };
@@ -141,6 +158,20 @@ impl App {
     #[inline]
     pub fn dirty(&self) -> bool {
         self.doc.dirty()
+    }
+
+    /// Compile the current [`Project`] (including live performance overrides) into an executable [`ScoreWindow`].
+    #[inline]
+    pub fn compile_score(&self) -> Result<ScoreWindow> {
+        compile_graph_project_with_live(self.doc.project(), Some(&self.live_values))
+    }
+
+    /// Compile the active isolated [`AuditionPlan`] when `transport.audition_node` is armed.
+    pub fn compile_active_audition(&self) -> Result<Option<AuditionPlan>> {
+        self.transport
+            .audition_node
+            .map(|nid| compile_audition_plan(self.doc.project(), nid))
+            .transpose()
     }
 
     /// Commit `node_id` as the Cluster Hub (`center_id`), updating `active_section` when committing onto a `Section`.
@@ -220,18 +251,32 @@ impl App {
         combined
     }
 
-    /// Route an incoming hardware [`MidiMessage`] through MIDI Learn, CC bindings, and live notes.
+    /// Route an incoming hardware [`MidiMessage`] through MIDI Learn, profile/user mappings,
+    /// performance pad modes, MMC transport, and live notes.
     pub fn handle_midi(&mut self, msg: MidiMessage) -> AppOutcome {
-        let resolved = self.midi.process_message(msg);
+        let (resolved, learned_changed) = {
+            let ctx = MidiDispatchCtx {
+                project: self.doc.project(),
+                focus: self.nav.focus,
+                center_id: self.nav.center_id,
+                pickup_enabled: self.config.midi_pickup,
+                pad_mode: self.config.midi_pad_mode,
+            };
+            self.midi.process_message_in_ctx(msg, &ctx)
+        };
+        if learned_changed {
+            self.config.midi_mappings = self.midi.bindings.clone();
+            let _ = self.host_io.save_user_config(&self.config);
+        }
+
         let mut out = self.empty_outcome();
         for ev in resolved {
             match ev {
                 midi::ResolvedMidiEvent::SetParamNorm { target, norm } => {
-                    let sub = self.run_or_banner(Action::SetParam {
+                    out.merge(self.run_or_banner(Action::SetParam {
                         target,
                         value: ParamValueInput::Norm(norm),
-                    });
-                    out.merge(sub);
+                    }));
                 }
                 midi::ResolvedMidiEvent::NudgeParam { target, delta } => {
                     if let Ok(spec) =
@@ -244,53 +289,62 @@ impl App {
                         )
                         .unwrap_or(spec.default_norm);
                         let next = spec.scale.nudge(cur, delta, false);
-                        let sub = self.run_or_banner(Action::SetParam {
+                        out.merge(self.run_or_banner(Action::SetParam {
                             target,
                             value: ParamValueInput::Norm(next),
-                        });
-                        out.merge(sub);
+                        }));
                     }
                 }
-                midi::ResolvedMidiEvent::TriggerTarget(gt) => match gt {
-                    GraphMidiTarget::Section { section } => {
-                        let sub = self.run_or_banner(Action::CueSection {
-                            section: Some(section),
-                            pass: None,
-                        });
-                        out.merge(sub);
+                midi::ResolvedMidiEvent::SetNodeMute { node, muted } => {
+                    let next = muted.unwrap_or_else(|| {
+                        !self.doc.project().graph.node(node).is_some_and(|n| n.muted)
+                    });
+                    out.merge(self.run_or_banner(Action::SetNodeMute { node, muted: next }));
+                }
+                midi::ResolvedMidiEvent::SetNodeSolo { node, solo } => {
+                    let next = solo.unwrap_or_else(|| {
+                        !self.doc.project().graph.node(node).is_some_and(|n| n.solo)
+                    });
+                    out.merge(self.run_or_banner(Action::SetNodeSolo { node, solo: next }));
+                }
+                midi::ResolvedMidiEvent::Transport(action) => match action {
+                    MidiTransportAction::PlayPause => {
+                        let next = !self.transport.playing;
+                        out.merge(self.run_or_banner(Action::SetPlay { playing: next }));
                     }
-                    GraphMidiTarget::MuteNode { node } => {
-                        let cur = self.doc.project().graph.node(node).is_some_and(|n| n.muted);
-                        out.merge(self.run_or_banner(Action::SetNodeMute { node, muted: !cur }));
+                    MidiTransportAction::Stop => {
+                        out.merge(self.run_or_banner(Action::SetPlay { playing: false }));
+                        out.merge(self.run_or_banner(Action::SeekStep { step: 0 }));
                     }
-                    GraphMidiTarget::SoloNode { node } => {
-                        let cur = self.doc.project().graph.node(node).is_some_and(|n| n.solo);
-                        out.merge(self.run_or_banner(Action::SetNodeSolo { node, solo: !cur }));
+                    MidiTransportAction::ToggleVamp => {
+                        let next = !self.transport.vamp;
+                        out.merge(self.run_or_banner(Action::SetVamp { enabled: next }));
                     }
-                    GraphMidiTarget::Transport { action } => match action {
-                        MidiTransportAction::PlayPause => {
-                            let next = !self.transport.playing;
-                            out.merge(self.run_or_banner(Action::SetPlay { playing: next }));
+                    MidiTransportAction::ToggleFollow => {
+                        let next = !self.transport.follow;
+                        out.merge(self.run_or_banner(Action::SetFollow { enabled: next }));
+                    }
+                    MidiTransportAction::ToggleRecord => {
+                        out.merge(self.run_or_banner(Action::ToggleAudioRecord { armed: None }));
+                    }
+                    MidiTransportAction::ToggleAudition => {
+                        let next = if self.transport.audition_node.is_some() {
+                            None
+                        } else {
+                            resolve_endpoint_audition_target(self.doc.project(), self.nav.focus)
+                                .or(Some(self.nav.center_id))
+                        };
+                        out.merge(self.run_or_banner(Action::AuditionNode { node: next }));
+                    }
+                    MidiTransportAction::CueSection(idx) => {
+                        let tl = walk_score_with_live(self.doc.project(), Some(&self.live_values));
+                        if let Some(sp) = tl.spans.get(usize::from(idx)) {
+                            out.merge(self.run_or_banner(Action::CueSection {
+                                section: Some(sp.section_id),
+                                pass: Some(sp.pass),
+                            }));
                         }
-                        MidiTransportAction::Stop => {
-                            out.merge(self.run_or_banner(Action::SetPlay { playing: false }));
-                            out.merge(self.run_or_banner(Action::SeekStep { step: 0 }));
-                        }
-                        MidiTransportAction::Record => {
-                            out.merge(
-                                self.run_or_banner(Action::ToggleAudioRecord { armed: None }),
-                            );
-                        }
-                        MidiTransportAction::LoopToggle => {
-                            let next = !self.transport.vamp;
-                            out.merge(self.run_or_banner(Action::SetVamp { enabled: next }));
-                        }
-                        MidiTransportAction::KeepLive => {
-                            out.merge(self.run_or_banner(Action::KeepLiveValues));
-                        }
-                        _ => {}
-                    },
-                    GraphMidiTarget::Param { .. } => {}
+                    }
                 },
                 midi::ResolvedMidiEvent::LiveNoteOn {
                     channel,
@@ -314,18 +368,81 @@ impl App {
         out
     }
 
+    /// Compute the semantic bi-directional hardware [`MidiFeedback`] state for the active controller profile.
+    pub fn midi_feedback_frame(&self) -> Vec<MidiFeedback> {
+        let timeline = walk_score_with_live(self.doc.project(), Some(&self.live_values));
+        let mut held_notes: Vec<u8> = self
+            .jam
+            .held
+            .values()
+            .flat_map(|v| v.midi_notes.iter().copied())
+            .collect();
+        held_notes.sort_unstable();
+        held_notes.dedup();
+        self.midi.build_feedback_snapshot(
+            self.doc.project(),
+            &timeline,
+            self.nav.focus,
+            self.nav.center_id,
+            self.transport.playing,
+            self.transport.vamp,
+            self.transport.record_armed,
+            self.transport.audition_node.is_some(),
+            self.transport.cued_section,
+            self.transport.step,
+            self.config.midi_pad_mode,
+            &held_notes,
+        )
+    }
+
+    /// Drain only newly changed [`MidiFeedback`] events (plus one-time `InitDawMode` on `ArturiaDaw`).
+    pub fn poll_midi_feedback(&mut self) -> Vec<MidiFeedback> {
+        let snap = self.midi_feedback_frame();
+        self.midi.diff_feedback(snap)
+    }
+
+    /// Persist the active controller [`MidiProfile`] (merged with learned user bindings) via `HostIo`.
+    pub fn save_midi_profile(&self, path: &Path) -> Result<()> {
+        let merged = self.midi.export_merged_profile();
+        let bytes = merged.to_json_bytes()?;
+        self.host_io
+            .write_atomic(path, MAX_MIDI_PROFILE_BYTES, &bytes)
+    }
+
+    /// Load and activate a custom `.midi.json` [`MidiProfile`] via `HostIo` and persist `config`.
+    pub fn load_midi_profile(&mut self, path: &Path) -> Result<()> {
+        let bytes = self.host_io.read_bounded(path, MAX_MIDI_PROFILE_BYTES)?;
+        let profile = MidiProfile::from_json_bytes(&bytes)?;
+        self.config.midi_profile = profile.id.clone();
+        self.config.midi_profile_path = Some(path.to_path_buf());
+        self.midi.set_profile(profile);
+        let _ = self.host_io.save_user_config(&self.config);
+        Ok(())
+    }
+
     /// Advance the headless transport clock by a musical duration (`"2 bars"`, `"4 beats"`, `"16 steps"`).
     pub fn advance(&mut self, duration_text: &str) -> Result<u64> {
-        let ts = self
-            .doc
-            .project()
-            .resolve_section(self.nav.active_section)
-            .map(|r| r.time_signature)
-            .unwrap_or(self.doc.project().meta.time_signature);
-        let delta = parse_duration_in(duration_text, ts)?;
+        let tl = walk_score_with_live(self.doc.project(), Some(&self.live_values));
         let prev_step = self.transport.step;
+        let delta = if self.transport.vamp {
+            let ts = tl
+                .span_at_step(prev_step)
+                .or_else(|| tl.find_section_span(self.nav.active_section, None))
+                .map(|sp| sp.resolved.time_signature)
+                .or_else(|| {
+                    self.doc
+                        .project()
+                        .resolve_section(self.nav.active_section)
+                        .ok()
+                        .map(|r| r.time_signature)
+                })
+                .unwrap_or(self.doc.project().meta.time_signature);
+            parse_duration_in(duration_text, ts)?
+        } else {
+            parse_duration_on_bar_map(duration_text, &tl.bar_map, prev_step)?
+        };
+
         self.transport.step = prev_step.saturating_add(delta);
-        let tl = walk_score(self.doc.project());
         if let Some((cued_sid, cued_pass)) = self.transport.cued_section.take() {
             if let Some(sp) = tl.find_section_span(cued_sid, cued_pass) {
                 self.transport.step = sp.start_step;

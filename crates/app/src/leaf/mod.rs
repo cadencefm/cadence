@@ -5,11 +5,13 @@ pub mod input;
 pub use input::LeafKeyOutcome;
 
 use crate::keys::KeyEvent;
+use crate::score_walk::{collect_section_bound_nodes, resolve_live_param_norm};
 use cadence_core::dsp::{
     compute_waveform_peaks_window, drive_shape_mode_asym, eq_response_db, eval_modular_env_curve,
     filter_mix_magnitude_db,
     math::{db_to_lin, norm_to_log},
 };
+use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{BusRole, NodeBody, NodeId, ParamTarget, Project, UpdatePolicy};
 use cadence_core::sampler::{SampleData, PEAK_BINS};
 use std::collections::BTreeMap;
@@ -172,14 +174,29 @@ impl LeafController {
     }
 
     /// Compute exact analytical curve samples `[x_norm, y_norm]` composing `cadence_core::dsp::*`
-    /// over live-modulated effective parameter values (`ProjectGraph::resolve_param`).
+    /// over live-modulated effective parameter values (`cadence_core::eval::resolve_target_norm`).
     pub fn compute_curve_samples(
         project: &Project,
         node_id: NodeId,
         bins: usize,
         section_pins: Option<&BTreeMap<ParamTarget, f32>>,
         live_values: Option<&BTreeMap<ParamTarget, f32>>,
-        node_activity: Option<&BTreeMap<NodeId, f32>>,
+        _node_activity: Option<&BTreeMap<NodeId, f32>>,
+    ) -> Vec<[f32; 2]> {
+        let bound = collect_section_bound_nodes(&project.graph);
+        let ctx = ControlEvalCtx::at_song_step(0.0, project.meta.bpm)
+            .with_section(0.0, section_pins)
+            .with_live(live_values)
+            .with_activation(None, Some(&bound));
+        Self::compute_curve_samples_with_ctx(project, node_id, bins, &ctx)
+    }
+
+    /// Compute analytical curve samples `[x_norm, y_norm]` under an explicit [`ControlEvalCtx`].
+    pub fn compute_curve_samples_with_ctx(
+        project: &Project,
+        node_id: NodeId,
+        bins: usize,
+        eval_ctx: &ControlEvalCtx<'_>,
     ) -> Vec<[f32; 2]> {
         let n_bins = bins.max(8);
         let Some(node) = project.graph.node(node_id) else {
@@ -188,11 +205,10 @@ impl LeafController {
         let mut effective_body = node.body.clone();
         for spec in effective_body.param_specs() {
             if spec.policy != UpdatePolicy::Structural {
-                if let Some(eff) = project.graph.resolve_param(
+                if let Some(eff) = resolve_live_param_norm(
+                    &project.graph,
                     ParamTarget::node(node_id, spec.id),
-                    section_pins,
-                    live_values,
-                    node_activity,
+                    eval_ctx,
                 ) {
                     let _ = effective_body.write_param_norm(spec.id, eff);
                 }

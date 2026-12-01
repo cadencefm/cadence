@@ -1,13 +1,12 @@
 //! Complete strongly typed [`Action`] protocol (`docs/spec/protocols.md` §1) and
 //! side-effect [`AppOutcome`] / [`HostCommand`] boundary contracts.
 
-use crate::midi::GraphMidiTarget;
 use cadence_core::graph::{
     CurvePoint, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort, ParamId,
     ParamTarget, PitchSpec, Project, SafeTag, ScaleSpec, SectionDelta, SubgraphPreset, WireId,
     WirePayload,
 };
-use cadence_core::midi_map::{MidiSource, MidiValueMode};
+use cadence_core::midi_map::{MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::music::{EndRule, TimeSignature};
 use cadence_core::runtime::{
     AudioInputMode, AudioInputRequest, AudioStreamRequest, InputMonitorMode, TransportIntent,
@@ -358,13 +357,13 @@ pub enum Action {
     KeepLiveValues,
     ArmMidiLearn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<GraphMidiTarget>,
+        target: Option<MidiTarget>,
     },
     BindMidi {
         source: MidiSource,
         #[serde(default)]
         mode: MidiValueMode,
-        target: GraphMidiTarget,
+        target: MidiTarget,
     },
     UnbindMidi {
         id: u64,

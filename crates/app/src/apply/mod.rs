@@ -9,8 +9,8 @@ use crate::document::CoalesceKey;
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::graph::{
-    parse_project_json, serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort,
-    Project, ProjectMeta, ScaleSpec, WirePayload, MAX_PROJECT_BYTES,
+    serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort, Project,
+    ProjectMeta, ScaleSpec, WirePayload, MAX_PROJECT_BYTES,
 };
 use cadence_core::runtime::TransportIntent;
 
@@ -58,8 +58,10 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
 
     app.nav.sanitize(app.doc.project());
     app.authoring.sanitize(app.doc.project());
-    app.midi
-        .prune_deleted_nodes(|nid| app.doc.project().graph.node(nid).is_some());
+    if app.midi.prune_deleted_targets(app.doc.project()) {
+        app.config.midi_mappings = app.midi.bindings.clone();
+        let _ = app.host_io.save_user_config(&app.config);
+    }
     out.revision = app.doc.revision();
     out.dirty = app.doc.dirty();
     Ok(out)
@@ -141,24 +143,44 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             app.status = Some(format!("Saved {}", dst.display()));
         }
         Action::SaveBundle { dir } => {
+            let asset_base = app
+                .doc
+                .project_path()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| app.host_io.current_dir().ok())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
             let lib = app
                 .host_io
                 .discover_samples(&[], app.doc.project_path(), &app.config);
-            let report = app
-                .host_io
-                .save_portable_bundle(app.doc.project(), &lib, &dir)?;
-            app.doc.mark_saved(Some(report.project_path.clone()));
+            let resolved_samplers: std::collections::BTreeMap<_, _> = app
+                .doc
+                .sample_buffers()
+                .iter()
+                .map(|(&nid, s)| (nid, s.resolved_path.clone()))
+                .collect();
+            let (bundled, report) = app.host_io.bundle_project(
+                app.doc.project(),
+                &asset_base,
+                &lib,
+                &resolved_samplers,
+                &dir,
+            )?;
+            app.doc
+                .mark_bundled_saved(bundled, report.project_path.clone())?;
+            app.config
+                .record_recent_project_canonical(report.bundle_dir.clone());
             app.status = Some(format!(
                 "Saved bundle {} ({} sample(s))",
-                dir.display(),
+                report.bundle_dir.display(),
                 report.samples_copied
             ));
         }
         Action::Load { path } => {
-            let bytes = app.host_io.read_bounded(&path, MAX_PROJECT_BYTES)?;
-            let proj = parse_project_json(&bytes)?;
+            let (proj, resolved_project_path) = app.host_io.load_project_or_bundle(&path)?;
             let start = proj.start_section;
-            app.doc.replace_clean(proj, Some(path.clone()), true)?;
+            app.doc
+                .replace_clean(proj, Some(resolved_project_path), true)?;
             app.reset_transient_for_new_project(start);
             app.hydrate_project_samples();
             app.config.record_recent_project_canonical(path);
@@ -170,11 +192,15 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
                 .push(HostCommand::ExportWav { path, bars, stems });
         }
         Action::ImportRbs { path } => {
-            let proj = app.host_io.import_rbs(&path)?;
+            let (proj, import_status) =
+                app.host_io
+                    .import_rbs_with_context(&path, &[], &app.config)?;
             let start = proj.start_section;
             app.doc.replace_clean(proj, None, false)?;
             app.reset_transient_for_new_project(start);
             app.hydrate_project_samples();
+            app.config.record_recent_project_canonical(path.clone());
+            app.status = import_status.or_else(|| Some(format!("Imported {}", path.display())));
             out.commands
                 .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
         }

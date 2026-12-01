@@ -4,27 +4,55 @@ use super::surfaces::{build_drawer, build_jam_hud, build_radial, build_sheet};
 use super::*;
 use crate::cluster::{ClusterSolver, FocusPane, SolvedCard};
 use crate::radial::{PetalRole, PetalTag, RadialEffect, RadialKind};
-use crate::score_walk::walk_score;
+use crate::score_walk::{
+    collect_section_bound_nodes, resolve_live_param_norm, walk_score_with_live,
+};
 use crate::App;
 use cadence_core::config::TopBarMeterMode;
+use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{ClusterEndpoint, GroupScope, ParamTarget, Project, ResolvedSection};
 use std::collections::BTreeMap;
 
 pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView {
     let project = app.doc.project();
-    let timeline = walk_score(project);
+    let timeline = walk_score_with_live(project, Some(&app.live_values));
     let playing = app.transport.playing || telemetry.playing;
     let cur_step = if telemetry.playing {
         telemetry.absolute_step
     } else {
         app.transport.step
     };
+    let step_frac = if telemetry.playing {
+        telemetry.step_fraction
+    } else {
+        app.transport.step_fraction
+    }
+    .clamp(0.0, 1.0);
 
-    let resolved_sec = project
-        .resolve_section(app.nav.active_section)
-        .or_else(|_| project.resolve_section(project.start_section))
-        .ok();
+    let active_span = timeline.span_at_step(cur_step);
+    let resolved_sec = active_span
+        .filter(|sp| sp.section_id == app.nav.active_section)
+        .map(|sp| sp.resolved.clone())
+        .or_else(|| project.resolve_section(app.nav.active_section).ok())
+        .or_else(|| project.resolve_section(project.start_section).ok());
     let section_pins = resolved_sec.as_ref().map(|r| &r.pins);
+    let active_nodes = resolved_sec.as_ref().map(|r| &r.active_nodes);
+    let bound_nodes = collect_section_bound_nodes(&project.graph);
+
+    let song_step = (cur_step as f64) + f64::from(step_frac);
+    let section_step = active_span.map_or(song_step, |sp| {
+        let wrapped = if timeline.total_steps > 0 {
+            ((cur_step % timeline.total_steps) as f64) + f64::from(step_frac)
+        } else {
+            song_step
+        };
+        wrapped - (sp.start_step as f64)
+    });
+    let eff_bpm = resolved_sec.as_ref().map_or(project.meta.bpm, |r| r.bpm);
+    let eval_ctx = ControlEvalCtx::at_song_step(song_step, eff_bpm)
+        .with_section(section_step, section_pins)
+        .with_live(Some(&app.live_values))
+        .with_activation(active_nodes, Some(&bound_nodes));
 
     let solved = ClusterSolver::solve(project, app.nav.center_id, app.nav.active_section);
     let flash_tags = extract_flash_tags(app);
@@ -38,18 +66,11 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         cur_step,
         telemetry,
     );
-    let ribbon = build_ribbon(app, &timeline, cur_step, telemetry.step_fraction);
-    let cluster = build_cluster(app, project, &solved, &flash_tags, section_pins, telemetry);
-    let drawer = build_drawer(
-        app,
-        project,
-        section_pins,
-        cur_step,
-        telemetry.step_fraction,
-        telemetry,
-    );
+    let ribbon = build_ribbon(app, &timeline, cur_step, step_frac);
+    let cluster = build_cluster(app, project, &solved, &flash_tags, &eval_ctx, telemetry);
+    let drawer = build_drawer(app, project, &eval_ctx, cur_step, step_frac, telemetry);
     let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
-    let radial = build_radial(app, project, section_pins, telemetry);
+    let radial = build_radial(app, project, &eval_ctx);
     let sheet = app.sheet.as_ref().map(|s| build_sheet(app, s, telemetry));
 
     WorkspaceView {
@@ -111,7 +132,10 @@ fn build_chrome(
         vamp_enabled: app.transport.vamp,
         follow_enabled: app.transport.follow,
         audition_node: app.transport.audition_node,
-        midi_learn_badge: app.midi.learning.map(|t| format!("LEARN · {}", t.label())),
+        midi_learn_badge: app
+            .midi
+            .learning
+            .map(|t| format!("LEARN · {}", app.midi.target_label(project, t))),
         cpu_load: app
             .config
             .show_top_bar_cpu
@@ -194,7 +218,7 @@ fn build_cluster(
     project: &Project,
     solved: &crate::cluster::SolvedCluster,
     flash_tags: &BTreeMap<ClusterEndpoint, SafeTag>,
-    section_pins: Option<&BTreeMap<ParamTarget, f32>>,
+    eval_ctx: &ControlEvalCtx<'_>,
     telemetry: &AudioTelemetry,
 ) -> ClusterGraphView {
     let mk_card = |sc: &SolvedCard| -> ClusterCardView {
@@ -214,15 +238,12 @@ fn build_cluster(
                     for spec in n.body.param_specs().iter().take(3) {
                         let base_norm =
                             n.body.read_param_norm(spec.id).unwrap_or(spec.default_norm);
-                        let eff_norm = project
-                            .graph
-                            .resolve_param(
-                                ParamTarget::node(nid, spec.id),
-                                section_pins,
-                                Some(&app.live_values),
-                                Some(&telemetry.node_activity),
-                            )
-                            .unwrap_or(base_norm);
+                        let eff_norm = resolve_live_param_norm(
+                            &project.graph,
+                            ParamTarget::node(nid, spec.id),
+                            eval_ctx,
+                        )
+                        .unwrap_or(base_norm);
                         params.push(ParamChipView {
                             param_id: spec.id,
                             label: spec.name.to_string(),
@@ -283,15 +304,12 @@ fn build_cluster(
                                 .node(*mnid)
                                 .and_then(|n| n.body.read_param_norm(*pid))
                                 .unwrap_or(spec.default_norm);
-                            let eff = project
-                                .graph
-                                .resolve_param(
-                                    ParamTarget::node(*mnid, *pid),
-                                    section_pins,
-                                    Some(&app.live_values),
-                                    Some(&telemetry.node_activity),
-                                )
-                                .unwrap_or(base);
+                            let eff = resolve_live_param_norm(
+                                &project.graph,
+                                ParamTarget::node(*mnid, *pid),
+                                eval_ctx,
+                            )
+                            .unwrap_or(base);
                             params.push(ParamChipView {
                                 param_id: *pid,
                                 label: lbl.clone(),

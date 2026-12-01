@@ -606,3 +606,201 @@ fn param_bind_radial_macro_fanout_curve_cord_midi_learn_and_sampler_browser() {
         })
     );
 }
+
+#[test]
+fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_audition() {
+    use cadence_core::graph::{CurvePoint, CurveSpec, ScoreTransition, SegmentShape};
+    use cadence_core::music::TimeSignature;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual/eval"));
+    let mut proj = Project::new("Eval Walk & Live");
+    let verse = proj.start_section;
+    if let Some(NodeBody::Section(sec)) = proj.graph.node_mut(verse).map(|n| &mut n.body) {
+        sec.bars = 2;
+        sec.time_signature = Some(TimeSignature::new(4, 4).unwrap());
+    }
+    let ending_1 = proj
+        .graph
+        .insert_node(
+            "Ending 1",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                time_signature: Some(TimeSignature::new(3, 4).unwrap()),
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    let ending_2 = proj
+        .graph
+        .insert_node(
+            "Ending 2",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                time_signature: Some(TimeSignature::new(5, 4).unwrap()),
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+
+    // Verse pass 1 -> Ending 1 (pickup_steps = +2 anacrusis overlap) -> LoopBack(1) -> Verse pass 2 -> Ending 2!
+    proj.graph
+        .connect_wire(
+            (verse, OutPort::Out),
+            (ending_1, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::VoltaPass { pass: 1 },
+                pickup_steps: 2,
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (ending_1, OutPort::Out),
+            (verse, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::LoopBack { repeats: 1 },
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (verse, OutPort::Out),
+            (ending_2, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::VoltaPass { pass: 2 },
+                pickup_steps: -2,
+            }),
+        )
+        .unwrap();
+
+    let master = proj.graph.master_bus_id().unwrap();
+    let vco = proj
+        .graph
+        .insert_node("Poly VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let filter = proj
+        .graph
+        .insert_node("Poly Filter", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let curve = proj
+        .graph
+        .insert_node(
+            "Sweep Curve",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.0,
+                        shape: SegmentShape::Linear,
+                    },
+                    CurvePoint {
+                        step_pos: 16.0,
+                        value: 1.0,
+                        shape: SegmentShape::Linear,
+                    },
+                ],
+                ..CurveSpec::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (filter, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (filter, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (curve, OutPort::Out),
+            (filter, InPort::Param(ParamId(1))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.5,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    let core_tl = cadence_core::eval::walk_score(&proj).unwrap();
+    let app_tl = cadence_app::walk_score(&proj);
+    assert_eq!(app_tl.spans.len(), core_tl.spans.len());
+    assert_eq!(app_tl.total_bars, core_tl.total_bars as u32);
+    assert_eq!(app_tl.total_steps, core_tl.total_steps);
+    for (asp, csp) in app_tl.spans.iter().zip(core_tl.spans.iter()) {
+        assert_eq!(asp.section_id, csp.section_id);
+        assert_eq!(u16::from(asp.pass), csp.pass_index);
+        assert_eq!(u16::from(asp.total_passes), csp.pass_total);
+        assert_eq!(asp.start_step, csp.start_step);
+        assert_eq!(asp.active_start_step, csp.active_start_step);
+        assert_eq!(asp.pickup_steps, csp.pickup_steps);
+    }
+    // Positive pickup (+2) shifts active_start_step 2 steps BEFORE structural start_step (32 -> 30).
+    assert_eq!(app_tl.spans[1].start_step, 32);
+    assert_eq!(app_tl.spans[1].active_start_step, 30);
+    // Negative pickup (-2) delays active_start_step 2 steps AFTER structural start_step (76 -> 78).
+    assert_eq!(app_tl.spans[3].start_step, 76);
+    assert_eq!(app_tl.spans[3].active_start_step, 78);
+
+    let mut app = App::from_project(proj, io);
+    // Mixed-meter advance across 2 bars of 4/4 (32 steps) + 1 bar of 3/4 (12 steps) = 44 steps!
+    assert_eq!(app.advance("3 bars").unwrap(), 44);
+
+    // Live Curve modulation advances dynamically with transport step across ClusterCardView & RadialHaloView!
+    app.commit_center(filter);
+    app.transport.step = 0;
+    let eff_at_0 = app
+        .workspace_view(&AudioTelemetry::default())
+        .cluster
+        .hub
+        .params
+        .iter()
+        .find(|p| p.param_id == ParamId(1))
+        .unwrap()
+        .effective_norm;
+    app.transport.step = 12;
+    let eff_at_12 = app
+        .workspace_view(&AudioTelemetry::default())
+        .cluster
+        .hub
+        .params
+        .iter()
+        .find(|p| p.param_id == ParamId(1))
+        .unwrap()
+        .effective_norm;
+    assert!(
+        eff_at_12 > eff_at_0 + 0.15,
+        "Time-varying Curve modulator updates live effective_norm ({eff_at_0} -> {eff_at_12})"
+    );
+
+    // Wrap into folded Poly group and trigger `t -> u` Audition while focused on `FoldedGroup`!
+    press_steps(&mut app, &["z", "p", "z", "z"]);
+    let gid = *app.project().graph.groups().keys().next().unwrap();
+    app.commit_center(master);
+    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+    press_steps(&mut app, &["t", "u"]);
+    let aud_plan = app
+        .compile_active_audition()
+        .unwrap()
+        .expect("FoldedGroup audition armed and compiled");
+    assert!(
+        app.project()
+            .graph
+            .group(gid)
+            .unwrap()
+            .members
+            .contains(&aud_plan.target),
+        "Audition on FoldedGroup targeted group member rather than Master hub"
+    );
+    assert!(app.compile_score().is_ok());
+}

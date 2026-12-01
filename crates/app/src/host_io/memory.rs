@@ -1,15 +1,17 @@
 //! Pure in-memory [`HostIo`] implementation (`MemoryHostIo`) for hermetic tests.
 
 use super::{
-    portable_bundle_impl, scan_preset_dir, AssetRootKind, GraphBundleReport, HostIo,
-    SampleCatalogEntry, SubgraphPresetEntry,
+    preset_search_roots, scan_preset_dir, AssetRootKind, GraphBundleReport, HostIo,
+    SampleCatalogEntry, SubgraphPresetEntry, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE,
 };
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
-use cadence_core::graph::Project;
+use cadence_core::graph::{
+    parse_project_json, serialize_project_json, NodeBody, NodeId, Project, MAX_PROJECT_BYTES,
+};
 use cadence_core::runtime::AudioInventory;
 use cadence_core::sampler::{
-    decode_sample_bytes, is_supported_sample_ext, SampleData, SampleLibrary,
+    decode_sample_bytes, is_supported_sample_ext, SampleData, SampleLibrary, MAX_SAMPLE_FILE_BYTES,
 };
 use cadence_core::store::DirEntryInfo;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -320,19 +322,9 @@ impl HostIo for MemoryHostIo {
             .expect("MemoryHostIo lock")
             .presets
             .clone();
-        if let Some(proj_dir) = project_path.and_then(Path::parent) {
-            scan_preset_dir(
-                self,
-                &proj_dir.join("presets"),
-                AssetRootKind::Project,
-                &mut out,
-            );
-        }
-        for dir in extra_dirs {
-            scan_preset_dir(self, dir, AssetRootKind::Factory, &mut out);
-        }
-        for raw in &config.preset_dirs {
-            scan_preset_dir(self, Path::new(raw), AssetRootKind::User, &mut out);
+        let mut visited_dirs = BTreeSet::new();
+        for (root_kind, dir) in preset_search_roots(extra_dirs, project_path, config, false) {
+            scan_preset_dir(self, &dir, root_kind, &mut visited_dirs, &mut out);
         }
         out
     }
@@ -352,21 +344,221 @@ impl HostIo for MemoryHostIo {
         }
         bail!("Virtual sample not found: {}", path.display())
     }
+    fn load_project_or_bundle(&self, path: &Path) -> Result<(Project, PathBuf)> {
+        let norm = self.canonicalize(path)?;
+        let is_bundle_dir = self.is_dir(&norm)
+            || (!self.is_file(&norm)
+                && norm
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(BUNDLE_EXTENSION)));
+        let project_path = if is_bundle_dir {
+            norm.join(BUNDLE_PROJECT_FILE)
+        } else {
+            norm
+        };
+        let bytes = self.read_bounded(&project_path, MAX_PROJECT_BYTES)?;
+        let project = parse_project_json(&bytes)?;
+        Ok((project, project_path))
+    }
+    fn bundle_project(
+        &self,
+        project: &Project,
+        asset_base: &Path,
+        library: &SampleLibrary,
+        resolved_samplers: &BTreeMap<NodeId, PathBuf>,
+        target_dir: &Path,
+    ) -> Result<(Project, GraphBundleReport)> {
+        project.validate()?;
+        let bundle_dir = self.canonicalize(target_dir)?;
+        self.create_dir_all(&bundle_dir)?;
+        let samples_dir = bundle_dir.join("samples");
+        let mut bundled = project.clone();
+        let mut used_names = BTreeSet::new();
+        let mut copied_by_src: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut missing_samples = Vec::new();
+        let mut samples_copied = 0usize;
+
+        for (&nid, node) in project.graph.nodes() {
+            let NodeBody::Sampler(sm) = &node.body else {
+                continue;
+            };
+            let Some(locator) = sm.path.as_deref() else {
+                continue;
+            };
+            let resolved = resolved_samplers
+                .get(&nid)
+                .filter(|p| self.is_file(p))
+                .cloned()
+                .or_else(|| library.resolve_path_with(locator, |p| self.is_file(p)))
+                .or_else(|| {
+                    let joined = asset_base.join(locator);
+                    self.is_file(&joined).then_some(joined)
+                })
+                .or_else(|| {
+                    let direct = Path::new(locator);
+                    self.is_file(direct).then(|| direct.to_path_buf())
+                });
+            let Some(src) = resolved.and_then(|p| self.canonicalize(&p).ok()) else {
+                missing_samples.push(locator.to_string());
+                continue;
+            };
+            let dest_name = if let Some(existing) = copied_by_src.get(&src) {
+                existing.clone()
+            } else {
+                self.create_dir_all(&samples_dir)?;
+                let name = unique_virtual_sample_name(&src, &mut used_names);
+                let dst = samples_dir.join(&name);
+                if dst != src {
+                    let payload = self.read_bounded(&src, MAX_SAMPLE_FILE_BYTES)?;
+                    self.write_atomic(&dst, MAX_SAMPLE_FILE_BYTES, &payload)?;
+                    if let Some(sample) = self
+                        .state
+                        .read()
+                        .expect("MemoryHostIo lock")
+                        .samples
+                        .get(&src)
+                        .cloned()
+                    {
+                        self.insert_sample(&dst, sample);
+                    }
+                }
+                samples_copied += 1;
+                copied_by_src.insert(src, name.clone());
+                name
+            };
+            if let Some(NodeBody::Sampler(sm_mut)) =
+                bundled.graph.node_mut(nid).map(|n| &mut n.body)
+            {
+                sm_mut.path = Some(format!("./samples/{dest_name}"));
+            }
+        }
+
+        let project_path = bundle_dir.join(BUNDLE_PROJECT_FILE);
+        let project_bytes = serialize_project_json(&bundled)?;
+        self.write_atomic(&project_path, MAX_PROJECT_BYTES, &project_bytes)?;
+        Ok((
+            bundled,
+            GraphBundleReport {
+                bundle_dir,
+                project_path,
+                samples_dir,
+                samples_copied,
+                missing_samples,
+            },
+        ))
+    }
     fn save_portable_bundle(
         &self,
         project: &Project,
         library: &SampleLibrary,
         target_dir: &Path,
     ) -> Result<GraphBundleReport> {
-        portable_bundle_impl(self, project, library, target_dir)
+        let asset_base = library
+            .project_directory()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.state.read().expect("MemoryHostIo lock").cwd.clone());
+        self.bundle_project(project, &asset_base, library, &BTreeMap::new(), target_dir)
+            .map(|(_, report)| report)
     }
     fn import_rbs(&self, path: &Path) -> Result<Project> {
-        let fs = self.state.read().expect("MemoryHostIo lock");
-        fs.rbs_fixtures
-            .get(&normalize_path(&fs.cwd, path))
-            .cloned()
-            .with_context(|| format!("Virtual .rbs fixture not found: {}", path.display()))
+        self.import_rbs_with_context(path, &[], &UserConfig::default())
+            .map(|(proj, _)| proj)
     }
+    fn import_rbs_with_context(
+        &self,
+        path: &Path,
+        extra_dirs: &[PathBuf],
+        config: &UserConfig,
+    ) -> Result<(Project, Option<String>)> {
+        let norm = self.canonicalize(path)?;
+        if let Some(fixture) = self
+            .state
+            .read()
+            .expect("MemoryHostIo lock")
+            .rbs_fixtures
+            .get(&norm)
+            .cloned()
+        {
+            return Ok((fixture, None));
+        }
+        #[cfg(feature = "rbs")]
+        {
+            let bytes = self
+                .read_bounded(&norm, cadence_formats::rbs::MAX_RBS_BYTES)
+                .with_context(|| format!("Virtual .rbs fixture not found: {}", path.display()))?;
+            let discovered = self.discover_subgraph_presets(extra_dirs, Some(&norm), config);
+            let catalog = cadence_formats::SubgraphPresetCatalog::from_presets(
+                discovered.into_iter().map(|entry| {
+                    let stem = entry
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&entry.name)
+                        .to_string();
+                    (stem, entry.preset)
+                }),
+            )?;
+            let fallback = norm
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("ReBirth Song");
+            let imported =
+                cadence_formats::import_bytes_with_presets("rbs", &bytes, fallback, &catalog)?;
+            Ok((imported.project, Some(imported.status_line)))
+        }
+        #[cfg(not(feature = "rbs"))]
+        {
+            let _ = (extra_dirs, config);
+            if self.is_file(&norm) {
+                bail!(
+                    "ReBirth .rbs support is disabled in this build (compile with --features rbs) for {}",
+                    path.display()
+                );
+            }
+            bail!("Virtual .rbs fixture not found: {}", path.display())
+        }
+    }
+}
+
+fn unique_virtual_sample_name(src: &Path, used: &mut BTreeSet<String>) -> String {
+    let raw = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample.wav");
+    let mut clean: String = raw
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                Some(ch)
+            } else if ch.is_whitespace() {
+                Some('_')
+            } else {
+                None
+            }
+        })
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') {
+        clean = format!("sample_{clean}");
+    }
+    if used.insert(clean.clone()) {
+        return clean;
+    }
+    let stem = Path::new(&clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample");
+    let ext = Path::new(&clean)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wav");
+    for n in 2..10_000 {
+        let candidate = format!("{stem}_{n}.{ext}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    clean
 }
 
 fn normalize_path(cwd: &Path, path: &Path) -> PathBuf {
