@@ -1,0 +1,342 @@
+//! Unified node & group audition compiler (`compile_audition_score`, `compile_audition_plan`)
+//! implementing `docs/spec/graph-model.md` §7.3:
+//! - `Section`: loops isolated 1-pass section slice (`EndRule::Loop`).
+//! - `Notes` / `Euclidean` / `Transform`: loops 1 pattern cycle through downstream synth/kit
+//!   or a clean synthesized default preview voice when unconnected.
+//! - `Curve` / `Macro`: loops section slice (injecting a modulated preview synth if silent).
+//! - `Dsp` / `Sampler` / `Effect` / `Bus` / `Group`: injects a steady gated reference note
+//!   (`C3 = MIDI 48`, or `root_midi` on `Sampler` / `Kit` pads) followed by clean release tail
+//!   drain steps (`EndRule::Stop`).
+
+use super::audition_routing::{
+    activate_all_control_modulators, clear_all_solos, estimate_release_tail_ms,
+    insert_default_preview_synth, insert_preview_synth_with_filter, install_isolated_section,
+    mute_unrelated_sources, prepare_grouped_audio_audition, prepare_stream_or_rig_audition,
+    strip_all_event_routes, unmute_and_ensure_master_path,
+};
+use super::bar_map::step_seconds_at_bpm;
+use super::compile::compile_graph_project;
+use super::events::event_node_period_steps;
+use crate::graph::{
+    CombineMode, GroupId, GroupScope, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort,
+    ParamId, PitchSpec, Project, WireCurve, WireId, WirePayload,
+};
+use crate::music::EndRule;
+use crate::score::ScoreWindow;
+use anyhow::{Context, Result};
+
+/// Reference synth pitch for `Dsp` / `Effect` / `Poly` audition (`C3 = MIDI 48`).
+pub const AUDITION_REFERENCE_MIDI: u8 = 48;
+/// Default steady sustain duration in 16th-note steps for reference note audition.
+pub const AUDITION_GATE_STEPS: f32 = 8.0;
+
+/// Isolated preview compilation result for any [`NodeId`] in a [`Project`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuditionPlan {
+    pub target: NodeId,
+    pub score: ScoreWindow,
+    pub gate_steps: f32,
+    pub release_tail_steps: u32,
+}
+
+/// Compile an isolated preview [`ScoreWindow`] for `target` in `project`.
+pub fn compile_audition_score(project: &Project, target: NodeId) -> Result<ScoreWindow> {
+    Ok(compile_audition_plan(project, target)?.score)
+}
+
+/// Compile an isolated preview [`ScoreWindow`] for a [`GroupId`] (`Poly`, `Kit`, or `Visual`).
+pub fn compile_group_audition_score(project: &Project, group_id: GroupId) -> Result<ScoreWindow> {
+    let grp = project
+        .graph
+        .group(group_id)
+        .with_context(|| format!("Group {group_id} does not exist"))?;
+    let target = match &grp.scope {
+        GroupScope::Kit { zones } => zones
+            .first()
+            .and_then(|z| z.nodes.first().copied())
+            .or_else(|| grp.members.first().copied()),
+        _ => grp.members.first().copied(),
+    }
+    .with_context(|| {
+        format!(
+            "Group '{}' ({group_id}) has no member nodes to audition",
+            grp.name
+        )
+    })?;
+    compile_audition_score(project, target)
+}
+
+/// Compile an [`AuditionPlan`] (including `gate_steps` and `release_tail_steps`) for `target`.
+pub fn compile_audition_plan(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+    let node = project
+        .graph
+        .node(target)
+        .with_context(|| format!("Audition target node {target} does not exist"))?;
+
+    match &node.body {
+        NodeBody::Section(_) => compile_section_audition(project, target),
+        NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_) => {
+            compile_events_audition(project, target)
+        }
+        NodeBody::Curve(_) | NodeBody::Macro(_) => compile_control_audition(project, target),
+        _ => compile_audio_node_audition(project, target),
+    }
+}
+
+fn compile_section_audition(project: &Project, section_id: NodeId) -> Result<AuditionPlan> {
+    let mut aud = project.clone();
+    aud.start_section = section_id;
+    aud.meta.end_rule = EndRule::Loop;
+    if let Some(sec) = aud.graph.nodes.get_mut(&section_id) {
+        sec.muted = false;
+    }
+    let score_wires: Vec<WireId> = aud
+        .graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            (w.from == (section_id, OutPort::Out) && w.to.1 == InPort::ScoreIn).then_some(wid)
+        })
+        .collect();
+    for wid in score_wires {
+        aud.graph.disconnect_wire(wid);
+    }
+    let score = compile_graph_project(&aud)?;
+    Ok(AuditionPlan {
+        target: section_id,
+        score,
+        gate_steps: 0.0,
+        release_tail_steps: 0,
+    })
+}
+
+fn compile_events_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+    let mut aud = project.clone();
+    clear_all_solos(&mut aud.graph);
+    if let Some(n) = aud.graph.nodes.get_mut(&target) {
+        n.muted = false;
+    }
+
+    let resolved = project.resolve_section(project.start_section).ok();
+    let spb = resolved
+        .as_ref()
+        .map_or(project.meta.time_signature, |r| r.time_signature)
+        .steps_per_bar()
+        .max(1);
+    let period = event_node_period_steps(&aud.graph, target)?.max(1.0);
+    let bars = ((period / (spb as f64)).ceil() as u16).clamp(1, 64);
+
+    let aud_sec = install_isolated_section(&mut aud, resolved.as_ref(), bars, EndRule::Loop)?;
+    aud.graph.connect_wire(
+        (aud_sec, OutPort::Activate),
+        (target, InPort::ScoreActivate),
+        WirePayload::Activate,
+    )?;
+    activate_all_control_modulators(&mut aud.graph, aud_sec)?;
+
+    let master_id = aud
+        .graph
+        .master_bus_id()
+        .context("Project missing Master bus")?;
+
+    let downstream_targets: Vec<NodeId> = aud
+        .graph
+        .wires()
+        .values()
+        .filter(|w| {
+            !w.muted
+                && w.from == (target, OutPort::Out)
+                && matches!(w.to.1, InPort::PitchCv | InPort::TrigIn)
+        })
+        .map(|w| w.to.0)
+        .collect();
+
+    if downstream_targets.is_empty() {
+        let preview_vco = insert_default_preview_synth(&mut aud.graph, master_id)?;
+        aud.graph.connect_wire(
+            (target, OutPort::Out),
+            (preview_vco, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )?;
+    } else {
+        for dst in downstream_targets {
+            unmute_and_ensure_master_path(&mut aud.graph, dst, master_id)?;
+        }
+    }
+
+    let score = compile_graph_project(&aud)?;
+    Ok(AuditionPlan {
+        target,
+        score,
+        gate_steps: 0.0,
+        release_tail_steps: 0,
+    })
+}
+
+fn compile_control_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+    let mut aud = project.clone();
+    clear_all_solos(&mut aud.graph);
+    if let Some(n) = aud.graph.nodes.get_mut(&target) {
+        n.muted = false;
+    }
+    aud.meta.end_rule = EndRule::Loop;
+    let score_wires: Vec<WireId> = aud
+        .graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| (w.to.1 == InPort::ScoreIn).then_some(wid))
+        .collect();
+    for wid in score_wires {
+        aud.graph.disconnect_wire(wid);
+    }
+
+    let has_active_events = aud.graph.wires().values().any(|w| {
+        !w.muted
+            && w.from == (aud.start_section, OutPort::Activate)
+            && aud.graph.node(w.to.0).is_some_and(|n| {
+                matches!(
+                    n.body,
+                    NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_)
+                )
+            })
+    });
+
+    if !has_active_events {
+        let master_id = aud
+            .graph
+            .master_bus_id()
+            .context("Project missing Master bus")?;
+        let (vco_id, flt_id) = insert_preview_synth_with_filter(&mut aud.graph, master_id)?;
+        let notes_id = aud.graph.insert_node(
+            "Audition Notes",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: (0..4)
+                    .map(|i| NoteSpan {
+                        gate: 3.0,
+                        velocity: 0.85,
+                        ..NoteSpan::new(i * 4, PitchSpec::Midi(AUDITION_REFERENCE_MIDI))
+                    })
+                    .collect(),
+            }),
+        )?;
+        let start_sec = aud.start_section;
+        aud.graph.connect_wire(
+            (start_sec, OutPort::Activate),
+            (notes_id, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )?;
+        aud.graph.connect_wire(
+            (notes_id, OutPort::Out),
+            (vco_id, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )?;
+        let _ = aud.graph.connect_wire(
+            (target, OutPort::Out),
+            (flt_id, InPort::Param(ParamId(1))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.45,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        );
+    }
+    activate_all_control_modulators(&mut aud.graph, aud.start_section)?;
+
+    let score = compile_graph_project(&aud)?;
+    Ok(AuditionPlan {
+        target,
+        score,
+        gate_steps: 0.0,
+        release_tail_steps: 0,
+    })
+}
+
+fn compile_audio_node_audition(project: &Project, target: NodeId) -> Result<AuditionPlan> {
+    let mut aud = project.clone();
+    clear_all_solos(&mut aud.graph);
+    strip_all_event_routes(&mut aud.graph);
+    if let Some(n) = aud.graph.nodes.get_mut(&target) {
+        n.muted = false;
+    }
+
+    let master_id = aud
+        .graph
+        .master_bus_id()
+        .context("Project missing Master bus")?;
+    let resolved = project.resolve_section(project.start_section).ok();
+    let bpm = resolved
+        .as_ref()
+        .map_or(project.meta.bpm, |r| r.bpm)
+        .clamp(20.0, 300.0);
+    let spb = resolved
+        .as_ref()
+        .map_or(project.meta.time_signature, |r| r.time_signature)
+        .steps_per_bar()
+        .max(1);
+
+    let target_group = aud
+        .graph
+        .node(target)
+        .and_then(|n| n.group)
+        .and_then(|gid| aud.graph.group(gid).cloned());
+
+    let (ref_midi, trig_targets) = if let Some(grp) =
+        target_group.filter(|g| matches!(g.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. }))
+    {
+        prepare_grouped_audio_audition(&mut aud.graph, target, &grp, master_id)?
+    } else {
+        prepare_stream_or_rig_audition(&mut aud.graph, target, master_id)?
+    };
+
+    // Mute any other unrelated ungated continuous oscillators so only the auditioned path sounds.
+    mute_unrelated_sources(&mut aud.graph, target, &trig_targets);
+
+    let tail_ms = estimate_release_tail_ms(&aud.graph);
+    let step_ms = (step_seconds_at_bpm(bpm) * 1_000.0).max(10.0);
+    let release_tail_steps = ((tail_ms / step_ms).ceil() as u32).clamp(8, 64);
+    let needed_steps = (AUDITION_GATE_STEPS.ceil() as u32) + release_tail_steps;
+    let bars = needed_steps.div_ceil(spb as u32).clamp(1, 64) as u16;
+    let total_steps = u32::from(bars) * (spb as u32);
+    let actual_tail_steps = total_steps.saturating_sub(AUDITION_GATE_STEPS.ceil() as u32);
+
+    let aud_sec = install_isolated_section(&mut aud, resolved.as_ref(), bars, EndRule::Stop)?;
+    activate_all_control_modulators(&mut aud.graph, aud_sec)?;
+
+    if !trig_targets.is_empty() {
+        let notes_id = aud.graph.insert_node(
+            "Audition Gate",
+            NodeBody::Notes(NotesSpec {
+                length_steps: total_steps.min(512) as u16,
+                step_div: 4,
+                events: vec![NoteSpan {
+                    gate: AUDITION_GATE_STEPS,
+                    velocity: 0.85,
+                    ..NoteSpan::new(0, PitchSpec::Midi(ref_midi))
+                }],
+            }),
+        )?;
+        aud.graph.connect_wire(
+            (aud_sec, OutPort::Activate),
+            (notes_id, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )?;
+        for (dst_nid, dst_port) in trig_targets {
+            let _ = aud.graph.connect_wire(
+                (notes_id, OutPort::Out),
+                (dst_nid, dst_port),
+                WirePayload::signal_default(),
+            );
+        }
+    }
+
+    let score = compile_graph_project(&aud)?;
+    Ok(AuditionPlan {
+        target,
+        score,
+        gate_steps: AUDITION_GATE_STEPS,
+        release_tail_steps: actual_tail_steps,
+    })
+}

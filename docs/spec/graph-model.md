@@ -172,6 +172,7 @@ pub struct ParamSpec {
 
 pub enum ValueScale {
     Linear    { min: f32, max: f32, step: f32, unit: &'static str },
+    Log       { min: f32, max: f32, unit: &'static str }, // Composes dsp::math::{log_to_norm, norm_to_log}
     LogHz     { min_hz: f32, max_hz: f32 },
     DbFader,                    // Composes dsp::gain::{norm_to_channel_gain, nudge_channel_gain_db}
     DbLinear  { min_db: f32, max_db: f32, step_db: f32 },

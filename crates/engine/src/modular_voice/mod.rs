@@ -223,6 +223,7 @@ pub struct ModularVoice {
     sampler_only: bool,
     sampler_only_one_shot: bool,
     any_sampler_has_trig_in: bool,
+    resonator_only: bool,
 
     // Compiled flat DAG snapshot (zero heap pointers).
     ops: [CompiledOp; MAX_MODULES_PER_ZONE],
@@ -292,6 +293,7 @@ impl ModularVoice {
             sampler_only: false,
             sampler_only_one_shot: false,
             any_sampler_has_trig_in: false,
+            resonator_only: false,
             ops: [EMPTY_OP; MAX_MODULES_PER_ZONE],
             op_count: 0,
             cables: [EMPTY_CABLE; MAX_CABLES_PER_ZONE],
@@ -826,6 +828,7 @@ impl ModularVoice {
                 phase_reset: self.voice_settings.phase_reset,
                 eff_retarget,
                 eff_legato,
+                has_in: slot_has_in_port(ops, cables, s, InPort::In),
                 has_fm_in: slot_has_in_port(ops, cables, s, InPort::FmIn),
                 has_trig_in: slot_has_in_port(ops, cables, s, InPort::TrigIn),
                 has_cv: slot_has_in_port(ops, cables, s, InPort::Cv),
@@ -834,6 +837,8 @@ impl ModularVoice {
             self.nodes[s].on_trigger(&tctx, &mut tstate);
         }
         self.has_resonator = tstate.next_res_bank > 0;
+        self.resonator_only =
+            self.has_resonator && !has_non_sampler_source && self.sampler_slot_count == 0;
         let max_tail_res_decay_ms = if self.has_resonator {
             let use_post_gate_only = self.lifetime_env_count > 0
                 && !(self.sampler_only && !self.any_sampler_has_trig_in)
@@ -843,6 +848,52 @@ impl ModularVoice {
             0.0
         };
         self.tail_frames = self.compute_tail_frames(max_tail_res_decay_ms);
+    }
+
+    /// Update monophonic/continuous voice pitch (`PortMask::PitchOnly`) without retriggering
+    /// envelopes, sampler cursors, or resonator strike exciters. Zero heap allocations.
+    #[inline]
+    pub fn set_pitch_only(&mut self, midi: u8, glide_override_ms: Option<f32>) {
+        if !self.active || self.voice_settings.pitch_tracking == PitchTracking::Fixed {
+            return;
+        }
+        if let Some(gms) = glide_override_ms {
+            if self.voice_settings.glide_ms <= 0.0 && gms.is_finite() && gms > 0.0 {
+                self.voice_settings.glide_ms = gms.min(VoiceSettings::MAX_GLIDE_MS);
+                self.sync_glide_coeff();
+            }
+        }
+        let target = f64::from(midi.min(127));
+        self.target_note_pitch = target;
+        if self.voice_settings.glide_ms <= 0.0 {
+            self.note_pitch = target;
+        }
+    }
+
+    /// Re-fire onset envelopes, sampler cursors, and internal resonator strike exciters
+    /// (`PortMask::TrigOnly`) without overwriting `note_pitch` or `target_note_pitch`.
+    pub fn trigger_gate_only(&mut self, velocity: f32, gate_frames: Option<u32>, seed: u32) {
+        if !self.active {
+            return;
+        }
+        let vel = sanitize_sample(velocity).clamp(0.0, 1.0);
+        self.target_velocity = f64::from(vel);
+        self.velocity = self.target_velocity;
+        self.released = false;
+        self.age = 0;
+        self.gate_frames = gate_frames;
+        self.tail_elapsed_frames = 0;
+        self.fallback_env = 1.0;
+        self.fallback_releasing = false;
+        let sr = self.sample_rate;
+        let base_seed = seed.max(1);
+        for (idx, node) in self.nodes[..self.op_count].iter_mut().enumerate() {
+            node.on_gate_retrig(sr, vel, base_seed.wrapping_add(idx as u32));
+        }
+        if self.has_resonator {
+            let max_dec = self.max_tail_resonator_decay_ms(false);
+            self.tail_frames = self.compute_tail_frames(max_dec);
+        }
     }
 
     /// Retarget an active voice cleanly in-place (preserving glide, phases, filter
@@ -955,7 +1006,7 @@ impl ModularVoice {
             return;
         }
         self.released = true;
-        if !has_lifetime_envs {
+        if !has_lifetime_envs && !self.resonator_only {
             self.fallback_releasing = true;
         }
         for node in &mut self.nodes[..self.op_count] {
@@ -1085,7 +1136,11 @@ impl ModularVoice {
             velocity: self.velocity,
             zone_pan: self.zone_pan,
             control_tick,
-            use_fallback_gate: self.lifetime_env_count == 0 && !self.sampler_only,
+            use_fallback_gate: if self.resonator_only {
+                self.fallback_releasing
+            } else {
+                self.lifetime_env_count == 0 && !self.sampler_only
+            },
             fallback_env: self.fallback_env,
             bank,
             preview,
@@ -1213,7 +1268,7 @@ impl ModularVoice {
 
     #[inline]
     fn max_tail_resonator_decay_ms(&self, use_post_gate_only: bool) -> f64 {
-        if self.lifetime_env_count == 0 && !self.sampler_only {
+        if self.lifetime_env_count == 0 && !self.sampler_only && !self.resonator_only {
             // Fallback gate attenuates `Out` directly; no resonator sits post-gate.
             return 0.0;
         }
@@ -1278,6 +1333,8 @@ impl ModularVoice {
             } else {
                 samplers_done
             }
+        } else if self.resonator_only {
+            !self.fallback_releasing || self.fallback_env <= TAIL_SILENCE_FLOOR_F64
         } else {
             self.fallback_releasing && self.fallback_env <= TAIL_SILENCE_FLOOR_F64
         };
@@ -1307,7 +1364,7 @@ impl ModularVoice {
 
     #[inline]
     fn tails_quiet(&self, envs_done: bool) -> bool {
-        if self.lifetime_env_count == 0 && !self.sampler_only {
+        if self.lifetime_env_count == 0 && !self.sampler_only && !self.resonator_only {
             let out_idx = usize::from(self.out_slot).min(self.op_count.saturating_sub(1));
             return self
                 .nodes

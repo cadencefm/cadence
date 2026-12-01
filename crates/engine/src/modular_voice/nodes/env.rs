@@ -127,6 +127,14 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
+    fn on_gate_retrig(&mut self, sample_rate: f64, _vel: f32, _seed: u32) {
+        if !self.has_trig_in {
+            self.current = self.target;
+            self.env.retrigger(sample_rate, self.target.to_dsp_params());
+        }
+    }
+
+    #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
         smooth_step_f32(&mut self.current.sustain, self.target.sustain, s32);

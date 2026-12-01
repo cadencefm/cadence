@@ -628,6 +628,10 @@ impl Engine {
                         seed,
                         mod_pos: None,
                         locks: &[],
+                        port_mask: cadence_core::score::PortMask::PitchAndTrig,
+                        slide: false,
+                        continuous_gate: false,
+                        poly_cap: None,
                     },
                 );
             }

@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 
 const SAMPLER_FRAME_HORIZON: f32 = 1_000_000.0;
 
+const fn log_scale(min: f32, max: f32, unit: &'static str) -> ValueScale {
+    ValueScale::Log { min, max, unit }
+}
+
 fn default_one() -> f32 {
     1.0
 }
@@ -215,8 +219,8 @@ param_table!(
             1,
             A,
             "Attack",
-            lin(0.1, 10_000.0, 5.0, "ms"),
-            3.9 / 9_999.9,
+            log_scale(0.1, 10_000.0, "ms"),
+            0.320_412,
             OnTrigger
         ),
         (2, O, "Hold", lin(0.0, 500.0, 5.0, "ms"), 0.0, OnTrigger),
@@ -224,8 +228,8 @@ param_table!(
             3,
             D,
             "Decay",
-            lin(1.0, 20_000.0, 10.0, "ms"),
-            249.0 / 19_999.0,
+            log_scale(1.0, 20_000.0, "ms"),
+            0.557_526_9,
             OnTrigger
         ),
         (4, S, "Sustain", PCT, 0.7, Continuous),
@@ -233,8 +237,8 @@ param_table!(
             5,
             R,
             "Release",
-            lin(1.0, 20_000.0, 10.0, "ms"),
-            179.0 / 19_999.0,
+            log_scale(1.0, 20_000.0, "ms"),
+            0.524_356_4,
             OnTrigger
         ),
         (
@@ -398,8 +402,8 @@ param_table!(
             6,
             D,
             "Decay",
-            lin(RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS, 25.0, "ms"),
-            (900.0 - RESONATOR_MIN_DECAY_MS) / (RESONATOR_MAX_DECAY_MS - RESONATOR_MIN_DECAY_MS),
+            log_scale(RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS, "ms"),
+            0.652_054_2,
             Continuous
         ),
         (7, B, "Brightness", PCT, 0.65, Continuous),

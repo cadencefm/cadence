@@ -7,9 +7,69 @@ use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
 
 pub use crate::material::MAX_INSTRUMENTS;
 pub const MAX_BARS: usize = crate::material::MAX_BARS;
+
+/// Sentinel `ScoreEvent::inst_idx` for pure sidechain-ducking trigger events (`Events -> SidechainTrig`)
+/// that pulse `MixerEngine` duck envelopes via `lane_id` without spawning an audio voice.
+pub const SIDECHAIN_ONLY_INST: u8 = u8::MAX;
+
+const LOCK_COUNT_MASK: u16 = 0x003F;
+const PORT_MASK_SHIFT: u16 = 6;
+const PORT_MASK_BITS: u16 = 0b11;
+const SLIDE_BIT: u16 = 1 << 8;
+const CONTINUOUS_GATE_BIT: u16 = 1 << 9;
+const POLY_CAP_SHIFT: u16 = 10;
+const POLY_CAP_MASK: u16 = 0x003F;
+
+/// Zero-allocation cross-port dispatch mask on [`ScoreEvent`] controlling whether an event
+/// updates voice pitch (`PitchCv`), fires onset envelopes/exciters (`TrigIn`), or both.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PortMask {
+    /// Standard note hit: updates voice pitch AND triggers onset envelopes/gates.
+    #[default]
+    PitchAndTrig,
+    /// Updates monophonic/continuous module pitch (`PitchCv`) without retriggering envelopes or exciters.
+    PitchOnly,
+    /// Fires trigger/gate (`TrigIn`) at the current latched monophonic pitch without overwriting pitch.
+    TrigOnly,
+}
+
+impl PortMask {
+    /// Deterministic intra-step ordering rank so simultaneous `PitchOnly` events update pitch
+    /// immediately before a co-timed `TrigOnly` event strikes at the new pitch.
+    #[inline]
+    pub const fn order_rank(self) -> u8 {
+        match self {
+            Self::PitchOnly => 0,
+            Self::PitchAndTrig => 1,
+            Self::TrigOnly => 2,
+        }
+    }
+
+    #[inline]
+    const fn to_bits(self) -> u16 {
+        match self {
+            Self::PitchAndTrig => 0,
+            Self::PitchOnly => 1,
+            Self::TrigOnly => 2,
+        }
+    }
+
+    #[inline]
+    const fn from_bits(bits: u16) -> Self {
+        match bits & PORT_MASK_BITS {
+            1 => Self::PitchOnly,
+            2 => Self::TrigOnly,
+            _ => Self::PitchAndTrig,
+        }
+    }
+}
 
 /// Transport step window covered by a live ring score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,8 +164,84 @@ pub struct ScoreEvent {
 }
 
 impl ScoreEvent {
+    #[inline]
     pub fn chord_tones(&self) -> &[ResolvedChordTone] {
-        &self.chord[..usize::from(self.chord_len)]
+        &self.chord[..usize::from(self.chord_len).min(MAX_CHORD_TONES)]
+    }
+
+    /// Number of per-hit [`ParamLock`]s attached to this event (`0..=63`).
+    #[inline]
+    pub const fn lock_count(&self) -> usize {
+        (self.lock_len & LOCK_COUNT_MASK) as usize
+    }
+
+    /// Cross-port dispatch mode (`PitchAndTrig` by default).
+    #[inline]
+    pub const fn port_mask(&self) -> PortMask {
+        PortMask::from_bits(self.lock_len >> PORT_MASK_SHIFT)
+    }
+
+    /// Return a copy of this event with `mask` encoded into its zero-allocation metadata header.
+    #[inline]
+    pub const fn with_port_mask(mut self, mask: PortMask) -> Self {
+        self.lock_len = (self.lock_len & !(PORT_MASK_BITS << PORT_MASK_SHIFT))
+            | (mask.to_bits() << PORT_MASK_SHIFT);
+        self
+    }
+
+    /// Whether legato/portamento slide is requested on this note hit.
+    #[inline]
+    pub const fn slide(&self) -> bool {
+        (self.lock_len & SLIDE_BIT) != 0
+    }
+
+    #[inline]
+    pub const fn with_slide(mut self, slide: bool) -> Self {
+        if slide {
+            self.lock_len |= SLIDE_BIT;
+        } else {
+            self.lock_len &= !SLIDE_BIT;
+        }
+        self
+    }
+
+    /// Whether this event opens an indefinite continuous drone sustain (`gate_frames = None`).
+    #[inline]
+    pub const fn continuous_gate(&self) -> bool {
+        (self.lock_len & CONTINUOUS_GATE_BIT) != 0
+    }
+
+    #[inline]
+    pub const fn with_continuous_gate(mut self, continuous: bool) -> Self {
+        if continuous {
+            self.lock_len |= CONTINUOUS_GATE_BIT;
+        } else {
+            self.lock_len &= !CONTINUOUS_GATE_BIT;
+        }
+        self
+    }
+
+    /// Optional per-group polyphony cap (`1..=32`, or `None` when uncapped).
+    #[inline]
+    pub const fn poly_voice_cap(&self) -> Option<u8> {
+        let cap = ((self.lock_len >> POLY_CAP_SHIFT) & POLY_CAP_MASK) as u8;
+        if cap == 0 {
+            None
+        } else {
+            Some(cap)
+        }
+    }
+
+    #[inline]
+    pub const fn with_poly_voice_cap(mut self, cap: Option<u8>) -> Self {
+        let bits = match cap {
+            Some(c) if c <= 63 => c as u16,
+            Some(_) => 63,
+            None => 0,
+        };
+        self.lock_len =
+            (self.lock_len & !(POLY_CAP_MASK << POLY_CAP_SHIFT)) | (bits << POLY_CAP_SHIFT);
+        self
     }
 }
 
@@ -244,8 +380,8 @@ impl ScoreWindow {
     #[inline]
     pub fn event_locks(&self, event: &ScoreEvent) -> &[ParamLock] {
         let start = event.lock_start as usize;
-        let end = start + usize::from(event.lock_len);
-        &self.locks[start..end]
+        let end = (start + event.lock_count()).min(self.locks.len());
+        &self.locks[start.min(end)..end]
     }
 
     /// Find an effect device on any mixer channel or Master by its stable ID.

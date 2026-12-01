@@ -1,0 +1,902 @@
+//! Comprehensive unit tests for `cadence_core::eval`: `ValueScale::Log`, `walk_score`,
+//! mixed-meter `BarMap`, all 16 `TransformOp`s, `Macro` + `WireParam`, cross-port `PortMask`,
+//! parallel `Limiter` PDC, sidechain ducking, and `compile_audition_score`.
+
+use super::*;
+use crate::dsp::limiter_lookahead_frames;
+use crate::graph::{
+    ArpMode, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
+    EuclidSpec, GroupScope, InPort, KitZoneSpec, MacroSpec, NodeBody, NoteSpan, NotesSpec, OutPort,
+    ParamId, ParamTarget, PitchSpec, Project, ScaleSpec, ScoreEdge, SectionDelta, SectionSpec,
+    SegmentShape, TransformOp, TransposeMode, ValueScale, WireCurve, WirePayload,
+    WIRE_PARAM_AMOUNT,
+};
+use crate::mixer::{CompressorPatch, LimiterPatch, ReverbPatch};
+use crate::music::{EndRule, TimeSignature};
+use crate::rack::{EnvModule, LfoModule, LfoShape, ResonatorModule, SamplerModule, VcoModule};
+use crate::score::{PortMask, SIDECHAIN_ONLY_INST};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[test]
+fn value_scale_log_roundtrips_and_covers_all_wide_range_tapers() {
+    let sc = ValueScale::Log {
+        min: 1.0,
+        max: 1_000.0,
+        unit: "ms",
+    };
+    assert!((sc.denormalize(0.0) - 1.0).abs() < 1e-4);
+    assert!((sc.denormalize(0.5) - 31.622_776).abs() < 1e-3);
+    assert!((sc.denormalize(1.0) - 1_000.0).abs() < 1e-3);
+    assert!((sc.normalize(31.622_776) - 0.5).abs() < 1e-4);
+    let parsed = sc.parse("100 ms").unwrap();
+    assert!((sc.denormalize(parsed) - 100.0).abs() < 1e-2);
+    assert!(sc.nudge(0.5, 1, false) > 0.5);
+    assert!(sc.format(0.5).ends_with("ms"));
+
+    // Verify all 9 required wide-range non-Hz tapers use `ValueScale::Log`.
+    let bodies_and_params: &[(NodeBody, &[u16])] = &[
+        (NodeBody::Env(EnvModule::default()), &[1, 3, 5]),
+        (NodeBody::Resonator(ResonatorModule::default()), &[6]),
+        (NodeBody::Eq(Default::default()), &[4]),
+        (NodeBody::Compressor(CompressorPatch::default()), &[1, 2, 3]),
+        (NodeBody::Limiter(LimiterPatch::default()), &[2]),
+    ];
+    for (body, pids) in bodies_and_params {
+        for &pid in *pids {
+            let spec = body.param_spec(ParamId(pid)).expect("param spec exists");
+            assert!(
+                matches!(spec.scale, ValueScale::Log { .. }),
+                "{} param {:?} should use ValueScale::Log, got {:?}",
+                body.kind_label(),
+                spec.name,
+                spec.scale
+            );
+        }
+    }
+}
+
+#[test]
+fn walk_score_handles_mixed_meter_volta_loopback_pickup_and_deltas() {
+    let mut proj = Project::new("Mixed Volta");
+    let sec_a = proj.start_section;
+
+    let n_base = proj
+        .graph
+        .insert_node("Base Riff", NodeBody::Notes(NotesSpec::default()))
+        .unwrap();
+    let n_alt = proj
+        .graph
+        .insert_node("Alt Riff", NodeBody::Notes(NotesSpec::default()))
+        .unwrap();
+    let n_extra = proj
+        .graph
+        .insert_node("Extra Perc", NodeBody::Euclidean(EuclidSpec::default()))
+        .unwrap();
+    let macro_id = proj
+        .graph
+        .insert_node(
+            "Tone Macro",
+            NodeBody::Macro(MacroSpec {
+                value: 0.2,
+                bipolar: false,
+            }),
+        )
+        .unwrap();
+
+    // Section A: 2 bars of 4/4 @ 120 BPM, activates n_base + n_extra.
+    if let Some(NodeBody::Section(s)) = proj.graph.nodes.get_mut(&sec_a).map(|n| &mut n.body) {
+        s.bars = 2;
+        s.bpm = Some(120.0);
+        s.time_signature = Some(TimeSignature::COMMON);
+    }
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Activate),
+            (n_base, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Activate),
+            (n_extra, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+
+    // Ending 1 (pass 1): 1 bar of 7/8 (14 sixteenth steps) @ 140 BPM, inherits A with Swap + Suppress + Pin,
+    // loops back to A once (`LoopBack { repeats: 1 }`) with a 2-step pickup!
+    let ts_7_8 = TimeSignature {
+        numerator: 7,
+        denominator: 8,
+    };
+    let end_1 = proj
+        .graph
+        .insert_node(
+            "Volta 1",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                bpm: Some(140.0),
+                time_signature: Some(ts_7_8),
+                scale: None,
+                swing: Some(0.12),
+                base_section: Some(sec_a),
+                deltas: vec![
+                    SectionDelta::Swap {
+                        inherited: n_base,
+                        replacement: n_alt,
+                    },
+                    SectionDelta::Suppress { node: n_extra },
+                    SectionDelta::Pin {
+                        target: ParamTarget::node(macro_id, ParamId(0)),
+                        norm: 0.85,
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    // Ending 2 (pass 2): 1 bar of 3/4 (12 sixteenth steps) @ 96 BPM with 2-step anacrusis pickup.
+    let ts_3_4 = TimeSignature {
+        numerator: 3,
+        denominator: 4,
+    };
+    let end_2 = proj
+        .graph
+        .insert_node(
+            "Volta 2",
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                bpm: Some(96.0),
+                time_signature: Some(ts_3_4),
+                scale: Some(ScaleSpec::major(62)),
+                swing: None,
+                base_section: Some(sec_a),
+                deltas: Vec::new(),
+            }),
+        )
+        .unwrap();
+
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (end_1, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::volta(1)),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (end_2, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::volta(2).with_pickup(2)),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (end_1, OutPort::Out),
+            (sec_a, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::loop_back(1)),
+        )
+        .unwrap();
+
+    let tl = walk_score(&proj).unwrap();
+    // Unrolled order: A(pass 1/2, 2 bars=32 steps) -> End1(1/1, 1 bar=14 steps) -> A(pass 2/2, 2 bars=32 steps) -> End2(1/1, 1 bar=12 steps).
+    assert_eq!(tl.spans.len(), 4);
+    assert_eq!(tl.total_bars, 6);
+    assert_eq!(tl.total_steps, 32 + 14 + 32 + 12);
+
+    assert_eq!(
+        (
+            tl.spans[0].section_id,
+            tl.spans[0].pass_index,
+            tl.spans[0].pass_total
+        ),
+        (sec_a, 1, 2)
+    );
+    assert_eq!(
+        (
+            tl.spans[1].section_id,
+            tl.spans[1].start_step,
+            tl.spans[1].end_step
+        ),
+        (end_1, 32, 46)
+    );
+    assert!(tl.spans[1].active_nodes.contains(&n_alt));
+    assert!(!tl.spans[1].active_nodes.contains(&n_base));
+    assert!(!tl.spans[1].active_nodes.contains(&n_extra));
+    assert_eq!(
+        tl.spans[1]
+            .pins
+            .get(&ParamTarget::node(macro_id, ParamId(0)))
+            .copied(),
+        Some(0.85)
+    );
+
+    assert_eq!((tl.spans[2].section_id, tl.spans[2].pass_index), (sec_a, 2));
+    assert_eq!(
+        (
+            tl.spans[3].section_id,
+            tl.spans[3].start_step,
+            tl.spans[3].active_start_step
+        ),
+        (end_2, 78, 76)
+    );
+
+    // Verify BarMap round-trips across mixed meters & tempos.
+    let sr = 48_000;
+    for step_int in [0_u64, 15, 32, 45, 60, 78, 89] {
+        let (b, bt, st) = tl.bar_map.step_to_bar_beat_step(step_int);
+        let back = tl.bar_map.bar_beat_step_to_step(b, bt, st as f64);
+        assert!((back - (step_int as f64)).abs() < 1e-6);
+        let step = step_int as f64 + 0.25;
+        let f = tl.bar_map.step_to_frame(step, sr);
+        let f_step = tl.bar_map.frame_to_step(f, sr);
+        assert!((f_step - step).abs() < 0.02);
+    }
+}
+
+#[test]
+fn all_sixteen_transform_operators_evaluate_deterministically() {
+    let mut proj = Project::new("Transform Algebra");
+    let scale = ScaleSpec::minor(60);
+
+    let main_notes = proj
+        .graph
+        .insert_node(
+            "Main",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 8,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        step: 0,
+                        micro: 10,
+                        gate: 2.0,
+                        pitch: PitchSpec::Degree {
+                            degree: 1,
+                            accidental: 0,
+                            octave: 0,
+                            chord: ChordVoicing::Triad,
+                        },
+                        velocity: 0.8,
+                        probability: 1.0,
+                        ratchet: 1,
+                        slide: false,
+                        locks: Vec::new(),
+                    },
+                    NoteSpan {
+                        step: 4,
+                        micro: 0,
+                        gate: 1.0,
+                        pitch: PitchSpec::Degree {
+                            degree: 3,
+                            accidental: 0,
+                            octave: 0,
+                            chord: ChordVoicing::Single,
+                        },
+                        velocity: 0.6,
+                        probability: 1.0,
+                        ratchet: 2,
+                        slide: true,
+                        locks: Vec::new(),
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    let side_gate = proj
+        .graph
+        .insert_node(
+            "Mask Gate",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 2,
+                steps: 8,
+                rotate: 0,
+                pitch: PitchSpec::Trigger,
+                velocity: 1.0,
+                accent: 0.0,
+                gate: 2.0,
+            }),
+        )
+        .unwrap();
+
+    let prog_curve = proj
+        .graph
+        .insert_node(
+            "Harmony",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 8,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Degrees,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.0,
+                        shape: SegmentShape::Hold,
+                    },
+                    CurvePoint {
+                        step_pos: 4.0,
+                        value: 4.0,
+                        shape: SegmentShape::Hold,
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    let shape_curve = proj
+        .graph
+        .insert_node(
+            "Shape Curve",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 8,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![CurvePoint {
+                    step_pos: 0.0,
+                    value: 0.5,
+                    shape: SegmentShape::Hold,
+                }],
+            }),
+        )
+        .unwrap();
+
+    let env = EventEvalEnv {
+        section_start_song_step: 0.0,
+        bpm: 120.0,
+        scale: &scale,
+        section_swing: 0.0,
+        harmony_source: None,
+        pins: None,
+        live: None,
+        active_nodes: None,
+        section_bound_nodes: None,
+        solo_nodes: None,
+        unmute_node: None,
+        ancestor_activated: false,
+    };
+
+    // Exercise every single one of the 16 TransformOp variants!
+    let unary_ops = vec![
+        TransformOp::Transpose {
+            mode: TransposeMode::Semitones,
+            amount: 5,
+        },
+        TransformOp::Fold {
+            low_midi: 60,
+            high_midi: 67,
+        },
+        TransformOp::Arp {
+            mode: ArpMode::Up,
+            rate_div: 8,
+            octaves: 2,
+            gate: 0.75,
+        },
+        TransformOp::Velocity { scale: 0.75 },
+        TransformOp::TimeScale { num: 2, den: 1 },
+        TransformOp::Swing { amount: 0.2 },
+        TransformOp::Rotate { steps: 2 },
+        TransformOp::Reverse,
+        TransformOp::Ratchet {
+            count: 3,
+            decay: -0.5,
+        },
+        TransformOp::Degrade {
+            prob: 0.35,
+            seed: 42,
+        },
+        TransformOp::Every {
+            period: 2,
+            cycle_hit: 2,
+            op: Box::new(TransformOp::Transpose {
+                mode: TransposeMode::Degrees,
+                amount: 2,
+            }),
+        },
+    ];
+
+    for (idx, op) in unary_ops.into_iter().enumerate() {
+        let tid = proj
+            .graph
+            .insert_node(format!("Unary {idx}"), NodeBody::Transform(op.clone()))
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (main_notes, OutPort::Out),
+                (tid, InPort::MainIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        let evs_a = evaluate_events_window(&proj.graph, tid, &env, 0.0, 16.0).unwrap();
+        let evs_b = evaluate_events_window(&proj.graph, tid, &env, 0.0, 16.0).unwrap();
+        assert_eq!(evs_a, evs_b, "Determinism failed for {op:?}");
+        assert!(!evs_a.is_empty(), "Expected non-empty events for {op:?}");
+    }
+
+    // Reverse involution: Reverse(Reverse(P)) == P on non-ratcheted step pattern!
+    let simple = proj
+        .graph
+        .insert_node(
+            "Simple",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 8,
+                step_div: 4,
+                events: vec![
+                    NoteSpan::new(1, PitchSpec::Midi(60)),
+                    NoteSpan::new(6, PitchSpec::Midi(67)),
+                ],
+            }),
+        )
+        .unwrap();
+    let rev1 = proj
+        .graph
+        .insert_node("Rev1", NodeBody::Transform(TransformOp::Reverse))
+        .unwrap();
+    let rev2 = proj
+        .graph
+        .insert_node("Rev2", NodeBody::Transform(TransformOp::Reverse))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (simple, OutPort::Out),
+            (rev1, InPort::MainIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (rev1, OutPort::Out),
+            (rev2, InPort::MainIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let base_evs = evaluate_events_window(&proj.graph, simple, &env, 0.0, 8.0).unwrap();
+    let rev_rev_evs = evaluate_events_window(&proj.graph, rev2, &env, 0.0, 8.0).unwrap();
+    assert_eq!(
+        base_evs
+            .iter()
+            .map(|e| (e.step_pos, e.pitch.clone()))
+            .collect::<Vec<_>>(),
+        rev_rev_evs
+            .iter()
+            .map(|e| (e.step_pos, e.pitch.clone()))
+            .collect::<Vec<_>>()
+    );
+
+    // Binary / Sidechain transforms: Follow(voice_lead=true), Mask, Shape, Concat, Stack.
+    let follow_id = proj
+        .graph
+        .insert_node(
+            "Follow VL",
+            NodeBody::Transform(TransformOp::Follow { voice_lead: true }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (main_notes, OutPort::Out),
+            (follow_id, InPort::MainIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (prog_curve, OutPort::Out),
+            (follow_id, InPort::SideIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let follow_evs = evaluate_events_window(&proj.graph, follow_id, &env, 0.0, 8.0).unwrap();
+    assert!(!follow_evs.is_empty());
+
+    let shape_id = proj
+        .graph
+        .insert_node("Shape", NodeBody::Transform(TransformOp::Shape))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (main_notes, OutPort::Out),
+            (shape_id, InPort::MainIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (shape_curve, OutPort::Out),
+            (shape_id, InPort::SideIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let shaped = evaluate_events_window(&proj.graph, shape_id, &env, 0.0, 8.0).unwrap();
+    assert!((shaped[0].velocity - 0.4).abs() < 1e-4);
+
+    for (name, bin_op) in [
+        ("Mask", TransformOp::Mask),
+        ("Concat", TransformOp::Concat),
+        ("Stack", TransformOp::Stack),
+    ] {
+        let bid = proj
+            .graph
+            .insert_node(name, NodeBody::Transform(bin_op))
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (main_notes, OutPort::Out),
+                (bid, InPort::MainIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (side_gate, OutPort::Out),
+                (bid, InPort::SideIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        let res = evaluate_events_window(&proj.graph, bid, &env, 0.0, 16.0).unwrap();
+        assert!(!res.is_empty(), "{name} produced empty output");
+    }
+}
+
+#[test]
+fn compile_execution_plan_handles_cross_port_kit_macro_wireparam_sidechain_and_pdc() {
+    let mut proj = Project::new("Full Compiler");
+    let sec = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+
+    // 1. Cross-port continuous Resonator: `Prog -> PitchCv` + `Euclid -> TrigIn`.
+    let prog = proj
+        .graph
+        .insert_node(
+            "Prog",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan::new(0, PitchSpec::Midi(60)),
+                    NoteSpan::new(8, PitchSpec::Midi(67)),
+                ],
+            }),
+        )
+        .unwrap();
+    let euclid = proj
+        .graph
+        .insert_node(
+            "Euclid",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 3,
+                steps: 16,
+                rotate: 0,
+                pitch: PitchSpec::Trigger,
+                velocity: 0.9,
+                accent: 0.0,
+                gate: 1.0,
+            }),
+        )
+        .unwrap();
+    let res = proj
+        .graph
+        .insert_node("Modal", NodeBody::Resonator(ResonatorModule::default()))
+        .unwrap();
+
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (prog, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (euclid, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (prog, OutPort::Out),
+            (res, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (euclid, OutPort::Out),
+            (res, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Parallel routing from `res`: dry -> `Master` AND parallel -> `Limiter -> Master`!
+    let lim = proj
+        .graph
+        .insert_node("Par Limiter", NodeBody::Limiter(LimiterPatch::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (res, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (res, OutPort::Out),
+            (lim, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lim, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // 2. Kit group with choke group + Macro inverse fan-out + LFO -> WireParam + SidechainTrig!
+    let ch_hat = proj
+        .graph
+        .insert_node("CH", NodeBody::Noise(Default::default()))
+        .unwrap();
+    let oh_hat = proj
+        .graph
+        .insert_node("OH", NodeBody::Noise(Default::default()))
+        .unwrap();
+    let _kit = proj
+        .graph
+        .create_group(
+            "Drums",
+            GroupScope::Kit {
+                zones: vec![
+                    KitZoneSpec {
+                        choke_group: Some(1),
+                        ..KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch_hat]))
+                    },
+                    KitZoneSpec {
+                        choke_group: Some(1),
+                        ..KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh_hat]))
+                    },
+                ],
+            },
+            BTreeSet::from([ch_hat, oh_hat]),
+        )
+        .unwrap();
+    let grp_bus = proj
+        .graph
+        .insert_node("Drum Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (ch_hat, OutPort::Out),
+            (grp_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (oh_hat, OutPort::Out),
+            (grp_bus, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (grp_bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Pure sidechain trigger stream (`SIDECHAIN_ONLY_INST`) ducking `Drum Bus`.
+    let sc_kick = proj
+        .graph
+        .insert_node(
+            "SC Pulse",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 4,
+                steps: 16,
+                ..EuclidSpec::default()
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (sc_kick, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sc_kick, OutPort::Out),
+            (grp_bus, InPort::SidechainTrig),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Macro inverse fan-out + Lfo modulating Macro->Resonator wire `amount` (`WireParam`)!
+    let mac = proj
+        .graph
+        .insert_node(
+            "Morph",
+            NodeBody::Macro(MacroSpec {
+                value: 0.75,
+                bipolar: false,
+            }),
+        )
+        .unwrap();
+    let lfo = proj
+        .graph
+        .insert_node(
+            "Depth LFO",
+            NodeBody::Lfo(LfoModule {
+                shape: LfoShape::Sine,
+                sync: true,
+                division_steps: 16.0,
+                bipolar: false,
+                ..LfoModule::default()
+            }),
+        )
+        .unwrap();
+    let w_pos = proj
+        .graph
+        .connect_wire(
+            (mac, OutPort::Out),
+            (res, InPort::Param(ParamId(7))), // Brightness (+)
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.30,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (mac, OutPort::Out),
+            (res, InPort::Param(ParamId(5))), // Structure (-)
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: -0.40,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lfo, OutPort::Out),
+            (
+                res,
+                InPort::WireParam {
+                    wire: w_pos,
+                    param: WIRE_PARAM_AMOUNT,
+                },
+            ),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.50,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    let sr = 48_000;
+    let plan = compile_execution_plan(&proj, sr).unwrap();
+
+    // Verify PDC latency from parallel Limiter branch!
+    assert_eq!(plan.master_pdc_frames, limiter_lookahead_frames(sr as f64));
+
+    // Verify step 0 has `PitchOnly` ordered strictly before `TrigOnly` on the Resonator!
+    let step0 = plan.score.step_events(0);
+    let pitch_idx = step0
+        .iter()
+        .position(|e| e.port_mask() == PortMask::PitchOnly)
+        .expect("step 0 PitchOnly event");
+    let trig_idx = step0
+        .iter()
+        .position(|e| e.port_mask() == PortMask::TrigOnly && e.inst_idx != SIDECHAIN_ONLY_INST)
+        .expect("step 0 TrigOnly event");
+    assert!(pitch_idx < trig_idx);
+
+    // Step 8 has `PitchOnly` (MIDI 67) WITHOUT a `TrigOnly` hit on Resonator (3-in-16 hits 0, 6, 11)!
+    let step8 = plan.score.step_events(8);
+    assert!(step8
+        .iter()
+        .any(|e| e.port_mask() == PortMask::PitchOnly && e.midi == 67));
+    assert!(!step8
+        .iter()
+        .any(|e| e.port_mask() == PortMask::TrigOnly && e.inst_idx != SIDECHAIN_ONLY_INST));
+
+    // Sidechain duck registered & `SIDECHAIN_ONLY_INST` events scheduled!
+    assert_eq!(plan.score.mixer.ducks.len(), 1);
+    assert!(plan
+        .score
+        .events
+        .iter()
+        .any(|e| e.inst_idx == SIDECHAIN_ONLY_INST));
+
+    // Dynamic `WireParam` modulation created a `ModLane` on Resonator Brightness, while static
+    // inverse Structure modulation baked directly into Resonator!
+    assert!(!plan.score.mod_lanes.is_empty());
+
+    // LiveValue override updates Macro cleanly.
+    let live = BTreeMap::from([(ParamTarget::node(mac, ParamId(0)), 1.0_f32)]);
+    let plan_live = compile_execution_plan_with_live(&proj, Some(&live), sr).unwrap();
+    assert_ne!(plan.score.instruments, plan_live.score.instruments);
+}
+
+#[test]
+fn compile_audition_score_covers_sections_unconnected_events_synths_samplers_and_effects() {
+    let mut proj = Project::new("Audition Suite");
+    let master = proj.graph.master_bus_id().unwrap();
+
+    // 1. Section audition -> EndRule::Loop.
+    let sec_plan = compile_audition_plan(&proj, proj.start_section).unwrap();
+    assert_eq!(sec_plan.score.end_rule, EndRule::Loop);
+
+    // 2. Unconnected `Notes` generator -> default preview synth + non-empty events + EndRule::Loop.
+    let orphan_notes = proj
+        .graph
+        .insert_node(
+            "Orphan Arp",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![NoteSpan::new(0, PitchSpec::Midi(64))],
+            }),
+        )
+        .unwrap();
+    let ev_plan = compile_audition_plan(&proj, orphan_notes).unwrap();
+    assert_eq!(ev_plan.score.end_rule, EndRule::Loop);
+    assert!(!ev_plan.score.instruments.is_empty());
+    assert!(!ev_plan.score.events.is_empty());
+
+    // 3. Bare `Vco` -> steady gated `C3` (`48`) + release tail drain + EndRule::Stop.
+    let bare_vco = proj
+        .graph
+        .insert_node("Bare VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let vco_plan = compile_audition_plan(&proj, bare_vco).unwrap();
+    assert_eq!(vco_plan.score.end_rule, EndRule::Stop);
+    assert_eq!(vco_plan.gate_steps, AUDITION_GATE_STEPS);
+    assert!(vco_plan.release_tail_steps >= 8);
+    assert!(vco_plan
+        .score
+        .step_events(0)
+        .iter()
+        .any(|e| e.midi == AUDITION_REFERENCE_MIDI));
+
+    // 4. Bare `Sampler` -> uses `smp.root_midi` (`38`)!
+    let smp = proj
+        .graph
+        .insert_node(
+            "Snare Sampler",
+            NodeBody::Sampler(SamplerModule {
+                root_midi: 38,
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
+    let smp_plan = compile_audition_plan(&proj, smp).unwrap();
+    assert!(smp_plan.score.step_events(0).iter().any(|e| e.midi == 38));
+
+    // 5. Bare studio `Reverb` -> injects reference synth -> Reverb -> Master + tail drain!
+    let rvb = proj
+        .graph
+        .insert_node("Hall", NodeBody::Reverb(ReverbPatch::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (rvb, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let rvb_plan = compile_audition_plan(&proj, rvb).unwrap();
+    assert_eq!(rvb_plan.score.end_rule, EndRule::Stop);
+    assert!(rvb_plan.release_tail_steps >= 16);
+}

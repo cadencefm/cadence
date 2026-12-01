@@ -22,6 +22,43 @@ pub fn render_wav_with_samples(
     render_wav_with_samples_report(project, samples, path, bars, sample_rate).map(|_| ())
 }
 
+/// Compile and render a unified [`cadence_core::graph::Project`] to a 16-bit PCM WAV file,
+/// returning pre-protection channel telemetry and PCM signal statistics.
+pub fn render_graph_project(
+    project: &cadence_core::graph::Project,
+    samples: SampleBank,
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    let steps = plan.timeline.total_steps.max(1);
+    render_schedule_report(&[(0, &plan.score)], 0, steps, samples, path, sample_rate)
+}
+
+/// Compile and render a unified [`cadence_core::graph::Project`] in memory into sanitized
+/// 32-bit float stereo frames plus a [`RenderReport`].
+pub fn render_graph_project_f32(
+    project: &cadence_core::graph::Project,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<(RenderReport, Vec<[f32; 2]>)> {
+    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    let steps = plan.timeline.total_steps.max(1);
+    render_schedule_f32(&[(0, &plan.score)], 0, steps, samples, sample_rate)
+}
+
+/// Compile and measure a unified [`cadence_core::graph::Project`] in memory without
+/// writing a WAV file.
+pub fn render_graph_project_measure(
+    project: &cadence_core::graph::Project,
+    samples: SampleBank,
+    sample_rate: u32,
+) -> Result<RenderReport> {
+    let plan = cadence_core::eval::compile_execution_plan(project, sample_rate)?;
+    let steps = plan.timeline.total_steps.max(1);
+    render_schedule_measure(&[(0, &plan.score)], 0, steps, samples, sample_rate)
+}
+
 /// Whole-render observations from actual channel processing, before WAV fading.
 /// `hot` latches when a 32-bit float bus exceeds 0 dBFS (`> 1.0`) on input or output
 /// (informational headroom, not audible clipping). `clipped` latches strictly on

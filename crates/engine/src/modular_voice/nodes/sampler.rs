@@ -117,6 +117,18 @@ impl VoiceModule for SamplerNode {
     }
 
     #[inline]
+    fn on_gate_retrig(&mut self, sample_rate: f64, _vel: f32, _seed: u32) {
+        if !self.has_trig_in {
+            let smp = self.target;
+            self.current = smp;
+            self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sample_rate);
+            self.cursor.retrigger(smp.sample_start);
+            self.releasing = false;
+            self.release_gain = 1.0;
+        }
+    }
+
+    #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
         smooth_step_f64(

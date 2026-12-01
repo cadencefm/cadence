@@ -6,12 +6,17 @@ use super::{
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    sanitize_clamp_f32, smooth_step_f32, LogSmoother, ModalResonator, NYQUIST_SAFE_RATIO,
-    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
+    decay_coeff_60db_ms, mix_seed, sanitize_clamp_f32, smooth_step_f32, LogSmoother,
+    ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{
-    ModuleKind, ModuleKindTag, ModuleParam, ResonatorMode, ResonatorModule, MAX_RESONATORS_PER_ZONE,
+    ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, ResonatorMode, ResonatorModule,
+    MAX_RESONATORS_PER_ZONE,
 };
+
+const INTERNAL_STRIKE_DECAY_MS: f64 = 12.0;
+const INTERNAL_STRIKE_GAIN: f64 = 1.5;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct ResonatorNode {
@@ -20,7 +25,11 @@ pub(in crate::modular_voice) struct ResonatorNode {
     bank_idx: u8,
     fixed_hz: LogSmoother,
     decay: LogSmoother,
+    has_in: bool,
     has_cv: bool,
+    exciter_amp: f64,
+    exciter_decay: f64,
+    noise: NoiseGen,
     applied_mode: ResonatorMode,
     applied_f0_hz: f64,
     applied_structure: f32,
@@ -45,7 +54,11 @@ impl ResonatorNode {
                 f64::from(RESONATOR_MIN_DECAY_MS),
                 f64::from(RESONATOR_MAX_DECAY_MS),
             ),
+            has_in: true,
             has_cv: false,
+            exciter_amp: 0.0,
+            exciter_decay: 0.0,
+            noise: NoiseGen::new(1, 48_000.0),
             applied_mode: params.mode,
             applied_f0_hz: 0.0,
             applied_structure: -1.0,
@@ -163,13 +176,22 @@ impl VoiceModule for ResonatorNode {
                     self.initialized = false;
                 }
             }
+            self.has_in = ctx.has_in;
             self.has_cv = ctx.has_cv;
+            self.exciter_decay = decay_coeff_60db_ms(INTERNAL_STRIKE_DECAY_MS, ctx.sample_rate);
             self.fixed_hz.set_target(f64::from(res.fixed_hz));
             self.decay.set_target(f64::from(res.decay_ms));
             if !ctx.eff_legato {
                 self.fixed_hz.snap_to_target();
                 self.decay.snap_to_target();
                 self.initialized = false;
+                if !ctx.has_in {
+                    self.noise = NoiseGen::new(
+                        mix_seed(ctx.base_seed, u32::from(ctx.mod_id)),
+                        ctx.sample_rate,
+                    );
+                    self.exciter_amp = f64::from(ctx.vel).clamp(0.0, 1.0) * INTERNAL_STRIKE_GAIN;
+                }
             }
             return;
         }
@@ -188,7 +210,18 @@ impl VoiceModule for ResonatorNode {
             f64::from(RESONATOR_MIN_DECAY_MS),
             f64::from(RESONATOR_MAX_DECAY_MS),
         );
+        self.has_in = ctx.has_in;
         self.has_cv = ctx.has_cv;
+        self.exciter_decay = decay_coeff_60db_ms(INTERNAL_STRIKE_DECAY_MS, ctx.sample_rate);
+        if ctx.has_in {
+            self.exciter_amp = 0.0;
+        } else {
+            self.noise = NoiseGen::new(
+                mix_seed(ctx.base_seed, u32::from(ctx.mod_id)),
+                ctx.sample_rate,
+            );
+            self.exciter_amp = f64::from(ctx.vel).clamp(0.0, 1.0) * INTERNAL_STRIKE_GAIN;
+        }
         self.applied_mode = res.mode;
         self.applied_f0_hz = 0.0;
         self.applied_structure = -1.0;
@@ -199,6 +232,15 @@ impl VoiceModule for ResonatorNode {
         #[cfg(test)]
         {
             self.param_update_count = 0;
+        }
+    }
+
+    #[inline]
+    fn on_gate_retrig(&mut self, sample_rate: f64, vel: f32, seed: u32) {
+        if !self.has_in {
+            self.exciter_decay = decay_coeff_60db_ms(INTERNAL_STRIKE_DECAY_MS, sample_rate);
+            self.noise = NoiseGen::new(seed, sample_rate);
+            self.exciter_amp = f64::from(vel).clamp(0.0, 1.0) * INTERNAL_STRIKE_GAIN;
         }
     }
 
@@ -276,7 +318,17 @@ impl VoiceModule for ResonatorNode {
                     }
                 }
             }
-            bank.process_stereo(inputs.in_audio, f64::from(res.mix))
+            let in_audio = if self.exciter_amp > TAIL_SILENCE_FLOOR_F64 {
+                let exc = self.noise.next_sample(NoiseColor::White) * self.exciter_amp;
+                self.exciter_amp *= self.exciter_decay;
+                if self.exciter_amp <= TAIL_SILENCE_FLOOR_F64 {
+                    self.exciter_amp = 0.0;
+                }
+                [inputs.in_audio[0] + exc, inputs.in_audio[1] + exc]
+            } else {
+                inputs.in_audio
+            };
+            bank.process_stereo(in_audio, f64::from(res.mix))
         } else {
             inputs.in_audio
         }
@@ -284,8 +336,9 @@ impl VoiceModule for ResonatorNode {
 
     #[inline]
     fn is_tail_quiet(&self, resonator_banks: &[ModalResonator]) -> bool {
-        resonator_banks
-            .get(usize::from(self.bank_idx))
-            .is_none_or(ModalResonator::quiet)
+        self.exciter_amp <= TAIL_SILENCE_FLOOR_F64
+            && resonator_banks
+                .get(usize::from(self.bank_idx))
+                .is_none_or(ModalResonator::quiet)
     }
 }

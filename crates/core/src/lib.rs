@@ -5,6 +5,7 @@ pub mod assets;
 pub mod bundle;
 pub mod config;
 pub mod dsp;
+pub mod eval;
 pub mod evaluate;
 pub mod filter_patterns;
 pub mod follow;
