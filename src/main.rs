@@ -33,12 +33,9 @@ fn write_render_report(
 }
 
 fn is_rbs_path(path: &Path) -> bool {
-    cadence_formats::find_import_format_for_path(path).is_some()
-        || cadence_formats::is_known_import_path(path)
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("rbs"))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("rbs"))
 }
 
 fn import_rbs_file(
@@ -46,21 +43,11 @@ fn import_rbs_file(
     extra_preset_dirs: &[PathBuf],
     user_config: &UserConfig,
 ) -> Result<(cadence_core::graph::Project, String)> {
-    let catalog = cadence_formats::SubgraphPresetCatalog::discover(
-        extra_preset_dirs,
-        Some(rbs_path),
-        user_config,
-    );
-    #[cfg(feature = "rbs")]
-    {
-        let imported = cadence_formats::import_file_with_presets(rbs_path, &catalog)?;
-        Ok((imported.project, imported.status_line))
-    }
-    #[cfg(not(feature = "rbs"))]
-    {
-        let _ = catalog;
-        bail!("ReBirth .rbs import requires building Cadence with the `rbs` feature")
-    }
+    let _ = (extra_preset_dirs, user_config);
+    bail!(
+        "External song format importers are not enabled in this standalone build for {}",
+        rbs_path.display()
+    )
 }
 
 fn main() {

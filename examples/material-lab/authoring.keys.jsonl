@@ -1,3 +1,0 @@
-{"actions":[{"op":"set_title","title":"Garden Sketch"},{"bpm":136.0,"op":"set_tempo"}],"label":"Set title and tempo"}
-{"keys":["a","j","Esc","g",",","Esc"],"label":"Open Attach Sector radial and inspect App Settings Sheet"}
-{"keys":["o","o"],"label":"Open and close Leaf Drawer on focused node"}

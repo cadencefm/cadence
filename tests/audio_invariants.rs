@@ -13,9 +13,9 @@ use cadence_core::{
         compile_execution_plan_with_live, walk_score, AUDITION_GATE_STEPS,
     },
     graph::{
-        load_preset, load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain,
-        CurvePoint, CurveSpec, EuclidSpec, GroupScope, InPort, KitZoneSpec, NodeBody, NoteSpan,
-        NotesSpec, OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
+        load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain, CurvePoint,
+        CurveSpec, EuclidSpec, GroupScope, InPort, KitZoneSpec, NodeBody, NoteSpan, NotesSpec,
+        OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
         SegmentShape, WireCurve, WirePayload,
     },
     mixer::{ChorusPatch, DelayMode, DelayPatch, LimiterPatch, ReverbPatch},
@@ -27,15 +27,15 @@ use cadence_core::{
     runtime::{sort_sample_bank, SampleBank, TransportIntent},
     sampler::SampleLibrary,
     score::ScoreWindow,
-    take::Take,
+    take::{Take, TakeChange, TakeEvent, TakeHeader},
 };
 use cadence_engine::audio::{
     render_graph_project_f32, render_graph_project_measure, render_schedule_f32,
     render_schedule_measure, AudioRuntime, RenderReport,
 };
 use common::{
-    add_node, channel_rms, factory_sample_library, repo_root, window_rms, wire_activate,
-    wire_signal, write_sine_wav, zero_crossing_rate,
+    add_node, channel_rms, window_rms, wire_activate, wire_signal, write_decay_wav, write_sine_wav,
+    zero_crossing_rate,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -54,85 +54,214 @@ struct HygieneExpectation {
     tail: TailExpectation,
 }
 
-fn measure_example_window(
-    rel: &str,
-    start_step: u64,
-    sample_rate: u32,
-) -> (TailExpectation, RenderReport) {
-    let path = repo_root().join(rel);
-    let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
-    let tail = match project.meta.end_rule {
-        EndRule::Loop => TailExpectation::Looping,
-        EndRule::Stop | EndRule::Continue => TailExpectation::Decays,
-    };
-    let mut library = factory_sample_library(Some(&path), true);
-    let samples = load_graph_samples(&project, &mut library);
-    samples
-        .ensure_ready()
-        .unwrap_or_else(|e| panic!("samples {rel}: {e:#}"));
+fn build_synthetic_showcase(sample_dir: &Path, end_rule: EndRule) -> (Project, SampleLibrary) {
+    let kick_wav = sample_dir.join("synth-kick.wav");
+    write_decay_wav(&kick_wav, 2, 24_000, 3_600, 72.0, 0.72);
 
-    if start_step == 0 {
-        let rep = render_graph_project_measure(&project, samples.bank, sample_rate)
-            .unwrap_or_else(|e| panic!("render {rel}: {e:#}"));
-        return (tail, rep);
+    let mut project = Project::new("Synthetic Showcase");
+    project.meta.bpm = 128.0;
+    project.meta.end_rule = end_rule;
+    let sec_a = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec_a).map(|n| &mut n.body) {
+        s.bars = 2;
     }
 
-    let plan = compile_execution_plan(&project, sample_rate)
-        .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
-    let total_steps = plan.timeline.total_steps.max(1);
-    let from = start_step.min(total_steps.saturating_sub(16));
-    let steps = total_steps.saturating_sub(from).max(1);
-    let rep = render_schedule_measure(&[(0, &plan.score)], from, steps, samples.bank, sample_rate)
-        .unwrap_or_else(|e| panic!("render window {rel}: {e:#}"));
-    (tail, rep)
+    let sec_b = add_node(
+        &mut project,
+        "Outro",
+        NodeBody::Section(SectionSpec {
+            bars: 2,
+            ..SectionSpec::default()
+        }),
+    );
+    project
+        .graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::Next,
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
+
+    let vco = add_node(
+        &mut project,
+        "Lead VCO",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Saw,
+            level: 0.42,
+            ..VcoModule::default()
+        }),
+    );
+    let flt = add_node(
+        &mut project,
+        "Lead Filter",
+        NodeBody::Filter(FilterModule {
+            cutoff_hz: 1_900.0,
+            resonance: 0.2,
+            ..FilterModule::default()
+        }),
+    );
+    let env = add_node(
+        &mut project,
+        "Lead Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 4.0,
+            decay_ms: 160.0,
+            sustain: 0.45,
+            release_ms: 90.0,
+            ..EnvModule::default()
+        }),
+    );
+    let vca = add_node(
+        &mut project,
+        "Lead VCA",
+        NodeBody::Vca(VcaModule::default()),
+    );
+    project
+        .graph
+        .create_group(
+            "Lead Poly",
+            GroupScope::poly_default(),
+            BTreeSet::from([vco, flt, env, vca]),
+        )
+        .unwrap();
+
+    let smp = add_node(
+        &mut project,
+        "Kick Sampler",
+        NodeBody::Sampler(SamplerModule {
+            path: Some("synth-kick.wav".into()),
+            root_midi: drum_midi::BD,
+            one_shot: true,
+            level: 0.65,
+            ..SamplerModule::default()
+        }),
+    );
+    let reverb = add_node(
+        &mut project,
+        "Hall Reverb",
+        NodeBody::Reverb(ReverbPatch {
+            decay_seconds: 0.45,
+            damping_hz: 5_500.0,
+            ..ReverbPatch::default()
+        }),
+    );
+    let lim = add_node(
+        &mut project,
+        "Master Limiter",
+        NodeBody::Limiter(LimiterPatch {
+            ceiling_db: -1.0,
+            ..LimiterPatch::default()
+        }),
+    );
+
+    let mk_note = |step: u16, gate: f32, midi: u8, velocity: f32| {
+        let mut n = NoteSpan::new(step, PitchSpec::Midi(midi));
+        n.gate = gate;
+        n.velocity = velocity;
+        n
+    };
+    let notes = add_node(
+        &mut project,
+        "Lead Notes",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![
+                mk_note(0, 3.0, 53, 0.85),
+                mk_note(4, 3.0, 60, 0.80),
+                mk_note(8, 3.0, 65, 0.85),
+                mk_note(12, 2.0, 63, 0.78),
+            ],
+        }),
+    );
+    let kicks = add_node(
+        &mut project,
+        "Four Kick",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: [0_u16, 4, 8, 12]
+                .into_iter()
+                .map(|s| mk_note(s, 1.0, drum_midi::BD, 0.88))
+                .collect(),
+        }),
+    );
+
+    let outro_kick = add_node(
+        &mut project,
+        "Outro Kick",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 32,
+            step_div: 4,
+            events: vec![mk_note(0, 1.0, drum_midi::BD, 0.72)],
+        }),
+    );
+
+    wire_activate(&mut project, sec_a, notes);
+    wire_activate(&mut project, sec_a, kicks);
+    if end_rule == EndRule::Loop {
+        wire_activate(&mut project, sec_b, kicks);
+    } else {
+        wire_activate(&mut project, sec_b, outro_kick);
+    }
+
+    wire_signal(&mut project, (vco, OutPort::Out), (flt, InPort::AudioIn));
+    wire_signal(&mut project, (flt, OutPort::Out), (vca, InPort::AudioIn));
+    wire_signal(&mut project, (env, OutPort::Out), (vca, InPort::Cv));
+    wire_signal(&mut project, (vca, OutPort::Out), (reverb, InPort::AudioIn));
+    wire_signal(&mut project, (reverb, OutPort::Out), (lim, InPort::AudioIn));
+    wire_signal(&mut project, (smp, OutPort::Out), (lim, InPort::AudioIn));
+    wire_signal(&mut project, (lim, OutPort::Out), (master, InPort::AudioIn));
+
+    wire_signal(&mut project, (notes, OutPort::Out), (vco, InPort::PitchCv));
+    wire_signal(&mut project, (notes, OutPort::Out), (env, InPort::TrigIn));
+    wire_signal(&mut project, (kicks, OutPort::Out), (smp, InPort::PitchCv));
+    wire_signal(&mut project, (kicks, OutPort::Out), (smp, InPort::TrigIn));
+    wire_signal(
+        &mut project,
+        (outro_kick, OutPort::Out),
+        (smp, InPort::PitchCv),
+    );
+    wire_signal(
+        &mut project,
+        (outro_kick, OutPort::Out),
+        (smp, InPort::TrigIn),
+    );
+
+    let lib = SampleLibrary::from_roots(&[sample_dir.to_path_buf()], None);
+    (project, lib)
 }
 
-fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> RenderReport {
-    let project_path = repo_root().join("examples/fivefold-live/project.json");
-    let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
-    let take = Take::load(&take_path).expect("load fivefold take");
-    let states = take.replay_states().expect("replay fivefold take states");
-    assert!(!states.is_empty(), "fivefold take must produce states");
+fn measure_synthetic_take_window(sample_dir: &Path, sample_rate: u32) -> RenderReport {
+    let (project, mut library) = build_synthetic_showcase(sample_dir, EndRule::Stop);
+    let take = Take {
+        header: TakeHeader::new(&project, 0),
+        events: vec![TakeEvent {
+            at: 16,
+            label: "vamp off".into(),
+            change: TakeChange::SetVamp { vamp: false },
+        }],
+        end_step: 48,
+    };
+    let states = take.replay_states().expect("replay synthetic take states");
+    assert!(!states.is_empty(), "synthetic take must produce states");
 
-    let mut library = factory_sample_library(Some(&project_path), true);
     let mut merged_bank: SampleBank = Vec::new();
     let mut compiled_segments: Vec<(u64, ScoreWindow)> = Vec::with_capacity(states.len());
-
     for (at, state) in states {
-        let mut seg_proj = (*state.project).clone();
-        if let Some(sec) = state.active_section {
-            if sec != seg_proj.start_section
-                && seg_proj
-                    .graph
-                    .node(sec)
-                    .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
-            {
-                seg_proj.start_section = sec;
-            }
-        }
-        if state.vamp {
-            seg_proj.meta.end_rule = EndRule::Loop;
-            let start_sec = seg_proj.start_section;
-            let outgoing_score: Vec<_> = seg_proj
-                .graph
-                .wires()
-                .iter()
-                .filter_map(|(&wid, w)| {
-                    (w.from == (start_sec, OutPort::Out) && w.to.1 == InPort::ScoreIn)
-                        .then_some(wid)
-                })
-                .collect();
-            for wid in outgoing_score {
-                seg_proj.graph.disconnect_wire(wid);
-            }
-        }
+        let seg_proj = (*state.project).clone();
         let plan =
             compile_execution_plan_with_live(&seg_proj, Some(&state.live_values), sample_rate)
-                .expect("compile fivefold take segment");
+                .expect("compile take segment");
         let seg_samples = load_graph_samples(&seg_proj, &mut library);
         seg_samples
             .ensure_ready()
-            .expect("fivefold take segment samples ready");
+            .expect("take segment samples ready");
         for (id, sample) in seg_samples.bank {
             if !merged_bank.iter().any(|(existing, _)| *existing == id) {
                 merged_bank.push((id, sample));
@@ -142,27 +271,17 @@ fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> Re
     }
     sort_sample_bank(&mut merged_bank);
 
-    let render_steps = take.render_steps(2).expect("fivefold take render steps");
+    let render_steps = take.render_steps(2).expect("take render steps");
     let full_end = take.header.start_step + render_steps;
-    let from = start_step.unwrap_or(take.header.start_step);
-    let steps = full_end
-        .checked_sub(from)
-        .expect("fivefold take window start must precede end");
-
     let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
-    let initial = compiled_segments
-        .iter()
-        .rfind(|(at, _)| *at <= from)
-        .unwrap_or(&compiled_segments[0]);
-    schedule.push((from, &initial.1));
+    schedule.push((0, &compiled_segments[0].1));
     for (at, score) in &compiled_segments {
-        if *at > from && *at < full_end {
+        if *at > 0 && *at < full_end {
             schedule.push((*at, score));
         }
     }
-
-    render_schedule_measure(&schedule, from, steps, merged_bank, sample_rate)
-        .expect("render fivefold take")
+    render_schedule_measure(&schedule, 0, render_steps, merged_bank, sample_rate)
+        .expect("render synthetic take")
 }
 
 fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
@@ -231,139 +350,65 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
     }
 }
 
-const CANONICAL_EXAMPLES: &[&str] = &[
-    "demo",
-    "shared-ground",
-    "midnight-pulse",
-    "glass-cathedral",
-    "iron-circuit",
-    "fivefold-live",
-    "material-lab",
-];
-
 #[test]
-fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
+fn synthetic_multi_section_graph_and_take_pass_signal_hygiene() {
+    let dir = tempfile::tempdir().unwrap();
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
         48_000
     };
-    let (
-        demo_start,
-        shared_start,
-        midnight_start,
-        glass_start,
-        iron_start,
-        fivefold_start,
-        take_start,
-    ) = if cfg!(debug_assertions) {
-        (
-            832_u64,
-            320_u64,
-            320_u64,
-            320_u64,
-            576_u64,
-            704_u64,
-            Some(704_u64),
-        )
-    } else {
-        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, None)
-    };
 
-    let reports: Vec<(HygieneExpectation, RenderReport)> = std::thread::scope(|s| {
-        let jobs = [
-            ("demo", "examples/demo/project.json", demo_start),
-            (
-                "shared-ground",
-                "examples/shared-ground/project.json",
-                shared_start,
-            ),
-            (
-                "midnight-pulse",
-                "examples/midnight-pulse/project.json",
-                midnight_start,
-            ),
-            (
-                "glass-cathedral",
-                "examples/glass-cathedral/project.json",
-                glass_start,
-            ),
-            (
-                "iron-circuit",
-                "examples/iron-circuit/project.json",
-                iron_start,
-            ),
-            ("material-lab", "examples/material-lab/project.json", 0),
-            (
-                "fivefold-live",
-                "examples/fivefold-live/project.json",
-                fivefold_start,
-            ),
-        ];
+    let (loop_proj, mut loop_lib) = build_synthetic_showcase(dir.path(), EndRule::Loop);
+    let loop_samples = load_graph_samples(&loop_proj, &mut loop_lib);
+    loop_samples.ensure_ready().unwrap();
+    let loop_rep = render_graph_project_measure(&loop_proj, loop_samples.bank, sr).unwrap();
+    assert_signal_hygiene(
+        &HygieneExpectation {
+            name: "synthetic_loop_showcase",
+            tail: TailExpectation::Looping,
+        },
+        &loop_rep,
+    );
 
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(name, rel, start)| {
-                s.spawn(move || {
-                    let (tail, rep) = measure_example_window(rel, start, sr);
-                    (HygieneExpectation { name, tail }, rep)
-                })
-            })
-            .collect();
+    let (stop_proj, mut stop_lib) = build_synthetic_showcase(dir.path(), EndRule::Stop);
+    let stop_samples = load_graph_samples(&stop_proj, &mut stop_lib);
+    stop_samples.ensure_ready().unwrap();
+    let stop_rep = render_graph_project_measure(&stop_proj, stop_samples.bank, sr).unwrap();
+    assert_signal_hygiene(
+        &HygieneExpectation {
+            name: "synthetic_decay_showcase",
+            tail: TailExpectation::Decays,
+        },
+        &stop_rep,
+    );
 
-        let take_handle = s.spawn(move || {
-            (
-                HygieneExpectation {
-                    name: "fivefold_take",
-                    tail: TailExpectation::Decays,
-                },
-                measure_fivefold_take_window(take_start, sr),
-            )
-        });
-
-        let mut out: Vec<_> = handles
-            .into_iter()
-            .map(|h| h.join().expect("showcase render worker panicked"))
-            .collect();
-        out.push(take_handle.join().expect("take render worker panicked"));
-        out
-    });
-
-    for (expect, rep) in &reports {
-        assert_signal_hygiene(expect, rep);
-    }
+    let take_rep = measure_synthetic_take_window(dir.path(), sr);
+    assert_signal_hygiene(
+        &HygieneExpectation {
+            name: "synthetic_take",
+            tail: TailExpectation::Decays,
+        },
+        &take_rep,
+    );
 }
 
 #[test]
 fn same_host_render_is_sample_deterministic() {
-    let demo_path = repo_root().join("examples/demo/project.json");
-    let project = load_project(&demo_path).expect("load examples/demo/project.json");
-    let mut lib = factory_sample_library(Some(&demo_path), true);
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut lib) = build_synthetic_showcase(dir.path(), EndRule::Stop);
     let samples = load_graph_samples(&project, &mut lib);
-    samples.ensure_ready().expect("demo samples ready");
+    samples.ensure_ready().expect("synthetic samples ready");
 
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
         48_000
     };
-    let (rep1, frames1, rep2, frames2) = if cfg!(debug_assertions) {
-        let plan = compile_execution_plan(&project, sr).expect("compile demo");
-        let (r1, f1) =
-            render_schedule_f32(&[(0, &plan.score)], 0, 64, samples.bank.clone(), sr).unwrap();
-        let (r2, f2) =
-            render_schedule_f32(&[(0, &plan.score)], 0, 64, samples.bank.clone(), sr).unwrap();
-        (r1, f1, r2, f2)
-    } else {
-        let (r1, f1) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
-        let (r2, f2) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
-        (r1, f1, r2, f2)
-    };
+    let (rep1, frames1) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
+    let (rep2, frames2) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
 
-    assert_eq!(
-        frames1, frames2,
-        "repeated renders of examples/demo/project.json must be bit-identical"
-    );
+    assert_eq!(frames1, frames2, "repeated renders must be bit-identical");
     assert_eq!(rep1, rep2, "repeated render reports must match identically");
     assert!(rep1.output.peak[0] > 0.05 && rep1.output.peak[1] > 0.05);
 
@@ -381,16 +426,9 @@ fn same_host_render_is_sample_deterministic() {
     }
     assert!(
         changed,
-        "demo project must contain at least one Notes event"
+        "synthetic showcase must contain at least one Notes event"
     );
-    let plan_mut = compile_execution_plan(&mutated, sr).expect("compile mutated demo");
-    let steps = if cfg!(debug_assertions) {
-        64
-    } else {
-        plan_mut.timeline.total_steps
-    };
-    let (_, frames_mut) =
-        render_schedule_f32(&[(0, &plan_mut.score)], 0, steps, samples.bank, sr).unwrap();
+    let (_, frames_mut) = render_graph_project_f32(&mutated, samples.bank, sr).unwrap();
     assert_ne!(
         frames1, frames_mut,
         "mutating an active note velocity must change rendered audio frames"
@@ -399,6 +437,10 @@ fn same_host_render_is_sample_deterministic() {
 
 #[test]
 fn offline_compile_and_live_ring_window_have_exact_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let kick_wav = dir.path().join("parity-kick.wav");
+    write_decay_wav(&kick_wav, 2, 48_000, 4_800, 70.0, 0.8);
+
     let mut project = Project::new("Offline Live Parity");
     project.meta.bpm = 128.0;
     project.meta.end_rule = EndRule::Loop;
@@ -463,7 +505,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         .insert_node(
             "Kick Sampler",
             NodeBody::Sampler(SamplerModule {
-                path: Some("factory-samples/edm-kit/01-bd.wav".into()),
+                path: Some("parity-kick.wav".into()),
                 root_midi: drum_midi::BD,
                 one_shot: true,
                 level: 0.85,
@@ -676,7 +718,14 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         )
         .unwrap();
 
-    let mut runtime = AudioRuntime::start_graph(&project, true).expect("start silent AudioRuntime");
+    let mut offline_lib = SampleLibrary::from_roots(&[dir.path().to_path_buf()], None);
+    let offline_samples = load_graph_samples(&project, &mut offline_lib);
+    offline_samples.ensure_ready().unwrap();
+
+    let live_plan = compile_execution_plan(&project, 48_000).expect("compile live parity plan");
+    let mut runtime =
+        AudioRuntime::start_with_samples(live_plan.score, offline_samples.bank.clone(), true)
+            .expect("start silent AudioRuntime");
     let sr = runtime.sample_rate();
     let tap = runtime.tap_handle();
     tap.start();
@@ -711,9 +760,6 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         captured.len().saturating_sub(live_start)
     );
 
-    let mut offline_lib = factory_sample_library(None, false);
-    let offline_samples = load_graph_samples(&project, &mut offline_lib);
-    offline_samples.ensure_ready().unwrap();
     let (_, offline_frames) =
         render_graph_project_f32(&project, offline_samples.bank, sr).expect("offline render");
     let offline_start = offline_frames
@@ -1947,70 +1993,6 @@ fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
             "{label}: release tail must decay smoothly toward silence (early={early_tail_rms:.4}, late={late_tail_rms:.4})"
         );
     }
-}
-
-#[test]
-fn no_example_project_or_take_contains_absolute_sample_paths() {
-    let private_samples = concat!(".", "/samples/");
-    let check_portable_json = |text: &str, path: &Path| {
-        assert!(
-            !text.contains("/Users/")
-                && !text.contains("/home/")
-                && !text.contains("C:\\")
-                && !text.contains(private_samples),
-            "{} contains non-portable or private sample path",
-            path.display()
-        );
-    };
-
-    let root = repo_root();
-    let examples = root.join("examples");
-    let mut checked_examples = 0usize;
-
-    for name in CANONICAL_EXAMPLES {
-        let dir = examples.join(name);
-        let proj = dir.join("project.json");
-        assert!(
-            proj.is_file(),
-            "canonical example {} missing",
-            proj.display()
-        );
-        check_portable_json(&std::fs::read_to_string(&proj).unwrap(), &proj);
-        load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
-        checked_examples += 1;
-
-        let takes = dir.join("takes");
-        if takes.is_dir() {
-            for entry in std::fs::read_dir(takes).unwrap() {
-                let take_path = entry.unwrap().path();
-                if take_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    check_portable_json(&std::fs::read_to_string(&take_path).unwrap(), &take_path);
-                    Take::load(&take_path)
-                        .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
-                }
-            }
-        }
-    }
-    assert_eq!(checked_examples, CANONICAL_EXAMPLES.len());
-
-    // Also verify all factory SubgraphPresets in `presets/{synth,drums,kits}/*.json`.
-    let mut preset_count = 0usize;
-    for sub in ["synth", "drums", "kits"] {
-        for entry in std::fs::read_dir(root.join("presets").join(sub)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            check_portable_json(&std::fs::read_to_string(&path).unwrap(), &path);
-            load_preset(&path)
-                .unwrap_or_else(|e| panic!("validate preset {}: {e:#}", path.display()));
-            preset_count += 1;
-        }
-    }
-    assert_eq!(
-        preset_count, 63,
-        "expected all 63 factory presets validated"
-    );
 }
 
 #[test]

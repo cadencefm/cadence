@@ -482,7 +482,6 @@ dependencies = [
  "cadence-app",
  "cadence-core",
  "cadence-engine",
- "cadence-formats",
  "cadence-gui",
  "clap",
  "hound",
@@ -499,7 +498,6 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "cadence-core",
- "cadence-formats",
  "hound",
  "serde",
  "serde_json",
@@ -530,15 +528,6 @@ dependencies = [
  "midir",
  "serde",
  "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "cadence-formats"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "cadence-core",
  "tempfile",
 ]
 

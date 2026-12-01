@@ -647,11 +647,33 @@ mod tests {
         assert_eq!(catalog.find_by_name("swell"), None);
     }
 
+    fn synthetic_24_groove_bank() -> Vec<FilterEnvPreset> {
+        let resolutions = [8u8, 16, 32];
+        (0u8..24)
+            .map(|id| {
+                let length = if id % 5 == 0 { 7 } else { 8 };
+                let steps = (0..length)
+                    .map(|s| ((usize::from(id) * 19 + usize::from(s) * 29 + 31) % 127 + 1) as u8)
+                    .collect();
+                FilterEnvPreset {
+                    id,
+                    name: format!("{id:02} Groove"),
+                    category: "Synthetic".into(),
+                    resolution: resolutions[usize::from(id) % 3],
+                    length,
+                    smooth_attack: id % 2 == 0,
+                    steps,
+                }
+            })
+            .collect()
+    }
+
     #[test]
-    fn clean_room_factory_filter_grooves_json_validates_and_never_aliases_missing_ids() {
-        let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        let catalog =
-            FilterGrooveCatalog::load_file(&path).expect("load presets/filter_grooves.json");
+    fn filter_grooves_json_validates_and_never_aliases_missing_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filter_grooves.json");
+        FilterGrooveCatalog::save_file(&path, &synthetic_24_groove_bank()).unwrap();
+        let catalog = FilterGrooveCatalog::load_file(&path).expect("load filter_grooves.json");
         assert_eq!(catalog.len(), 24);
         assert_eq!(catalog.source_path(), Some(path.as_path()));
 
@@ -713,9 +735,9 @@ mod tests {
     fn sparse_and_large_custom_banks_load_persist_and_step_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let user_root = dir.path().join("user");
-        let factory_root = dir.path().join("factory");
+        let fallback_root = dir.path().join("fallback");
         std::fs::create_dir_all(&user_root).unwrap();
-        std::fs::create_dir_all(&factory_root).unwrap();
+        std::fs::create_dir_all(&fallback_root).unwrap();
 
         // Build a 60-slot custom bank (0..=54 + sparse slot 120) proving >55 slots work cleanly.
         let mut grooves: Vec<FilterEnvPreset> = (0u8..55)
@@ -755,11 +777,13 @@ mod tests {
         assert_eq!(saved.step_id(80, 1), 120);
         assert_eq!(saved.step_id(80, -1), 54);
 
-        // User root overrides factory root cleanly via load_from_roots precedence.
-        let factory_src =
-            Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        std::fs::copy(&factory_src, factory_root.join("filter_grooves.json")).unwrap();
-        let resolved = FilterGrooveCatalog::load_from_roots(&[user_root, factory_root]);
+        // User root overrides fallback root cleanly via load_from_roots precedence.
+        FilterGrooveCatalog::save_file(
+            &fallback_root.join("filter_grooves.json"),
+            &synthetic_24_groove_bank(),
+        )
+        .unwrap();
+        let resolved = FilterGrooveCatalog::load_from_roots(&[user_root, fallback_root]);
         assert_eq!(resolved.len(), 56);
         assert_eq!(resolved.preset(54).name, "54 Custom Slot");
         assert_eq!(resolved.preset(120).name, "120 High Slot");
@@ -780,9 +804,8 @@ mod tests {
     }
 
     #[test]
-    fn all_24_factory_grooves_round_trip_through_from_compiled_identically() {
-        let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        let catalog = FilterGrooveCatalog::load_file(&path).unwrap();
+    fn all_grooves_round_trip_through_from_compiled_identically() {
+        let catalog = FilterGrooveCatalog::from_grooves(synthetic_24_groove_bank()).unwrap();
         for groove in catalog.grooves() {
             let compiled = groove.compile();
             let rebuilt =

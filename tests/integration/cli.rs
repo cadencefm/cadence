@@ -9,10 +9,11 @@ use cadence_core::{
     bundle::{export_bundle, load_bundle},
     eval::compile_group_audition_score,
     graph::{
-        load_preset, load_project, save_project, GroupScope, InPort, NodeBody, NoteSpan, NotesSpec,
-        OutPort, PitchSpec, Project, WirePayload, SUBGRAPH_PRESET_VERSION,
+        load_preset, load_project, save_preset, save_project, GroupScope, InPort, KitZoneSpec,
+        NodeBody, NoteSpan, NotesSpec, OutPort, PitchSpec, Project, SubgraphPreset, WirePayload,
+        SUBGRAPH_PRESET_VERSION,
     },
-    rack::{drum_midi, SamplerModule},
+    rack::{drum_midi, EnvModule, SamplerModule, VcaModule, VcoModule, Waveform},
     sampler::SampleLibrary,
 };
 use cadence_engine::audio::RenderReport;
@@ -150,7 +151,88 @@ fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
     let kit_preset_out = dir.path().join("presets").join("custom-kit.json");
     let synth_preset_out = dir.path().join("presets").join("custom-kit-synth.json");
     let voices_out = dir.path().join("voices");
-    let source_kit = common::presets_dir().join("kits/edm-kit-synth.json");
+    let source_kit = dir.path().join("source-kit-synth.json");
+
+    let mut kit_src = Project::new("Synthetic Source Kit");
+    let mut all_members = std::collections::BTreeSet::new();
+    let mut src_zones = Vec::new();
+    let specs = [
+        ("BD", drum_midi::BD, None, Waveform::Sine, 60.0),
+        ("SD", drum_midi::SD, None, Waveform::Triangle, 120.0),
+        ("CP", drum_midi::CP, None, Waveform::Saw, 90.0),
+        ("CH", drum_midi::CH, Some(1), Waveform::Pulse, 40.0),
+        ("OH", drum_midi::OH, Some(1), Waveform::Pulse, 180.0),
+        ("LT", drum_midi::LT, None, Waveform::Sine, 140.0),
+        ("HT", drum_midi::HT, None, Waveform::Sine, 110.0),
+        ("RS", drum_midi::RS, None, Waveform::Triangle, 55.0),
+    ];
+    for (name, midi, choke_group, wf, decay_ms) in specs {
+        let vco = kit_src
+            .graph
+            .insert_node(
+                format!("{name} VCO"),
+                NodeBody::Vco(VcoModule {
+                    waveform: wf,
+                    level: 0.7,
+                    ..VcoModule::default()
+                }),
+            )
+            .unwrap();
+        let env = kit_src
+            .graph
+            .insert_node(
+                format!("{name} Env"),
+                NodeBody::Env(EnvModule {
+                    attack_ms: 0.5,
+                    decay_ms,
+                    sustain: 0.0,
+                    release_ms: 25.0,
+                    ..EnvModule::default()
+                }),
+            )
+            .unwrap();
+        let vca = kit_src
+            .graph
+            .insert_node(format!("{name} VCA"), NodeBody::Vca(VcaModule::default()))
+            .unwrap();
+        kit_src
+            .graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (vca, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        kit_src
+            .graph
+            .connect_wire(
+                (env, OutPort::Out),
+                (vca, InPort::Cv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        let znodes = std::collections::BTreeSet::from([vco, env, vca]);
+        all_members.extend(znodes.iter().copied());
+        let mut z = KitZoneSpec::single_pad(name, midi, znodes);
+        z.choke_group = choke_group;
+        src_zones.push(z);
+    }
+    kit_src
+        .graph
+        .create_group(
+            "Source Synth Kit",
+            GroupScope::Kit { zones: src_zones },
+            all_members.clone(),
+        )
+        .unwrap();
+    let src_preset = SubgraphPreset::extract(
+        &kit_src.graph,
+        "Source Synth Kit",
+        Some("kits".into()),
+        &all_members,
+    )
+    .unwrap();
+    save_preset(&source_kit, &src_preset).unwrap();
 
     let out = cadence_bin()
         .arg("--render-kit")
@@ -403,60 +485,24 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
 }
 
 #[test]
-fn import_rbs_cli_flag_and_positional_path() {
+fn import_rbs_cli_fails_cleanly_in_standalone_build() {
     let dir = tempfile::tempdir().unwrap();
     let rbs_path = dir.path().join("acid_cli.rbs");
-    std::fs::write(&rbs_path, common::minimal_rbs_bytes("CLI Acid", 132_000)).unwrap();
-    let saved_json = dir.path().join("imported.json");
-    let rendered_wav = dir.path().join("imported.wav");
+    std::fs::write(&rbs_path, b"not-a-loaded-importer").unwrap();
 
     let out = cadence_bin()
         .arg("--import-rbs")
         .arg(&rbs_path)
-        .arg("--preset-dir")
-        .arg(common::presets_dir())
         .arg("--check")
-        .arg("--output")
-        .arg(&saved_json)
-        .arg("--render")
-        .arg(&rendered_wav)
-        .arg("--bars")
-        .arg("1")
-        .arg("--sample-rate")
-        .arg("24000")
         .output()
         .expect("run --import-rbs");
-
-    #[cfg(feature = "rbs")]
-    {
-        assert!(
-            out.status.success(),
-            "--import-rbs failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let proj = load_project(&saved_json).expect("load --import-rbs output JSON");
-        assert_eq!(proj.meta.title, "CLI Acid");
-        assert_valid_wav(&rendered_wav);
-
-        // Positional `<song.rbs> --check` also imports seamlessly.
-        let pos_out = cadence_bin()
-            .arg(&rbs_path)
-            .arg("--check")
-            .output()
-            .expect("positional .rbs --check");
-        assert!(pos_out.status.success());
-    }
-
-    #[cfg(not(feature = "rbs"))]
-    {
-        assert!(
-            !out.status.success(),
-            "--import-rbs must fail cleanly when built without rbs feature"
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("rbs"),
-            "expected actionable rbs message: {stderr}"
-        );
-    }
+    assert!(
+        !out.status.success(),
+        "--import-rbs must fail cleanly when external importers are not enabled"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not enabled"),
+        "expected actionable standalone message: {stderr}"
+    );
 }

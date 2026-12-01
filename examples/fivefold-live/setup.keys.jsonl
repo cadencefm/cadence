@@ -1,2 +1,0 @@
-{"label": "Enable Playhead Follow and arm Seed Vamp hold", "action": {"op": "set_follow", "enabled": true}}
-{"label": "Hold current section on Vamp until next cue", "action": {"op": "set_vamp", "enabled": true}}

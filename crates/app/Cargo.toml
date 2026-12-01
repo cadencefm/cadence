@@ -5,14 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Headless Cluster-Radial-Sheet session controller and WorkspaceView projector for Cadence"
 
-[features]
-default = []
-rbs = ["dep:cadence-formats", "cadence-formats/rbs"]
-
 [dependencies]
 anyhow.workspace = true
 cadence-core.workspace = true
-cadence-formats = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

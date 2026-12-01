@@ -1,6 +1,6 @@
-//! Modular Unified Musical Graph integration test suite covering factory presets,
-//! CLI & `.cadpkg` bundles, `--ctl` & MCP JSON-RPC bridges, radial-chord workflows,
-//! Jam/MIDI performance, DSP/routing topologies, and WAV/Take recording.
+//! Modular Unified Musical Graph integration test suite covering CLI & `.cadpkg`
+//! bundles, `--ctl` & MCP JSON-RPC bridges, radial-chord workflows, Jam/MIDI
+//! performance, DSP/routing topologies, and WAV/Take recording.
 
 mod common;
 
@@ -12,8 +12,6 @@ mod cli;
 mod ctl_bridge;
 #[path = "integration/dsp_and_routing.rs"]
 mod dsp_and_routing;
-#[path = "integration/external_presets.rs"]
-mod external_presets;
 #[path = "integration/graph_workflows.rs"]
 mod graph_workflows;
 #[path = "integration/live_and_midi.rs"]

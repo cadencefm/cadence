@@ -1,3 +1,0 @@
-{"keys":[";","/","1"],"label":"Open Jam HUD, trigger scale-degree triad, and undo live curve tweak"}
-{"action":{"node":26,"op":"set_curve_point","point":{"shape":"hold","step_pos":24.0,"value":3.0}},"label":"Edit Harmony curve point and undo cleanly"}
-{"keys":["Esc","u"],"label":"Undo curve edit and close Jam HUD"}

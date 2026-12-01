@@ -482,42 +482,14 @@ impl HostIo for MemoryHostIo {
         {
             return Ok((fixture, None));
         }
-        #[cfg(feature = "rbs")]
-        {
-            let bytes = self
-                .read_bounded(&norm, cadence_formats::rbs::MAX_RBS_BYTES)
-                .with_context(|| format!("Virtual .rbs fixture not found: {}", path.display()))?;
-            let discovered = self.discover_subgraph_presets(extra_dirs, Some(&norm), config);
-            let catalog = cadence_formats::SubgraphPresetCatalog::from_presets(
-                discovered.into_iter().map(|entry| {
-                    let stem = entry
-                        .path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&entry.name)
-                        .to_string();
-                    (stem, entry.preset)
-                }),
-            )?;
-            let fallback = norm
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("ReBirth Song");
-            let imported =
-                cadence_formats::import_bytes_with_presets("rbs", &bytes, fallback, &catalog)?;
-            Ok((imported.project, Some(imported.status_line)))
+        let _ = (extra_dirs, config);
+        if self.is_file(&norm) {
+            bail!(
+                "External song format importers are not enabled in this standalone build for {}",
+                path.display()
+            );
         }
-        #[cfg(not(feature = "rbs"))]
-        {
-            let _ = (extra_dirs, config);
-            if self.is_file(&norm) {
-                bail!(
-                    "ReBirth .rbs support is disabled in this build (compile with --features rbs) for {}",
-                    path.display()
-                );
-            }
-            bail!("Virtual .rbs fixture not found: {}", path.display())
-        }
+        bail!("Virtual .rbs fixture not found: {}", path.display())
     }
 }
 

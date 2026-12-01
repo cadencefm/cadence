@@ -1,6 +1,0 @@
-{"action":{"body":{"spec":{"duck_release_ms":180.0,"gain":0.550000011920929,"pan":0.0,"role":"return","width":1.0},"type":"bus"},"name":"Room","op":"create_node"},"id":"room"}
-{"action":{"body":{"spec":{"damping_hz":6500.0,"decay_seconds":2.799999952316284,"mix":1.0,"predelay_ms":16.0,"size":0.6800000071525574,"width":0.8999999761581421},"type":"reverb"},"name":"Room Reverb","op":"create_node"},"id":"reverb"}
-{"action":{"from":[10,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[11,"audio_in"]},"id":"room-insert"}
-{"action":{"from":[11,"out"],"op":"connect_wire","payload":{"amount":1.0,"curve":"linear","kind":"signal","mode":"add"},"to":[2,"audio_in"]},"id":"room-to-master"}
-{"action":{"from":[6,"out"],"op":"connect_wire","payload":{"amount":0.2800000011920929,"curve":"linear","kind":"signal","mode":"add"},"to":[10,"audio_in"]},"id":"send"}
-{"action":{"compact":true,"op":"get_state"},"id":"state"}

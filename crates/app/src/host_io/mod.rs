@@ -417,25 +417,10 @@ impl HostIo for CoreHostIo {
         extra_dirs: &[PathBuf],
         config: &UserConfig,
     ) -> Result<(Project, Option<String>)> {
-        #[cfg(feature = "rbs")]
-        {
-            let roots = cadence_formats::SubgraphPresetCatalog::default_roots(
-                extra_dirs,
-                Some(path),
-                config,
-            );
-            cadence_core::filter_patterns::load_filter_grooves(&roots);
-            let preset_catalog = cadence_formats::SubgraphPresetCatalog::from_roots(&roots);
-            let imported = cadence_formats::import_file_with_presets(path, &preset_catalog)?;
-            Ok((imported.project, Some(imported.status_line)))
-        }
-        #[cfg(not(feature = "rbs"))]
-        {
-            let _ = (extra_dirs, config);
-            anyhow::bail!(
-                "ReBirth .rbs support is disabled in this build (compile with --features rbs) for {}",
-                path.display()
-            )
-        }
+        let _ = (extra_dirs, config);
+        anyhow::bail!(
+            "External song format importers are not enabled in this standalone build for {}",
+            path.display()
+        )
     }
 }

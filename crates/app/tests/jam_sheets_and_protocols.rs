@@ -690,26 +690,11 @@ fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_import
 
     let rbs_path = dir.path().join("synthetic.rbs");
     std::fs::write(&rbs_path, build_minimal_rbs_42()).unwrap();
-
-    #[cfg(feature = "rbs")]
-    {
-        let mut app = App::from_project(Project::default(), Arc::new(CoreHostIo));
-        app.config.preset_dirs = vec![presets_dir.to_string_lossy().into_owned()];
-        app.apply(Action::ImportRbs { path: rbs_path }).unwrap();
-        assert_eq!(app.project().meta.title, "Synthetic Acid");
-        assert!((app.project().meta.bpm - 134.0).abs() < 0.05);
-        assert!(app.dirty(), "Freshly imported .rbs starts unsaved/dirty");
-        assert!(app.compile_score().is_ok());
-    }
-
-    #[cfg(not(feature = "rbs"))]
-    {
-        let err = io.import_rbs(&rbs_path).unwrap_err().to_string();
-        assert!(
-            err.contains("--features rbs"),
-            "Expected --features rbs diagnostic when rbs feature is disabled, got: {err}"
-        );
-    }
+    let err = io.import_rbs(&rbs_path).unwrap_err().to_string();
+    assert!(
+        err.contains("not enabled"),
+        "Expected actionable standalone-build diagnostic, got: {err}"
+    );
 }
 
 #[test]
