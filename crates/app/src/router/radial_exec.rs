@@ -257,28 +257,7 @@ fn execute_radial_effect(app: &mut App, effect: RadialEffect, anchor: [f32; 2]) 
                     .and_then(|n| n.group)
                     == Some(gid)
             {
-                let ext = app
-                    .doc
-                    .project()
-                    .graph
-                    .wires()
-                    .values()
-                    .find_map(|w| {
-                        let f_in = app.doc.project().graph.node(w.from.0)?.group == Some(gid);
-                        let t_in = app.doc.project().graph.node(w.to.0)?.group == Some(gid);
-                        if f_in && !t_in {
-                            Some(w.to.0)
-                        } else if t_in && !f_in {
-                            Some(w.from.0)
-                        } else {
-                            None
-                        }
-                    })
-                    .or_else(|| app.doc.project().graph.master_bus_id());
-                if let Some(outside) = ext {
-                    app.nav.commit_node(outside, app.doc.project());
-                    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
-                }
+                super::step_outside_folded_group(app, gid);
             }
             out
         }

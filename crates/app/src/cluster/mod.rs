@@ -183,7 +183,10 @@ impl NavState {
         self.history.retain(|&id| project.graph.node(id).is_some());
         let focus_valid = match self.focus {
             ClusterEndpoint::Node(id) => project.graph.node(id).is_some(),
-            ClusterEndpoint::FoldedGroup(gid) => project.graph.group(gid).is_some_and(|g| g.folded),
+            ClusterEndpoint::FoldedGroup(gid) => project
+                .graph
+                .group(gid)
+                .is_some_and(|g| g.folded || g.members.contains(&self.center_id)),
         };
         if !focus_valid {
             self.focus = ClusterEndpoint::Node(self.center_id);

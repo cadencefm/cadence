@@ -49,7 +49,7 @@ pub use view::{
 
 use anyhow::{bail, ensure, Result};
 use cadence_core::config::UserConfig;
-use cadence_core::graph::{NodeBody, NodeId, ParamTarget, PitchSpec, Project};
+use cadence_core::graph::{NodeBody, NodeId, ParamTarget, Project};
 use cadence_core::midi_map::MidiTransportAction;
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::SampleData;
@@ -292,64 +292,22 @@ impl App {
                     },
                     GraphMidiTarget::Param { .. } => {}
                 },
-                midi::ResolvedMidiEvent::LiveNoteOn { note, velocity, .. } => {
-                    if let Some(target) = self.jam.resolve_target(
-                        self.doc.project(),
-                        self.nav.focus,
-                        self.nav.center_id,
-                    ) {
-                        out.commands.push(HostCommand::LiveNoteOn {
-                            target,
-                            midi_note: note,
-                            velocity,
-                        });
-                        if self.transport.record_armed {
-                            if let Some(nid) =
-                                self.doc
-                                    .project()
-                                    .graph
-                                    .nodes()
-                                    .iter()
-                                    .find_map(|(&id, n)| {
-                                        matches!(n.body, NodeBody::Notes(_)).then_some(id)
-                                    })
-                            {
-                                let len = match &self
-                                    .doc
-                                    .project()
-                                    .graph
-                                    .node(nid)
-                                    .expect("present")
-                                    .body
-                                {
-                                    NodeBody::Notes(ns) => u64::from(ns.length_steps.max(1)),
-                                    _ => 16,
-                                };
-                                let span = jam::build_captured_note_span(
-                                    (self.transport.step % len) as u16,
-                                    0,
-                                    PitchSpec::Midi(note),
-                                    velocity,
-                                );
-                                out.merge(self.run_or_banner(Action::SetNote {
-                                    node: nid,
-                                    note: span,
-                                }));
-                            }
-                        }
-                    }
+                midi::ResolvedMidiEvent::LiveNoteOn {
+                    channel,
+                    note,
+                    velocity,
+                } => {
+                    out.merge(router::leaf_jam_exec::route_midi_note(
+                        self,
+                        channel,
+                        note,
+                        Some(velocity),
+                    ));
                 }
-                midi::ResolvedMidiEvent::LiveNoteOff { note, .. } => {
-                    if let Some(target) = self.jam.resolve_target(
-                        self.doc.project(),
-                        self.nav.focus,
-                        self.nav.center_id,
-                    ) {
-                        out.commands.push(HostCommand::LiveNoteOff {
-                            target,
-                            midi_note: note,
-                        });
-                    }
+                midi::ResolvedMidiEvent::LiveNoteOff { channel, note } => {
+                    out.merge(router::leaf_jam_exec::route_midi_note(
+                        self, channel, note, None,
+                    ));
                 }
             }
         }
@@ -365,12 +323,26 @@ impl App {
             .map(|r| r.time_signature)
             .unwrap_or(self.doc.project().meta.time_signature);
         let delta = parse_duration_in(duration_text, ts)?;
-        self.transport.step = self.transport.step.saturating_add(delta);
+        let prev_step = self.transport.step;
+        self.transport.step = prev_step.saturating_add(delta);
         let tl = walk_score(self.doc.project());
         if let Some((cued_sid, cued_pass)) = self.transport.cued_section.take() {
             if let Some(sp) = tl.find_section_span(cued_sid, cued_pass) {
                 self.transport.step = sp.start_step;
                 self.nav.active_section = cued_sid;
+            }
+        } else if self.transport.vamp {
+            if let Some(sp) = tl
+                .span_at_step(prev_step)
+                .or_else(|| tl.find_section_span(self.nav.active_section, None))
+            {
+                let span_len = sp.steps.max(1);
+                let rel = prev_step
+                    .saturating_sub(sp.start_step)
+                    .saturating_add(delta)
+                    % span_len;
+                self.transport.step = sp.start_step.saturating_add(rel);
+                self.nav.active_section = sp.section_id;
             }
         } else if self.transport.follow {
             if let Some(sp) = tl.span_at_step(self.transport.step) {

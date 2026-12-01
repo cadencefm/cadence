@@ -3,30 +3,33 @@
 //! `<`/`>` octave, `-`/`=` velocity, `Shift`/`'` Accent (`1.0`), `Tab`/`Shift+Tab`
 //! target rig cycler, `KeyEventKind::Release` gate tracking, and live capture into `Notes`.
 
+pub mod voice;
+
+pub use voice::{build_captured_note_span, CHROMATIC_JAM_KEYS};
+
 use crate::action::HostCommand;
 use crate::cluster::ClusterSolver;
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_core::graph::{
-    ChordVoicing, ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, NoteSpan, OutPort,
-    PitchSpec, Project, ScaleSpec,
+    ChordVoicing, ClusterEndpoint, GroupScope, NodeBody, NodeId, PitchSpec, Project, ScaleSpec,
 };
-use cadence_core::music::{DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use cadence_core::music::DEFAULT_VELOCITY;
 use std::collections::BTreeMap;
+use voice::{
+    classify_jam_key, is_accented_press, quantize_live_onset, release_held_voice,
+    resolve_jam_pitches, trace_downstream_voice,
+};
 
-/// 13-key chromatic QWERTY octave (`C`..`C+1` = semitone offsets `0..=12`).
-pub const CHROMATIC_JAM_KEYS: [char; 13] = [
-    'z', 's', 'x', 'd', 'c', 'v', 'g', 'b', 'h', 'n', 'j', 'm', ',',
-];
-
-/// Physical Jam key identifier normalized so `Release` always matches `Press`
-/// even if `Shift` changed between press and release.
+/// Physical Jam or hardware MIDI key identifier normalized so `Release` / `NoteOff`
+/// always matches `Press` / `NoteOn`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JamKeyId {
     Chromatic(u8),
     Degree(u8),
+    Midi { channel: u8, note: u8 },
 }
 
-/// Active held Jam note awaiting `KeyEventKind::Release`.
+/// Active held Jam or hardware MIDI voice awaiting `Release` / `NoteOff`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldJamVoice {
     pub target: NodeId,
@@ -36,6 +39,7 @@ pub struct HeldJamVoice {
     pub press_step: u64,
     pub press_micro: i8,
     pub recorded_notes_node: Option<NodeId>,
+    pub recorded_step: u16,
 }
 
 /// Captured note request emitted by [`JamController`] when `Record` is armed.
@@ -141,7 +145,7 @@ impl JamController {
     pub fn attach_recorded_node(&mut self, key_id: JamKeyId, notes_node: NodeId, step: u16) {
         if let Some(held) = self.held.get_mut(&key_id) {
             held.recorded_notes_node = Some(notes_node);
-            held.press_step = u64::from(step);
+            held.recorded_step = step;
         }
     }
 
@@ -249,39 +253,10 @@ impl JamController {
         step_fraction: f32,
         record_armed: bool,
     ) -> JamStepResult {
-        // 1. Always process key releases first so held voices never stick.
         if raw_key.kind == KeyEventKind::Release {
             if let Some(key_id) = classify_jam_key(raw_key) {
                 if let Some(voice) = self.held.remove(&key_id) {
-                    let mut commands = Vec::new();
-                    for midi_note in voice.midi_notes {
-                        commands.push(HostCommand::LiveNoteOff {
-                            target: voice.target,
-                            midi_note,
-                        });
-                    }
-                    let capture = voice.recorded_notes_node.map(|notes_node| {
-                        let held_steps = (current_step.saturating_sub(voice.press_step) as f32
-                            + step_fraction)
-                            .clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
-                        let gate = if current_step > voice.press_step {
-                            held_steps
-                        } else {
-                            DEFAULT_GATE
-                        };
-                        JamCaptureOp::FinalizeGate {
-                            notes_node,
-                            step: voice.press_step as u16,
-                            pitch: voice.pitch_spec,
-                            gate,
-                        }
-                    });
-                    return JamStepResult {
-                        consumed: true,
-                        passthrough_global: false,
-                        commands,
-                        capture,
-                    };
+                    return release_held_voice(voice, current_step, step_fraction);
                 }
             }
             return JamStepResult {
@@ -290,7 +265,6 @@ impl JamController {
             };
         }
 
-        // Ignore OS auto-repeats on held performance keys so envelopes do not machine-gun.
         if raw_key.kind == KeyEventKind::Repeat && classify_jam_key(raw_key).is_some() {
             return JamStepResult {
                 consumed: true,
@@ -298,7 +272,6 @@ impl JamController {
             };
         }
 
-        // Close Jam HUD on `Esc` or `;`.
         if raw_key.code == KeyCode::Esc || raw_key.plain_char() == Some(';') {
             let commands = self.close();
             return JamStepResult {
@@ -309,7 +282,6 @@ impl JamController {
             };
         }
 
-        // Target synth cycler (`Tab` / `Shift+Tab`).
         if raw_key.code == KeyCode::Tab {
             self.cycle_target(project, focus, center_id, false);
             return JamStepResult {
@@ -325,7 +297,6 @@ impl JamController {
             };
         }
 
-        // Chord Latch (`Ctrl+c`, `Alt+c`, `/`, or `0`).
         if (raw_key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -339,7 +310,6 @@ impl JamController {
             };
         }
 
-        // Expressive modifiers (`<`/`>`, `-`/`=`, `'` Accent toggle).
         match raw_key.plain_char() {
             Some('<') => {
                 self.octave = (self.octave - 1).clamp(0, 7);
@@ -378,7 +348,6 @@ impl JamController {
                     ..JamStepResult::default()
                 };
             }
-            // Allow Transport (`t`), Undo/Redo (`u`/`U`), Palette (`:`), and Help (`?`) passthrough!
             Some('t' | 'u' | 'U' | ':' | '?') => {
                 return JamStepResult {
                     consumed: false,
@@ -389,7 +358,6 @@ impl JamController {
             _ => {}
         }
 
-        // Playable chromatic (`z..m,`) or scale-degree (`1..8`) note onset!
         let Some(key_id) = classify_jam_key(raw_key) else {
             return JamStepResult {
                 consumed: true,
@@ -410,7 +378,6 @@ impl JamController {
         };
 
         let mut commands = Vec::new();
-        // Cleanly release any previous voice on this physical key before retriggering.
         if let Some(prev) = self.held.remove(&key_id) {
             for n in prev.midi_notes {
                 commands.push(HostCommand::LiveNoteOff {
@@ -419,7 +386,6 @@ impl JamController {
                 });
             }
         }
-
         for &midi_note in &midi_notes {
             commands.push(HostCommand::LiveNoteOn {
                 target,
@@ -428,31 +394,19 @@ impl JamController {
             });
         }
 
-        let frac = if step_fraction.is_finite() {
-            step_fraction.clamp(0.0, 0.999)
-        } else {
-            0.0
-        };
-        let (quant_step, micro) = if frac >= 0.55 {
-            (
-                current_step.saturating_add(1),
-                (((frac - 1.0) * 100.0).round() as i8).clamp(-45, 45),
-            )
-        } else {
-            (current_step, ((frac * 100.0).round() as i8).clamp(-45, 45))
-        };
-
+        let (quant_step, micro) = quantize_live_onset(current_step, step_fraction);
         if sustain {
             self.held.insert(
                 key_id,
                 HeldJamVoice {
                     target,
-                    midi_notes: midi_notes.clone(),
+                    midi_notes,
                     pitch_spec,
                     velocity,
                     press_step: quant_step,
                     press_micro: micro,
                     recorded_notes_node: None,
+                    recorded_step: 0,
                 },
             );
         }
@@ -473,131 +427,94 @@ impl JamController {
             capture,
         }
     }
-}
 
-fn trace_downstream_voice(project: &Project, nid: NodeId, depth: usize) -> Option<NodeId> {
-    if depth > 8 {
-        return None;
-    }
-    let node = project.graph.node(nid)?;
-    if matches!(
-        node.body,
-        NodeBody::Vco(_) | NodeBody::Sampler(_) | NodeBody::Resonator(_)
-    ) {
-        return Some(nid);
-    }
-    if let Some(gid) = node.group {
-        if let Some(group) = project.graph.group(gid) {
-            if matches!(
-                group.scope,
-                GroupScope::Poly { .. } | GroupScope::Kit { .. }
-            ) {
-                return ClusterSolver::primary_group_member(&project.graph, gid);
+    /// Route a hardware MIDI `NoteOn` (`Some(velocity)`) or `NoteOff` (`None`) through the
+    /// exact quantized live-capture and gate-release pipeline used by QWERTY Jam performance.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_midi_note(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity_opt: Option<f32>,
+        project: &Project,
+        focus: ClusterEndpoint,
+        center_id: NodeId,
+        current_step: u64,
+        step_fraction: f32,
+        record_armed: bool,
+    ) -> JamStepResult {
+        let key_id = JamKeyId::Midi { channel, note };
+        let Some(vel_raw) = velocity_opt else {
+            if let Some(voice) = self.held.remove(&key_id) {
+                return release_held_voice(voice, current_step, step_fraction);
             }
-        }
-    }
-    for w in project.graph.wires().values() {
-        if !w.muted
-            && w.from == (nid, OutPort::Out)
-            && matches!(
-                w.to.1,
-                InPort::AudioIn | InPort::MainIn | InPort::PitchCv | InPort::TrigIn
-            )
-        {
-            if let Some(found) = trace_downstream_voice(project, w.to.0, depth + 1) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-fn classify_jam_key(key: KeyEvent) -> Option<JamKeyId> {
-    if key
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-    {
-        return None;
-    }
-    let KeyCode::Char(ch) = key.code else {
-        return None;
-    };
-    let lower = ch.to_ascii_lowercase();
-    if key.kind == KeyEventKind::Release && ch == '<' {
-        return Some(JamKeyId::Chromatic(12));
-    }
-    if let Some(semi) = CHROMATIC_JAM_KEYS.iter().position(|&k| k == lower) {
-        return Some(JamKeyId::Chromatic(semi as u8));
-    }
-    // Note: `,` shifts to `<` for octave down on press, EXCEPT on Release if Shift was held on `,`:
-    let degree = match ch {
-        '1' | '!' => Some(1),
-        '2' | '@' => Some(2),
-        '3' | '#' => Some(3),
-        '4' | '$' => Some(4),
-        '5' | '%' => Some(5),
-        '6' | '^' => Some(6),
-        '7' | '&' => Some(7),
-        '8' | '*' => Some(8),
-        _ => None,
-    };
-    degree.map(JamKeyId::Degree)
-}
-
-fn is_accented_press(key: KeyEvent) -> bool {
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
-        return true;
-    }
-    matches!(
-        key.code,
-        KeyCode::Char(c) if c.is_ascii_uppercase() || matches!(c, '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*')
-    )
-}
-
-fn resolve_jam_pitches(
-    key_id: JamKeyId,
-    octave: i8,
-    chord_latch: ChordVoicing,
-    scale: &ScaleSpec,
-) -> (Vec<u8>, PitchSpec) {
-    match key_id {
-        JamKeyId::Chromatic(semi) => {
-            let base = (i16::from(octave) + 1) * 12 + i16::from(semi);
-            let midi = base.clamp(0, 127) as u8;
-            (vec![midi], PitchSpec::Midi(midi))
-        }
-        JamKeyId::Degree(deg) => {
-            let oct_offset = octave - 4;
-            let mut midis = Vec::with_capacity(chord_latch.voice_count());
-            for &off in chord_latch.degree_offsets() {
-                let d = i16::from(deg) + i16::from(off);
-                let midi = scale.degree_to_midi(d, 0, oct_offset);
-                if !midis.contains(&midi) {
-                    midis.push(midi);
-                }
-            }
-            let spec = PitchSpec::Degree {
-                degree: deg as i8,
-                accidental: 0,
-                octave: oct_offset.clamp(-5, 5),
-                chord: chord_latch,
+            let commands = self
+                .resolve_target(project, focus, center_id)
+                .into_iter()
+                .map(|target| HostCommand::LiveNoteOff {
+                    target,
+                    midi_note: note,
+                })
+                .collect();
+            return JamStepResult {
+                consumed: true,
+                passthrough_global: false,
+                commands,
+                capture: None,
             };
-            (midis, spec)
-        }
-    }
-}
+        };
 
-/// Build an upserted [`NoteSpan`] for live recording into a `Notes` node.
-pub fn build_captured_note_span(step: u16, micro: i8, pitch: PitchSpec, velocity: f32) -> NoteSpan {
-    NoteSpan {
-        step,
-        micro: micro.clamp(-45, 45),
-        gate: DEFAULT_GATE,
-        pitch,
-        velocity: velocity.clamp(0.0, 1.0),
-        probability: 1.0,
-        ratchet: 1,
-        slide: false,
-        locks: Vec::new(),
+        let Some(target) = self.resolve_target(project, focus, center_id) else {
+            return JamStepResult {
+                consumed: true,
+                ..JamStepResult::default()
+            };
+        };
+
+        let velocity = vel_raw.clamp(0.0, 1.0);
+        let pitch_spec = PitchSpec::Midi(note);
+        let mut commands = Vec::new();
+        if let Some(prev) = self.held.remove(&key_id) {
+            for n in prev.midi_notes {
+                commands.push(HostCommand::LiveNoteOff {
+                    target: prev.target,
+                    midi_note: n,
+                });
+            }
+        }
+        commands.push(HostCommand::LiveNoteOn {
+            target,
+            midi_note: note,
+            velocity,
+        });
+
+        let (quant_step, micro) = quantize_live_onset(current_step, step_fraction);
+        self.held.insert(
+            key_id,
+            HeldJamVoice {
+                target,
+                midi_notes: vec![note],
+                pitch_spec,
+                velocity,
+                press_step: quant_step,
+                press_micro: micro,
+                recorded_notes_node: None,
+                recorded_step: 0,
+            },
+        );
+        let capture = record_armed.then_some(JamCaptureOp::RecordOnset {
+            target_synth: target,
+            step_offset: quant_step,
+            micro,
+            pitch: pitch_spec,
+            velocity,
+            key_id,
+        });
+        JamStepResult {
+            consumed: true,
+            passthrough_global: false,
+            commands,
+            capture,
+        }
     }
 }

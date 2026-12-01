@@ -40,7 +40,14 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
     );
     let ribbon = build_ribbon(app, &timeline, cur_step, telemetry.step_fraction);
     let cluster = build_cluster(app, project, &solved, &flash_tags, section_pins, telemetry);
-    let drawer = build_drawer(app, project, cur_step, telemetry.step_fraction, telemetry);
+    let drawer = build_drawer(
+        app,
+        project,
+        section_pins,
+        cur_step,
+        telemetry.step_fraction,
+        telemetry,
+    );
     let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
     let radial = build_radial(app, project, section_pins, telemetry);
     let sheet = app.sheet.as_ref().map(|s| build_sheet(app, s, telemetry));

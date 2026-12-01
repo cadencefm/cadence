@@ -148,6 +148,30 @@ pub fn route_jam(app: &mut App, key: KeyEvent, sustain: bool) -> AppOutcome {
     out
 }
 
+pub fn route_midi_note(
+    app: &mut App,
+    channel: u8,
+    note: u8,
+    velocity_opt: Option<f32>,
+) -> AppOutcome {
+    let res = app.jam.handle_midi_note(
+        channel,
+        note,
+        velocity_opt,
+        app.doc.project(),
+        app.nav.focus,
+        app.nav.center_id,
+        app.transport.step,
+        app.transport.step_fraction,
+        app.transport.record_armed,
+    );
+    let mut out = app.outcome_with_commands(res.commands);
+    if let Some(cap) = res.capture {
+        apply_jam_capture(app, cap, &mut out);
+    }
+    out
+}
+
 fn apply_jam_capture(app: &mut App, cap: JamCaptureOp, out: &mut AppOutcome) {
     match cap {
         JamCaptureOp::RecordOnset {

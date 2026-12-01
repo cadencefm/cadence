@@ -15,7 +15,7 @@ pub const MAX_UNDO_HISTORY: usize = 128;
 pub enum CoalesceKey {
     Param(ParamTarget),
     Note { node: NodeId, step: u16 },
-    CurvePoint { node: NodeId, index: usize },
+    CurvePoint(NodeId),
     SamplerRegion(NodeId),
     ProjectBpm,
     ProjectSwing,

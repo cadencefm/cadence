@@ -267,16 +267,52 @@ impl ClusterSolver {
             .collect();
         let mut outer = Vec::new();
         for card in cluster.all_cards() {
-            let Some(nid) = card.endpoint.as_node() else {
-                continue;
-            };
-            if nid == cluster.center_id {
+            if card.endpoint == cluster.hub.endpoint {
                 continue;
             }
-            let hop = Self::solve(project, nid, cluster.active_section);
-            for hop_card in hop.all_cards() {
-                if seen.insert(hop_card.endpoint) {
-                    outer.push(hop_card.endpoint);
+            match card.endpoint {
+                ClusterEndpoint::Node(nid) => {
+                    let hop = Self::solve(project, nid, cluster.active_section);
+                    for hop_card in hop.all_cards() {
+                        let mapped = match hop_card.endpoint {
+                            ClusterEndpoint::Node(hn) => {
+                                effective_cluster_node(&project.graph, hn, Some(cluster.center_id))
+                            }
+                            fg @ ClusterEndpoint::FoldedGroup(_) => fg,
+                        };
+                        if seen.insert(mapped) {
+                            outer.push(mapped);
+                        }
+                    }
+                }
+                ClusterEndpoint::FoldedGroup(gid) => {
+                    let Some(group) = project.graph.group(gid) else {
+                        continue;
+                    };
+                    for w in project.graph.wires().values() {
+                        if w.muted {
+                            continue;
+                        }
+                        let from_in = group.members.contains(&w.from.0);
+                        let to_in = group.members.contains(&w.to.0);
+                        let ext_nid = if from_in && !to_in {
+                            Some(w.to.0)
+                        } else if to_in && !from_in {
+                            Some(w.from.0)
+                        } else {
+                            None
+                        };
+                        if let Some(ext) = ext_nid.filter(|&id| id != cluster.center_id) {
+                            let ep = effective_cluster_node(
+                                &project.graph,
+                                ext,
+                                Some(cluster.center_id),
+                            );
+                            if seen.insert(ep) {
+                                outer.push(ep);
+                            }
+                        }
+                    }
                 }
             }
         }

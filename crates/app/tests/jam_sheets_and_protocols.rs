@@ -12,14 +12,14 @@ use cadence_core::graph::{
     ChordVoicing, InPort, NodeBody, OutPort, PitchSpec, Project, SafeTag, WirePayload,
 };
 use cadence_core::rack::{SamplerModule, VcoModule};
-use cadence_core::runtime::{AudioDeviceInfo, AudioInventory};
-use cadence_core::sampler::{SampleData, SampleMetadata};
+use cadence_core::runtime::{AudioDeviceInfo, AudioInventory, MidiMessage};
+use cadence_core::sampler::{SampleData, SampleMetadata, PEAK_BINS};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_mono_sample(name: &str, sr: u32, mono: Vec<f32>) -> Arc<SampleData> {
     let frames = mono.len();
-    let peaks = compute_waveform_peaks_window(&mono, None, frames, 0, frames).into_boxed_slice();
+    let peaks = compute_waveform_peaks_window(&mono, None, 0, frames, PEAK_BINS).into_boxed_slice();
     Arc::new(SampleData {
         path_label: name.to_string(),
         resolved_path: PathBuf::from(format!("/virtual/song_dir/samples/{name}")),
@@ -247,6 +247,128 @@ fn jam_live_capture_into_notes_and_auto_spawn_on_bare_synth() {
     assert_eq!(ev.pitch, PitchSpec::Midi(60));
     assert!((ev.velocity - 1.0).abs() < 1e-6);
     assert!((ev.gate - 3.0).abs() < 1e-4);
+
+    // Bar 2+ (`step = 18 -> 21`, wrapping to `step = 2` on 16-step `Notes`) preserves exact `3.0` gate!
+    app.transport.step = 18;
+    app.transport.step_fraction = 0.0;
+    let bar2_on = KeySequence::from_steps([KeyStep::event("c", KeyEventKind::Press)]).unwrap();
+    app.handle_key_sequence(&bar2_on);
+    app.advance("3 steps").unwrap();
+    let bar2_off = KeySequence::from_steps([KeyStep::event("c", KeyEventKind::Release)]).unwrap();
+    app.handle_key_sequence(&bar2_off);
+
+    let NodeBody::Notes(ns_bar2) = &app.project().graph.node(notes_id).unwrap().body else {
+        unreachable!()
+    };
+    let ev_bar2 = ns_bar2
+        .events
+        .iter()
+        .find(|e| e.pitch == PitchSpec::Midi(64))
+        .expect("Bar-2 note recorded at wrapped step 2");
+    assert_eq!(ev_bar2.step, 2);
+    assert!(
+        (ev_bar2.gate - 3.0).abs() < 1e-4,
+        "Bar-2 release must compute gate from absolute press_step (18 -> 21 = 3.0), got {}",
+        ev_bar2.gate
+    );
+}
+
+#[test]
+fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut proj = Project::new("MIDI Capture & Vamp");
+    let sec_a = proj.start_section;
+    let sec_b = proj
+        .graph
+        .insert_node(
+            "Outro",
+            NodeBody::Section(cadence_core::graph::SectionSpec::default()),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(cadence_core::graph::ScoreEdge::default()),
+        )
+        .unwrap();
+    let master = proj.graph.master_bus_id().unwrap();
+    let bare_vco = proj
+        .graph
+        .insert_node("MIDI VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (bare_vco, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let mut app = App::from_project(proj, io);
+    app.commit_center(bare_vco);
+    app.apply(Action::ToggleAudioRecord { armed: Some(true) })
+        .unwrap();
+
+    // Send hardware MIDI NoteOn on bar 2 (`step = 20`, `step_fraction = 0.20`), advance 3 steps, then NoteOff!
+    app.transport.step = 20;
+    app.transport.step_fraction = 0.20;
+    let on_out = app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 67,
+        velocity: 100,
+    });
+    assert!(on_out.commands.iter().any(|c| matches!(
+        c,
+        HostCommand::LiveNoteOn {
+            target,
+            midi_note: 67,
+            ..
+        } if *target == bare_vco
+    )));
+
+    app.advance("3 steps").unwrap();
+    app.transport.step_fraction = 0.0;
+    let off_out = app.handle_midi(MidiMessage::NoteOff {
+        channel: 0,
+        note: 67,
+    });
+    assert!(off_out.commands.iter().any(|c| matches!(
+        c,
+        HostCommand::LiveNoteOff {
+            target,
+            midi_note: 67,
+        } if *target == bare_vco
+    )));
+
+    let notes_id = app
+        .project()
+        .graph
+        .nodes()
+        .iter()
+        .find_map(|(&id, n)| matches!(n.body, NodeBody::Notes(_)).then_some(id))
+        .expect("Hardware MIDI live capture auto-spawned Notes node on bare synth");
+    let NodeBody::Notes(ns) = &app.project().graph.node(notes_id).unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(ns.events.len(), 1);
+    assert_eq!(ns.events[0].step, 4);
+    assert_eq!(ns.events[0].micro, 20);
+    assert_eq!(ns.events[0].pitch, PitchSpec::Midi(67));
+    assert!((ns.events[0].gate - 3.0).abs() < 1e-4);
+
+    // Enable Vamp (`t -> v`) and Follow (`t -> f`) at step 60 (inside 4-bar = 64-step `sec_a`):
+    // advancing `"8 steps"` wraps back to step 4 inside `sec_a` instead of crossing into `sec_b`!
+    app.transport.step = 60;
+    app.nav.active_section = sec_a;
+    app.apply(Action::SetFollow { enabled: true }).unwrap();
+    app.apply(Action::SetVamp { enabled: true }).unwrap();
+    let wrapped_step = app.advance("8 steps").unwrap();
+    assert_eq!(
+        wrapped_step, 4,
+        "Vamp wraps transport step inside active section span"
+    );
+    assert_eq!(app.nav.active_section, sec_a);
 }
 
 #[test]

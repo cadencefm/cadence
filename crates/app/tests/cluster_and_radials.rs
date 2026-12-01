@@ -310,7 +310,25 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
         "Internal folded member must not leak alongside FoldedGroup proxy"
     );
 
-    // Focus the FoldedGroup card and press `e` -> `k` to sculpt its pinned Cutoff macro directly!
+    // From `notes`, `f -> f` (2-hop Flash Jump) traverses across `FoldedGroup(gid)` to reach `master`!
+    app.commit_center(ids.notes);
+    press_steps(&mut app, &["f", "f"]);
+    let has_master_two_hop = app.radial.as_ref().unwrap().petals.iter().any(|p| {
+        matches!(
+            p.role,
+            PetalRole::Action(cadence_app::RadialEffect::CommitEndpoint(
+                ClusterEndpoint::Node(nid)
+            )) if nid == ids.master
+        )
+    });
+    assert!(
+        has_master_two_hop,
+        "2-hop Flash Jump must traverse external wires of FoldedGroup to reach Master"
+    );
+    press_steps(&mut app, &["Esc"]);
+
+    // Focus the FoldedGroup card on `master` and press `e` -> `k` to sculpt its pinned Cutoff macro directly!
+    app.commit_center(ids.master);
     app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
     press_steps(&mut app, &["e", "k", "k", "Esc"]);
     let cutoff_after = app.read_param_norm(cutoff_t).unwrap();
@@ -319,7 +337,38 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
         "Sculpting folded group macro pin must adjust underlying member param ({cutoff_before} -> {cutoff_after})"
     );
 
-    // Unwrap group (`Enter` dives in & unfolds, then `z -> u` unwraps).
+    // Dive into group (`Enter` unfolds and centers primary member); parent group appears in North sector,
+    // and focusing it + pressing `Enter` folds the group and steps back outside!
+    press_steps(&mut app, &["Enter"]);
+    assert!(!app.project().graph.group(gid).unwrap().folded);
+    assert!(app
+        .project()
+        .graph
+        .group(gid)
+        .unwrap()
+        .members
+        .contains(&app.nav.center_id));
+    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+    app.nav.sanitize(app.doc.project());
+    assert_eq!(
+        app.nav.focus,
+        ClusterEndpoint::FoldedGroup(gid),
+        "North parent group card must remain focusable while inside unfolded group"
+    );
+    press_steps(&mut app, &["Enter"]);
+    assert!(
+        app.project().graph.group(gid).unwrap().folded,
+        "Committing North parent group card folds the group and steps outside"
+    );
+    assert!(!app
+        .project()
+        .graph
+        .group(gid)
+        .unwrap()
+        .members
+        .contains(&app.nav.center_id));
+
+    // Unfold (`Enter`) and unwrap (`z -> u`).
     press_steps(&mut app, &["Enter"]);
     assert!(!app.project().graph.group(gid).unwrap().folded);
     press_steps(&mut app, &["z", "u"]);

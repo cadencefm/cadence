@@ -167,7 +167,7 @@ pub fn write_sculpt_norm(
             field,
         } => {
             let v = scale.denormalize(clamped);
-            app.doc.commit(
+            let new_pitch = app.doc.commit(
                 "Sculpt Note",
                 Some(CoalesceKey::Note { node, step }),
                 |p, _| {
@@ -238,16 +238,24 @@ pub fn write_sculpt_norm(
                             };
                         }
                     }
-                    Ok(())
+                    Ok(span.pitch)
                 },
             )?;
+            if new_pitch != pitch {
+                if let Some(rad) = app.radial.as_mut() {
+                    rad.update_note_pitch(node, step, new_pitch);
+                }
+                if let PitchSpec::Midi(m) = new_pitch {
+                    app.leaf.cursor_midi = m;
+                }
+            }
             Ok(app.empty_outcome())
         }
         SculptTarget::CurvePoint { node, index, field } => {
             let v = scale.denormalize(clamped);
-            app.doc.commit(
+            let new_idx = app.doc.commit(
                 "Sculpt Curve Point",
-                Some(CoalesceKey::CurvePoint { node, index }),
+                Some(CoalesceKey::CurvePoint(node)),
                 |p, _| {
                     let Some(NodeBody::Curve(c)) = p.graph.node_mut(node).map(|n| &mut n.body)
                     else {
@@ -255,10 +263,25 @@ pub fn write_sculpt_norm(
                     };
                     let pt = c.points.get_mut(index).context("Curve point missing")?;
                     match field {
-                        CurvePointSculptField::Value => pt.value = v,
+                        CurvePointSculptField::Value => {
+                            pt.value = v;
+                            Ok(index)
+                        }
                         CurvePointSculptField::StepPos => {
                             pt.step_pos = v;
-                            c.points.sort_by(|a, b| a.step_pos.total_cmp(&b.step_pos));
+                            let mut tagged: Vec<(bool, cadence_core::graph::CurvePoint)> = c
+                                .points
+                                .drain(..)
+                                .enumerate()
+                                .map(|(i, cp)| (i == index, cp))
+                                .collect();
+                            tagged.sort_by(|a, b| a.1.step_pos.total_cmp(&b.1.step_pos));
+                            let post_idx = tagged
+                                .iter()
+                                .position(|(selected, _)| *selected)
+                                .unwrap_or(0);
+                            c.points = tagged.into_iter().map(|(_, cp)| cp).collect();
+                            Ok(post_idx)
                         }
                         CurvePointSculptField::Shape => {
                             pt.shape = match v.round() as usize {
@@ -267,11 +290,17 @@ pub fn write_sculpt_norm(
                                 3 => SegmentShape::Exp(2.0),
                                 _ => SegmentShape::Hold,
                             };
+                            Ok(index)
                         }
                     }
-                    Ok(())
                 },
             )?;
+            if new_idx != index {
+                app.leaf.selected_point = new_idx;
+                if let Some(rad) = app.radial.as_mut() {
+                    rad.update_curve_point_index(node, new_idx);
+                }
+            }
             Ok(app.empty_outcome())
         }
         SculptTarget::Slice {

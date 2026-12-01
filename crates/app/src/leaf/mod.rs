@@ -10,8 +10,9 @@ use cadence_core::dsp::{
     filter_mix_magnitude_db,
     math::{db_to_lin, norm_to_log},
 };
-use cadence_core::graph::{BusRole, NodeBody, NodeId, Project};
+use cadence_core::graph::{BusRole, NodeBody, NodeId, ParamTarget, Project, UpdatePolicy};
 use cadence_core::sampler::{SampleData, PEAK_BINS};
+use std::collections::BTreeMap;
 
 /// Active adaptive drawer mode resolved from `center_id` (or pinned via `g -> b`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,13 +171,34 @@ impl LeafController {
         ghosts
     }
 
-    /// Compute exact analytical curve samples `[x_norm, y_norm]` composing `cadence_core::dsp::*`.
-    pub fn compute_curve_samples(project: &Project, node_id: NodeId, bins: usize) -> Vec<[f32; 2]> {
+    /// Compute exact analytical curve samples `[x_norm, y_norm]` composing `cadence_core::dsp::*`
+    /// over live-modulated effective parameter values (`ProjectGraph::resolve_param`).
+    pub fn compute_curve_samples(
+        project: &Project,
+        node_id: NodeId,
+        bins: usize,
+        section_pins: Option<&BTreeMap<ParamTarget, f32>>,
+        live_values: Option<&BTreeMap<ParamTarget, f32>>,
+        node_activity: Option<&BTreeMap<NodeId, f32>>,
+    ) -> Vec<[f32; 2]> {
         let n_bins = bins.max(8);
         let Some(node) = project.graph.node(node_id) else {
             return Vec::new();
         };
-        match &node.body {
+        let mut effective_body = node.body.clone();
+        for spec in effective_body.param_specs() {
+            if spec.policy != UpdatePolicy::Structural {
+                if let Some(eff) = project.graph.resolve_param(
+                    ParamTarget::node(node_id, spec.id),
+                    section_pins,
+                    live_values,
+                    node_activity,
+                ) {
+                    let _ = effective_body.write_param_norm(spec.id, eff);
+                }
+            }
+        }
+        match &effective_body {
             NodeBody::Curve(spec) => {
                 let len = f32::from(spec.length_steps.max(1));
                 let (vmin, vmax) = spec.domain.value_bounds();

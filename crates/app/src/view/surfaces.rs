@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub(super) fn build_drawer(
     app: &App,
     project: &Project,
+    section_pins: Option<&BTreeMap<ParamTarget, f32>>,
     cur_step: u64,
     step_fraction: f32,
     telemetry: &AudioTelemetry,
@@ -134,7 +135,14 @@ pub(super) fn build_drawer(
         }
         LeafMode::Curve(nid) => {
             let node = project.graph.node(nid)?;
-            let curve_samples = LeafController::compute_curve_samples(project, nid, 64);
+            let curve_samples = LeafController::compute_curve_samples(
+                project,
+                nid,
+                64,
+                section_pins,
+                Some(&app.live_values),
+                Some(&telemetry.node_activity),
+            );
             let points = match &node.body {
                 NodeBody::Curve(c) => c
                     .points
@@ -222,9 +230,21 @@ pub(super) fn build_drawer(
                     let NodeBody::Bus(b) = &n.body else {
                         return None;
                     };
-                    let gain_norm = n.body.read_param_norm(ParamId(0)).unwrap_or(0.75);
-                    let pan_norm = n.body.read_param_norm(ParamId(1)).unwrap_or(0.5);
-                    let width_norm = n.body.read_param_norm(ParamId(2)).unwrap_or(0.5);
+                    let resolve_bus_param = |pid: ParamId, fallback: f32| {
+                        project
+                            .graph
+                            .resolve_param(
+                                ParamTarget::node(bid, pid),
+                                section_pins,
+                                Some(&app.live_values),
+                                Some(&telemetry.node_activity),
+                            )
+                            .or_else(|| n.body.read_param_norm(pid))
+                            .unwrap_or(fallback)
+                    };
+                    let gain_norm = resolve_bus_param(ParamId(0), 0.75);
+                    let pan_norm = resolve_bus_param(ParamId(1), 0.5);
+                    let width_norm = resolve_bus_param(ParamId(2), 0.5);
                     let meter = telemetry.bus_meters.get(&bid).copied().unwrap_or_default();
                     let (gr_db, gr_hold_db) = project
                         .graph

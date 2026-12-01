@@ -15,7 +15,7 @@ use cadence_core::mixer::EqPatch;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, LfoModule, SamplerModule, VcoModule,
 };
-use cadence_core::sampler::{SampleData, SampleMetadata};
+use cadence_core::sampler::{SampleData, SampleMetadata, PEAK_BINS};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ fn press_steps(app: &mut App, strokes: &[&str]) {
 
 fn make_mono_sample(name: &str, sr: u32, mono: Vec<f32>) -> Arc<SampleData> {
     let frames = mono.len();
-    let peaks = compute_waveform_peaks_window(&mono, None, frames, 0, frames).into_boxed_slice();
+    let peaks = compute_waveform_peaks_window(&mono, None, 0, frames, PEAK_BINS).into_boxed_slice();
     Arc::new(SampleData {
         path_label: name.to_string(),
         resolved_path: PathBuf::from(format!("/virtual/samples/{name}")),
@@ -539,4 +539,130 @@ fn console_strip_bus_fader_mute_solo_and_meter_telemetry() {
     let master_strip = cs.strips.iter().find(|s| s.node_id == master).unwrap();
     assert!((master_strip.output_peak[0] - 0.72).abs() < 1e-5);
     assert!((master_strip.gr_db - 3.5).abs() < 1e-5);
+
+    // Live modulation SPOT on `ConsoleStrip`: `Action::LiveValue` on Master gain projects into `BusStripView.gain_norm`!
+    app.apply(Action::LiveValue {
+        target: ParamTarget::node(master, ParamId(0)),
+        norm: 0.95,
+    })
+    .unwrap();
+    let live_vw = app.workspace_view(&telemetry);
+    let Some(LeafDrawerView::ConsoleStrip(live_cs)) = live_vw.drawer else {
+        panic!("expected ConsoleStrip view");
+    };
+    let live_master = live_cs.strips.iter().find(|s| s.node_id == master).unwrap();
+    assert!((live_master.gain_norm - 0.95).abs() < 1e-5);
+}
+
+#[test]
+fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_curve_mod() {
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut proj = Project::new("Leaf Multi-Nudge");
+    let mut ns = NotesSpec::default();
+    ns.events.push(NoteSpan {
+        step: 0,
+        micro: 0,
+        gate: 1.0,
+        pitch: PitchSpec::Midi(60),
+        velocity: 0.8,
+        probability: 1.0,
+        ratchet: 1,
+        slide: false,
+        locks: Vec::new(),
+    });
+    ns.events.push(NoteSpan {
+        step: 0,
+        micro: 0,
+        gate: 1.0,
+        pitch: PitchSpec::Midi(64),
+        velocity: 0.8,
+        probability: 1.0,
+        ratchet: 1,
+        slide: false,
+        locks: Vec::new(),
+    });
+    let notes_id = proj
+        .graph
+        .insert_node("Poly Step Notes", NodeBody::Notes(ns))
+        .unwrap();
+
+    let curve_spec = CurveSpec {
+        points: vec![
+            cadence_core::graph::CurvePoint {
+                step_pos: 1.0,
+                value: 0.2,
+                shape: cadence_core::graph::SegmentShape::Linear,
+            },
+            cadence_core::graph::CurvePoint {
+                step_pos: 3.0,
+                value: 0.8,
+                shape: cadence_core::graph::SegmentShape::Linear,
+            },
+        ],
+        ..CurveSpec::default()
+    };
+    let curve_id = proj
+        .graph
+        .insert_node("Crossing Curve", NodeBody::Curve(curve_spec))
+        .unwrap();
+    let filter_id = proj
+        .graph
+        .insert_node(
+            "Modulated Filter",
+            NodeBody::Filter(FilterModule::default()),
+        )
+        .unwrap();
+
+    let mut app = App::from_project(proj, io);
+
+    // 1. Polyphonic step 0: focus Midi(60), nudge Octave (`o`) UP twice (`k`, `k`) in ONE radial session!
+    app.commit_center(notes_id);
+    app.leaf.cursor_step = 0;
+    app.leaf.cursor_midi = 60;
+    press_steps(&mut app, &["o", "e", "o", "k", "k", "Esc"]);
+    let NodeBody::Notes(after_ns) = &app.project().graph.node(notes_id).unwrap().body else {
+        unreachable!()
+    };
+    let pitches: Vec<PitchSpec> = after_ns.events.iter().map(|e| e.pitch).collect();
+    assert!(
+        pitches.contains(&PitchSpec::Midi(84)) && pitches.contains(&PitchSpec::Midi(64)),
+        "Multi-nudge Octave tracked moved note to Midi(84) without corrupting sibling Midi(64): {pitches:?}"
+    );
+
+    // 2. Curve point #0 (`step_pos = 1.0`, `value = 0.2`) nudged past `3.0` (`p -> K -> K`) then `v -> k`!
+    app.commit_center(curve_id);
+    app.leaf.selected_point = 0;
+    press_steps(&mut app, &["e", "p", "K", "K", "v", "k", "Esc"]);
+    assert_eq!(
+        app.leaf.selected_point, 1,
+        "Selected curve point index followed breakpoint across sort"
+    );
+    let NodeBody::Curve(after_c) = &app.project().graph.node(curve_id).unwrap().body else {
+        unreachable!()
+    };
+    assert!(
+        (after_c.points[0].value - 0.8).abs() < 1e-5 && after_c.points[1].value > 0.21,
+        "Subsequent Value nudge hit moved breakpoint at index 1 rather than stationary index 0: {:?}",
+        after_c.points
+    );
+
+    // 3. Live modulation SPOT on `CurveDrawerView`: `LiveValue` on Filter cutoff updates `curve_samples`!
+    app.commit_center(filter_id);
+    let base_curve = match app.workspace_view(&AudioTelemetry::default()).drawer {
+        Some(LeafDrawerView::Curve(cv)) => cv.curve_samples,
+        _ => panic!("expected Filter CurveDrawerView"),
+    };
+    app.apply(Action::LiveValue {
+        target: ParamTarget::node(filter_id, ParamId(1)),
+        norm: 0.05,
+    })
+    .unwrap();
+    let mod_curve = match app.workspace_view(&AudioTelemetry::default()).drawer {
+        Some(LeafDrawerView::Curve(cv)) => cv.curve_samples,
+        _ => panic!("expected Filter CurveDrawerView"),
+    };
+    assert_ne!(
+        base_curve, mod_curve,
+        "Filter transfer curve reflects live-modulated effective cutoff"
+    );
 }

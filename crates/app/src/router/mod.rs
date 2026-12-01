@@ -12,7 +12,7 @@ use crate::cluster::{ClusterSolver, FocusPane};
 use crate::keys::{normalize_shifted_key, DecodedKey, KeyCode, KeyEventKind};
 use crate::radial::{global_menus, menus, topology_menus, SheetRequest};
 use crate::App;
-use cadence_core::graph::{ClusterEndpoint, NodeId};
+use cadence_core::graph::{ClusterEndpoint, GroupId, NodeId};
 
 pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     let raw = decoded.event;
@@ -315,17 +315,46 @@ pub(crate) fn commit_cluster_endpoint(app: &mut App, endpoint: ClusterEndpoint) 
             app.empty_outcome()
         }
         ClusterEndpoint::FoldedGroup(gid) => {
-            let mut out = AppOutcome::default();
-            if app.doc.project().graph.group(gid).is_some_and(|g| g.folded) {
-                out = app.run_or_banner(Action::ToggleGroupFold { group: gid });
+            let is_folded = app.doc.project().graph.group(gid).is_some_and(|g| g.folded);
+            if is_folded {
+                let out = app.run_or_banner(Action::ToggleGroupFold { group: gid });
+                if let Some(primary) =
+                    ClusterSolver::primary_group_member(&app.doc.project().graph, gid)
+                {
+                    app.nav.commit_node(primary, app.doc.project());
+                }
+                out
+            } else {
+                let out = app.run_or_banner(Action::ToggleGroupFold { group: gid });
+                step_outside_folded_group(app, gid);
+                out
             }
-            if let Some(primary) =
-                ClusterSolver::primary_group_member(&app.doc.project().graph, gid)
-            {
-                app.nav.commit_node(primary, app.doc.project());
-            }
-            out
         }
+    }
+}
+
+pub(crate) fn step_outside_folded_group(app: &mut App, gid: GroupId) {
+    let ext = app
+        .doc
+        .project()
+        .graph
+        .wires()
+        .values()
+        .find_map(|w| {
+            let f_in = app.doc.project().graph.node(w.from.0)?.group == Some(gid);
+            let t_in = app.doc.project().graph.node(w.to.0)?.group == Some(gid);
+            if f_in && !t_in {
+                Some(w.to.0)
+            } else if t_in && !f_in {
+                Some(w.from.0)
+            } else {
+                None
+            }
+        })
+        .or_else(|| app.doc.project().graph.master_bus_id());
+    if let Some(outside) = ext {
+        app.nav.commit_node(outside, app.doc.project());
+        app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
     }
 }
 

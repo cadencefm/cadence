@@ -123,7 +123,7 @@ impl SculptTarget {
         match self {
             Self::Param(t) => CoalesceKey::Param(t),
             Self::Note { node, step, .. } => CoalesceKey::Note { node, step },
-            Self::CurvePoint { node, index, .. } => CoalesceKey::CurvePoint { node, index },
+            Self::CurvePoint { node, .. } => CoalesceKey::CurvePoint(node),
             Self::Slice { node, .. } => CoalesceKey::SamplerRegion(node),
             Self::ProjectBpm => CoalesceKey::ProjectBpm,
             Self::ProjectSwing => CoalesceKey::ProjectSwing,
@@ -318,6 +318,58 @@ impl RadialSession {
     #[inline]
     pub const fn is_value_entry_open(&self) -> bool {
         self.value_input.is_some()
+    }
+
+    /// Synchronize pitch across all note-sculpt petals when `Octave` or `ChordVoicing` mutates `span.pitch`.
+    pub fn update_note_pitch(&mut self, node: NodeId, step: u16, new_pitch: PitchSpec) {
+        if let RadialKind::Sculpt(SculptSubject::Note {
+            node: n,
+            step: s,
+            pitch,
+        }) = &mut self.kind
+        {
+            if *n == node && *s == step {
+                *pitch = new_pitch;
+            }
+        }
+        for petal in &mut self.petals {
+            if let PetalRole::Sculpt {
+                target:
+                    SculptTarget::Note {
+                        node: n,
+                        step: s,
+                        pitch,
+                        ..
+                    },
+                ..
+            } = &mut petal.role
+            {
+                if *n == node && *s == step {
+                    *pitch = new_pitch;
+                }
+            }
+        }
+    }
+
+    /// Synchronize breakpoint index across all curve-point petals when `StepPos` re-sorts `points`.
+    pub fn update_curve_point_index(&mut self, node: NodeId, new_index: usize) {
+        if let RadialKind::Sculpt(SculptSubject::CurvePoint { node: n, index }) = &mut self.kind {
+            if *n == node {
+                *index = new_index;
+                self.title = format!("Curve Point #{}", new_index + 1);
+            }
+        }
+        for petal in &mut self.petals {
+            if let PetalRole::Sculpt {
+                target: SculptTarget::CurvePoint { node: n, index, .. },
+                ..
+            } = &mut petal.role
+            {
+                if *n == node {
+                    *index = new_index;
+                }
+            }
+        }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> RadialStepOutcome {
