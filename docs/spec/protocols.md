@@ -1,19 +1,20 @@
 # Automation Protocols, Remote `--ctl` Socket, MCP, Takes, Presets & ReBirth `.rbs` Import
 
-This specification defines Cadence's external interfaces and on-disk contracts: the `Project` (`VERSION = 2`) document & `--check` report contract, the unified JSONL host protocol (`--script`, `--stdio`, `--ctl`), the GUI Unix remote-control socket and stdio MCP server (`cadence mcp`), zero-delimiter key-script replay, crash-safe performance takes, external presets and `--render-kit`, and the clean-room ReBirth RB-338 `.rbs` importer.
+This specification defines Cadence's external interfaces and on-disk contracts: the `Project` graph document & `--check` report contract, the `serde`-quarantined JSONL host protocol (`--script`, `--stdio`, `--ctl`), the GUI Unix remote-control socket and stdio MCP server (`cadence mcp`), zero-delimiter key-script replay, crash-safe performance takes, sub-graph presets and `--render-kit`, and the clean-room ReBirth RB-338 `.rbs` importer.
 
-> **Related specifications:** [Arrangement Space](arrangement-space.md) · [Material & Timing](material-and-timing.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Decks & Interaction](decks-and-interaction.md) · [CLI & Scripting Guide](../guide/08-cli-scripting-and-live-ctl.md)
+> **Related specifications:** [Unified Graph Model](graph-model.md) · [Workspace & Interaction](workspace-and-interaction.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [CLI & Scripting Guide](../guide/08-cli-scripting-and-live-ctl.md)
 
 ---
 
-## 1. Document Schema (`VERSION = 2`), Unified JSONL Host Protocol & `--check`
+## 1. Graph Document Schema, `serde` Quarantine & Unified JSONL Host Protocol
 
-### Project Schema (`Project::VERSION = 2`)
+### `serde` Quarantine & Project Graph Schema (`crates/core/src/store/`)
 
-Saved projects use strict deserialization (`#[serde(deny_unknown_fields)]`) at schema **`Project::VERSION = 2`**:
+`serde::Serialize` and `serde::Deserialize` are strictly quarantined to `cadence-core::store` (project, preset, config, and take persistence) and `src/host/protocol.rs` (host wire JSON). Internal domain operations, `ParamSpec`s, `WorkspaceView`, and `cadence-gui` carry zero serialization bounds.
 
-- **Required top-level fields:** `version: 2`, `title`, `bpm`, **`time_signature`** (`{ "numerator", "denominator" }`), `root_midi`, `scale`, `bars`, `nodes`, `instruments`, `lanes`, `sections`, `instances`, `mixer`, `ducks`, `modulations`, `end` (plus optional `harmony`, `feel`, `macros`, `timing`, and sibling `flags: LiveFlags`).
-- **Unified parameter & filter envelope references:** All `Modulation`s, `MacroBinding`s, `Section.values` / `SectionInstance.values`, `Action::SetParam`, and `Action::LiveValue` address the single orthogonal **`ParamAddress`** enum (`rack`, `zone`, `module`, `cable`, `channel`, `send`, `effect`, `macro`, `node`, `lane`, `song`, `section`). Rhythmic filter envelopes bind project nodes via **`FilterPatch.env_node_id: Option<u64>`** (falling back to external groove slot `env_pattern: u8` when omitted).
+Saved `.cadence` / `project.json` documents use strict deserialization (`#[serde(deny_unknown_fields)]`):
+- **Top-level fields:** `version: 1`, `meta` (`title`, `bpm`, `time_signature`, `root_midi`, `scale`, `swing`, `end_rule`), `start_section: NodeId`, and `graph: ProjectGraph` (`nodes`, `wires`, `groups`).
+- **Unified `(NodeId, ParamId)` & `(WireId, WireParam)` addressing:** All `SmartWire`s, `Macro` fan-outs, `SectionDelta::Pin`s, `NoteSpan.locks`, `Action::SetParam`, and `Action::LiveValue` address typed `(NodeId, ParamId)` or `WireId` targets resolved through `ParamSpec`.
 
 ### Unified JSONL Host Protocol (`--script`, `--stdio`, `--ctl`, `cadence mcp`)
 
@@ -31,52 +32,22 @@ All four machine-control surfaces share one request envelope (`HostRequest`) and
   ```
   Exactly **one** operation field must be present per request (`action`, `keys`, `meters`, `listen`, or `screenshot`):
   - **`action`** — a typed `cadence_app::Action` (`#[serde(tag = "op", rename_all = "snake_case")]`), including:
-    - Session & transactions: `get_state`, `edit`, `transaction` (atomic up to `16_384` `Edit`s), `undo`, `redo`, `new`, `save`, `save_bundle`, `load`, `export` (plus `import_rbs` under `--features rbs`).
-    - Song metadata & conductor: `set_title`, `set_tempo`, `set_time_signature`, `set_bars`, `set_key`, `set_song_harmony`, `set_song_feel`, `set_timing`, `set_end_rule`.
-    - Nodes & chains: `create_node` (`NodeBody::{notes, rhythm, values, seeded_values, euclidean, apply, variation}`), `rename_node`, `delete_node`, `resize_node`, `set_node_bypass`, `set_note` (sparse `NoteEvent` objects carrying `step`, fractional `offset`, `"degree"`+optional `"accidental"` or fixed `"midi"`, `velocity`, `gate`, `condition`, `probability`, `retrigger`, `chord`), `set_rhythm`, `set_value`, `set_value_mode`, `vary_node`, `detach_node`, `set_variation_step`, `fork_node`, `freeze_node`, `extract_rhythm`, `extract_contour`, `wrap`, `unwrap`, and `reorder_chain` over `ChainSite::{placement, node, launch}`.
-    - Instruments, lanes, placements & sections: `create_instrument` (`SoundChoice::{template, preset, sampler, folder}`), `create_lane`, `update_lane`, `placed_lane` (`PlacedSound::{instrument, ...}`), `place_node`, `update_placement`, `set_exception`, `silence_lane`, `create_section`, `place_section`, `unplace_section`, `move_section_instance`, `rename_section`, `resize_section`, `set_section_key`/`harmony`/`tempo`/`time_signature`/`feel`/`value`, `set_instance_conductor`/`value`, `capture_section`, `detach_section`, `own_section_block`, `revert_section_block`, `open_local_scope`, `delete_*`.
-    - Parameters, Racks, Mixer, Modulation & Macros: `set_param` (`ParamAddress`), `set_rack`, `rack_add_module`/`remove_module`/`rename_module`/`connect_cable`/`disconnect_cable`/`pin_control`/`unpin_control`, `load_preset`/`save_preset`/`reload_presets`, `create_channel`/`rename_channel`/`delete_channel`/`add_effect`/`delete_effect`/`move_effect`/`set_effect_bypass`/`rename_effect`/`route_instrument`/`set_channel_output`/`set_channel_send`, `set_filter_env_source` (sets `FilterPatch.env_node_id`), `add_modulation`/`delete_modulation`, `add_duck`/`update_duck`/`delete_duck`, `set_macro`/`rename_macro`/`bind_macro`/`unbind_macro`/`clear_macro`, `live_value` (`{"target": ParamAddress, "value": 0.0..=1.0}` rides a driven or authored parameter without editing the song; omit `value` to release), `release_live_values`, `keep_live_value`, and `keep_all_live_values` (active overrides appear under `live.live_values`).
-    - Zones, Samples, Live Performance, Recording & MIDI: `zone_*`, `set_sampler_region`/`set_sampler_slices`/`slice_to_rack_kit`/`write_sample_riff_metadata`/`process_sample` (`SampleEditOp::{trim, normalize, reverse, fade_in, fade_out}`), `add_launchable`/`drop_launchable`/`launch`/`release`/`release_all`/`toggle_lane`/`keep_override`/`jump_section`/`stage`/`finish_staging`/`advance`, `bounce` (`BounceTarget::{new_sampler, rack_zone}`), `toggle_audio_record`/`start_audio_record`/`stop_audio_record`/`cancel_audio_record`/`cycle_input_monitor`, `set_midi_profile`/`set_midi_pad_mode`/`set_midi_pickup`, and `configure_audio_input`.
-  - **`keys`** — a zero-delimiter `cadence_app::KeySequence` (`Vec<KeyStep>`) dispatched live through `App` and `apply_outcome_with_hooks` (see §3). Responses include `keys_sent`, `quit`, `mode`, `workspace`, and `focused_deck`.
-  - **`meters: true`** — returns real-time playback status, channel meters (`input_peak`, `input_peak_hold`, `output_peak`, `output_peak_hold`, `hot`, `clipped`), Compressor/Limiter `effect_meters` (`device_id`, `gain_reduction_db`, `gr_hold_db`), and live `transport` telemetry.
+    - Session & transactions: `get_state`, `transaction` (atomic batch of actions), `undo`, `redo`, `new`, `save`, `save_bundle`, `load`, `export` (plus `import_rbs` under `--features rbs`).
+    - Project metadata: `set_title`, `set_tempo`, `set_time_signature`, `set_key`, `set_swing`, `set_end_rule`, `set_start_section`.
+    - Graph nodes, wires & groups: `create_node` (`NodeBody`), `rename_node`, `delete_node`, `dissolve_node` (`X` — removes node and heals upstream -> downstream wires), `splice_node` (`i` — splits wire `A -> B` into `A -> New -> B`), `clone_subgraph` (`Y`/`P` — duplicates node/group and attaches wire), `set_node_mute`, `set_node_solo`, `connect_wire` (`SmartWire`), `update_wire` (`mode`, `amount`, `range`, `curve`, `ScoreEdge`), `disconnect_wire`, `wrap_group` (`GroupScope::{Visual, Poly, Kit}`), `unwrap_group`, `set_group_members`, `toggle_group_fold`, `pin_group_macro`.
+    - Parameters, Macros, Leaf Contents & Live Performance: `set_param` (`(NodeId, ParamId)` normalized or parsed string value via `ValueScale`), `reset_param`, `set_note` / `delete_note` (`Notes`), `set_curve_point` (`Curve`), `set_section_delta` (`Activate`, `Suppress`, `Swap`, `Pin`), `set_sampler_region` / `set_sampler_slices` / `process_sample`, `cue_section`, `set_vamp`, `audition_node`, `live_value` / `release_live_values` / `keep_live_values`, `bind_midi` / `unbind_midi`, `toggle_audio_record`, and `configure_audio_input`.
+  - **`keys`** — a zero-delimiter `cadence_app::KeySequence` (`Vec<KeyStep>`) dispatched live through `App` (see §3). Responses include `keys_sent`, `quit`, `mode`, `center_node`, and `focus_node`.
+  - **`meters: true`** — returns real-time playback status, `Bus` meters (`input_peak`, `input_peak_hold`, `output_peak`, `output_peak_hold`, `hot`, `clipped`), Compressor/Limiter `effect_meters` (`node_id`, `gain_reduction_db`, `gr_hold_db`), and live `transport` telemetry.
   - **`listen`** — structured audio capture (`ListenRequest::Bars` or `ListenRequest::Live`; see §2).
-  - **`screenshot`** — renders the live `FrameView` to PNG offscreen (`ScreenshotRequest { out_path?, width?, height? }`) without touching the OS swapchain or requiring window-capture permissions; returns `{ screenshot: { path, width, height, scale, mode, workspace, focused_deck, status } }`.
-- **Optimistic concurrency (`expected_revision`):** If supplied and `expected_revision != app.revision()`, the request is rejected without side effects (`ok: false`, `"Revision conflict: expected X, current Y"`). Entity IDs (`Id = u64`) are monotonically allocated and never recycled across undo/redo.
-- **Full vs. compact responses (`crates/app/src/apply/session.rs`, `src/host/protocol.rs`):**
-  - `compact: false` (default): returns `{ id, ok, revision, message, status, dirty, bpm, time_signature, active_bpm, active_time_signature, project, flags, selection, inspection, ready, sample_issues, required_sample_issues, audition, follow, live, transport?, export? }`.
-  - `compact: true`: omits `project`/`flags`/`selection` for fast polling, returning `{ id, ok, revision, playing, step, bpm, time_signature, active_bpm, active_time_signature, status, message, dirty, ready, channel_meters, effect_meters, inspection?, transport?, export? }`.
-  - When connected to a live `AudioRuntime`, `transport` exposes `{ channel_meters, effect_meters, health, audio_input, playing, absolute_step, pending, next_step, active_bpm, active_time_signature }`.
+  - **`screenshot`** — renders the live `WorkspaceView` to PNG offscreen (`ScreenshotRequest { out_path?, width?, height? }`) without touching the OS swapchain or requiring window-capture permissions.
+- **Optimistic concurrency (`expected_revision`):** If supplied and `expected_revision != app.revision()`, the request is rejected without side effects (`ok: false`, `"Revision conflict: expected X, current Y"`).
 - **Execution modes:**
   - **`--script FILE`:** Headless offline execution (`audio: None`). Successful requests remain applied if a later request fails; process exits non-zero when any request fails.
-  - **`--stdio`:** Interactive engine mode (hardware CPAL or `--silent`). A reader thread decouples stdin reads so the host ticks `observe_transport` every `IDLE_TICK = 16 ms` while idle, landing boundary changes and sliding the rolling ring without waiting for input.
+  - **`--stdio`:** Interactive engine mode (hardware CPAL or `--silent`).
 
 ### Headless Validation Report (`--check`, `src/main.rs`)
 
-`cadence --project FILE --check` validates the `Project` (`VERSION = 2`), checks sample readiness, emits any control warnings to `stderr`, and prints one JSON object to `stdout`:
-
-```json
-{
-  "valid": true,
-  "ready": true,
-  "sample_issues": [],
-  "control_warnings": [],
-  "title": "Shared Ground",
-  "bpm": 122.0,
-  "time_signature": "4/4",
-  "nodes": 19,
-  "instruments": 5,
-  "lanes": 7,
-  "sections": 2,
-  "instances": 4,
-  "bars": 32,
-  "arrangement_steps": 512,
-  "revision": 0
-}
-```
-
-- `time_signature`: song default meter label (e.g. `"4/4"`, `"7/8"`, `"6/8"`).
-- `arrangement_steps`: exact step count computed through `Project::bar_map()` across all uniform or mixed-meter sections.
-- `control_warnings`: array of structured `ControlWarning` objects (`crates/core/src/material/compile.rs`) for non-bypassed `TransformOp::Control` stages: `{ lane_id, lane_name, node_id?, node_name?, instrument_id, instrument_name, target?, kind, message }` with flattened `ControlWarningKind` (`duplicate_target { resolved }`, `exceeds_max_links { limit }`, `unresolved`, or `ambiguous { matches }`).
+`cadence --project FILE --check` validates the `ProjectGraph`, checks sample readiness, walks `ScoreTimeline`, and prints one JSON summary object (`valid`, `ready`, `sample_issues`, `title`, `bpm`, `time_signature`, `nodes`, `wires`, `groups`, `sections`, `unrolled_bars`, `unrolled_steps`, `revision`).
 
 ---
 

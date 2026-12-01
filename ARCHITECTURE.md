@@ -76,8 +76,8 @@ Thin host binary owning CLI & `cadence ctl` parsing (`main.rs`), one authoritati
 
 ## Further Reading
 
-- [Decks, Keymap & Interaction Specification](docs/spec/decks-and-interaction.md)
-- [Material & Timing Specification](docs/spec/material-and-timing.md)
+- [Unified Graph Model Specification](docs/spec/graph-model.md)
+- [Workspace & Interaction Specification](docs/spec/workspace-and-interaction.md)
 - [DSP & Audio Engine Specification](docs/spec/dsp-and-audio-engine.md)
 - [Protocols & Remote Control (`--ctl`) Specification](docs/spec/protocols.md)
 - [Design Decisions](docs/design-decisions.md)

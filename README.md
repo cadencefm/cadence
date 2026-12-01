@@ -55,7 +55,7 @@ A declarative, conflict-checked keymap keeps navigation and editing cleanly sepa
 - **Sculpt & reorder (`EDIT` via `e` … `Esc`)** on the home row (`h/l` fine / `H/L` coarse, `j/k` rows or pitch/value/lane, `J/K` reorder/octave, `Backspace` reset, `Enter` exact values) across decks and modals (`Settings`, `Song Properties`, `Export`), plus interactive Pattern sub-step editing (`O`, `s`, `(`/`)`, `n`/`N`, `v`/`V`).
 - **Perform live (`Alt`)** from any mode (`Alt+1..0` sections, `Alt+q..p` lanes, `Alt+m/s/x/c`, `Alt+Enter`).
 - **Jump anywhere** via `g<key>` / `Ctrl+<key>` decks, `&`/`gl` Links, `/` search, `?` searchable help, or the **Fuzzy Action Palette** (`:` / `Ctrl+Shift+p`).
-- Full reference: [Quick Tour](docs/guide/01-quick-tour.md) · [Decks & Keymap Spec](docs/spec/decks-and-interaction.md).
+- Full reference: [Quick Tour](docs/guide/01-quick-tour.md) · [Workspace & Interaction Spec](docs/spec/workspace-and-interaction.md).
 
 ### Modular Rack & Preset Library
 
@@ -142,7 +142,7 @@ All captures below are `1440×860` Metal GPU renders driven by real-time 48 kHz 
 
 ## Essential Shortcuts
 
-Press **`?`** anywhere in Cadence for the tabbed, `/` searchable keymap reference (or see the full [Decks, Keymap & Interaction Spec](docs/spec/decks-and-interaction.md)).
+Press **`?`** anywhere in Cadence for the tabbed, `/` searchable keymap reference (or see the full [Workspace & Interaction Spec](docs/spec/workspace-and-interaction.md)).
 
 | Keys | Action |
 | --- | --- |
@@ -193,5 +193,5 @@ See [CLI, Scripting & Remote Control](docs/guide/08-cli-scripting-and-live-ctl.m
 ## Documentation & Contributing
 
 - **User Guide ([cadence.fm](https://cadence.fm)):** [Overview](docs/guide/README.md) · [Quick Tour](docs/guide/01-quick-tour.md) · [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Instruments & Assets](docs/guide/03-instruments-and-assets.md) · [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md) · [Audio & MIDI](docs/guide/06-devices-audio-and-midi.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md) · [CLI & `--ctl`](docs/guide/08-cli-scripting-and-live-ctl.md)
-- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Decks & Keymap](docs/spec/decks-and-interaction.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Protocols](docs/spec/protocols.md) · [Design Decisions](docs/design-decisions.md)
+- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Unified Graph Model](docs/spec/graph-model.md) · [Workspace & Interaction](docs/spec/workspace-and-interaction.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Protocols](docs/spec/protocols.md) · [Design Decisions](docs/design-decisions.md)
 - **Development:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Verification & Testing](docs/verification.md) · [Issues & Roadmap](https://github.com/cadencefm/cadence/issues) · [MIT License](LICENSE)

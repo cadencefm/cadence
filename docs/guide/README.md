@@ -80,9 +80,8 @@ Press **`g<letter>`** or unshifted **`Ctrl+<letter>`** to jump straight to any d
 - [**Agent Session**](https://github.com/cadencefm/cadence/blob/main/examples/agent-session/README.md) (`examples/agent-session/session.jsonl`) — Typed JSONL `Request`/`Action` scripting session for headless and `--stdio` co-production.
 
 ### Architecture & Implementation Specs
-- [Arrangement Space Spec](../spec/arrangement-space.md)
-- [Decks, Keymap & Interaction Spec](../spec/decks-and-interaction.md)
-- [Material & Timing Spec](../spec/material-and-timing.md)
+- [Unified Graph Model Spec](../spec/graph-model.md)
+- [Workspace & Interaction Spec](../spec/workspace-and-interaction.md)
 - [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md)
 - [Protocols & CLI Spec](../spec/protocols.md)
 - [Design Decisions](../design-decisions.md) · [Verification & Testing](../verification.md)

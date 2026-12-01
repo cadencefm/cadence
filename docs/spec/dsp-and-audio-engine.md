@@ -2,7 +2,7 @@
 
 This specification defines Cadence's shared pure DSP core (`crates/core/src/dsp/`), the unified Eurorack Modular Rack instrument architecture (`RackPatch`, 11 orthogonal modules, `CompiledZoneGraph`, and `ModularVoice`), all 8 studio effects, nested bus routing with Plugin Delay Compensation (PDC), the unclipped 32-bit float signal chain, pan and fader headroom laws, and the lock-free real-time execution contract (`crates/engine/src/`).
 
-> **Related specifications:** [Material & Timing](material-and-timing.md) · [Decks & Interaction](decks-and-interaction.md) · [Protocols & Persistence](protocols.md) · [Verification](../verification.md)
+> **Related specifications:** [Unified Graph Model](graph-model.md) · [Workspace & Interaction](workspace-and-interaction.md) · [Protocols & Persistence](protocols.md) · [Verification](../verification.md)
 
 ---
 
@@ -93,6 +93,11 @@ Every `PatchCable { id, from_module, from_port: OutPort::Out, to_module, to_port
 - **Zero-alloc, stack-safe voice pool (`crates/engine/src/audio/voices.rs`, `crates/engine/src/modular_voice/`):** Each of the `VOICES = 256` slots owns a pre-allocated heap-boxed `Box<ModularVoice>` with fixed `[ModuleState; MAX_MODULES_PER_ZONE]`, `[ModuleParams; MAX_MODULES_PER_ZONE]`, `[f32; MAX_CABLES_PER_ZONE]`, stereo `slots`/`prev_slots`, and inline per-voice P-lock tracking (`MAX_VOICE_LOCKS = 32`).
 - **Sub-block `f64` graph evaluation & Rack bus:** `VoicePool::render_block` renders one full event-free sub-block (`<= AUDIO_SUB_BLOCK_FRAMES = 64`) per active voice into heap-boxed `VoiceBlockOut` scratch buffers for L1D cache locality, running `CompiledZoneGraph` with sample-rate-scaled continuous control updates (`VOICE_CONTROL_RATE_HZ = 3_000.0`, `RACK_SVF_CTRL_TARGET_HZ = 6_000.0`), then passing voice output through a dedicated Rack-bus LowPass `Svf` (transparently bypassed when `cutoff >= 19.9 kHz` and `res <= 0.001`), `pan_stereo_balance_f64`, and unclamped smoothed `db_to_lin(rack.gain_db + zone.gain_db)` headroom gain.
 - **Voice allocation & audition:** Supports polyphonic and per-`(track_id, zone_id)` monophonic/legato retargeting with click-free `glide_coeff_ms` and `ModularEnv::adopt_progress_from`, pre-spawn choke group fades (`3.5 ms`), P-lock vs continuous `ModLane` precedence across `Rack`/`Zone`/`Module`/`Cable` targets, and zero-alloc `AudioRuntime::preview_rack(patch, midi, velocity)`.
+
+### 2.5 Lowering `ProjectGraph` to `ModularVoice` & Stream Execution
+In the unified `ProjectGraph` ([Unified Graph Model](graph-model.md)):
+- **`GroupScope::Poly` & `GroupScope::Kit`:** Compile directly into `CompiledZoneGraph` programs executed by `VoicePool` / `ModularVoice` (`VOICES = 256`).
+- **Continuous & Cross-Port Modules:** Synthesis and processor nodes outside `Poly`/`Kit` groups execute as persistent stereo instances in Kahn topological order (`z⁻¹` feedback guarded via `voice_guard_f64`), accepting independent `PitchCv` vs. `TrigIn` event dispatches via `PortMask` without clobbering sibling port state, and feeding downstream `Bus` / `Master` nodes with automatic `Limiter` lookahead PDC.
 
 ---
 

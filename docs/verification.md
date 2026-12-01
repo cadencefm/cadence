@@ -2,7 +2,7 @@
 
 Cadence enforces audio determinism, real-time safety, pure controller hermeticity, and GPU rendering correctness through automated CI gates (`.github/workflows/ci.yml` across Linux and macOS) and a 4-layer DSP/engine contract pyramid (~1,119 workspace tests plus 24 headless Metal/Vulkan GPU tests). Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md).
 
-> **Related specifications:** [Arrangement Space](spec/arrangement-space.md) · [Decks, Keymap & Interaction](spec/decks-and-interaction.md) · [Material & Timing](spec/material-and-timing.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Protocols & Persistence](spec/protocols.md)
+> **Related specifications:** [Unified Graph Model](spec/graph-model.md) · [Workspace & Interaction](spec/workspace-and-interaction.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Protocols & Persistence](spec/protocols.md)
 
 ---
 

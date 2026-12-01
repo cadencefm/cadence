@@ -16,9 +16,8 @@
 
 # Specifications
 
-- [Decks, Keymap & Interaction](spec/decks-and-interaction.md)
-- [Arrangement Space](spec/arrangement-space.md)
-- [Material & Timing](spec/material-and-timing.md)
+- [Unified Graph Model](spec/graph-model.md)
+- [Workspace & Interaction](spec/workspace-and-interaction.md)
 - [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
 - [Protocols & Persistence](spec/protocols.md)
 

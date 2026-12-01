@@ -1,6 +1,6 @@
 # Architectural Design Decisions
 
-The engineering principles and architectural trade-offs that govern Cadence. Detailed wire formats, bounds, and DSP formulas live in [Arrangement Space](spec/arrangement-space.md) and [Material & Timing](spec/material-and-timing.md).
+The engineering principles and architectural trade-offs that govern Cadence. Detailed wire formats, bounds, and DSP formulas live in [Unified Graph Model](spec/graph-model.md), [Workspace & Interaction](spec/workspace-and-interaction.md), and [DSP & Audio Engine](spec/dsp-and-audio-engine.md).
 
 ---
 

@@ -54,10 +54,9 @@ cargo run --release -- --empty
 ## Explore the Documentation
 
 - **[User Guide](guide/README.md)** — Guided walkthrough from your first 10 minutes through sound design, mixing, hardware MIDI, audio recording, performance takes, and CLI scripting.
-- **[Arrangement Space Spec](spec/arrangement-space.md)** — Addressable nodes, inline chains, layered sheets, and conductor/voice context inheritance.
-- **[Decks, Keymap & Interaction Spec](spec/decks-and-interaction.md)** — Declarative modal keybinding contract, `Normal`/`Edit` grammar, canonical verbs, deck layouts, and modal overlay behavior.
-- **[Material & Timing Spec](spec/material-and-timing.md)** — Formal `Project` (`VERSION = 2`) graph, node sources & transforms, mixed-meter `BarMap`, fractional sub-step timing, and launch/keep semantics.
-- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, 11-module Rack runtime, 64-frame sub-block mixer, PDC, and real-time audio invariants.
+- **[Unified Graph Model Spec](spec/graph-model.md)** — `ProjectGraph` nodes, `SmartWire`s, multi-target `Macro`s, transparent `Group` scopes (`Poly`, `Kit`, `Visual`), `ParamSpec` SPOT, and execution lowering.
+- **[Workspace & Interaction Spec](spec/workspace-and-interaction.md)** — Compass Cluster workspace, derived Score Ribbon, `{h, j, k, l}`-free Radial Chords, Jam HUD, adaptive Leaf Drawers, and dual-pane `Sheet` modals.
+- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, `ModularVoice` runtime, 64-frame sub-block mixer, PDC, and real-time audio invariants.
 - **[Protocols & Persistence Spec](spec/protocols.md)** — Schema v2 & `--check` report, `--script` / `--stdio` JSONL actions, `--ctl` remote-control Unix socket, `cadence mcp` stdio server, and audio/preset/bundle formats.
 - **[Design Decisions](design-decisions.md)** & **[Verification & Testing](verification.md)** — Architectural rationale and automated verification pyramid.
 - **[Source Code on GitHub](https://github.com/cadencefm/cadence)** — MIT-licensed 6-crate Rust workspace.
