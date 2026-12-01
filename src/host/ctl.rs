@@ -14,7 +14,7 @@ use super::protocol::{
     execute_host_request_bytes, read_bounded_line, read_request_line, HostRequest,
     HostRequestContext, HostRequestOutcome, RequestLine, ScreenshotCapture, MAX_REQUEST_BYTES,
 };
-use super::OutcomeHooks;
+use super::{EngineRuntimeState, OutcomeHooks};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::App;
 use cadence_engine::audio::AudioRuntime;
@@ -261,6 +261,7 @@ mod unix_impl {
             &self,
             app: &mut App,
             audio: &mut AudioRuntime,
+            runtime_state: &mut EngineRuntimeState,
             hooks: &mut dyn OutcomeHooks,
             mut capture_screenshot: Option<&mut dyn ScreenshotCapture>,
         ) -> CtlPollSummary {
@@ -269,6 +270,7 @@ mod unix_impl {
                 summary.handled += 1;
                 let mut ctx = HostRequestContext {
                     audio: Some(&mut *audio),
+                    runtime_state,
                     default_ear_path: self.ear_path.clone(),
                     default_eye_path: self.eye_path.clone(),
                     live_tap_busy: Some(&self.live_tap_busy),
@@ -525,6 +527,7 @@ mod non_unix_impl {
             &self,
             _app: &mut App,
             _audio: &mut AudioRuntime,
+            _runtime_state: &mut EngineRuntimeState,
             _hooks: &mut dyn OutcomeHooks,
             _capture_screenshot: Option<&mut dyn ScreenshotCapture>,
         ) -> CtlPollSummary {
@@ -565,7 +568,7 @@ mod tests {
         // 1. Oversized outgoing request (> 64 KiB) is rejected before even connecting.
         let huge_req = HostRequest {
             action: Some(cadence_app::Action::Save {
-                path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
+                path: Some(PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64))),
             }),
             ..HostRequest::default()
         };

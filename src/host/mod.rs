@@ -1,37 +1,55 @@
 //! Hosting the app: connecting GPU window, scripts, stdio, and live `--ctl`
-//! sockets to the session and the audio engine through one authoritative
-//! [`apply_outcome_with_hooks`] dispatcher.
+//! sockets to `cadence_app::App` and `AudioRuntime`.
+
+pub mod bridge;
 pub mod ctl;
+pub mod export;
 #[cfg(feature = "gui")]
-mod gui;
+pub mod gui;
 mod kit_render;
 pub mod mcp;
 pub mod protocol;
 pub mod recording;
 mod script;
 
+pub use bridge::{
+    apply_outcome, apply_outcome_with_hooks, project_snapshot_telemetry,
+    project_telemetry_from_snapshot, EngineRuntimeState, ExportWavSummary, HeadlessOutcomeHooks,
+    OutcomeHooks, TelemetrySnapshot,
+};
+pub use export::{
+    default_demo_project, execute_export_wav, render_graph_stems, render_take_wav,
+    GraphStemExportSummary,
+};
 #[cfg(feature = "gui")]
 pub use gui::run_gui;
 pub use kit_render::{
     render_kit, ExportedVoicePreset, KitRenderOptions, KitRenderSummary, RenderedVoiceSummary,
 };
 pub use protocol::{
-    execute_host_request, execute_host_request_bytes, process_requests, CapturedScreenshot,
-    HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest, LiveListenJob,
-    ScreenshotCapture, ScreenshotRequest,
+    execute_host_request, execute_host_request_bytes, process_requests, process_requests_with_take,
+    CapturedScreenshot, HostRequest, HostRequestContext, HostRequestOutcome, ListenRequest,
+    LiveListenJob, ScreenshotCapture, ScreenshotRequest,
 };
-pub use recording::HostRecorder;
+pub use recording::{replay_take_into_app, HostRecorder, HostTakeRecorder};
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
-use anyhow::{anyhow, Context, Result};
-use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};
-use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
+use anyhow::{Context, Result};
+use cadence_app::App;
+use cadence_core::assets::{load_graph_samples_with, SampleIssue, SampleLoadReport};
+use cadence_core::bundle::{load_bundle, BUNDLE_EXTENSION, BUNDLE_PROJECT_FILE};
+use cadence_core::eval::{compile_execution_plan_with_live, ExecutionPlan};
+use cadence_core::graph::{load_project, save_project, NodeBody, Project};
+use cadence_core::rack::module_sample_key;
+use cadence_core::runtime::{sort_sample_bank, AudioStreamRequest};
+use cadence_core::sampler::SampleData;
+use cadence_core::score::ScoreWindow;
 use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Throttled atomic crash-recovery autosave tied to a [`SessionDir`].
 pub struct RecoverySync {
@@ -60,7 +78,7 @@ impl RecoverySync {
             let rev = app.revision();
             if self.last_revision != Some(rev)
                 && self.last_write.elapsed() >= Duration::from_secs(2)
-                && session.write_recovery(app.project(), app.flags()).is_ok()
+                && save_project(&session.recovery_path(), app.project()).is_ok()
             {
                 self.last_revision = Some(rev);
                 self.last_write = Instant::now();
@@ -84,28 +102,179 @@ impl RecoverySync {
     }
 }
 
+/// Load a saved `.json` graph [`Project`] or a `.cadpkg` portable bundle directory,
+/// returning `(project, canonical_project_json_path)`.
+pub fn load_graph_project_or_bundle(path: &Path) -> Result<(Project, PathBuf)> {
+    let is_bundle = path.is_dir()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(BUNDLE_EXTENSION));
+    if is_bundle {
+        let (project, bundle_dir) = load_bundle(path)?;
+        Ok((project, bundle_dir.join(BUNDLE_PROJECT_FILE)))
+    } else {
+        let project = load_project(path)?;
+        Ok((project, path.to_path_buf()))
+    }
+}
+
+/// Load a crash-recovery graph [`Project`] snapshot from `session` if present.
+pub fn load_session_recovery_project(session: &SessionDir) -> Result<Option<Project>> {
+    let path = session.recovery_path();
+    if !path.is_file() {
+        return Ok(None);
+    }
+    load_project(&path)
+        .context("Invalid crash-recovery graph snapshot")
+        .map(Some)
+}
+
+/// Build a sorted [`SampleBank`] + readiness diagnostics for an [`ExecutionPlan`],
+/// prioritizing in-memory `app.doc.sample_buffers()` (e.g. unsaved `ProcessSample` edits)
+/// over disk lookups through `app.host_io`.
+pub fn build_sample_bank_for_plan(app: &App, plan: &ExecutionPlan) -> SampleLoadReport {
+    build_sample_bank_for_score(app, &plan.score, Some(plan))
+}
+
+/// Build a sorted [`SampleBank`] + readiness diagnostics for any [`ScoreWindow`]
+/// (including isolated `AuditionPlan` scores).
+pub fn build_sample_bank_for_score(
+    app: &App,
+    score: &ScoreWindow,
+    plan: Option<&ExecutionPlan>,
+) -> SampleLoadReport {
+    let mut by_path: BTreeMap<String, Arc<SampleData>> = BTreeMap::new();
+    for (&nid, sample) in app.doc.sample_buffers() {
+        if let Some(NodeBody::Sampler(sm)) = app.project().graph.node(nid).map(|n| &n.body) {
+            if let Some(p) = &sm.path {
+                by_path.insert(p.clone(), Arc::clone(sample));
+            }
+        }
+    }
+
+    let mut lib = app
+        .host_io
+        .discover_samples(&[], app.doc.project_path(), &app.config);
+    let mut base = load_graph_samples_with(
+        app.project(),
+        &mut lib,
+        |p| app.host_io.is_file(p),
+        |p| app.host_io.canonicalize(p),
+        |p, lbl| app.host_io.load_sample_file(p, lbl),
+    );
+
+    if let Some(exec) = plan {
+        for vg in &exec.voice_groups {
+            for (&nid, &(zid, mid)) in &vg.node_to_module {
+                if let Some(buf) = app.doc.sample_buffer(nid) {
+                    let key = module_sample_key(vg.inst_id, zid, mid);
+                    base.bank.retain(|(k, _)| *k != key);
+                    base.bank.push((key, Arc::clone(buf)));
+                }
+            }
+        }
+    }
+
+    let mut issues: Vec<SampleIssue> = Vec::new();
+    for inst in &score.instruments {
+        let zone_count = inst.rack.zones.len();
+        for (zid, zone, mid, smp) in inst.rack.sampler_modules() {
+            let key = module_sample_key(inst.id, zid, mid);
+            if base.bank.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            if let Some(path) = smp.path.as_deref() {
+                if let Some(mem_sample) = by_path.get(path) {
+                    base.bank.push((key, Arc::clone(mem_sample)));
+                    continue;
+                }
+                match lib.load_with(
+                    path,
+                    |p| app.host_io.is_file(p),
+                    |p| app.host_io.canonicalize(p),
+                    |p, lbl| app.host_io.load_sample_file(p, lbl),
+                ) {
+                    Ok(loaded) => {
+                        base.bank.push((key, loaded));
+                        continue;
+                    }
+                    Err(err) => {
+                        issues.push(SampleIssue {
+                            instrument_id: inst.id,
+                            instrument_name: if zone_count <= 1 {
+                                inst.name.clone()
+                            } else {
+                                format!("{} [{}]", inst.name, zone.name)
+                            },
+                            path: Some(path.to_string()),
+                            message: format!("{err:#}"),
+                        });
+                    }
+                }
+            } else {
+                issues.push(SampleIssue {
+                    instrument_id: inst.id,
+                    instrument_name: if zone_count <= 1 {
+                        inst.name.clone()
+                    } else {
+                        format!("{} [{}]", inst.name, zone.name)
+                    },
+                    path: None,
+                    message: "No sample assigned; load a sample before rendering".into(),
+                });
+            }
+        }
+    }
+
+    for (&nid, buf) in app.doc.sample_buffers() {
+        let standalone_key = module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1);
+        base.bank.retain(|(k, _)| *k != standalone_key);
+        base.bank.push((standalone_key, Arc::clone(buf)));
+    }
+
+    sort_sample_bank(&mut base.bank);
+    SampleLoadReport {
+        bank: base.bank,
+        issues,
+    }
+}
+
+/// Inspect sample readiness across the current `App` project without starting audio.
+pub fn inspect_app_samples(app: &App) -> Result<(ExecutionPlan, SampleLoadReport)> {
+    let plan = compile_execution_plan_with_live(app.project(), Some(&app.live_values), 48_000)?;
+    let report = build_sample_bank_for_plan(app, &plan);
+    Ok((plan, report))
+}
+
 pub fn start_audio(app: &App, silent: bool) -> Result<(AudioRuntime, Option<String>)> {
     start_audio_with_config(app, silent, AudioStreamRequest::default())
 }
 
-/// Start the live audio engine using explicit [`AudioStreamRequest`] preferences
-/// (from `UserConfig` and/or CLI overrides), falling back cleanly to the silent clock
-/// with an actionable warning if hardware audio cannot be opened.
+/// Start the live audio engine using explicit [`AudioStreamRequest`] preferences,
+/// falling back cleanly to the silent clock with an actionable warning if hardware
+/// audio cannot be opened.
 pub fn start_audio_with_config(
     app: &App,
     silent: bool,
     request: AudioStreamRequest,
 ) -> Result<(AudioRuntime, Option<String>)> {
-    let bank = app.sample_bank();
-    match AudioRuntime::start_with_config(
-        app.audio_project().clone(),
-        bank.clone(),
-        silent,
-        request.clone(),
-    ) {
+    let target_sr = request.sample_rate.unwrap_or(48_000);
+    let plan = compile_execution_plan_with_live(app.project(), Some(&app.live_values), target_sr)?;
+    let bank = build_sample_bank_for_plan(app, &plan).bank;
+
+    match AudioRuntime::start_with_config(plan.score.clone(), bank.clone(), silent, request.clone())
+    {
         Ok(mut engine) => {
-            engine.set_rack_activity_watch(app.active_patchbay_target());
-            // Softly open persisted audio input stream if configured (never fails startup if unplugged).
+            if engine.sample_rate() != target_sr {
+                if let Ok(recompiled) = compile_execution_plan_with_live(
+                    app.project(),
+                    Some(&app.live_values),
+                    engine.sample_rate(),
+                ) {
+                    let _ = engine.replace_project(recompiled.score);
+                }
+            }
             if !silent && app.config.audio_input_device.is_some() {
                 let _ = engine.configure_input(app.config.audio_input_request());
             }
@@ -113,9 +282,7 @@ pub fn start_audio_with_config(
             Ok((engine, warning))
         }
         Err(error) if !silent => {
-            let engine =
-                AudioRuntime::start_with_config(app.audio_project().clone(), bank, true, request)?;
-            engine.set_rack_activity_watch(app.active_patchbay_target());
+            let engine = AudioRuntime::start_with_config(plan.score, bank, true, request)?;
             Ok((
                 engine,
                 Some(format!(
@@ -127,455 +294,41 @@ pub fn start_audio_with_config(
     }
 }
 
-/// Collect and load every sample referenced across all compiled [`ScoreWindow`] segments
-/// of a recorded [`Take`], so takes whose earlier segments referenced replaced or removed
-/// sampler instruments render identically in both CLI `--render --take` and GUI Take export.
-pub fn load_take_samples(
-    scores: &[(u64, cadence_core::score::ScoreWindow)],
-    library: &mut cadence_core::sampler::SampleLibrary,
-) -> Result<cadence_core::runtime::SampleBank> {
-    let report = cadence_core::assets::load_schedule_samples(
-        scores.iter().map(|(_, compiled)| compiled),
-        library,
-    );
-    if !report.issues.is_empty() {
-        report
-            .ensure_ready()
-            .context("Take needs unavailable samples; open it with --project in its folder")?;
-    }
-    Ok(report.bank)
-}
-
-/// Execute a WAV or Master+Stems `ExportRequest` and return rich post-export telemetry.
-pub fn execute_export_request(
-    app: &mut App,
-    export: &cadence_app::ExportRequest,
-) -> Result<cadence_app::ExportSummary> {
-    let (report, files_written, target) = if export.use_take {
-        let (scores, start_step, steps) = {
-            let take = app
-                .current_take()
-                .ok_or_else(|| anyhow!("No recorded take available to export"))?;
-            let scores = take.compile(2)?;
-            let steps = take
-                .steps()
-                .max(16)
-                .checked_add(32)
-                .context("Take export length overflowed")?;
-            (scores, take.header.start_step, steps)
-        };
-        let bank = load_take_samples(&scores, &mut app.assets.library)?;
-        let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let report = cadence_engine::audio::render_schedule_report(
-            &schedule,
-            start_step,
-            steps,
-            bank,
-            &export.path,
-            export.sample_rate,
-        )?;
-        (report, 1usize, export.path.display().to_string())
-    } else {
-        match export.mode {
-            cadence_app::ExportMode::MasterWav => {
-                let report = cadence_engine::audio::render_schedule_report(
-                    &[(0, app.compiled_project())],
-                    export.start_step,
-                    export.steps.max(16),
-                    app.sample_bank(),
-                    &export.path,
-                    export.sample_rate,
-                )?;
-                (report, 1usize, export.path.display().to_string())
-            }
-            cadence_app::ExportMode::MasterAndStems => {
-                let stems = cadence_engine::audio::render_stems_with_samples_report(
-                    app.project(),
-                    app.flags(),
-                    app.sample_bank(),
-                    &export.path,
-                    export.start_step,
-                    export.steps.max(16),
-                    export.sample_rate,
-                )?;
-                let count = 1 + stems.stem_paths.len();
-                (
-                    stems.master_report,
-                    count,
-                    export.path.display().to_string(),
-                )
-            }
-        }
-    };
-    let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
-    let rms = ((report.output.rms[0] * report.output.rms[0]
-        + report.output.rms[1] * report.output.rms[1])
-        * 0.5)
-        .sqrt();
-    Ok(cadence_app::ExportSummary {
-        target,
-        files_written,
-        duration_sec,
-        peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
-        peak_right_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[1]),
-        rms_db: cadence_core::dsp::lin_to_db_f64(rms),
-        clips: report.output.full_scale_samples,
-        sample_rate: report.sample_rate,
-    })
-}
-
-/// Execute a resampling `BounceRequest`: render exact stereo 16-bit WAV audio via
-/// `cadence_engine::audio::render::render_bounce_wav`, then create & load the
-/// playable `Sampler` instrument inside `app`.
-pub fn execute_bounce_request(
-    app: &mut App,
-    bounce: &cadence_app::BounceRequest,
-) -> Result<Outcome> {
-    let report = cadence_engine::audio::render::render_bounce_wav(
-        &bounce.score,
-        app.sample_bank(),
-        bounce.start_step,
-        bounce.steps,
-        &bounce.output_path,
-        bounce.sample_rate,
-    )?;
-    let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
-    app.complete_bounce(bounce, duration_sec)
-}
-
-/// Host-mode hooks plugged into the single authoritative [`apply_outcome_with_hooks`] dispatcher.
-/// Headless hosts (`--script`, `--stdio`) use [`HeadlessOutcomeHooks`]; GUI supplies MIDI,
-/// native file dialog, and crash-recovery sync hooks.
-pub trait OutcomeHooks {
-    fn handle_midi(&mut self, _app: &mut App, _outcome: &Outcome) {}
-    fn handle_recording(
-        &mut self,
-        audio: &mut AudioRuntime,
-        cmd: &RecordingHostCommand,
-    ) -> Result<()> {
-        match cmd {
-            RecordingHostCommand::Arm { request } => audio.arm_capture(request.arm_spec),
-            RecordingHostCommand::Stop => {
-                let _ = audio.stop_capture();
-                Ok(())
-            }
-            RecordingHostCommand::Cancel => {
-                audio.cancel_capture();
-                Ok(())
-            }
-        }
-    }
-    fn supports_file_dialogs(&self) -> bool {
-        false
-    }
-    fn open_file_dialog(&mut self, _req: &FileDialogRequest) -> Option<PathBuf> {
-        None
-    }
-    fn on_state_synced(&mut self, _app: &App) {}
-}
-
-/// Default headless host hooks (no MIDI hardware ports or native OS file dialogs).
-#[derive(Default)]
-pub struct HeadlessOutcomeHooks;
-
-impl OutcomeHooks for HeadlessOutcomeHooks {}
-
-const MAX_OUTCOME_RECURSION: usize = 4;
-
-fn sync_audio_runtime(
-    app: &mut App,
-    engine: &mut AudioRuntime,
-    out: &Outcome,
-    hooks: &mut dyn OutcomeHooks,
-) -> Result<()> {
-    let mut reconfigured = false;
-    if let Some(req) = &out.audio_reconfigure {
-        let res =
-            engine.reconfigure_device(app.audio_project().clone(), app.sample_bank(), req.clone());
-        app.set_audio_inventory(engine.enumerate_inventory());
-        match res {
-            Ok(()) => {
-                reconfigured = true;
-                app.status = format!("Audio active · {}", engine.description());
-            }
-            Err(err) => {
-                app.status = format!("Audio switch failed: {err:#}");
-                return Err(err);
-            }
-        }
-    } else if out.audio_restart {
-        let res = engine.restart_device(app.audio_project().clone(), app.sample_bank());
-        if res.is_ok() && app.config.audio_input_device.is_some() {
-            let _ = engine.configure_input(app.config.audio_input_request());
-        }
-        app.set_audio_inventory(engine.enumerate_inventory());
-        match res {
-            Ok(()) => {
-                reconfigured = true;
-                app.status = format!("Audio restarted · {}", engine.description());
-            }
-            Err(err) => {
-                app.status = format!("Audio restart failed: {err:#}");
-                return Err(err);
-            }
-        }
-    }
-
-    if let Some(in_req) = &out.audio_input_reconfigure {
-        let res = engine.configure_input(in_req.clone());
-        app.set_audio_inventory(engine.enumerate_inventory());
-        if let Err(err) = res {
-            app.status = format!("Audio input error: {err:#}");
-            return Err(err);
-        }
-    }
-
-    if out.audio_rescan {
-        let inv = engine.enumerate_inventory();
-        let out_count = inv.outputs.len();
-        let in_count = inv.inputs.len();
-        let silent = inv.silent_mode;
-        app.set_audio_inventory(inv);
-        if !out.midi_rescan {
-            app.status = if silent {
-                "Silent audio mode · no hardware devices".into()
-            } else {
-                format!("Audio devices: {out_count} out · {in_count} in")
-            };
-        }
-    }
-
-    if !reconfigured && (out.changed || out.samples_changed) {
-        let bank = (out.samples_changed || out.project_boundary).then(|| app.sample_bank());
-        engine.replace_project_with_assets(
-            app.audio_project().clone(),
-            bank,
-            out.project_boundary,
-        )?;
-    }
-    engine.set_rack_activity_watch(app.active_patchbay_target());
-    // Arm audio capture BEFORE dispatching TransportIntent::Play so step 0 is never missed
-    // when starting transport from a stopped state.
-    if let Some(cmd @ RecordingHostCommand::Arm { .. }) = &out.recording_command {
-        if let Err(err) = hooks.handle_recording(engine, cmd) {
-            app.fail_recording(format!("{err:#}"));
-            return Err(err);
-        }
-    }
-    for &intent in &out.transport {
-        if matches!(intent, TransportIntent::Reset { .. }) {
-            if !engine.transport(intent) {
-                engine.panic_silence();
-            }
-        } else {
-            anyhow::ensure!(
-                engine.transport(intent),
-                "Transport queue is full or engine unavailable; retry the action"
-            );
-        }
-    }
-    if let Some(channel) = out.clear_mixer_meters {
-        engine.clear_mixer_meters(channel);
-    }
-    if out.stop_audition {
-        engine.stop_audition();
-    }
-    if let Some((patch, midi, velocity)) = &out.rack_audition {
-        engine.preview_rack(patch.clone(), *midi, *velocity)?;
-    }
-    if let Some(spec) = &out.preview_sample {
-        engine.preview_sample_spec(spec.clone());
-    }
-    if let Some((instrument, midi, velocity)) = out.audition_instrument {
-        engine.audition_instrument(instrument, midi, velocity);
-    }
-    for note in &out.live_notes_on {
-        engine.live_note_on_instrument(
-            note.instrument_id,
-            note.midi,
-            note.velocity,
-            note.sustain,
-            note.lane_id,
-        );
-    }
-    for note in &out.live_notes_off {
-        engine.live_note_off_instrument(note.instrument_id, note.midi);
-    }
-    if let Some(cmd) = &out.recording_command {
-        if !matches!(cmd, RecordingHostCommand::Arm { .. }) {
-            if let Err(err) = hooks.handle_recording(engine, cmd) {
-                app.fail_recording(format!("{err:#}"));
-                return Err(err);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn apply_outcome_inner(
-    app: &mut App,
-    mut audio: Option<&mut AudioRuntime>,
-    out: &Outcome,
-    hooks: &mut dyn OutcomeHooks,
-    depth: usize,
-) -> Result<()> {
-    anyhow::ensure!(
-        depth < MAX_OUTCOME_RECURSION,
-        "Outcome dispatch recursion limit exceeded"
-    );
-    let mut first_error: Option<anyhow::Error> = None;
-    let mut record_err = |err: anyhow::Error| {
-        if first_error.is_none() {
-            first_error = Some(err);
-        }
-    };
-
-    if let Some(engine) = audio.as_deref_mut() {
-        if let Err(err) = sync_audio_runtime(app, engine, out, hooks) {
-            record_err(err);
-        }
-    }
-
-    hooks.handle_midi(app, out);
-
-    if let Some(export) = &out.export {
-        match execute_export_request(app, export) {
-            Ok(summary) => app.record_export_summary(summary),
-            Err(err) => {
-                app.status = format!("Export failed: {err:#}");
-                record_err(err);
-            }
-        }
-    }
-
-    if let Some(bounce) = &out.bounce {
-        match execute_bounce_request(app, bounce) {
-            Ok(follow_up) => {
-                if let Err(err) =
-                    apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1)
-                {
-                    app.status = format!("Bounce audio sync failed: {err:#}");
-                    record_err(err);
-                }
-            }
-            Err(err) => {
-                app.status = format!("Bounce failed: {err:#}");
-                record_err(err);
-            }
-        }
-    }
-
-    if let Some(dialog_req) = &out.file_dialog {
-        if hooks.supports_file_dialogs() {
-            if let Some(path) = hooks.open_file_dialog(dialog_req) {
-                match app.apply_file_dialog_result(dialog_req.clone(), path) {
-                    Ok(follow_up) => {
-                        if let Err(err) =
-                            apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)
-                        {
-                            app.status = format!("File action error: {err:#}");
-                            record_err(err);
-                        }
-                    }
-                    Err(err) => {
-                        app.status = format!("File error: {err:#}");
-                        record_err(err);
-                    }
-                }
-            } else {
-                app.status = "File dialog cancelled".into();
-            }
-        } else {
-            let err = anyhow!("Interactive file dialog is unavailable in headless mode");
-            app.status = format!("{err:#}");
-            record_err(err);
-        }
-    }
-
-    hooks.on_state_synced(app);
-
-    if let Some(err) = first_error {
-        Err(err)
-    } else {
-        Ok(())
-    }
-}
-
-/// ONE authoritative host `Outcome` dispatcher used by GUI (`EngineBridge`),
-/// `--script`, `--stdio`, AND live `--ctl`.
-pub fn apply_outcome_with_hooks(
-    app: &mut App,
-    audio: Option<&mut AudioRuntime>,
-    out: &Outcome,
-    hooks: &mut dyn OutcomeHooks,
-) -> Result<()> {
-    apply_outcome_inner(app, audio, out, hooks, 0)
-}
-
-/// Headless convenience wrapper around [`apply_outcome_with_hooks`] (handles audio sync
-/// when `audio.is_some()`, plus `Outcome::export` and `Outcome::bounce` even when `audio` is `None`).
-pub fn apply_outcome(app: &mut App, audio: Option<&mut AudioRuntime>, out: &Outcome) -> Result<()> {
-    apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks)
-}
-
-pub(crate) fn settle_browser_with_hooks(
-    app: &mut App,
-    mut audio: Option<&mut AudioRuntime>,
-    hooks: &mut dyn OutcomeHooks,
-    include_preview: bool,
-) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let outcome = app.poll_browser_updates()?;
-        apply_outcome_with_hooks(app, audio.as_deref_mut(), &outcome, hooks)?;
-        let pending = if include_preview {
-            app.browser_busy()
-        } else {
-            app.browser_accept_pending()
-        };
-        if !pending {
-            return Ok(());
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "Sample browser preparation exceeded 15 seconds"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()> {
-    settle_browser_with_hooks(app, None, &mut HeadlessOutcomeHooks, include_preview)
-}
-
-pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool> {
-    for &key in keys.decoded() {
-        settle_browser(app, false)?;
-        let outcome = app.dispatch_decoded_key(key)?;
-        apply_outcome(app, None, &outcome)?;
-        settle_browser(app, false)?;
-        if outcome.quit {
-            return Ok(true);
-        }
-    }
-    settle_browser(app, true)?;
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::{Action, ExportMode, ExportRequest};
-    use cadence_core::material::{
-        Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project,
-    };
-    use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::NoteEvent;
-    use cadence_core::rack::RackPatch;
+    use cadence_app::{Action, CoreHostIo};
+    use cadence_core::bundle::export_bundle;
+    use cadence_core::config::UserConfig;
+    use cadence_core::graph::{InPort, NoteSpan, NotesSpec, OutPort, PitchSpec, WirePayload};
+    use cadence_core::rack::SamplerModule;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 
     #[test]
-    fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {
+    fn default_demo_bundle_and_recovery_roundtrip_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = UserConfig::default();
+        let demo = default_demo_project(&cfg);
+        demo.validate().unwrap();
+
+        let bundle_dir = dir.path().join("demo.cadpkg");
+        let lib = SampleLibrary::from_roots_only(&[], None);
+        export_bundle(&demo, dir.path(), &lib, &bundle_dir).unwrap();
+        let (reloaded, proj_json) = load_graph_project_or_bundle(&bundle_dir).unwrap();
+        assert_eq!(reloaded.meta.title, "Afterglow");
+        assert!(proj_json.ends_with("project.json"));
+
+        let session = SessionDir::at(dir.path().join("session"));
+        let mut sync = RecoverySync::new(Some(session.clone()));
+        let mut app = App::from_project(demo, Arc::new(CoreHostIo));
+        app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
+        sync.sync(&app);
+        let recovered = load_session_recovery_project(&session).unwrap().unwrap();
+        assert_eq!(recovered.meta.bpm, 138.0);
+    }
+
+    #[test]
+    fn take_wav_export_retains_samples_from_earlier_segments_after_sampler_deletion() {
         let dir = tempfile::tempdir().unwrap();
         let samples_dir = dir.path().join("samples");
         std::fs::create_dir_all(&samples_dir).unwrap();
@@ -583,90 +336,82 @@ mod tests {
         let left: Vec<f32> = (0..1024).map(|i| ((i as f32) * 0.15).sin() * 0.8).collect();
         write_wav_with_metadata(&wav_path, &left, None, 8_000, &SampleMetadata::default()).unwrap();
 
-        let mut proj = Project::empty();
-        proj.bpm = 120.0;
-        proj.bars = 2;
-        proj.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Smp"));
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-            smp.path = Some("./samples/hit.wav".into());
-        }
-        proj.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "HitSampler".into(),
-            channel: 1,
-            rack,
-        });
-        let events: Vec<NoteEvent> = (0..16)
+        let mut proj = Project::new("Take Sample Retention");
+        let sec = proj.start_section;
+        let master = proj.graph.master_bus_id().unwrap();
+        let smp = proj
+            .graph
+            .insert_node(
+                "HitSampler",
+                NodeBody::Sampler(SamplerModule {
+                    path: Some("./samples/hit.wav".into()),
+                    one_shot: true,
+                    ..SamplerModule::default()
+                }),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (smp, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        let events: Vec<NoteSpan> = (0..16)
             .step_by(4)
-            .map(|i| NoteEvent::degree(i, 1).with_velocity(0.9).with_gate(1.0))
+            .map(|st| NoteSpan::new(st, PitchSpec::Midi(60)))
             .collect();
-        proj.nodes.push(Node::named(
-            1,
-            "Beat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events,
-            },
-        ));
-        let mut lane = Lane::new(1, "Hits", 1);
-        lane.placements.push(Placement::new(1, 1, 0, 32));
-        proj.lanes.push(lane);
+        let notes = proj
+            .graph
+            .insert_node(
+                "Beat",
+                NodeBody::Notes(NotesSpec {
+                    length_steps: 16,
+                    step_div: 4,
+                    events,
+                }),
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (notes, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+        proj.graph
+            .connect_wire(
+                (notes, OutPort::Out),
+                (smp, InPort::PitchCv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
 
-        let project_path = dir.path().join("song.json");
-        let library = SampleLibrary::from_roots_only(&[], Some(&project_path));
-        let mut app = App::new_with_library(proj, project_path, library).unwrap();
-        assert!(!app.sample_bank().is_empty());
-
-        // Arm live take recording, play bar 1 with the Sampler active, then remove the
-        // Sampler instrument mid-take so current `app.sample_bank()` becomes empty!
-        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(16);
-        app.apply(Action::Edit {
-            edit: Edit::RemoveLane { id: 1 },
+        let proj_path = dir.path().join("song.json");
+        save_project(&proj_path, &proj).unwrap();
+        let mut app = App::from_project(proj, Arc::new(CoreHostIo));
+        app.doc.set_project_path(Some(proj_path));
+        app.apply(Action::LoadSample {
+            node: smp,
+            path: "./samples/hit.wav".into(),
         })
         .unwrap();
-        app.apply(Action::Edit {
-            edit: Edit::RemoveInstrument { id: 1 },
-        })
-        .unwrap();
-        assert!(
-            app.sample_bank().is_empty(),
-            "current project should no longer hold the removed sampler"
-        );
-        app.advance(16);
-        app.apply(Action::Play { playing: false }).unwrap();
-        assert!(app.current_take().is_some());
 
-        // Interactive GUI Take Export must load the removed sampler from segment 0 cleanly!
-        let export_wav = dir.path().join("exports/take-export.wav");
-        let summary = execute_export_request(
-            &mut app,
-            &ExportRequest {
-                path: export_wav.clone(),
-                bars: 2,
-                start_step: 0,
-                steps: 32,
-                sample_rate: 8_000,
-                mode: ExportMode::MasterWav,
-                use_take: true,
-            },
-        )
-        .unwrap();
-        assert_eq!(summary.files_written, 1);
-        assert!(export_wav.is_file());
-        let mut reader = hound::WavReader::open(&export_wav).unwrap();
-        let peak = reader
-            .samples::<i16>()
-            .map(|s| s.unwrap().unsigned_abs())
-            .max()
-            .unwrap_or(0);
+        let take_path = dir.path().join("live.take.jsonl");
+        let mut rec = HostTakeRecorder::new(None);
+        rec.start_explicit_path(take_path, &app).unwrap();
+        rec.observe(&mut app, 16);
+
+        app.apply(Action::DeleteNode { node: smp }).unwrap();
+        rec.observe(&mut app, 16);
+        let take = rec.seal_all(32).unwrap().unwrap();
+
+        let out_wav = dir.path().join("take-out.wav");
+        let report = render_take_wav(&take, 1, &app, &out_wav, 8_000).unwrap();
+        assert!(out_wav.is_file());
         assert!(
-            peak > 1000,
-            "GUI exported take must render audible samples from earlier segment (peak={peak})"
+            report.output.peak[0].max(report.output.peak[1]) > 0.05,
+            "exported take must render audible audio from segment 0 before Sampler deletion"
         );
     }
 }

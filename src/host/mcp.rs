@@ -190,7 +190,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cadence_meters",
-            "description": "Fetch live mixer channel peaks, headroom/clip flags, Compressor/Limiter gain reduction, transport, and audio health.",
+            "description": "Fetch live Bus peaks, headroom/clip flags, Compressor/Limiter gain reduction, Master levels, transport, and audio health.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -205,7 +205,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "keys": {
                         "type": "array",
-                        "description": "Ordered key steps: 1-char string (\"g\", \"<\", \"(\"), named/chord string (\"Enter\", \"Esc\", \"Alt+1\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
+                        "description": "Ordered key steps: 1-char string (\"f\", \"e\", \"t\"), named/chord string (\"Enter\", \"Esc\", \"Ctrl+Shift+j\", \"Ctrl+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
                         "items": {
                             "oneOf": [
                                 { "type": "string" },
@@ -281,7 +281,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "action": {
                         "type": "object",
-                        "description": "Typed Action payload (e.g. {\"op\":\"play\",\"playing\":true})."
+                        "description": "Typed Action payload (e.g. {\"op\":\"set_play\",\"playing\":true} or {\"op\":\"set_tempo\",\"bpm\":128.0})."
                     },
                     "expected_revision": {
                         "type": "integer",
@@ -290,7 +290,7 @@ fn tool_definitions() -> Value {
                     },
                     "compact": {
                         "type": "boolean",
-                        "description": "Return compact telemetry instead of full project JSON (default true).",
+                        "description": "Return compact StateReport instead of full project JSON (default true).",
                         "default": true
                     }
                 },
@@ -322,7 +322,7 @@ fn tool_definitions() -> Value {
                     "solo": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional temporary solo channels/lanes for mode='bars' (never mutates GUI flags)."
+                        "description": "Optional temporary solo node/group names or IDs for mode='bars' (never mutates GUI state)."
                     },
                     "seconds": {
                         "type": "number",
@@ -385,7 +385,7 @@ fn execute_tool_call(
                 let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
                 HostRequest {
                     compact,
-                    action: Some(Action::GetState),
+                    action: Some(Action::GetState { compact }),
                     ..HostRequest::default()
                 }
             }
