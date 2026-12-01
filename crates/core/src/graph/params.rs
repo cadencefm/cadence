@@ -101,6 +101,14 @@ pub enum ValueScale {
         step: f32,
         unit: &'static str,
     },
+    /// Perceptual logarithmic taper over `[min, max]` (`min > 0`) for wide-range non-Hz
+    /// parameters (`ms` envelope/compressor/resonator times, compression ratios, `Q` factors)
+    /// composing [`crate::dsp::math::log_to_norm`] and [`crate::dsp::math::norm_to_log`].
+    Log {
+        min: f32,
+        max: f32,
+        unit: &'static str,
+    },
     LogHz {
         min_hz: f32,
         max_hz: f32,
@@ -160,6 +168,7 @@ impl ValueScale {
                     ((native - min) / (max - min)).clamp(0.0, 1.0)
                 }
             }
+            Self::Log { min, max, .. } => log_to_norm(native, min, max),
             Self::LogHz { min_hz, max_hz } => log_to_norm(native, min_hz, max_hz),
             Self::DbFader => channel_gain_to_norm(native),
             Self::DbLinear { min_db, max_db, .. } => {
@@ -215,6 +224,7 @@ impl ValueScale {
         let n = sanitize_norm(norm);
         match *self {
             Self::Linear { min, max, .. } => clean_zero((min + n * (max - min)).clamp(min, max)),
+            Self::Log { min, max, .. } => norm_to_log(n, min, max),
             Self::LogHz { min_hz, max_hz } => norm_to_log(n, min_hz, max_hz),
             Self::DbFader => norm_to_channel_gain(n),
             Self::DbLinear { min_db, max_db, .. } => {
@@ -260,6 +270,12 @@ impl ValueScale {
                 let snapped = (cur / s).round() * s;
                 let next = (snapped + (steps as f32) * s * mult).clamp(min, max);
                 self.normalize(clean_zero(next))
+            }
+            Self::Log { min, max, .. } => {
+                let cur = self.denormalize(n);
+                let factor: f32 = if coarse { 1.35 } else { 1.06 };
+                let next = (cur * factor.powi(steps)).clamp(min, max);
+                log_to_norm(next, min, max)
             }
             Self::LogHz { min_hz, max_hz } => {
                 let cur = self.denormalize(n);
@@ -338,6 +354,26 @@ impl ValueScale {
                     format!("{v:.prec$} {unit}")
                 }
             }
+            Self::Log { unit, .. } => {
+                let v = self.denormalize(norm);
+                if unit == "ms" && v >= 1_000.0 {
+                    return format!("{:.2} s", v / 1_000.0);
+                }
+                let prec = if v < 10.0 {
+                    2
+                } else if v < 100.0 {
+                    1
+                } else {
+                    0
+                };
+                if unit.is_empty() {
+                    format!("{v:.prec$}")
+                } else if unit == ":1" || unit == "%" {
+                    format!("{v:.prec$}{unit}")
+                } else {
+                    format!("{v:.prec$} {unit}")
+                }
+            }
             Self::LogHz { .. } => {
                 let hz = self.denormalize(norm);
                 if hz >= 1_000.0 {
@@ -403,7 +439,7 @@ impl ValueScale {
         let lower = trimmed.to_ascii_lowercase();
 
         match *self {
-            Self::Linear { min, max, unit, .. } => {
+            Self::Linear { min, max, unit, .. } | Self::Log { min, max, unit } => {
                 let v = if unit == "ms" {
                     if let Some(ms) = lower.strip_suffix("ms") {
                         ms.trim().parse::<f32>()?

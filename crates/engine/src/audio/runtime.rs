@@ -493,6 +493,15 @@ impl AudioRuntime {
         Self::start_with_samples(project, report.bank, silent)
     }
 
+    /// Compile a unified [`cadence_core::graph::Project`] and start the audio runtime,
+    /// loading all referenced [`SampleBank`] assets automatically.
+    pub fn start_graph(project: &cadence_core::graph::Project, silent: bool) -> Result<Self> {
+        let mut lib = SampleLibrary::discover(&[], None);
+        let report = cadence_core::assets::load_graph_samples(project, &mut lib);
+        let plan = cadence_core::eval::compile_execution_plan(project, SILENT_RATE)?;
+        Self::start_with_samples(plan.score, report.bank, silent)
+    }
+
     pub fn start_with_samples(
         project: ScoreWindow,
         samples: SampleBank,
@@ -959,6 +968,39 @@ impl AudioRuntime {
 
     pub fn replace_project(&self, project: ScoreWindow) -> Result<()> {
         self.replace_project_with_assets(project, None, false)
+    }
+
+    /// Compile a unified [`cadence_core::graph::Project`] at the active engine sample rate
+    /// and publish the lowered [`ScoreWindow`] lock-free to the audio callback.
+    pub fn replace_graph_project(&self, project: &cadence_core::graph::Project) -> Result<()> {
+        self.replace_graph_project_with_assets(project, None, false)
+    }
+
+    /// Compile a unified [`cadence_core::graph::Project`] with live performance parameter
+    /// overrides and publish the lowered [`ScoreWindow`] lock-free to the audio callback.
+    pub fn replace_graph_project_with_live(
+        &self,
+        project: &cadence_core::graph::Project,
+        live_values: &std::collections::BTreeMap<cadence_core::graph::ParamTarget, f32>,
+    ) -> Result<()> {
+        let plan = cadence_core::eval::compile_execution_plan_with_live(
+            project,
+            Some(live_values),
+            self.sample_rate(),
+        )?;
+        self.replace_project_with_assets(plan.score, None, false)
+    }
+
+    /// Compile a unified [`cadence_core::graph::Project`] and publish it together with
+    /// optional [`SampleBank`] assets across a single generation boundary.
+    pub fn replace_graph_project_with_assets(
+        &self,
+        project: &cadence_core::graph::Project,
+        samples: Option<SampleBank>,
+        project_boundary: bool,
+    ) -> Result<()> {
+        let plan = cadence_core::eval::compile_execution_plan(project, self.sample_rate())?;
+        self.replace_project_with_assets(plan.score, samples, project_boundary)
     }
 
     /// Score and assets share one identity boundary, including queued/coalesced

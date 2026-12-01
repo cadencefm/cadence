@@ -2,7 +2,9 @@
 use super::*;
 use cadence_core::dsp::mix_seed;
 use cadence_core::params::{InstrumentParam, RackParam};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::{
+    ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS, SIDECHAIN_ONLY_INST,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;
@@ -214,17 +216,24 @@ impl StepScheduler {
         // always fires before the next downbeat.
         let max_delay = (step_frames.floor() as u64).saturating_sub(1).max(1);
         let mut sub_counts = [0_u32; MAX_INSTRUMENTS];
+        let mut sidechain_sub_ord = 0_u32;
         for idx in start as usize..end as usize {
             let Some(ev) = project.events.get(idx).cloned() else {
                 continue;
             };
-            let inst_idx = usize::from(ev.inst_idx);
-            let Some(inst) = project.instruments.get(inst_idx) else {
-                continue;
+            let (inst_id, sub_ord) = if ev.inst_idx == SIDECHAIN_ONLY_INST {
+                let ord = sidechain_sub_ord;
+                sidechain_sub_ord = ord.wrapping_add(1);
+                (ev.lane_id.unwrap_or(0) as u32, ord)
+            } else {
+                let inst_idx = usize::from(ev.inst_idx);
+                let Some(inst) = project.instruments.get(inst_idx) else {
+                    continue;
+                };
+                let ord = sub_counts[inst_idx];
+                sub_counts[inst_idx] = ord.wrapping_add(1);
+                (inst.id as u32, ord)
             };
-            let inst_id = inst.id as u32;
-            let sub_ord = sub_counts[inst_idx];
-            sub_counts[inst_idx] = sub_ord.wrapping_add(1);
             let seed = mix_seed(0, abs_step as u32)
                 ^ inst_id
                 ^ sub_ord.wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32);

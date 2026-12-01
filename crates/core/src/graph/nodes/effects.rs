@@ -17,6 +17,10 @@ fn default_duck_release_ms() -> f32 {
     180.0
 }
 
+const fn log_scale(min: f32, max: f32, unit: &'static str) -> ValueScale {
+    ValueScale::Log { min, max, unit }
+}
+
 /// Console bus role (`Master` is the singular non-deletable project sink).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,7 +91,14 @@ param_table!(
             0.505_631_6,
             Continuous
         ),
-        (4, Q, "Mid Q", lin(0.3, 8.0, 0.1, ""), 0.5 / 7.7, Continuous),
+        (
+            4,
+            Q,
+            "Mid Q",
+            log_scale(0.3, 8.0, ""),
+            0.298_722_4,
+            Continuous
+        ),
         (5, I, "High", db(-12.0, 12.0, 0.5), 0.5, Continuous),
     ]
 );
@@ -105,24 +116,24 @@ param_table!(
             1,
             R,
             "Ratio",
-            lin(1.0, 20.0, 0.5, ":1"),
-            3.0 / 19.0,
+            log_scale(1.0, 20.0, ":1"),
+            0.462_756_4,
             Continuous
         ),
         (
             2,
             A,
             "Attack",
-            lin(0.5, 100.0, 0.5, "ms"),
-            7.5 / 99.5,
+            log_scale(0.5, 100.0, "ms"),
+            0.523_296_1,
             Continuous
         ),
         (
             3,
             E,
             "Release",
-            lin(10.0, 1_000.0, 10.0, "ms"),
-            110.0 / 990.0,
+            log_scale(10.0, 1_000.0, "ms"),
+            0.539_590_6,
             Continuous
         ),
         (4, M, "Makeup", db(-6.0, 24.0, 0.5), 8.0 / 30.0, Continuous),
@@ -144,8 +155,8 @@ param_table!(
             2,
             R,
             "Release",
-            lin(10.0, 1_000.0, 10.0, "ms"),
-            70.0 / 990.0,
+            log_scale(10.0, 1_000.0, "ms"),
+            0.451_545,
             Continuous
         ),
         (3, X, "Mix", PCT, 1.0, Continuous),

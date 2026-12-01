@@ -3930,6 +3930,10 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             seed: 1,
             mod_pos: None,
             locks: &[],
+            port_mask: cadence_core::score::PortMask::PitchAndTrig,
+            slide: false,
+            continuous_gate: false,
+            poly_cap: None,
         },
     );
     let mut pre_steal = pool.render_frame(&samples, None);
@@ -3960,6 +3964,10 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
                 seed: (i as u32) + 2,
                 mod_pos: None,
                 locks: &[],
+                port_mask: cadence_core::score::PortMask::PitchAndTrig,
+                slide: false,
+                continuous_gate: false,
+                poly_cap: None,
             },
         );
     }
@@ -4014,6 +4022,10 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
             seed: 101,
             mod_pos: None,
             locks: &[],
+            port_mask: cadence_core::score::PortMask::PitchAndTrig,
+            slide: false,
+            continuous_gate: false,
+            poly_cap: None,
         },
     );
     for _ in 0..16 {
@@ -4031,6 +4043,10 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
                 seed: 200 + i as u32,
                 mod_pos: None,
                 locks: &[],
+                port_mask: cadence_core::score::PortMask::PitchAndTrig,
+                slide: false,
+                continuous_gate: false,
+                poly_cap: None,
             },
         );
     }

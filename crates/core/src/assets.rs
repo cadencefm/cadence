@@ -163,6 +163,58 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
     ensure_samples_ready(&issues)
 }
 
+/// Prepare all sampler assets referenced anywhere in a [`crate::graph::Project`]
+/// (covering both compiled voice/rig instruments and standalone `Sampler` nodes for audition).
+pub fn load_graph_samples(
+    project: &crate::graph::Project,
+    library: &mut SampleLibrary,
+) -> SampleLoadReport {
+    load_graph_samples_with(
+        project,
+        library,
+        |p| p.is_file(),
+        |p| Ok(p.canonicalize()?),
+        |p, lbl| load_sample_file(p, lbl),
+    )
+}
+
+/// Host-I/O-injectable variant of [`load_graph_samples`].
+pub fn load_graph_samples_with(
+    project: &crate::graph::Project,
+    library: &mut SampleLibrary,
+    is_file: impl Fn(&Path) -> bool,
+    canonicalize: impl Fn(&Path) -> Result<PathBuf>,
+    load_file: impl Fn(&Path, Option<String>) -> Result<Arc<SampleData>>,
+) -> SampleLoadReport {
+    let mut report = match crate::eval::compile_graph_project(project) {
+        Ok(score) => {
+            load_project_samples_with(&score, library, &is_file, &canonicalize, &load_file)
+        }
+        Err(_) => SampleLoadReport {
+            bank: Vec::new(),
+            issues: Vec::new(),
+        },
+    };
+
+    for (&nid, node) in project.graph.nodes() {
+        let crate::graph::NodeBody::Sampler(smp) = &node.body else {
+            continue;
+        };
+        let standalone_key = module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1);
+        let already = report.bank.iter().any(|&(k, _)| k == standalone_key);
+        if already {
+            continue;
+        }
+        if let Some(path) = smp.path.as_deref() {
+            if let Ok(sample) = library.load_with(path, &is_file, &canonicalize, &load_file) {
+                report.bank.push((standalone_key, sample));
+            }
+        }
+    }
+    sort_sample_bank(&mut report.bank);
+    report
+}
+
 /// Reject an unready resource set with every part/path diagnostic intact.
 pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
     if issues.is_empty() {

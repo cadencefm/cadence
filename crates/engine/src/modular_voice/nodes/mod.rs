@@ -131,6 +131,7 @@ pub(super) struct TriggerCtx {
     pub phase_reset: bool,
     pub eff_retarget: bool,
     pub eff_legato: bool,
+    pub has_in: bool,
     pub has_fm_in: bool,
     pub has_trig_in: bool,
     pub has_cv: bool,
@@ -218,6 +219,10 @@ pub(super) trait VoiceModule {
 
     fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>);
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>);
+
+    #[inline]
+    fn on_gate_retrig(&mut self, _sample_rate: f64, _vel: f32, _seed: u32) {}
+
     fn smooth_step(&mut self, s64: f64);
 
     #[inline]
@@ -362,6 +367,11 @@ impl ModuleNode {
     #[inline]
     pub(super) fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>) {
         dispatch_module_node!(self, |n| n.on_trigger(ctx, state))
+    }
+
+    #[inline]
+    pub(super) fn on_gate_retrig(&mut self, sample_rate: f64, vel: f32, seed: u32) {
+        dispatch_module_node!(self, |n| n.on_gate_retrig(sample_rate, vel, seed))
     }
 
     #[inline]
