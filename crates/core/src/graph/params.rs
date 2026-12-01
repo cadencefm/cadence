@@ -1,0 +1,578 @@
+//! Single-Point-of-Truth parameter metadata ([`ParamSpec`], [`UpdatePolicy`], [`ValueScale`])
+//! composing [`crate::dsp::gain`] and [`crate::dsp::math`] for normalization, nudging,
+//! formatting, and string parsing.
+
+use crate::dsp::gain::{
+    channel_gain_to_norm, format_db_value, norm_to_channel_gain, nudge_channel_gain_db,
+    MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB,
+};
+use crate::dsp::math::{db_to_lin, log_to_norm, norm_to_log};
+use crate::graph::ids::{ParamId, SafeTag};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Real-time parameter update semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePolicy {
+    /// Smoothed continuously on real-time control ticks; freely modulatable.
+    Continuous,
+    /// Latched on note/trigger onset; modulatable per voice/event.
+    OnTrigger,
+    /// Alters structural topology or mode; edit-only (not modulatable via `Control` wires).
+    Structural,
+}
+
+impl UpdatePolicy {
+    #[inline]
+    pub const fn is_modulatable(self) -> bool {
+        !matches!(self, Self::Structural)
+    }
+}
+
+/// Authoritative descriptor for one node or smart-wire parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamSpec {
+    pub id: ParamId,
+    pub tag: SafeTag,
+    pub name: &'static str,
+    pub scale: ValueScale,
+    pub default_norm: f32,
+    pub policy: UpdatePolicy,
+}
+
+impl ParamSpec {
+    #[inline]
+    pub const fn new(
+        id: u16,
+        tag: SafeTag,
+        name: &'static str,
+        scale: ValueScale,
+        default_norm: f32,
+        policy: UpdatePolicy,
+    ) -> Self {
+        Self {
+            id: ParamId(id),
+            tag,
+            name,
+            scale,
+            default_norm,
+            policy,
+        }
+    }
+
+    #[inline]
+    pub const fn is_modulatable(&self) -> bool {
+        self.policy.is_modulatable()
+    }
+
+    #[inline]
+    pub fn normalize(&self, native: f32) -> f32 {
+        self.scale.normalize(native)
+    }
+
+    #[inline]
+    pub fn denormalize(&self, norm: f32) -> f32 {
+        self.scale.denormalize(norm)
+    }
+
+    #[inline]
+    pub fn nudge(&self, norm: f32, steps: i32, coarse: bool) -> f32 {
+        self.scale.nudge(norm, steps, coarse)
+    }
+
+    #[inline]
+    pub fn format(&self, norm: f32) -> String {
+        self.scale.format(norm)
+    }
+
+    #[inline]
+    pub fn parse(&self, input: &str) -> Result<f32> {
+        self.scale.parse(input)
+    }
+}
+
+/// Physical domain, taper, stepping, formatting, and parsing law for a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ValueScale {
+    Linear {
+        min: f32,
+        max: f32,
+        step: f32,
+        unit: &'static str,
+    },
+    LogHz {
+        min_hz: f32,
+        max_hz: f32,
+    },
+    /// Studio console fader taper (`-inf..+6 dB`, `0.75 -> 0.0 dB` unity) composing `dsp::gain`.
+    DbFader,
+    DbLinear {
+        min_db: f32,
+        max_db: f32,
+        step_db: f32,
+    },
+    Semitones {
+        min: i16,
+        max: i16,
+    },
+    Percent {
+        bipolar: bool,
+    },
+    Choice(&'static [&'static str]),
+    Bool,
+}
+
+#[inline]
+fn sanitize_norm(norm: f32) -> f32 {
+    if norm.is_finite() {
+        norm.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn clean_zero(v: f32) -> f32 {
+    if v.abs() < 1e-6 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn normalize_token(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-', '/'], "_")
+}
+
+impl ValueScale {
+    /// Map a native physical value onto normalized `[0.0, 1.0]`.
+    #[inline]
+    pub fn normalize(&self, native: f32) -> f32 {
+        match *self {
+            Self::Linear { min, max, .. } => {
+                if !native.is_finite() || (max - min).abs() <= f32::EPSILON {
+                    0.0
+                } else {
+                    ((native - min) / (max - min)).clamp(0.0, 1.0)
+                }
+            }
+            Self::LogHz { min_hz, max_hz } => log_to_norm(native, min_hz, max_hz),
+            Self::DbFader => channel_gain_to_norm(native),
+            Self::DbLinear { min_db, max_db, .. } => {
+                if !native.is_finite() || (max_db - min_db).abs() <= f32::EPSILON {
+                    0.0
+                } else {
+                    ((native - min_db) / (max_db - min_db)).clamp(0.0, 1.0)
+                }
+            }
+            Self::Semitones { min, max } => {
+                let lo = f32::from(min);
+                let hi = f32::from(max);
+                if !native.is_finite() || (hi - lo).abs() <= f32::EPSILON {
+                    0.0
+                } else {
+                    ((native - lo) / (hi - lo)).clamp(0.0, 1.0)
+                }
+            }
+            Self::Percent { bipolar } => {
+                if !native.is_finite() {
+                    if bipolar {
+                        0.5
+                    } else {
+                        0.0
+                    }
+                } else if bipolar {
+                    ((native.clamp(-1.0, 1.0) + 1.0) * 0.5).clamp(0.0, 1.0)
+                } else {
+                    native.clamp(0.0, 1.0)
+                }
+            }
+            Self::Choice(labels) => {
+                let max_idx = labels.len().saturating_sub(1);
+                if !native.is_finite() || max_idx == 0 {
+                    0.0
+                } else {
+                    (native.round().clamp(0.0, max_idx as f32) / max_idx as f32).clamp(0.0, 1.0)
+                }
+            }
+            Self::Bool => {
+                if native.is_finite() && native >= 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// Map a normalized `[0.0, 1.0]` value back into its native physical domain.
+    #[inline]
+    pub fn denormalize(&self, norm: f32) -> f32 {
+        let n = sanitize_norm(norm);
+        match *self {
+            Self::Linear { min, max, .. } => clean_zero((min + n * (max - min)).clamp(min, max)),
+            Self::LogHz { min_hz, max_hz } => norm_to_log(n, min_hz, max_hz),
+            Self::DbFader => norm_to_channel_gain(n),
+            Self::DbLinear { min_db, max_db, .. } => {
+                clean_zero((min_db + n * (max_db - min_db)).clamp(min_db, max_db))
+            }
+            Self::Semitones { min, max } => {
+                let lo = f32::from(min);
+                let hi = f32::from(max);
+                clean_zero((lo + n * (hi - lo)).round().clamp(lo, hi))
+            }
+            Self::Percent { bipolar } => {
+                if bipolar {
+                    clean_zero((n * 2.0 - 1.0).clamp(-1.0, 1.0))
+                } else {
+                    n
+                }
+            }
+            Self::Choice(labels) => {
+                let max_idx = labels.len().saturating_sub(1) as f32;
+                (n * max_idx).round().clamp(0.0, max_idx)
+            }
+            Self::Bool => {
+                if n >= 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// Step a normalized `[0.0, 1.0]` parameter by `steps` increments (`coarse` = `5x` / octave).
+    pub fn nudge(&self, norm: f32, steps: i32, coarse: bool) -> f32 {
+        let n = sanitize_norm(norm);
+        if steps == 0 {
+            return n;
+        }
+        match *self {
+            Self::Linear { min, max, step, .. } => {
+                let s = step.abs().max(1e-4);
+                let mult = if coarse { 5.0 } else { 1.0 };
+                let cur = self.denormalize(n);
+                let snapped = (cur / s).round() * s;
+                let next = (snapped + (steps as f32) * s * mult).clamp(min, max);
+                self.normalize(clean_zero(next))
+            }
+            Self::LogHz { min_hz, max_hz } => {
+                let cur = self.denormalize(n);
+                let factor: f32 = if coarse { 1.35 } else { 1.06 };
+                let next = (cur * factor.powi(steps)).clamp(min_hz, max_hz);
+                log_to_norm(next, min_hz, max_hz)
+            }
+            Self::DbFader => {
+                let step_db = if coarse { 3.0 } else { 1.0 };
+                let gain = norm_to_channel_gain(n);
+                let next_gain = nudge_channel_gain_db(gain, (steps as f32) * step_db);
+                channel_gain_to_norm(next_gain)
+            }
+            Self::DbLinear {
+                min_db,
+                max_db,
+                step_db,
+            } => {
+                let s = step_db.abs().max(0.05);
+                let mult = if coarse { 5.0 } else { 1.0 };
+                let cur = self.denormalize(n);
+                let snapped = (cur / s).round() * s;
+                let next = (snapped + (steps as f32) * s * mult).clamp(min_db, max_db);
+                self.normalize(clean_zero(next))
+            }
+            Self::Semitones { min, max } => {
+                let span = if coarse { 12 } else { 1 };
+                let cur = self.denormalize(n).round() as i32;
+                let next = (cur + steps.saturating_mul(span)).clamp(i32::from(min), i32::from(max));
+                self.normalize(next as f32)
+            }
+            Self::Percent { bipolar } => {
+                let step = if coarse { 0.05 } else { 0.01 };
+                let cur = (self.denormalize(n) * 100.0).round() / 100.0;
+                let (lo, hi) = if bipolar { (-1.0, 1.0) } else { (0.0, 1.0) };
+                let next = clean_zero((cur + (steps as f32) * step).clamp(lo, hi));
+                self.normalize(next)
+            }
+            Self::Choice(labels) => {
+                let max_idx = labels.len().saturating_sub(1) as i32;
+                let span = if coarse { 5 } else { 1 };
+                let cur = self.denormalize(n).round() as i32;
+                let next = (cur + steps.saturating_mul(span)).clamp(0, max_idx);
+                self.normalize(next as f32)
+            }
+            Self::Bool => {
+                if steps > 0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    /// Format a normalized `[0.0, 1.0]` value as a human-readable string with physical units.
+    pub fn format(&self, norm: f32) -> String {
+        match *self {
+            Self::Linear { step, unit, .. } => {
+                let v = self.denormalize(norm);
+                if unit == "ms" && v >= 1_000.0 {
+                    return format!("{:.2} s", v / 1_000.0);
+                }
+                let prec = if step >= 1.0 {
+                    0
+                } else if step >= 0.1 {
+                    1
+                } else {
+                    2
+                };
+                if unit.is_empty() {
+                    format!("{v:.prec$}")
+                } else if unit == ":1" || unit == "%" {
+                    format!("{v:.prec$}{unit}")
+                } else {
+                    format!("{v:.prec$} {unit}")
+                }
+            }
+            Self::LogHz { .. } => {
+                let hz = self.denormalize(norm);
+                if hz >= 1_000.0 {
+                    format!("{:.2} kHz", hz / 1_000.0)
+                } else if hz < 10.0 {
+                    format!("{hz:.2} Hz")
+                } else if hz < 100.0 {
+                    format!("{hz:.1} Hz")
+                } else {
+                    format!("{hz:.0} Hz")
+                }
+            }
+            Self::DbFader => {
+                let gain = norm_to_channel_gain(norm);
+                format!("{} dB", format_db_value(gain))
+            }
+            Self::DbLinear { .. } => {
+                let db = self.denormalize(norm);
+                if db.abs() < 0.05 {
+                    "0.0 dB".into()
+                } else {
+                    format!("{db:+.1} dB")
+                }
+            }
+            Self::Semitones { .. } => {
+                let st = self.denormalize(norm).round() as i32;
+                if st == 0 {
+                    "0 st".into()
+                } else {
+                    format!("{st:+} st")
+                }
+            }
+            Self::Percent { bipolar } => {
+                let pct = self.denormalize(norm) * 100.0;
+                if bipolar {
+                    if pct.abs() < 0.05 {
+                        "0%".into()
+                    } else {
+                        format!("{pct:+.0}%")
+                    }
+                } else {
+                    format!("{:.0}%", pct.max(0.0))
+                }
+            }
+            Self::Choice(labels) => {
+                let idx = self.denormalize(norm).round().max(0.0) as usize;
+                labels.get(idx).copied().unwrap_or("-").to_string()
+            }
+            Self::Bool => {
+                if self.denormalize(norm) >= 0.5 {
+                    "On".into()
+                } else {
+                    "Off".into()
+                }
+            }
+        }
+    }
+
+    /// Parse a user string (with or without unit suffix) into normalized `[0.0, 1.0]`.
+    pub fn parse(&self, input: &str) -> Result<f32> {
+        let trimmed = input.trim();
+        ensure!(!trimmed.is_empty(), "Empty parameter value");
+        let lower = trimmed.to_ascii_lowercase();
+
+        match *self {
+            Self::Linear { min, max, unit, .. } => {
+                let v = if unit == "ms" {
+                    if let Some(ms) = lower.strip_suffix("ms") {
+                        ms.trim().parse::<f32>()?
+                    } else if let Some(sec) = lower.strip_suffix('s') {
+                        sec.trim().parse::<f32>()? * 1_000.0
+                    } else {
+                        lower.parse::<f32>()?
+                    }
+                } else {
+                    let unit_lower = unit.to_ascii_lowercase();
+                    let stripped = if !unit_lower.is_empty() {
+                        lower.strip_suffix(unit_lower.as_str()).unwrap_or(&lower)
+                    } else {
+                        lower.as_str()
+                    };
+                    let stripped = stripped
+                        .strip_suffix("steps")
+                        .or_else(|| stripped.strip_suffix("step"))
+                        .unwrap_or(stripped)
+                        .trim();
+                    stripped
+                        .parse::<f32>()
+                        .with_context(|| format!("Invalid numeric value '{trimmed}'"))?
+                };
+                ensure!(
+                    v.is_finite() && (min..=max).contains(&v),
+                    "Value {v} out of range {min}..={max}"
+                );
+                Ok(self.normalize(v))
+            }
+            Self::LogHz { min_hz, max_hz } => {
+                let hz = if let Some(khz) = lower.strip_suffix("khz") {
+                    khz.trim().parse::<f32>()? * 1_000.0
+                } else {
+                    lower
+                        .strip_suffix("hz")
+                        .unwrap_or(&lower)
+                        .trim()
+                        .parse::<f32>()
+                        .with_context(|| format!("Invalid frequency '{trimmed}'"))?
+                };
+                ensure!(
+                    hz.is_finite() && (min_hz..=max_hz).contains(&hz),
+                    "Frequency {hz} Hz out of range {min_hz}..={max_hz} Hz"
+                );
+                Ok(log_to_norm(hz, min_hz, max_hz))
+            }
+            Self::DbFader => {
+                const ERR: &str = "Fader gain must be within -inf..+6.0 dB (or 0%..200%)";
+                if let Some(pct) = trimmed.strip_suffix('%') {
+                    let p: f32 = pct.trim().parse().map_err(|_| anyhow!("{ERR}"))?;
+                    let lin = p / 100.0;
+                    ensure!(
+                        p.is_finite() && lin.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&lin),
+                        "{ERR}"
+                    );
+                    return Ok(channel_gain_to_norm(lin));
+                }
+                let num = lower.strip_suffix("db").unwrap_or(&lower).trim();
+                if num == "-inf" {
+                    return Ok(0.0);
+                }
+                let db: f32 = num.parse().map_err(|_| anyhow!("{ERR}"))?;
+                ensure!(db.is_finite() && db <= MAX_CHANNEL_GAIN_CEILING_DB, "{ERR}");
+                let lin = if db == 0.0 { 1.0 } else { db_to_lin(db) };
+                ensure!(
+                    lin.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&lin),
+                    "{ERR}"
+                );
+                Ok(channel_gain_to_norm(lin))
+            }
+            Self::DbLinear { min_db, max_db, .. } => {
+                let db: f32 = lower
+                    .strip_suffix("db")
+                    .unwrap_or(&lower)
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("Invalid dB value '{trimmed}'"))?;
+                ensure!(
+                    db.is_finite() && (min_db..=max_db).contains(&db),
+                    "Value {db} dB out of range {min_db}..={max_db} dB"
+                );
+                Ok(self.normalize(db))
+            }
+            Self::Semitones { min, max } => {
+                let raw_num = lower
+                    .strip_suffix("semitones")
+                    .or_else(|| lower.strip_suffix("semitone"))
+                    .or_else(|| lower.strip_suffix("st"))
+                    .unwrap_or(&lower)
+                    .trim();
+                let st: f32 = raw_num
+                    .parse()
+                    .with_context(|| format!("Invalid semitone offset '{trimmed}'"))?;
+                ensure!(
+                    st.is_finite()
+                        && (st - st.round()).abs() < 1e-4
+                        && (f32::from(min)..=f32::from(max)).contains(&st),
+                    "Semitone offset must be an integer within {min}..={max}"
+                );
+                Ok(self.normalize(st.round()))
+            }
+            Self::Percent { bipolar } => {
+                if bipolar {
+                    if matches!(lower.as_str(), "c" | "center") {
+                        return Ok(0.5);
+                    }
+                    if let Some(rest) = lower.strip_prefix('l') {
+                        let mag: f32 = rest
+                            .trim()
+                            .strip_suffix('%')
+                            .unwrap_or(rest.trim())
+                            .trim()
+                            .parse()?;
+                        ensure!(
+                            mag.is_finite() && (0.0..=100.0).contains(&mag),
+                            "Pan out of range"
+                        );
+                        return Ok(self.normalize(-(mag / 100.0)));
+                    }
+                    if let Some(rest) = lower.strip_prefix('r') {
+                        let mag: f32 = rest
+                            .trim()
+                            .strip_suffix('%')
+                            .unwrap_or(rest.trim())
+                            .trim()
+                            .parse()?;
+                        ensure!(
+                            mag.is_finite() && (0.0..=100.0).contains(&mag),
+                            "Pan out of range"
+                        );
+                        return Ok(self.normalize(mag / 100.0));
+                    }
+                }
+                let unit_val = if let Some(pct) = lower.strip_suffix('%') {
+                    pct.trim().parse::<f32>()? / 100.0
+                } else {
+                    let parsed = lower.parse::<f32>()?;
+                    if trimmed.contains('.') && parsed.abs() <= 1.0 {
+                        parsed
+                    } else {
+                        parsed / 100.0
+                    }
+                };
+                let (lo, hi) = if bipolar { (-1.0, 1.0) } else { (0.0, 1.0) };
+                ensure!(
+                    unit_val.is_finite() && (lo..=hi).contains(&unit_val),
+                    "Percent value out of range"
+                );
+                Ok(self.normalize(unit_val))
+            }
+            Self::Choice(labels) => {
+                ensure!(!labels.is_empty(), "Empty choice table");
+                let key = normalize_token(trimmed);
+                if let Some(idx) = labels.iter().position(|lbl| normalize_token(lbl) == key) {
+                    return Ok(self.normalize(idx as f32));
+                }
+                if let Ok(idx) = trimmed.parse::<usize>() {
+                    if idx < labels.len() {
+                        return Ok(self.normalize(idx as f32));
+                    }
+                }
+                bail!("Unknown choice '{trimmed}'; expected one of {labels:?}")
+            }
+            Self::Bool => match lower.as_str() {
+                "on" | "true" | "1" | "yes" => Ok(1.0),
+                "off" | "false" | "0" | "no" => Ok(0.0),
+                _ => bail!("Boolean parameter expects on/off or true/false, got '{trimmed}'"),
+            },
+        }
+    }
+}

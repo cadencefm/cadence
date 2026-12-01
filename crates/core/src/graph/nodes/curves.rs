@@ -1,0 +1,310 @@
+//! Modulation curves, harmonic degree progressions (`CurveSpec`, `CurvePoint`,
+//! `SegmentShape`), and multi-target parameter controllers (`MacroSpec`).
+
+use super::generators::MAX_STEPS_PER_PATTERN;
+use super::{lin, param_table, NodeSpec, PCT};
+use crate::graph::ids::ParamId;
+use crate::graph::params::{ParamSpec, ValueScale};
+use crate::music::{MAX_DEGREE, MIN_DEGREE};
+use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
+
+const MAX_CURVE_POINTS: usize = 1_024;
+
+fn default_length_steps() -> u16 {
+    16
+}
+
+/// Phase clock domain driving a [`CurveSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveClock {
+    #[default]
+    Section,
+    Song,
+    Trigger,
+}
+
+/// Value range domain emitted by a [`CurveSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveDomain {
+    #[default]
+    Unipolar,
+    Bipolar,
+    Degrees,
+}
+
+/// Segment interpolation shape between adjacent [`CurvePoint`]s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SegmentShape {
+    #[default]
+    Hold,
+    Linear,
+    Smooth,
+    Exp(f32),
+}
+
+/// Breakpoint inside a [`CurveSpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurvePoint {
+    pub step_pos: f32,
+    pub value: f32,
+    #[serde(default)]
+    pub shape: SegmentShape,
+}
+
+/// Unified step/breakpoint modulation curve and harmonic degree progression.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurveSpec {
+    #[serde(default = "default_length_steps")]
+    pub length_steps: u16,
+    #[serde(default)]
+    pub clock: CurveClock,
+    #[serde(default)]
+    pub domain: CurveDomain,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<CurvePoint>,
+}
+
+impl Default for CurveSpec {
+    fn default() -> Self {
+        Self {
+            length_steps: 16,
+            clock: CurveClock::Section,
+            domain: CurveDomain::Unipolar,
+            points: Vec::new(),
+        }
+    }
+}
+
+impl CurveSpec {
+    /// Sample the looping breakpoint curve at `step_pos`.
+    pub fn sample(&self, step_pos: f32) -> f32 {
+        let Some(first) = self.points.first() else {
+            return 0.0;
+        };
+        if self.points.len() == 1 {
+            return first.value;
+        }
+        let len = f32::from(self.length_steps.max(1));
+        let pos = if step_pos.is_finite() {
+            step_pos.rem_euclid(len)
+        } else {
+            0.0
+        };
+        let next = self.points.partition_point(|p| p.step_pos <= pos);
+        let next = if next == self.points.len() { 0 } else { next };
+        let prev = if next == 0 {
+            self.points.len() - 1
+        } else {
+            next - 1
+        };
+        let (a, b) = (self.points[prev], self.points[next]);
+        let span = (b.step_pos - a.step_pos).rem_euclid(len);
+        if span <= 1e-6 {
+            return a.value;
+        }
+        let t = ((pos - a.step_pos).rem_euclid(len) / span).clamp(0.0, 1.0);
+        let shaped = match a.shape {
+            SegmentShape::Hold => return a.value,
+            SegmentShape::Linear => t,
+            SegmentShape::Smooth => t * t * (3.0 - 2.0 * t),
+            SegmentShape::Exp(k) => {
+                let k = if k.is_finite() {
+                    k.clamp(-16.0, 16.0)
+                } else {
+                    0.0
+                };
+                if k.abs() < 1e-4 {
+                    t
+                } else {
+                    ((k * t).exp() - 1.0) / (k.exp() - 1.0)
+                }
+            }
+        };
+        a.value + (b.value - a.value) * shaped
+    }
+}
+
+param_table!(
+    CURVE_SPECS = [
+        (
+            0,
+            N,
+            "Length",
+            lin(1.0, MAX_STEPS_PER_PATTERN as f32, 1.0, "steps"),
+            15.0 / 511.0,
+            Structural
+        ),
+        (
+            1,
+            C,
+            "Clock",
+            ValueScale::Choice(&["Section", "Song", "Trigger"]),
+            0.0,
+            Structural
+        ),
+        (
+            2,
+            D,
+            "Domain",
+            ValueScale::Choice(&["Unipolar", "Bipolar", "Degrees"]),
+            0.0,
+            Structural
+        ),
+    ]
+);
+
+impl NodeSpec for CurveSpec {
+    fn kind_label(&self) -> &'static str {
+        "Curve"
+    }
+
+    fn param_specs(&self) -> &'static [ParamSpec] {
+        CURVE_SPECS
+    }
+
+    fn read_native_param(&self, id: u16) -> Option<f32> {
+        match id {
+            0 => Some(f32::from(self.length_steps)),
+            1 => Some(self.clock as u8 as f32),
+            2 => Some(self.domain as u8 as f32),
+            _ => None,
+        }
+    }
+
+    fn write_denorm_param(&mut self, id: u16, v: f32) -> bool {
+        match id {
+            0 => self.length_steps = v.round().clamp(1.0, MAX_STEPS_PER_PATTERN as f32) as u16,
+            1 => {
+                self.clock = match v.round() as usize {
+                    1 => CurveClock::Song,
+                    2 => CurveClock::Trigger,
+                    _ => CurveClock::Section,
+                }
+            }
+            2 => {
+                self.domain = match v.round() as usize {
+                    1 => CurveDomain::Bipolar,
+                    2 => CurveDomain::Degrees,
+                    _ => CurveDomain::Unipolar,
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn validate_spec(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_STEPS_PER_PATTERN).contains(&self.length_steps)
+                && self.points.len() <= MAX_CURVE_POINTS,
+            "Curve length_steps ({}) or point count ({}) out of bounds",
+            self.length_steps,
+            self.points.len()
+        );
+        let max_pos = f32::from(self.length_steps);
+        let (vmin, vmax) = match self.domain {
+            CurveDomain::Unipolar => (0.0, 1.0),
+            CurveDomain::Bipolar => (-1.0, 1.0),
+            CurveDomain::Degrees => (f32::from(MIN_DEGREE), f32::from(MAX_DEGREE)),
+        };
+        let mut prev = -1.0_f32;
+        for pt in &self.points {
+            ensure!(
+                pt.step_pos.is_finite()
+                    && (0.0..=max_pos).contains(&pt.step_pos)
+                    && pt.step_pos >= prev
+                    && pt.value.is_finite()
+                    && (vmin..=vmax).contains(&pt.value),
+                "Curve point (step_pos={}, value={}) out of domain or unsorted",
+                pt.step_pos,
+                pt.value
+            );
+            if let SegmentShape::Exp(k) = pt.shape {
+                ensure!(
+                    k.is_finite() && (-16.0..=16.0).contains(&k),
+                    "Curve Exp curvature must be within -16.0..=16.0, got {k}"
+                );
+            }
+            prev = pt.step_pos;
+        }
+        Ok(())
+    }
+}
+
+/// First-class multi-target parameter macro node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MacroSpec {
+    #[serde(default)]
+    pub value: f32,
+    #[serde(default)]
+    pub bipolar: bool,
+}
+
+impl MacroSpec {
+    pub const PARAM_VALUE: ParamId = ParamId(0);
+    pub const PARAM_BIPOLAR: ParamId = ParamId(1);
+
+    #[inline]
+    pub fn signal_output(effective_norm: f32, bipolar: bool) -> f32 {
+        let n = if effective_norm.is_finite() {
+            effective_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if bipolar {
+            n * 2.0 - 1.0
+        } else {
+            n
+        }
+    }
+}
+
+param_table!(
+    MACRO_SPECS = [
+        (0, V, "Value", PCT, 0.0, Continuous),
+        (1, B, "Bipolar", ValueScale::Bool, 0.0, Structural),
+    ]
+);
+
+impl NodeSpec for MacroSpec {
+    fn kind_label(&self) -> &'static str {
+        "Macro"
+    }
+
+    fn param_specs(&self) -> &'static [ParamSpec] {
+        MACRO_SPECS
+    }
+
+    fn read_native_param(&self, id: u16) -> Option<f32> {
+        match id {
+            0 => Some(self.value),
+            1 => Some(f32::from(u8::from(self.bipolar))),
+            _ => None,
+        }
+    }
+
+    fn write_denorm_param(&mut self, id: u16, v: f32) -> bool {
+        match id {
+            0 => self.value = v.clamp(0.0, 1.0),
+            1 => self.bipolar = v >= 0.5,
+            _ => return false,
+        }
+        true
+    }
+
+    fn validate_spec(&self) -> Result<()> {
+        ensure!(
+            self.value.is_finite() && (0.0..=1.0).contains(&self.value),
+            "Macro value must be within 0.0..=1.0, got {}",
+            self.value
+        );
+        Ok(())
+    }
+}

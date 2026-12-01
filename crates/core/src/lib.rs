@@ -8,6 +8,7 @@ pub mod dsp;
 pub mod evaluate;
 pub mod filter_patterns;
 pub mod follow;
+pub mod graph;
 pub mod live;
 pub mod macros;
 pub mod material;

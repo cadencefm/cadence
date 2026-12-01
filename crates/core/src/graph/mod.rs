@@ -1,0 +1,45 @@
+//! Unified musical graph domain (`Project`, `ProjectGraph`, `Node`, `SmartWire`, `Group`,
+//! `{h, j, k, l}`-free `SafeTag`, `ParamSpec` / `ValueScale` SPOT, and bounded JSON persistence).
+
+pub mod groups;
+pub mod ids;
+pub mod io;
+pub mod nodes;
+pub mod params;
+pub mod ports;
+pub mod project;
+pub mod wires;
+
+#[cfg(test)]
+mod tests;
+
+pub use groups::{
+    effective_cluster_node, ClusterEndpoint, Group, GroupScope, KitZoneSpec, MAX_CHOKE_GROUPS,
+    MAX_GROUP_MEMBERS, MAX_KIT_ZONES, MAX_MACRO_PINS, MAX_POLY_VOICES_PER_GROUP,
+};
+pub use ids::{GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId};
+pub use io::{
+    load_preset, load_project, parse_preset_json, parse_project_json, save_preset, save_project,
+    serialize_preset_json, serialize_project_json, MAX_PROJECT_BYTES, MAX_SUBGRAPH_PRESET_BYTES,
+};
+pub use nodes::{
+    ArpMode, AudioInSpec, BusRole, BusSpec, ChordVoicing, CurveClock, CurveDomain, CurvePoint,
+    CurveSpec, EuclidSpec, MacroSpec, Node, NodeBody, NoteSpan, NotesSpec, PitchSpec,
+    ResolvedSection, ScaleSpec, SectionDelta, SectionSpec, SegmentShape, TransformOp,
+    TransposeMode, MAX_BARS, MAX_CHORD_TONES, MAX_RATCHET, MAX_SECTION_INHERITANCE_DEPTH,
+    MAX_STEPS_PER_PATTERN,
+};
+pub use params::{ParamSpec, UpdatePolicy, ValueScale};
+pub use ports::{
+    accepts_in_port, can_connect, coerce_port, out_port_signal, InPort, OutPort, PortCoercion,
+    SignalKind,
+};
+pub use project::{
+    resolve_section, PresetInsertion, Project, ProjectGraph, ProjectMeta, SubgraphPreset,
+    MAX_GROUPS, MAX_NODES, MAX_WIRES, SUBGRAPH_PRESET_VERSION, VERSION,
+};
+pub use wires::{
+    resolve_effective_param, wire_param_specs, CombineMode, IncomingControlWire, ScoreEdge,
+    ScoreTransition, SmartWire, WireCurve, WirePayload, WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE,
+    WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX, WIRE_PARAM_RANGE_MIN,
+};

@@ -1,0 +1,282 @@
+//! Studio processors (`Eq`, `Compressor`, `Limiter`, `Chorus`, `Delay`, `Reverb`)
+//! and console mixing buses (`BusSpec`, `BusRole`).
+
+use super::{db, hz, impl_dsp_node_spec, lin, param_table, BIP_PCT, PCT};
+use crate::dsp::gain::{CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN};
+use crate::graph::params::ValueScale;
+use crate::mixer::{
+    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, EqPatch, LimiterPatch, ReverbPatch,
+};
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+
+fn default_one() -> f32 {
+    1.0
+}
+fn default_duck_release_ms() -> f32 {
+    180.0
+}
+
+/// Console bus role (`Master` is the singular non-deletable project sink).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusRole {
+    #[default]
+    Group,
+    Return,
+    Master,
+}
+
+/// Console mixing bus specification (`Gain` `-inf..+6 dB` console taper, `Pan`, `Width`, `Role`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusSpec {
+    pub role: BusRole,
+    #[serde(default = "default_one")]
+    pub gain: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default = "default_one")]
+    pub width: f32,
+    #[serde(default = "default_duck_release_ms")]
+    pub duck_release_ms: f32,
+}
+
+impl Default for BusSpec {
+    fn default() -> Self {
+        Self::group()
+    }
+}
+
+impl BusSpec {
+    pub const fn group() -> Self {
+        Self {
+            role: BusRole::Group,
+            gain: 1.0,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
+        }
+    }
+
+    pub const fn aux_return() -> Self {
+        Self {
+            role: BusRole::Return,
+            ..Self::group()
+        }
+    }
+
+    pub const fn master() -> Self {
+        Self {
+            role: BusRole::Master,
+            ..Self::group()
+        }
+    }
+}
+
+param_table!(
+    EQ_SPECS = [
+        (0, F, "HPF", hz(20.0, 600.0), 0.0, Continuous),
+        (1, O, "Low", db(-12.0, 12.0, 0.5), 0.5, Continuous),
+        (2, M, "Mid", db(-12.0, 12.0, 0.5), 0.5, Continuous),
+        (
+            3,
+            Z,
+            "Mid Freq",
+            hz(160.0, 6_000.0),
+            0.505_631_6,
+            Continuous
+        ),
+        (4, Q, "Mid Q", lin(0.3, 8.0, 0.1, ""), 0.5 / 7.7, Continuous),
+        (5, I, "High", db(-12.0, 12.0, 0.5), 0.5, Continuous),
+    ]
+);
+param_table!(
+    COMPRESSOR_SPECS = [
+        (
+            0,
+            T,
+            "Threshold",
+            db(-48.0, 0.0, 0.5),
+            34.0 / 48.0,
+            Continuous
+        ),
+        (
+            1,
+            R,
+            "Ratio",
+            lin(1.0, 20.0, 0.5, ":1"),
+            3.0 / 19.0,
+            Continuous
+        ),
+        (
+            2,
+            A,
+            "Attack",
+            lin(0.5, 100.0, 0.5, "ms"),
+            7.5 / 99.5,
+            Continuous
+        ),
+        (
+            3,
+            E,
+            "Release",
+            lin(10.0, 1_000.0, 10.0, "ms"),
+            110.0 / 990.0,
+            Continuous
+        ),
+        (4, M, "Makeup", db(-6.0, 24.0, 0.5), 8.0 / 30.0, Continuous),
+        (5, X, "Mix", PCT, 1.0, Continuous),
+    ]
+);
+param_table!(
+    LIMITER_SPECS = [
+        (
+            0,
+            C,
+            "Ceiling",
+            db(-18.0, -0.1, 0.1),
+            17.7 / 17.9,
+            Continuous
+        ),
+        (1, D, "In Drive", db(0.0, 24.0, 0.5), 0.0, Continuous),
+        (
+            2,
+            R,
+            "Release",
+            lin(10.0, 1_000.0, 10.0, "ms"),
+            70.0 / 990.0,
+            Continuous
+        ),
+        (3, X, "Mix", PCT, 1.0, Continuous),
+    ]
+);
+param_table!(
+    CHORUS_SPECS = [
+        (0, R, "Rate", hz(0.05, 6.0), 0.500_866_7, Continuous),
+        (1, D, "Depth", PCT, 0.45, Continuous),
+        (2, W, "Width", PCT, 0.85, Continuous),
+        (3, X, "Mix", PCT, 0.40, Continuous),
+    ]
+);
+param_table!(
+    DELAY_SPECS = [
+        (
+            0,
+            M,
+            "Mode",
+            ValueScale::Choice(&["Ping-Pong", "Stereo"]),
+            0.0,
+            Continuous
+        ),
+        (
+            1,
+            T,
+            "Time",
+            lin(0.5, 32.0, 0.25, "steps"),
+            2.5 / 31.5,
+            Continuous
+        ),
+        (
+            2,
+            F,
+            "Feedback",
+            lin(0.0, 0.88, 0.01, ""),
+            0.30 / 0.88,
+            Continuous
+        ),
+        (3, X, "Mix", PCT, 1.0, Continuous),
+    ]
+);
+param_table!(
+    REVERB_SPECS = [
+        (0, S, "Size", PCT, 0.55, Continuous),
+        (
+            1,
+            D,
+            "Decay",
+            lin(0.2, 12.0, 0.1, "s"),
+            2.2 / 11.8,
+            Continuous
+        ),
+        (
+            2,
+            M,
+            "Damping",
+            hz(500.0, 18_000.0),
+            0.693_426_4,
+            Continuous
+        ),
+        (
+            3,
+            P,
+            "Predelay",
+            lin(0.0, 120.0, 1.0, "ms"),
+            12.0 / 120.0,
+            Continuous
+        ),
+        (4, W, "Width", PCT, 0.80, Continuous),
+        (5, X, "Mix", PCT, 0.25, Continuous),
+    ]
+);
+param_table!(
+    BUS_SPECS = [
+        (
+            0,
+            G,
+            "Gain",
+            ValueScale::DbFader,
+            CHANNEL_GAIN_UNITY_NORM,
+            Continuous
+        ),
+        (1, P, "Pan", BIP_PCT, 0.5, Continuous),
+        (2, W, "Width", lin(0.0, 2.0, 0.02, "x"), 0.5, Continuous),
+        (
+            3,
+            R,
+            "SC Release",
+            lin(10.0, 2_000.0, 10.0, "ms"),
+            170.0 / 1_990.0,
+            Continuous
+        ),
+    ]
+);
+
+impl_dsp_node_spec!(EqPatch, |_: &Self| "EQ", EQ_SPECS, EqPatch::validate, {
+    0 => f32 hpf_hz, 1 => f32 low_db, 2 => f32 mid_db, 3 => f32 mid_hz, 4 => f32 mid_q, 5 => f32 high_db,
+});
+impl_dsp_node_spec!(CompressorPatch, |_: &Self| "Compressor", COMPRESSOR_SPECS, CompressorPatch::validate, {
+    0 => f32 threshold_db, 1 => f32 ratio, 2 => f32 attack_ms, 3 => f32 release_ms, 4 => f32 makeup_db, 5 => f32 mix,
+});
+impl_dsp_node_spec!(LimiterPatch, |_: &Self| "Limiter", LIMITER_SPECS, LimiterPatch::validate, {
+    0 => f32 ceiling_db, 1 => f32 input_drive_db, 2 => f32 release_ms, 3 => f32 mix,
+});
+impl_dsp_node_spec!(ChorusPatch, |_: &Self| "Chorus", CHORUS_SPECS, ChorusPatch::validate, {
+    0 => f32 rate_hz, 1 => f32 depth, 2 => f32 width, 3 => f32 mix,
+});
+impl_dsp_node_spec!(DelayPatch, |_: &Self| "Delay", DELAY_SPECS, DelayPatch::validate, {
+    0 => choice mode(DelayMode), 1 => f32 steps, 2 => f32 feedback, 3 => f32 mix,
+});
+impl_dsp_node_spec!(ReverbPatch, |_: &Self| "Reverb", REVERB_SPECS, ReverbPatch::validate, {
+    0 => f32 size, 1 => f32 decay_seconds, 2 => f32 damping_hz, 3 => f32 predelay_ms, 4 => f32 width, 5 => f32 mix,
+});
+impl_dsp_node_spec!(BusSpec, |b: &Self| match b.role {
+    BusRole::Group => "Group Bus",
+    BusRole::Return => "Return Bus",
+    BusRole::Master => "Master Bus",
+}, BUS_SPECS, |b: &Self| {
+    ensure!(
+        b.gain.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&b.gain)
+            && b.pan.is_finite() && (-1.0..=1.0).contains(&b.pan)
+            && b.width.is_finite() && (0.0..=2.0).contains(&b.width)
+            && b.duck_release_ms.is_finite() && (10.0..=2_000.0).contains(&b.duck_release_ms),
+        "Bus parameters out of bounds: gain={}, pan={}, width={}, duck_release_ms={}",
+        b.gain,
+        b.pan,
+        b.width,
+        b.duck_release_ms
+    );
+    Ok(())
+}, {
+    0 => f32 gain, 1 => f32 pan, 2 => f32 width, 3 => f32 duck_release_ms,
+});
