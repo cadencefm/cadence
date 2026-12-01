@@ -1,7 +1,7 @@
 //! ReBirth RB-338 parsed song data model, version tags, and import summary types.
 
 use super::{MAX_RBS_POS, POS_PER_BAR};
-use cadence_core::material::MAX_BARS;
+use cadence_core::graph::MAX_BARS;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,7 +17,7 @@ impl RbsVersion {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tb303Step {
     pub note: u8, // 0..=12 (C..C+12)
     pub slide: bool,
@@ -168,7 +168,7 @@ pub struct TrackEvent {
     pub value: u8,
 }
 
-/// Parsed ReBirth RB-338 song independent of binary container (v4.x IFF or v1.x SMF).
+/// Parsed ReBirth RB-338 song independent of binary container (`RB40` IFF or `1.x` SMF).
 #[derive(Clone, Debug)]
 pub struct RbsSong {
     pub version: RbsVersion,
@@ -227,7 +227,7 @@ impl Default for RbsSong {
     }
 }
 
-/// Summary metadata reported after importing an `.rbs` song.
+/// Summary metadata reported after importing an `.rbs` song into a [`cadence_core::graph::Project`].
 #[derive(Clone, Debug)]
 pub struct RbsImportSummary {
     pub title: String,
@@ -236,24 +236,27 @@ pub struct RbsImportSummary {
     pub bars: usize,
     pub song_mode: bool,
     pub nodes: usize,
-    pub placements: usize,
-    pub modulations: usize,
-    /// Non-fatal preset fallback notices (e.g. when external factory presets were removed).
+    pub wires: usize,
+    pub groups: usize,
+    pub sections: usize,
+    pub automations: usize,
+    /// Non-fatal preset fallback notices (e.g. when external factory presets are absent).
     pub notices: Vec<String>,
 }
 
 impl RbsImportSummary {
-    /// Canonical user-facing status summary line shared by CLI (`src/main.rs`) and `App` (`apply/session.rs`).
+    /// Canonical user-facing status summary line shared by CLI and `App`.
     pub fn status_line(&self) -> String {
         let base = format!(
-            "Imported ReBirth v{}.{} \"{}\" · {} bars @ {:.1} BPM · {} nodes · {} mod",
+            "Imported ReBirth v{}.{} \"{}\" · {} bars @ {:.1} BPM · {} nodes · {} wires · {} auto",
             self.version.major,
             self.version.minor,
             self.title,
             self.bars,
             self.bpm,
             self.nodes,
-            self.modulations,
+            self.wires,
+            self.automations,
         );
         if self.notices.is_empty() {
             base
@@ -263,7 +266,7 @@ impl RbsImportSummary {
     }
 }
 
-/// Lightweight metadata preview for the File Hub (`gf`) without running full conversion.
+/// Lightweight metadata preview without running full conversion.
 #[derive(Clone, Debug)]
 pub struct RbsHeaderPreview {
     pub title: String,
@@ -324,11 +327,12 @@ impl RbsSong {
 
     /// Effective song length in bars shared by both `peek_rbs_header` and full import.
     pub(super) fn song_bars(&self) -> usize {
+        let max_bars = usize::from(MAX_BARS);
         if !self.song_mode {
             return 4;
         }
         if self.loop_on && self.loop_end_bar > 0 {
-            return (self.loop_end_bar as usize).clamp(1, MAX_BARS);
+            return (self.loop_end_bar as usize).clamp(1, max_bars);
         }
         let max_ev_bar = self
             .tracks
@@ -337,6 +341,6 @@ impl RbsSong {
             .map(|ev| (ev.pos.min(MAX_RBS_POS) / POS_PER_BAR) + 1)
             .max()
             .unwrap_or(4);
-        (max_ev_bar as usize).clamp(1, MAX_BARS)
+        (max_ev_bar as usize).clamp(1, max_bars)
     }
 }

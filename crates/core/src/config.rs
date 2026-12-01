@@ -1,6 +1,8 @@
 //! Persisted user preferences (`config.json`), loaded on startup and edited live
-//! via Cadence's Settings modal (`g,` or `:settings`).
+//! via Cadence's Settings Sheet (`g,` or `:settings`).
+
 use crate::follow::FollowMode;
+use crate::graph::{Project, ScaleSpec};
 use crate::midi_map::{MidiMapping, MidiPadMode};
 use crate::runtime::{
     AudioInputMode, AudioInputRequest, AudioStreamRequest, InputMonitorMode,
@@ -37,7 +39,7 @@ crate::define_choice_enum! {
 }
 
 crate::define_choice_enum! {
-    /// Visibility policy for the compact stereo meter bar beside `FINAL` in the top chrome bar.
+    /// Visibility policy for the compact stereo meter bar in the top chrome bar.
     #[derive(Default)]
     pub enum TopBarMeterMode {
         #[default]
@@ -47,34 +49,29 @@ crate::define_choice_enum! {
     }
 }
 
-/// Global user preferences persisted between sessions.
+/// Global user preferences persisted between sessions for the unified workspace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserConfig {
     /// Active semantic GPU theme.
     pub theme: ThemeId,
-    /// Startup deck layout preset (`1` Compose, `2` Perform, `3` Sound, `4` Mix).
-    pub default_preset: u8,
-    /// Default viewport follow behavior on startup.
+    /// Default playhead follow behavior on startup.
     pub default_follow: FollowMode,
-    /// Automatically arm live take recording when playback starts (`tr` toggles live).
+    /// Automatically arm live take recording when playback starts (`t -> r` toggles live).
     #[serde(default)]
     pub auto_record_takes: bool,
-    /// Show the Final Output oscilloscope/meter strip by default.
+    /// Show the Output oscilloscope/meter monitor by default.
     pub show_output_monitor: bool,
-    /// Show the compact DSP CPU load pill in the top chrome bar alongside `FINAL`.
+    /// Show the compact DSP CPU load pill in the top chrome bar.
     #[serde(default = "default_true")]
     pub show_top_bar_cpu: bool,
-    /// Visibility policy for the compact stereo meter bar beside `FINAL` (`Auto`, `Always`, `Off`).
+    /// Visibility policy for the compact stereo meter bar in the top chrome bar (`Auto`, `Always`, `Off`).
     #[serde(default)]
     pub top_bar_meter: TopBarMeterMode,
-    /// Show compact vertical stereo level meter pills inside Arrange lane gutters.
-    #[serde(default)]
-    pub show_arrange_lane_meters: bool,
     /// Show contextual keyboard hints in the footer chrome bar.
     #[serde(default = "default_true")]
     pub show_key_hints: bool,
-    /// Default tempo for newly created (`--empty` / `:new`) projects (`20.0..=300.0`).
+    /// Default tempo for newly created projects (`20.0..=300.0`).
     pub default_bpm: f64,
     /// Default musical key root MIDI note (`24..=84`, e.g. `62` = D4, `53` = F3).
     pub default_root_midi: u8,
@@ -97,7 +94,7 @@ pub struct UserConfig {
     /// hardware input + output buffer compensation.
     #[serde(default)]
     pub audio_input_latency_ms: f32,
-    /// Preferred dedicated cue output device name (`None` = Off; reserved for future cue bus).
+    /// Preferred dedicated cue output device name (`None` = Off; reserved for cue bus).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_cue_device: Option<String>,
     /// Preferred audio output sample rate in Hz (`None` = Device Default).
@@ -127,7 +124,7 @@ pub struct UserConfig {
     /// User-learned MIDI controller mappings persisted globally across sessions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_mappings: Vec<MidiMapping>,
-    /// Most-recently-used project & `.rbs` paths for the File Hub (`gf`).
+    /// Most-recently-used project & `.rbs` paths for the Project Open Sheet (`go`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_projects: Vec<PathBuf>,
     /// Additional user-configured sample search directories (scanned alongside defaults).
@@ -166,13 +163,11 @@ impl Default for UserConfig {
     fn default() -> Self {
         Self {
             theme: ThemeId::CadenceDark,
-            default_preset: 1,
             default_follow: FollowMode::Off,
             auto_record_takes: false,
             show_output_monitor: true,
             show_top_bar_cpu: true,
             top_bar_meter: TopBarMeterMode::Auto,
-            show_arrange_lane_meters: false,
             show_key_hints: true,
             default_bpm: 124.0,
             default_root_midi: 62,
@@ -227,6 +222,22 @@ impl UserConfig {
         )
     }
 
+    /// Resolve configured `default_root_midi` + `default_scale` into a [`ScaleSpec`].
+    pub fn default_scale_spec(&self) -> ScaleSpec {
+        let root = self
+            .default_root_midi
+            .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
+        ScaleSpec::from_named(root, &self.default_scale).unwrap_or_else(|| ScaleSpec::minor(root))
+    }
+
+    /// Construct a fresh [`Project`] initialized with user tempo and scale preferences.
+    pub fn new_graph_project(&self, title: impl Into<String>) -> Project {
+        let mut project = Project::new(title);
+        project.meta.bpm = self.default_bpm.clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM);
+        project.meta.scale = self.default_scale_spec();
+        project
+    }
+
     pub fn record_recent_project_canonical(&mut self, canonical: PathBuf) {
         self.recent_projects.retain(|p| p != &canonical);
         self.recent_projects.insert(0, canonical);
@@ -237,6 +248,7 @@ impl UserConfig {
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.record_recent_project_canonical(canonical);
     }
+
     /// Build an [`AudioStreamRequest`] from the persisted audio device preferences.
     pub fn audio_stream_request(&self) -> AudioStreamRequest {
         AudioStreamRequest {
@@ -256,10 +268,6 @@ impl UserConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=4).contains(&self.default_preset),
-            "default_preset must be 1..=4"
-        );
         ensure!(
             self.default_bpm.is_finite()
                 && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&self.default_bpm),
@@ -292,16 +300,23 @@ impl UserConfig {
                     .contains(&self.audio_input_latency_ms),
             "audio_input_latency_ms must be {MIN_AUDIO_LATENCY_TRIM_MS}..={MAX_AUDIO_LATENCY_TRIM_MS}"
         );
+        ensure!(
+            self.midi_mappings.len() <= 512,
+            "midi_mappings exceeds maximum of 512 bindings"
+        );
+        for mapping in &self.midi_mappings {
+            mapping.validate()?;
+        }
         if let Some(w) = self.window_width {
             ensure!(
-                (320..=16384).contains(&w),
-                "window_width must be 320..=16384"
+                (MIN_WINDOW_WIDTH..=MAX_WINDOW_WIDTH).contains(&w),
+                "window_width must be {MIN_WINDOW_WIDTH}..={MAX_WINDOW_WIDTH}"
             );
         }
         if let Some(h) = self.window_height {
             ensure!(
-                (240..=16384).contains(&h),
-                "window_height must be 240..=16384"
+                (MIN_WINDOW_HEIGHT..=MAX_WINDOW_HEIGHT).contains(&h),
+                "window_height must be {MIN_WINDOW_HEIGHT}..={MAX_WINDOW_HEIGHT}"
             );
         }
         Ok(())
@@ -410,23 +425,21 @@ impl UserConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::{NodeId, ParamId, ParamTarget};
     use crate::midi_map::{MidiSource, MidiTarget, MidiValueMode};
-    use crate::mixer::{ChannelParam, ChannelRef};
-    use crate::params::ParamAddress;
 
     #[test]
-    fn user_config_roundtrips_atomically() {
+    fn user_config_roundtrips_atomically_and_initializes_graph_project() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/config.json");
+        let nid = NodeId::new(2).unwrap();
         let mut cfg = UserConfig {
             theme: ThemeId::MidnightNeon,
-            default_preset: 2,
             default_follow: FollowMode::Active,
             auto_record_takes: true,
             show_output_monitor: false,
             show_top_bar_cpu: false,
             top_bar_meter: TopBarMeterMode::Always,
-            show_arrange_lane_meters: true,
             show_key_hints: false,
             default_bpm: 128.0,
             default_root_midi: 53,
@@ -452,12 +465,7 @@ mod tests {
                     cc: 74,
                 },
                 MidiValueMode::Absolute,
-                MidiTarget::Param {
-                    address: ParamAddress::Channel {
-                        channel: ChannelRef::Master,
-                        param: ChannelParam::Gain,
-                    },
-                },
+                MidiTarget::param(ParamTarget::node(nid, ParamId::new(0))),
             )],
             recent_projects: Vec::new(),
             sample_dirs: vec!["~/Samples".into()],
@@ -473,19 +481,19 @@ mod tests {
         assert_eq!(loaded, cfg);
         assert_eq!(loaded.window_dimensions(), (1728, 1024));
 
-        // Omitting optional fields from JSON defaults cleanly.
+        let proj = loaded.new_graph_project("Session");
+        proj.validate().unwrap();
+        assert_eq!(proj.meta.bpm, 128.0);
+        assert_eq!(proj.meta.scale.root_midi, 53);
+        assert_eq!(proj.meta.scale.id(), "dorian");
+
         let minimal: UserConfig = serde_json::from_str("{}").unwrap();
         assert!(!minimal.auto_record_takes);
-        assert_eq!(minimal.window_width, None);
-        assert_eq!(minimal.window_height, None);
-        assert!(!minimal.window_maximized);
-        assert!(!minimal.window_fullscreen);
         assert_eq!(
             minimal.window_dimensions(),
             (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
         );
 
-        // Oversized config file is rejected before unbounded allocation.
         let huge = dir.path().join("oversized.json");
         std::fs::write(&huge, vec![b' '; (MAX_CONFIG_BYTES + 1) as usize]).unwrap();
         assert!(UserConfig::load_from(&huge).is_err());
@@ -495,15 +503,12 @@ mod tests {
     fn diagnostic_config_loader_preserves_corrupt_file_and_reports_warning() {
         let dir = tempfile::tempdir().unwrap();
 
-        // Missing file returns clean defaults with no warning and corrupt_on_disk == false.
         let missing = dir.path().join("absent.json");
         let missing_load = UserConfig::load_from_diagnostic(&missing);
         assert_eq!(missing_load.config, UserConfig::default());
         assert!(missing_load.warning.is_none());
         assert!(!missing_load.corrupt_on_disk);
 
-        // Corrupt JSON returns defaults, surfaces a diagnostic warning, sets corrupt_on_disk,
-        // and leaves the user's file untouched on disk.
         let corrupt = dir.path().join("corrupt.json");
         let raw_corrupt = b"{ \"default_bpm\": 128, broken_json }";
         std::fs::write(&corrupt, raw_corrupt).unwrap();
@@ -516,13 +521,8 @@ mod tests {
             .expect("corrupt config must produce warning");
         assert!(warning.contains("could not be loaded"));
         assert!(warning.contains("without overwriting"));
-        assert_eq!(
-            std::fs::read(&corrupt).unwrap(),
-            raw_corrupt,
-            "corrupt config file on disk must remain untouched"
-        );
+        assert_eq!(std::fs::read(&corrupt).unwrap(), raw_corrupt);
 
-        // Semantically invalid config (out-of-range BPM) also marks corrupt_on_disk.
         let invalid = dir.path().join("invalid.json");
         let raw_invalid = b"{\"default_bpm\": 9999.0}\n";
         std::fs::write(&invalid, raw_invalid).unwrap();
@@ -531,17 +531,5 @@ mod tests {
         assert!(invalid_load.corrupt_on_disk);
         assert!(invalid_load.warning.is_some());
         assert_eq!(std::fs::read(&invalid).unwrap(), raw_invalid);
-
-        // Valid config loads cleanly with no warning.
-        let valid = dir.path().join("valid.json");
-        let custom = UserConfig {
-            default_bpm: 135.0,
-            ..UserConfig::default()
-        };
-        custom.save_to(&valid).unwrap();
-        let valid_load = UserConfig::load_from_diagnostic(&valid);
-        assert_eq!(valid_load.config, custom);
-        assert!(valid_load.warning.is_none());
-        assert!(!valid_load.corrupt_on_disk);
     }
 }

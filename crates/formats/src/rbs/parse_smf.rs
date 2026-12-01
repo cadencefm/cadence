@@ -15,27 +15,43 @@ use super::{
     clamp_bpm, decode_zstring, read_u16_be, read_u32_be, sanitize_title, sanitize_title_opt,
     MAX_RBS_POS, POS_PER_BAR,
 };
-use anyhow::{ensure, Context, Result};
-use cadence_core::material::MAX_BARS;
+use anyhow::{bail, ensure, Context, Result};
+use cadence_core::graph::MAX_BARS;
 
-pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+fn collect_smf_tracks(bytes: &[u8]) -> Result<Vec<&[u8]>> {
     ensure!(bytes.len() >= 14, "SMF header truncated");
     let hdr_len = read_u32_be(bytes, 4)? as usize;
+    ensure!(hdr_len >= 6, "SMF header length ({hdr_len}) must be >= 6");
     let format = read_u16_be(bytes, 8)?;
     let ntrks = read_u16_be(bytes, 10)? as usize;
     ensure!(format == 1, "ReBirth 1.x songs must be MIDI format 1");
 
-    let mut off = 8 + hdr_len;
-    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks);
+    let mut off = 8usize
+        .checked_add(hdr_len)
+        .context("SMF header length overflow")?;
+    ensure!(off <= bytes.len(), "SMF header exceeds file bounds");
+
+    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks.min(64));
     for _ in 0..ntrks {
-        ensure!(off + 8 <= bytes.len(), "Truncated MTrk header");
+        ensure!(
+            off.saturating_add(8) <= bytes.len(),
+            "Truncated MTrk header"
+        );
         ensure!(&bytes[off..off + 4] == b"MTrk", "Expected MTrk chunk");
         let len = read_u32_be(bytes, off + 4)? as usize;
         off += 8;
-        ensure!(off + len <= bytes.len(), "Truncated MTrk payload");
-        midi_tracks.push(&bytes[off..off + len]);
-        off += len;
+        let end = off
+            .checked_add(len)
+            .context("MTrk payload length overflow")?;
+        ensure!(end <= bytes.len(), "Truncated MTrk payload");
+        midi_tracks.push(&bytes[off..end]);
+        off = end;
     }
+    Ok(midi_tracks)
+}
+
+pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHeaderPreview> {
+    let midi_tracks = collect_smf_tracks(bytes)?;
 
     let mut version = RbsVersion {
         major: 3,
@@ -111,10 +127,10 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
                     }
                 }
                 s if matches!(s & 0xF0, 0xC0 | 0xD0) => {
-                    cursor = (cursor + 1).min(trk.len());
+                    cursor = cursor.saturating_add(1).min(trk.len());
                 }
                 s if matches!(s & 0xF0, 0x80 | 0x90 | 0xA0 | 0xB0 | 0xE0) => {
-                    cursor = (cursor + 2).min(trk.len());
+                    cursor = cursor.saturating_add(2).min(trk.len());
                 }
                 _ => break,
             }
@@ -125,12 +141,12 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
         saw_sysex,
         "ReBirth 1.x MIDI file is missing song SysEx block"
     );
+    let max_bars = usize::from(MAX_BARS);
     let bars = if !song_mode {
         4
     } else if loop_on && loop_end_bar > 0 {
-        (loop_end_bar as usize).clamp(1, MAX_BARS)
+        (loop_end_bar as usize).clamp(1, max_bars)
     } else {
-        // Unlooped 1.x Song Mode: scan only MIDI CC timestamps (no pattern decoding!).
         let mut max_pos: Option<u32> = None;
         for (trk_idx, trk) in midi_tracks.iter().enumerate().skip(1) {
             let mut pos: u32 = 0;
@@ -138,7 +154,7 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
             let mut running_status: u8 = 0;
             while cursor < trk.len() {
                 let delta = read_smf_vlq(trk, &mut cursor)?;
-                pos = pos.wrapping_add(delta);
+                pos = pos.saturating_add(delta);
                 let Some(&first) = trk.get(cursor) else {
                     break;
                 };
@@ -169,7 +185,7 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
                         cursor = cursor.saturating_add(len).min(trk.len());
                     }
                     s if (s & 0xF0) == 0xB0 => {
-                        if cursor + 2 > trk.len() {
+                        if cursor.saturating_add(2) > trk.len() {
                             break;
                         }
                         cursor += 2;
@@ -178,10 +194,10 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
                         }
                     }
                     s if matches!(s & 0xF0, 0xC0 | 0xD0) => {
-                        cursor = (cursor + 1).min(trk.len());
+                        cursor = cursor.saturating_add(1).min(trk.len());
                     }
                     s if matches!(s & 0xF0, 0x80 | 0x90 | 0xA0 | 0xE0) => {
-                        cursor = (cursor + 2).min(trk.len());
+                        cursor = cursor.saturating_add(2).min(trk.len());
                     }
                     _ => break,
                 }
@@ -189,7 +205,7 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
         }
         max_pos
             .map_or(4, |p| ((p.min(MAX_RBS_POS) / POS_PER_BAR) + 1) as usize)
-            .clamp(1, MAX_BARS)
+            .clamp(1, max_bars)
     };
     let title = sanitize_title(&title, fallback);
     Ok(RbsHeaderPreview {
@@ -202,23 +218,7 @@ pub(super) fn peek_rbs_1x_header(bytes: &[u8], fallback: &str) -> Result<RbsHead
 }
 
 pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
-    ensure!(bytes.len() >= 14, "SMF header truncated");
-    let hdr_len = read_u32_be(bytes, 4)? as usize;
-    let format = read_u16_be(bytes, 8)?;
-    let ntrks = read_u16_be(bytes, 10)? as usize;
-    ensure!(format == 1, "ReBirth 1.x songs must be MIDI format 1");
-
-    let mut off = 8 + hdr_len;
-    let mut midi_tracks: Vec<&[u8]> = Vec::with_capacity(ntrks);
-    for _ in 0..ntrks {
-        ensure!(off + 8 <= bytes.len(), "Truncated MTrk header");
-        ensure!(&bytes[off..off + 4] == b"MTrk", "Expected MTrk chunk");
-        let len = read_u32_be(bytes, off + 4)? as usize;
-        off += 8;
-        ensure!(off + len <= bytes.len(), "Truncated MTrk payload");
-        midi_tracks.push(&bytes[off..off + len]);
-        off += len;
-    }
+    let midi_tracks = collect_smf_tracks(bytes)?;
 
     let mut song = RbsSong {
         version: RbsVersion {
@@ -239,7 +239,7 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
         let mut running_status: u8 = 0;
         while cursor < trk.len() {
             let delta = read_smf_vlq(trk, &mut cursor)?;
-            pos = pos.wrapping_add(delta);
+            pos = pos.saturating_add(delta);
             let Some(&first) = trk.get(cursor) else {
                 break;
             };
@@ -254,7 +254,6 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
             };
             match status {
                 0xFF => {
-                    // Meta event
                     if cursor >= trk.len() {
                         break;
                     }
@@ -283,7 +282,7 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
                     }
                 }
                 s if (s & 0xF0) == 0xB0 => {
-                    if cursor + 2 > trk.len() {
+                    if cursor.saturating_add(2) > trk.len() {
                         break;
                     }
                     let cc = trk[cursor];
@@ -294,10 +293,10 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
                     }
                 }
                 s if matches!(s & 0xF0, 0xC0 | 0xD0) => {
-                    cursor = (cursor + 1).min(trk.len());
+                    cursor = cursor.saturating_add(1).min(trk.len());
                 }
                 s if matches!(s & 0xF0, 0x80 | 0x90 | 0xA0 | 0xE0) => {
-                    cursor = (cursor + 2).min(trk.len());
+                    cursor = cursor.saturating_add(2).min(trk.len());
                 }
                 _ => break,
             }
@@ -316,7 +315,7 @@ pub(super) fn parse_rbs_1x_smf(bytes: &[u8]) -> Result<RbsSong> {
 
 fn read_smf_vlq(buf: &[u8], cursor: &mut usize) -> Result<u32> {
     let mut val: u32 = 0;
-    for _ in 0..5 {
+    for _ in 0..4 {
         let byte = *buf.get(*cursor).context("Truncated SMF VLQ")?;
         *cursor += 1;
         val = (val << 7) | u32::from(byte & 0x7F);
@@ -324,13 +323,13 @@ fn read_smf_vlq(buf: &[u8], cursor: &mut usize) -> Result<u32> {
             return Ok(val);
         }
     }
-    Ok(val)
+    bail!("Malformed SMF VLQ exceeds 4 bytes")
 }
 
 fn unpack_1x_sysex_block(packed: &[u8]) -> Result<Vec<u8>> {
     let mut block = Vec::with_capacity(0x4000);
     let mut i = 0usize;
-    while block.len() < 0x4000 && i + 8 <= packed.len() {
+    while block.len() < 0x4000 && i.saturating_add(8) <= packed.len() {
         let msbs = packed[i + 7];
         for k in 0..7 {
             if block.len() < 0x4000 {
@@ -493,10 +492,6 @@ fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<()> {
 }
 
 /// Map ReBirth 1.x SMF MIDI CCs onto the canonical 9-track [`RbsSong`] event layout.
-///
-/// ReBirth 1.x stores initial per-channel mixer enable flags statically in the SysEx block
-/// (`block[r + 0x17]`), while Track 5 (Global FX / Master) standard MIDI CC 7 captures Master
-/// Level automation when present.
 pub(super) fn map_1x_cc(midi_track: usize, pos: u32, cc: u8, val: u8, song: &mut RbsSong) {
     match midi_track {
         2..=4 => {
@@ -536,9 +531,6 @@ pub(super) fn map_1x_cc(midi_track: usize, pos: u32, cc: u8, val: u8, song: &mut
                 16..=42 if midi_track == 4 => {
                     let ctrl = cc - 14;
                     let mapped = if matches!(ctrl, 10 | 13 | 16) {
-                        // ReBirth 1.x Track 4 TR-808 tom tuning CCs encode a signed offset
-                        // centered at 64 (`(val as i8) / 2 + 64`), matching initial tom tuning
-                        // in `decode_1x_sysex`.
                         let signed = val as i8;
                         ((signed / 2) as i16 + 64).clamp(0, 127) as u8
                     } else {
@@ -565,7 +557,6 @@ pub(super) fn map_1x_cc(midi_track: usize, pos: u32, cc: u8, val: u8, song: &mut
                 value: val.min(127),
             }),
             17 => {
-                // ReBirth 1.x only has 3 channels (0=303A, 1=303B, 2=808; 3=off); TR-909 dist is always 0.
                 for c in 0..4usize {
                     song.tracks[TRACK_MIXER].push(TrackEvent {
                         pos,

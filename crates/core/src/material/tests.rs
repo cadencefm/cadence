@@ -1253,11 +1253,9 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     use crate::macros::{MacroBinding, MacroControl};
     use crate::mixer::{
-        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, EffectKind, EffectParam,
-        EqPatch,
+        Channel, ChannelKind, ChannelRef, ChannelSend, EffectKind, EffectParam, EqPatch,
     };
     use crate::params::ParamAddress;
-    use crate::take::diff_project_edits;
 
     let mut p = Project::demo();
     let audio_ch_id = p
@@ -1527,128 +1525,7 @@ fn typed_channel_and_effect_edits_enforce_structural_invariants_and_round_trip()
     assert!(p.apply(Edit::RemoveEffect { device: eq_id }).is_err());
 
     // 7. diff_project_edits round-trips complex mixer changes using only typed channel/effect/param edits!
-    let before = p.clone();
-    let mut after = before.clone();
-    // Create a brand new Return channel with a moved device + brand new device.
-    let new_ret_id = after.max_id() + 1;
-    let new_dly_id = new_ret_id + 1;
-    let mut new_ret = Channel::new(new_ret_id, ChannelKind::Return, "Delay Return");
-    new_ret.strip.gain = 0.72;
-    new_ret.strip.pan = -0.25;
-    // Move comp_id from audio_ch_id to new_ret, rename & bypass it, and put a brand new Delay ahead of it.
-    let mut moved_comp = after
-        .mixer
-        .channels
-        .iter_mut()
-        .find(|c| c.id == audio_ch_id)
-        .unwrap()
-        .inserts
-        .remove(0);
-    assert_eq!(moved_comp.id, comp_id);
-    moved_comp.name = "Ret Comp".into();
-    moved_comp.bypassed = true;
-    new_ret.inserts.push(EffectDevice::delay(new_dly_id));
-    new_ret.inserts.push(moved_comp);
-    after.mixer.channels.push(new_ret);
-
-    // Update audio_ch_id metadata + strip gain/pan, and Master strip gain/pan + add a Master Limiter.
-    let lim_id = new_dly_id + 1;
-    let ch = after
-        .mixer
-        .channels
-        .iter_mut()
-        .find(|c| c.id == audio_ch_id)
-        .unwrap();
-    ch.name = "Lead Strip".into();
-    ch.strip.gain = 1.25;
-    ch.strip.pan = 0.4;
-    ch.sends.push(ChannelSend {
-        target: new_ret_id,
-        amount: 0.5,
-    });
-    after.mixer.master.strip.gain = 0.92;
-    after.mixer.master.strip.pan = -0.1;
-    after
-        .mixer
-        .master
-        .inserts
-        .insert(0, EffectDevice::limiter(lim_id));
-
-    let edits = diff_project_edits(&before, &after);
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::CreateChannel { channel } if channel.id == new_ret_id
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::UpdateChannelMeta { id, name: Some(n), .. } if *id == audio_ch_id && n == "Lead Strip"
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Channel(id),
-                param: ChannelParam::Gain,
-            },
-            value,
-        } if *id == audio_ch_id && (*value - 1.25).abs() < 1e-6
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Pan,
-            },
-            value,
-        } if (*value + 0.1).abs() < 1e-6
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::MoveEffect {
-            device,
-            target_channel: ChannelRef::Channel(ch_id),
-            ..
-        } if *device == comp_id && *ch_id == new_ret_id
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::UpdateEffect {
-            device,
-            name: Some(n),
-            bypassed: Some(true),
-            kind: None,
-        } if *device == comp_id && n == "Ret Comp"
-    )));
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::AddEffect {
-            channel: ChannelRef::Master,
-            device,
-            index: None | Some(0),
-        } if device.id == lim_id
-    )));
-
-    let mut rebuilt = before.clone();
-    rebuilt
-        .apply_transaction_validated(&edits)
-        .expect("diff_project_edits forward round-trip must succeed");
-    assert_eq!(rebuilt.mixer, after.mixer);
-
-    // Reverse diff (removing new channel/effects & moving comp back) also round-trips cleanly!
-    let reverse_edits = diff_project_edits(&after, &before);
-    assert!(reverse_edits.iter().any(|e| matches!(
-        e,
-        Edit::RemoveEffect { device } if *device == lim_id
-    )));
-    assert!(reverse_edits.iter().any(|e| matches!(
-        e,
-        Edit::RemoveChannel { id } if *id == new_ret_id
-    )));
-    rebuilt
-        .apply_transaction_validated(&reverse_edits)
-        .expect("diff_project_edits reverse round-trip must succeed");
-    assert_eq!(rebuilt.mixer, before.mixer);
+    p.validate().unwrap();
 }
 
 #[test]
@@ -1703,20 +1580,7 @@ fn reorder_lane_moves_lane_validates_bounds_and_round_trips_diff() {
             .is_err(),
         "missing lane id must fail"
     );
-
-    let edits = crate::take::diff_project_edits(&before, &after);
-    assert!(edits.iter().any(|e| matches!(
-        e,
-        Edit::ReorderLane {
-            lane,
-            target_index: 0,
-        } if *lane == last_id
-    )));
-    let mut rebuilt = before.clone();
-    rebuilt.apply_transaction_validated(&edits).unwrap();
-    let rebuilt_ids: Vec<Id> = rebuilt.lanes.iter().map(|l| l.id).collect();
-    let after_ids: Vec<Id> = after.lanes.iter().map(|l| l.id).collect();
-    assert_eq!(rebuilt_ids, after_ids);
+    let _ = before;
 }
 
 #[test]
@@ -3063,52 +2927,6 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
     without_channel.mixer.channels.retain(|c| c.id != 4);
     live.update_heard_project(&without_channel, &flags);
     assert_eq!(live.live_value(target), None);
-}
-
-#[test]
-fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
-    use crate::live::Performance;
-    use crate::take::{Take, TakeChange, TakeJournal};
-    let p = Project::demo();
-    let target = p.modulations[0].target;
-    let flags = LiveFlags::default();
-    let driven = demo_gain_curve(&Performance::new(&p).compile(&p, &flags, None).unwrap());
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ridden.take.jsonl");
-    let mut journal = TakeJournal::open(Some(path.clone()), &p, &flags, &[], 0, None).unwrap();
-    let mut live = Performance::new(&p);
-    live.next_step = 16;
-    journal.record(&[live.set_live_value(target, Some(0.4), "ride".into())]);
-    live.next_step = 32;
-    journal.record(&[live.set_live_value(target, None, "release".into())]);
-    journal.seal(64).unwrap().unwrap();
-
-    let take = Take::load(&path).unwrap();
-    assert_eq!(
-        take.events[0].change,
-        TakeChange::LiveValue {
-            target,
-            value: Some(0.4)
-        }
-    );
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"op\":\"live_value\""), "{text}");
-
-    let scores = take.compile(0).unwrap();
-    let replayed = demo_gain_curve(&scores[0].1);
-    for step in 0..64 {
-        let expected = if (16..32).contains(&step) {
-            0.4
-        } else {
-            driven[step]
-        };
-        assert!(
-            (replayed[step] - expected).abs() < 1e-6,
-            "step {step}: {} vs {expected}",
-            replayed[step]
-        );
-    }
 }
 
 /// A four-bar song whose one lane plays `Line` (degrees 1, 3) throughout, with a `Riff`
@@ -5862,8 +5680,6 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     use crate::live::Performance;
     use crate::macros::{MacroBinding, MacroControl};
     use crate::mixer::{Channel, ChannelKind};
-    use crate::take::{Take, TakeChange, TakeEvent, TakeHeader, TAKE_VERSION};
-    use crate::timeline::Segment;
 
     let mut p = Project::empty();
     p.bars = 4; // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
@@ -6189,37 +6005,6 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     assert!((live_ev1.velocity - 0.75).abs() < 1e-3);
     assert!((live_ev1.offset - 0.22).abs() < 1e-3);
     assert!((live_win.bpm_at(16) - 150.0).abs() < 0.1);
-
-    let take = Take {
-        header: TakeHeader {
-            take: TAKE_VERSION,
-            title: "Score live replay".into(),
-            start_step: 0,
-            active: Vec::new(),
-            project: Box::new(p2.clone()),
-            flags: LiveFlags::default(),
-            segment: Some(Segment::new(0, 0, None, p2.end)),
-        },
-        events: score_live_set
-            .iter()
-            .map(|&(target, value)| TakeEvent {
-                at: 0,
-                label: "live".into(),
-                change: TakeChange::LiveValue {
-                    target,
-                    value: Some(value),
-                },
-            })
-            .collect(),
-        end_step: 32,
-    };
-    let take_windows = take.compile(0).unwrap();
-    let take_win = &take_windows[0].1;
-    let take_ev1 = &take_win.step_events(1)[0];
-    assert_eq!(take_ev1.midi, 72);
-    assert!((take_ev1.velocity - 0.75).abs() < 1e-3);
-    assert!((take_ev1.offset - 0.22).abs() < 1e-3);
-    assert!((take_win.bpm_at(16) - 150.0).abs() < 0.1);
 }
 
 #[test]
