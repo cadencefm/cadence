@@ -60,7 +60,7 @@ pub fn handle_leaf_key(
     }
     if matches!(
         key.plain_char(),
-        Some('g' | 'c' | 't' | 'u' | 'U' | ':' | '?')
+        Some(';' | 'g' | 'c' | 't' | 'u' | 'U' | ':' | '?')
     ) {
         return LeafKeyOutcome::Passthrough;
     }

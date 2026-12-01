@@ -65,8 +65,8 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
     let mut app = App::from_project(proj, io);
     app.commit_center(vco_a);
 
-    // Open Jam HUD via `;`.
-    press_steps(&mut app, &[";"]);
+    // Open Curve Drawer (`o`) first and verify `;` toggles Jam HUD even when `FocusPane::Drawer` is active!
+    press_steps(&mut app, &["o", ";"]);
     assert!(app.jam.is_open());
     assert_eq!(app.mode_name(), "JAM");
 
@@ -603,7 +603,7 @@ fn command_palette_key_sequence_serde_save_load_bundle_and_rbs_import() {
         .unwrap();
     assert!(!disk_app.dirty());
 
-    let bundle_dir = dir.path().join("ExportedBundle.cadence-bundle");
+    let bundle_dir = dir.path().join("ExportedBundle.cadpkg");
     disk_app
         .apply(Action::SaveBundle {
             dir: bundle_dir.clone(),
@@ -612,9 +612,421 @@ fn command_palette_key_sequence_serde_save_load_bundle_and_rbs_import() {
     let bundled_proj = bundle_dir.join("project.json");
     assert!(bundled_proj.is_file());
     assert!(bundle_dir.join("samples/tone.wav").is_file());
+    let NodeBody::Sampler(after_bundle_sm) = &disk_app.project().graph.node(sm_id).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        after_bundle_sm.path.as_deref(),
+        Some("./samples/tone.wav"),
+        "SaveBundle rewrites Sampler locator via cadence_core::bundle::bundle_graph_project"
+    );
 
+    // Load directly from the `.cadpkg` bundle directory (not just inner `project.json`)!
     let mut reloaded = App::from_project(Project::default(), Arc::new(CoreHostIo));
-    reloaded.apply(Action::Load { path: bundled_proj }).unwrap();
+    reloaded.apply(Action::Load { path: bundle_dir }).unwrap();
     assert_eq!(reloaded.project().meta.title, "Disk Song");
     assert!(reloaded.doc.sample_buffer(sm_id).is_some());
+}
+
+#[test]
+fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_importer() {
+    use cadence_app::HostIo;
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+    use cadence_core::graph::{save_preset, GroupScope, KitZoneSpec, ProjectGraph, SubgraphPreset};
+    use std::collections::BTreeSet;
+
+    let dir = tempfile::tempdir().unwrap();
+    let presets_dir = dir.path().join("presets");
+    std::fs::create_dir_all(&presets_dir).unwrap();
+
+    let make_kit = |name: &str| -> SubgraphPreset {
+        let mut g = ProjectGraph::new();
+        let vco = g
+            .insert_node(name, NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        let members = BTreeSet::from([vco]);
+        g.create_group(
+            name,
+            GroupScope::Kit {
+                zones: vec![KitZoneSpec::single_pad("BD", 36, members.clone())],
+            },
+            members.clone(),
+        )
+        .unwrap();
+        SubgraphPreset::extract(&g, name, Some("Kit".into()), &members).unwrap()
+    };
+
+    save_preset(
+        &presets_dir.join("tr-808.cadpreset"),
+        &make_kit("Studio 808"),
+    )
+    .unwrap();
+    save_preset(&presets_dir.join("lead.json"), &make_kit("Studio Lead")).unwrap();
+    FilterGrooveCatalog::save_file(
+        &presets_dir.join("filter_grooves.json"),
+        &[FilterEnvPreset::neutral(0)],
+    )
+    .unwrap();
+    std::fs::write(presets_dir.join("extra.grooves.json"), b"{}").unwrap();
+
+    let cfg = UserConfig::default();
+    let io = CoreHostIo;
+    let discovered = io.discover_subgraph_presets(std::slice::from_ref(&presets_dir), None, &cfg);
+    let names: Vec<&str> = discovered.iter().map(|e| e.name.as_str()).collect();
+    assert!(
+        names.contains(&"Studio 808") && names.contains(&"Studio Lead"),
+        "discover_subgraph_presets must load both .cadpreset and .json presets, got {names:?}"
+    );
+    assert!(
+        discovered
+            .iter()
+            .all(|e| !e.path.to_string_lossy().contains("groove")),
+        "discover_subgraph_presets must skip filter_grooves.json / *.grooves.json"
+    );
+    let grooves = io.discover_filter_grooves(std::slice::from_ref(&presets_dir), None, &cfg);
+    assert_eq!(grooves.len(), 1);
+
+    let rbs_path = dir.path().join("synthetic.rbs");
+    std::fs::write(&rbs_path, build_minimal_rbs_42()).unwrap();
+
+    #[cfg(feature = "rbs")]
+    {
+        let mut app = App::from_project(Project::default(), Arc::new(CoreHostIo));
+        app.config.preset_dirs = vec![presets_dir.to_string_lossy().into_owned()];
+        app.apply(Action::ImportRbs { path: rbs_path }).unwrap();
+        assert_eq!(app.project().meta.title, "Synthetic Acid");
+        assert!((app.project().meta.bpm - 134.0).abs() < 0.05);
+        assert!(app.dirty(), "Freshly imported .rbs starts unsaved/dirty");
+        assert!(app.compile_score().is_ok());
+    }
+
+    #[cfg(not(feature = "rbs"))]
+    {
+        let err = io.import_rbs(&rbs_path).unwrap_err().to_string();
+        assert!(
+            err.contains("--features rbs"),
+            "Expected --features rbs diagnostic when rbs feature is disabled, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
+    use cadence_app::{
+        FeedbackProtocol, MidiFeedback, MidiPadMode, MidiProfile, MidiSource, MidiTarget,
+        MidiTransportAction, MidiValueMode, TransportLedKind,
+    };
+    use cadence_core::graph::{BusSpec, CombineMode, ParamId, ParamTarget, SectionSpec, WireCurve};
+    use cadence_core::rack::{FilterModule, LfoModule};
+
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut proj = Project::new("MIDI Studio");
+    let sec_1 = proj.start_section;
+    let sec_2 = proj
+        .graph
+        .insert_node("Drop", NodeBody::Section(SectionSpec::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec_1, OutPort::Out),
+            (sec_2, InPort::ScoreIn),
+            WirePayload::Score(cadence_core::graph::ScoreEdge::default()),
+        )
+        .unwrap();
+    let master = proj.graph.master_bus_id().unwrap();
+    let drums_bus = proj
+        .graph
+        .insert_node("Drums Bus", NodeBody::Bus(BusSpec::group()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drums_bus, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    let filter_a = proj
+        .graph
+        .insert_node("Filter A", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let filter_b = proj
+        .graph
+        .insert_node("Filter B", NodeBody::Filter(FilterModule::default()))
+        .unwrap();
+    let lfo = proj
+        .graph
+        .insert_node("LFO", NodeBody::Lfo(LfoModule::default()))
+        .unwrap();
+    let mod_wire = proj
+        .graph
+        .connect_wire(
+            (lfo, OutPort::Out),
+            (filter_a, InPort::Param(ParamId(1))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.3,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    let mut app = App::from_project(proj, io.clone());
+    app.midi.set_profile(MidiProfile::minilab3_daw());
+    assert_eq!(app.midi.profile.feedback, FeedbackProtocol::ArturiaDaw);
+
+    // 1. Initial `poll_midi_feedback` emits `InitDawMode(true)`, `TransportLed`, `PadRgb`, and `Display`;
+    // second poll with unchanged state emits empty delta!
+    let first_fb = app.poll_midi_feedback();
+    assert!(first_fb.contains(&MidiFeedback::InitDawMode(true)));
+    assert!(first_fb.iter().any(|f| matches!(
+        f,
+        MidiFeedback::TransportLed {
+            kind: TransportLedKind::Stop,
+            active: true
+        }
+    )));
+    assert!(first_fb
+        .iter()
+        .any(|f| matches!(f, MidiFeedback::Display { .. })));
+    assert!(app.poll_midi_feedback().is_empty());
+
+    // 2. Soft-pickup takeover across focus changes on `FocusedMacro { slot: 1 }` (MiniLab 3 CC 87 -> Cutoff):
+    app.commit_center(filter_a);
+    let cutoff_a = ParamTarget::node(filter_a, ParamId(1));
+    let cutoff_b = ParamTarget::node(filter_b, ParamId(1));
+    let orig_b = app.read_param_norm(cutoff_b).unwrap();
+
+    // Sweep CC 87 from 0 -> 127 on Filter A so it crosses Cutoff A and latches onto Filter A!
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 87,
+        value: 0,
+    });
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 87,
+        value: 127,
+    });
+    assert!(app.read_param_norm(cutoff_a).unwrap() > 0.98);
+
+    // Focus Filter B (`orig_b < 0.9`): sending `value = 120` (~0.94, above `orig_b` without crossing from 1.0)
+    // MUST be held by soft-pickup takeover until sweeping down across `orig_b`!
+    app.commit_center(filter_b);
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 87,
+        value: 120,
+    });
+    assert!(
+        (app.read_param_norm(cutoff_b).unwrap() - orig_b).abs() < 1e-5,
+        "Soft-pickup protected Filter B Cutoff from jumping on focus switch"
+    );
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 87,
+        value: 10,
+    });
+    assert!(
+        app.read_param_norm(cutoff_b).unwrap() < 0.10,
+        "Crossing Filter B Cutoff unlocked soft-pickup"
+    );
+
+    // 3. `MidiPadMode::Sections` & `MidiPadMode::Mutes` on pads (channel 9, note 36/37):
+    app.config.midi_pad_mode = MidiPadMode::Sections;
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 9,
+        note: 37,
+        velocity: 100,
+    });
+    assert_eq!(app.transport.cued_section, Some((sec_2, Some(1))));
+
+    app.config.midi_pad_mode = MidiPadMode::Mutes;
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 9,
+        note: 36,
+        velocity: 100,
+    });
+    assert!(app.project().graph.node(drums_bus).unwrap().muted);
+
+    // 4. Transport CC 107 (`PlayPause`) toggles play and updates `poll_midi_feedback()`!
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 107,
+        value: 127,
+    });
+    assert!(app.transport.playing);
+    let play_fb = app.poll_midi_feedback();
+    assert!(play_fb.contains(&MidiFeedback::TransportLed {
+        kind: TransportLedKind::Play,
+        active: true,
+    }));
+
+    // 5. Bind a MIDI CC onto `ParamTarget::Wire` (`mod_wire` amount), save/load `.midi.json` profile,
+    // and verify unplugging `mod_wire` prunes the stale wire `MidiMapping`!
+    app.apply(Action::BindMidi {
+        source: MidiSource::Cc {
+            channel: Some(0),
+            cc: 21,
+        },
+        mode: MidiValueMode::Absolute,
+        target: MidiTarget::param(ParamTarget::wire(mod_wire, ParamId(0))),
+    })
+    .unwrap();
+    assert_eq!(app.midi.bindings.len(), 1);
+
+    let profile_path = std::path::Path::new("/virtual/studio.midi.json");
+    app.save_midi_profile(profile_path).unwrap();
+    app.load_midi_profile(profile_path).unwrap();
+    assert_eq!(app.config.midi_profile_path.as_deref(), Some(profile_path));
+
+    app.apply(Action::DisconnectWire { wire: mod_wire })
+        .unwrap();
+    assert!(
+        app.midi.bindings.is_empty(),
+        "Disconnecting wire must prune stale ParamTarget::Wire MIDI mappings"
+    );
+
+    // Ensure `MidiTransportAction` cue variant is directly exercisable too.
+    app.apply(Action::BindMidi {
+        source: MidiSource::Cc {
+            channel: Some(0),
+            cc: 52,
+        },
+        mode: MidiValueMode::Trigger,
+        target: MidiTarget::Transport {
+            action: MidiTransportAction::CueSection(0),
+        },
+    })
+    .unwrap();
+    app.transport.playing = false;
+    app.handle_midi(MidiMessage::Control {
+        channel: 0,
+        controller: 52,
+        value: 127,
+    });
+    assert_eq!(app.transport.cued_section, Some((sec_1, Some(1))));
+}
+
+fn build_minimal_rbs_42() -> Vec<u8> {
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len() + 1);
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+    fn cat(kind: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(kind);
+        for c in children {
+            body.extend_from_slice(c);
+        }
+        chunk(b"CAT ", &body)
+    }
+    fn make_trak(events: &[(u32, u8, u8)]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(events.len() as u32).to_be_bytes());
+        let mut prev = 0u32;
+        for &(pos, ctrl, val) in events {
+            let mut v = pos - prev;
+            prev = pos;
+            let mut stack = [0u8; 5];
+            let mut n = 1;
+            stack[0] = (v & 0x7F) as u8;
+            v >>= 7;
+            while v > 0 {
+                stack[n] = ((v & 0x7F) as u8) | 0x80;
+                n += 1;
+                v >>= 7;
+            }
+            for i in (0..n).rev() {
+                b.push(stack[i]);
+            }
+            b.push(ctrl);
+            b.push(val);
+        }
+        chunk(b"TRAK", &b)
+    }
+
+    let mut head = vec![0u8; 256];
+    head[0..9].copy_from_slice(&[0x5B, 0x54, 0x5B, 0x54, 0xBC, 0x04, 0x02, 0x00, 0x00]);
+    let mut glob = vec![0u8; 512];
+    glob[0] = 1;
+    glob[1] = 1;
+    glob[2..6].copy_from_slice(&134_000u32.to_be_bytes());
+    glob[10..14].copy_from_slice(&(2 * 768u32).to_be_bytes());
+    let mut usri = vec![0u8; 712];
+    usri[0..14].copy_from_slice(b"Synthetic Acid");
+    let mut mixr = vec![0u8; 64];
+    mixr[0] = 110;
+    for c in 0..4 {
+        let b = 16 + 12 * c;
+        mixr[b] = 1;
+        mixr[b + 1] = 100;
+        mixr[b + 2] = 64;
+    }
+    let dely = [1u8, 3, 1, 64, 64, 0, 0, 0];
+    let pcf = [1u8, 60, 80, 70, 0, 64, 1, 0, 0, 0, 0, 0];
+    let dist = [0u8; 8];
+    let comp = [0u8; 8];
+    let mut tb1 = vec![0u8; 1097];
+    tb1[0..9].copy_from_slice(&[1, 0, 64, 48, 96, 80, 70, 100, 0]);
+    tb1[10] = 16;
+    let mut tb2 = vec![0u8; 1097];
+    tb2[10] = 16;
+    for s in 0..16 {
+        tb2[11 + s * 2 + 1] = 0x10;
+    }
+    let mut t808 = vec![0u8; 6238];
+    t808[0] = 1;
+    t808[3] = 110;
+    t808[31] = 16;
+    t808[32 + 1] = 1;
+    let mut t909 = vec![0u8; 6239];
+    t909[32] = 16;
+
+    let devl = cat(
+        b"DEVL",
+        &[
+            chunk(b"MIXR", &mixr),
+            chunk(b"DELY", &dely),
+            chunk(b"PCF ", &pcf),
+            chunk(b"DIST", &dist),
+            chunk(b"COMP", &comp),
+            chunk(b"303 ", &tb1),
+            chunk(b"303 ", &tb2),
+            chunk(b"808 ", &t808),
+            chunk(b"909 ", &t909),
+        ],
+    );
+    let trkl = cat(
+        b"TRKL",
+        &[
+            make_trak(&[(0, 1, 1), (0, 6, 110)]),
+            make_trak(&[(0, 0, 1), (0, 1, 0)]),
+            make_trak(&[(0, 0, 0)]),
+            make_trak(&[(0, 0, 1), (0, 1, 0)]),
+            make_trak(&[(0, 0, 0)]),
+            make_trak(&[(0, 0, 1)]),
+            make_trak(&[(0, 0, 0)]),
+            make_trak(&[(0, 0, 1), (0, 4, 0)]),
+            make_trak(&[(0, 0, 0)]),
+        ],
+    );
+    cat(
+        b"RB40",
+        &[
+            chunk(b"HEAD", &head),
+            chunk(b"GLOB", &glob),
+            chunk(b"USRI", &usri),
+            devl,
+            trkl,
+        ],
+    )
 }

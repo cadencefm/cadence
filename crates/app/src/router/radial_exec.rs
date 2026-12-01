@@ -5,8 +5,9 @@ use crate::action::{Action, AppOutcome};
 use crate::apply::{live_ops, wire_attached_node_in_graph};
 use crate::authoring::plan_cord_plug;
 use crate::cluster::{ClusterSolver, FocusPane};
-use crate::midi::GraphMidiTarget;
+use crate::midi::MidiTarget;
 use crate::radial::{menus, read_sculpt_norm, PetalRole, RadialEffect, RadialStepOutcome};
+use crate::score_walk::resolve_endpoint_audition_target;
 use crate::App;
 use cadence_core::graph::{
     ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, ValueScale,
@@ -170,7 +171,7 @@ fn execute_radial_effect(app: &mut App, effect: RadialEffect, anchor: [f32; 2]) 
             })
         }
         RadialEffect::ArmMidiLearn { target } => app.run_or_banner(Action::ArmMidiLearn {
-            target: Some(GraphMidiTarget::param(target)),
+            target: Some(MidiTarget::param(target)),
         }),
         RadialEffect::PinToGroupMacro { group, node, param }
         | RadialEffect::GroupPinActiveParam { group, node, param } => {
@@ -296,7 +297,8 @@ fn execute_radial_effect(app: &mut App, effect: RadialEffect, anchor: [f32; 2]) 
             let next = if app.transport.audition_node.is_some() {
                 None
             } else {
-                app.nav.focus.as_node().or(Some(app.nav.center_id))
+                resolve_endpoint_audition_target(app.doc.project(), app.nav.focus)
+                    .or(Some(app.nav.center_id))
             };
             app.run_or_banner(Action::AuditionNode { node: next })
         }

@@ -100,6 +100,25 @@ impl Document {
         self.active_coalesce = None;
     }
 
+    /// Adopt the sample-relativized `bundled` [`Project`] written by `bundle_graph_project`
+    /// and mark the document clean at `project_path` without discarding undo history.
+    pub fn mark_bundled_saved(
+        &mut self,
+        mut bundled: Project,
+        project_path: PathBuf,
+    ) -> Result<()> {
+        bundled.validate()?;
+        bundled.graph.bump_watermarks_from(&self.project.graph);
+        if bundled != self.project {
+            self.project = bundled;
+            self.revision = self.revision.saturating_add(1);
+        }
+        self.project_path = Some(project_path);
+        self.saved_token = Some(self.state_token);
+        self.active_coalesce = None;
+        Ok(())
+    }
+
     #[inline]
     pub fn break_coalesce(&mut self) {
         self.active_coalesce = None;

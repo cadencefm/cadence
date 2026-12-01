@@ -131,11 +131,14 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
         },
         FilterItem {
             title: "Save Portable Bundle".into(),
-            subtitle: "project.bundle/".into(),
+            subtitle: format!("project.{}/", cadence_core::bundle::BUNDLE_EXTENSION),
             badge: "BUNDLE".into(),
             root: None,
             payload: FilterItemPayload::FileAction(Action::SaveBundle {
-                dir: PathBuf::from("project.bundle"),
+                dir: PathBuf::from(format!(
+                    "project.{}",
+                    cadence_core::bundle::BUNDLE_EXTENSION
+                )),
             }),
         },
         FilterItem {

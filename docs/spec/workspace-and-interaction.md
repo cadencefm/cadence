@@ -77,7 +77,7 @@ All radial petals and flash-jump pills draw from `SafeTag` (`a..g, i, m..z` — 
 | **`w` -> Radial** | Neighbor / Hub | On neighbor (`focus != center`): blooms **Wire Sculptor** at Bezier midpoint (`[a]` Amount, `[m]` Mode `Set/Add/Mul`, `[c]` Curve `Lin/Exp/S`, `[r]` Range, `[x]` Unplug). On Hub: blooms compatible sources/ports to wire. |
 | **`i` -> Radial** | Wire / Node | **Splice Inline:** Blooms domain-valid node kinds (`Score` / `Events` / `Audio`), splits wire `A -> B` into `A -> New -> B`, centers `New`, and opens its `e` radial. |
 | **`a` + `h/j/k/l`** | Cluster | **Attach Sector:** Blooms domain-valid generators, modulators, or downstream processors/presets in that compass slot and connects `SmartWire` atomically. |
-| **`z` -> Radial** | Cluster | **Group Chord:** `[z]` Fold/Unfold `Group`, `[p]` Wrap into `Poly(8)` Group, `[k]` Wrap into `Kit` Group, `[g]` Wrap into `Visual` Group, `[a]` Toggle neighbor membership in Hub Group, `[n]` Pin parameter to Group macro ring, `[u]` Unwrap/dissolve Group container. |
+| **`z` -> Radial** | Cluster | **Group Chord:** `[z]` Fold/Unfold `Group`, `[p]` Wrap into `Poly(8)` Group, `[t]` Wrap into `Kit` Group (`k` also accepted as a convenience alias), `[g]` Wrap into `Visual` Group, `[a]` Toggle neighbor membership in Hub Group, `[n]` Pin parameter to Group macro ring, `[u]` Unwrap/dissolve Group container. |
 | **`g` -> Radial** | Global | **Go & Surfaces:** Section jumps + `[m]` **Macros** overview, `[b]` **Console Meter Strip** drawer, `[s]` **Sample & Preset Browser** Sheet, `[d]` **Audio & MIDI Devices** Sheet, `[o]` **Project Open/File** Sheet, **`[,]` App Settings** Sheet, `[p]` **Jam Keyboard** HUD. |
 | **`c` -> Radial** | Global | **Cue Section:** Blooms unrolled `ScoreTimeline` section passes for quantized bar-boundary jump + `[x]` Clear Cue. |
 | **`t` -> Radial** | Global | **Transport:** `[p]` Play/Pause, `[v]` **Vamp** (hold loop on current section), `[f]` Follow playhead, `[u]` **Audition** focused node/subgraph, `[r]` **Record / Arm Capture** (MIDI notes/CCs or hardware audio input), `[b]` BPM (`sculpt`), `[s]` Global Swing (`sculpt`). |
@@ -96,7 +96,7 @@ Toggled via `;`, `g -> p`, or `Ctrl+Shift+j`, the **Jam HUD** docks a compact tr
 - **Target Resolution:** Routes live notes into the focused `Poly`/`Kit`/`Dsp` node (or downstream synth of the focused `Events` chain); `Tab` / `Shift+Tab` cycles playable synth/kit targets in the project.
 - **Chromatic & Scale-Degree Keybeds:**
   - **Bottom & Home Rows (`z s x d c v g b h n j m ,`):** 13-key chromatic octave starting at active Jam octave (`C`..`C+1`), tracking exact `KeyEventKind::Release` for polyphonic gate length.
-  - **Number Row (`1..8`):** Triggers diatonic scale degrees (or diatonic triads/7ths when `Chord Latch` is toggled via `c`) resolved through the active `Section`'s `ScaleSpec`.
+  - **Number Row (`1..8`):** Triggers diatonic scale degrees (or diatonic triads/7ths when `Chord Latch` is cycled via `/`, `0`, `Ctrl+c`, or `Alt+c`) resolved through the active `Section`'s `ScaleSpec`.
 - **Expressive Modifiers:**
   - **`<` / `>` (`Shift+,` / `Shift+.`):** Shift Jam octave down / up (`C0..C7`).
   - **`-` / `=`:** Step base velocity (`10%..100%`).
