@@ -226,6 +226,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         cached_telemetry: None,
         telemetry_for_redraw: false,
         telemetry_from_redraw: false,
+        was_active_audio: false,
         error: None,
     };
     event_loop
@@ -432,6 +433,7 @@ struct GuiApp<'a> {
     cached_telemetry: Option<AudioTelemetry>,
     telemetry_for_redraw: bool,
     telemetry_from_redraw: bool,
+    was_active_audio: bool,
     error: Option<anyhow::Error>,
 }
 
@@ -600,20 +602,67 @@ impl GuiApp<'_> {
         };
         let _ = self.host.apply_outcome(self.app, &out);
     }
-}
 
-fn telemetry_is_active(t: &AudioTelemetry) -> bool {
-    let active_input = t.input.capture_phase != CapturePhase::Idle
-        || t.input.peak[0] > 1e-4
-        || t.input.peak[1] > 1e-4
-        || t.input.peak_hold[0] > 1e-4
-        || t.input.peak_hold[1] > 1e-4
-        || t.input.status == AudioInputStatus::Running;
-    t.playing
-        || t.master_peak[0] > 1e-4
-        || t.master_peak[1] > 1e-4
-        || active_input
-        || t.audition_active
+    fn is_audio_active(&self, t: &AudioTelemetry) -> bool {
+        let active_input = t.input.capture_phase != CapturePhase::Idle
+            || t.input.peak[0] > 1e-4
+            || t.input.peak[1] > 1e-4
+            || t.input.peak_hold[0] > 1e-4
+            || t.input.peak_hold[1] > 1e-4
+            || t.input.status == AudioInputStatus::Running;
+        let active_buses = t.bus_meters.values().any(|m| {
+            m.output_peak[0] > 1e-4
+                || m.output_peak[1] > 1e-4
+                || m.input_peak[0] > 1e-4
+                || m.input_peak[1] > 1e-4
+        });
+        t.playing
+            || t.master_peak[0] > 1e-4
+            || t.master_peak[1] > 1e-4
+            || active_input
+            || t.audition_active
+            || self.app.transport.audition_node.is_some()
+            || !self.app.jam.held.is_empty()
+            || !t.sampler_playheads.is_empty()
+            || active_buses
+    }
+
+    /// Compute `(should_request_redraw, wait_deadline)` for visible unoccluded `about_to_wait`,
+    /// emitting one final settling redraw when transitioning from `active_audio -> idle`.
+    fn decide_wait_pacing(&mut self, now: Instant, telemetry: AudioTelemetry) -> (bool, Instant) {
+        let active_audio = self.is_audio_active(&telemetry);
+        if self.redraw_needed {
+            self.was_active_audio = active_audio;
+            let next = now + ACTIVE_FRAME_INTERVAL;
+            self.next_frame_at = Some(next);
+            self.cached_telemetry = Some(telemetry);
+            self.telemetry_for_redraw = true;
+            (true, next)
+        } else if active_audio {
+            self.was_active_audio = true;
+            let target = self.next_frame_at.unwrap_or(now);
+            if now >= target {
+                let next = now + ACTIVE_FRAME_INTERVAL;
+                self.next_frame_at = Some(next);
+                self.cached_telemetry = Some(telemetry);
+                self.telemetry_for_redraw = true;
+                (true, next)
+            } else {
+                self.cached_telemetry = Some(telemetry);
+                (false, target)
+            }
+        } else if self.was_active_audio {
+            self.was_active_audio = false;
+            self.next_frame_at = None;
+            self.cached_telemetry = Some(telemetry);
+            self.telemetry_for_redraw = true;
+            (true, now + ACTIVE_FRAME_INTERVAL)
+        } else {
+            self.next_frame_at = None;
+            self.cached_telemetry = Some(telemetry);
+            (false, now + Duration::from_millis(120))
+        }
+    }
 }
 
 impl ApplicationHandler<GuiWake> for GuiApp<'_> {
@@ -851,6 +900,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         }
                     }
                 }
+                self.was_active_audio = self.is_audio_active(&telemetry);
                 self.cached_telemetry = Some(telemetry);
                 self.telemetry_from_redraw = true;
                 self.next_frame_at = Some(Instant::now() + ACTIVE_FRAME_INTERVAL);
@@ -871,9 +921,10 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             return;
         }
         let telemetry = self.take_or_fetch_wait_telemetry();
-        let active_audio = telemetry_is_active(&telemetry);
+        let active_audio = self.is_audio_active(&telemetry);
 
         if self.is_hidden() {
+            self.was_active_audio = active_audio;
             self.cached_telemetry = Some(telemetry);
             let wait = if active_audio {
                 ACTIVE_FRAME_INTERVAL
@@ -885,6 +936,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         }
 
         if self.surface_occluded {
+            self.was_active_audio = active_audio;
             let now = Instant::now();
             let delay = if active_audio || self.redraw_needed {
                 ACTIVE_FRAME_INTERVAL
@@ -909,35 +961,13 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         }
 
         let now = Instant::now();
-        if self.redraw_needed {
-            let next = now + ACTIVE_FRAME_INTERVAL;
-            self.next_frame_at = Some(next);
-            self.cached_telemetry = Some(telemetry);
-            self.telemetry_for_redraw = true;
+        let (request_redraw, wake_at) = self.decide_wait_pacing(now, telemetry);
+        if request_redraw {
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
-        } else if active_audio {
-            let target = self.next_frame_at.unwrap_or(now);
-            if now >= target {
-                let next = now + ACTIVE_FRAME_INTERVAL;
-                self.next_frame_at = Some(next);
-                self.cached_telemetry = Some(telemetry);
-                self.telemetry_for_redraw = true;
-                if let Some(gpu) = &self.gpu {
-                    gpu.window.request_redraw();
-                }
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
-            } else {
-                self.cached_telemetry = Some(telemetry);
-                event_loop.set_control_flow(ControlFlow::WaitUntil(target));
-            }
-        } else {
-            self.next_frame_at = None;
-            self.cached_telemetry = Some(telemetry);
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(120)));
         }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
     }
 }
 
@@ -997,6 +1027,7 @@ mod tests {
             cached_telemetry: None,
             telemetry_for_redraw: false,
             telemetry_from_redraw: false,
+            was_active_audio: false,
             error: None,
         };
 
@@ -1013,5 +1044,111 @@ mod tests {
         assert!(!runner.telemetry_for_redraw);
         drop(runner);
         assert_eq!(bridge.queries.get(), 1);
+    }
+
+    #[test]
+    fn active_to_idle_transition_triggers_settling_redraw_and_checks_all_live_sources() {
+        use cadence_app::view::BusMeterTelemetry;
+        use cadence_app::{KeyEventKind, KeySequence, KeyStep};
+        use cadence_core::graph::NodeBody;
+        use cadence_core::rack::VcoModule;
+
+        let host_io = Arc::new(MemoryHostIo::default());
+        let mut project = Project::default();
+        let vco_id = project
+            .graph
+            .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
+            .unwrap();
+        let master_id = project.graph.master_bus_id().unwrap();
+        let mut app = App::from_project(project, host_io);
+        let mut bridge = CountingBridge {
+            queries: Cell::new(0),
+            playing: false,
+        };
+        let opts = GuiOptions::default();
+        let mut runner = GuiApp {
+            app: &mut app,
+            host: &mut bridge,
+            options: &opts,
+            modifiers: ModifiersState::empty(),
+            gpu: None,
+            last_normal_size: (1440, 900),
+            shutdown_done: false,
+            redraw_needed: false,
+            occluded: false,
+            surface_occluded: false,
+            next_surface_probe: None,
+            next_frame_at: None,
+            cached_telemetry: None,
+            telemetry_for_redraw: false,
+            telemetry_from_redraw: false,
+            was_active_audio: false,
+            error: None,
+        };
+
+        let silent = AudioTelemetry::default();
+        assert!(!runner.is_audio_active(&silent));
+
+        // 1. Pre-RT-mailbox `audition_node` keeps pacing active.
+        runner.app.transport.audition_node = Some(vco_id);
+        assert!(runner.is_audio_active(&silent));
+        runner.app.transport.audition_node = None;
+
+        // 2. Sustained Jam notes keep pacing active even before RT peak telemetry arrives.
+        runner.app.handle_key_sequence(
+            &KeySequence::from_steps([
+                KeyStep::stroke(";"),
+                KeyStep::event("z", KeyEventKind::Press),
+            ])
+            .unwrap(),
+        );
+        assert!(!runner.app.jam.held.is_empty());
+        assert!(runner.is_audio_active(&silent));
+        runner.app.jam.release_all();
+
+        // 3. Sampler playheads and non-master bus meters keep pacing active.
+        let mut playhead_tel = AudioTelemetry::default();
+        playhead_tel.sampler_playheads.insert(vco_id, vec![1200]);
+        assert!(runner.is_audio_active(&playhead_tel));
+
+        let mut bus_tel = AudioTelemetry::default();
+        bus_tel.bus_meters.insert(
+            master_id,
+            BusMeterTelemetry {
+                output_peak: [0.25, 0.22],
+                ..BusMeterTelemetry::default()
+            },
+        );
+        assert!(runner.is_audio_active(&bus_tel));
+
+        // 4. Active -> Idle settling redraw: while active, `was_active_audio` latches `true`;
+        //    the first silent `about_to_wait` requests one settling redraw, and the next sleeps 120ms.
+        let t0 = Instant::now();
+        let (req_active, wake_active) = runner.decide_wait_pacing(t0, bus_tel);
+        assert!(req_active);
+        assert!(runner.was_active_audio);
+        assert!(runner.telemetry_for_redraw);
+        assert_eq!(wake_active, t0 + ACTIVE_FRAME_INTERVAL);
+
+        // Simulate RedrawRequested consuming the cached active frame.
+        let _ = runner.take_or_fetch_redraw_telemetry();
+        runner.redraw_needed = false;
+
+        let t1 = t0 + ACTIVE_FRAME_INTERVAL;
+        let (req_settle, wake_settle) = runner.decide_wait_pacing(t1, AudioTelemetry::default());
+        assert!(
+            req_settle,
+            "first silent frame after active audio must trigger a settling redraw"
+        );
+        assert!(!runner.was_active_audio);
+        assert!(runner.telemetry_for_redraw);
+        assert_eq!(wake_settle, t1 + ACTIVE_FRAME_INTERVAL);
+
+        // Consume settling frame; subsequent silent wait sleeps 120ms with zero redraw request.
+        let _ = runner.take_or_fetch_redraw_telemetry();
+        let t2 = t1 + ACTIVE_FRAME_INTERVAL;
+        let (req_idle, wake_idle) = runner.decide_wait_pacing(t2, AudioTelemetry::default());
+        assert!(!req_idle);
+        assert_eq!(wake_idle, t2 + Duration::from_millis(120));
     }
 }
