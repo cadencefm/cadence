@@ -1,10 +1,22 @@
-//! Exact `winit 0.30` -> `cadence_app::keys::KeyEvent` translation.
+//! Exact `winit 0.30` -> `cadence_app::keys::{KeyEvent, KeyStep}` translation.
 //!
 //! Preserves native `Press` / `Repeat` / `Release` events for sustained Jam notes
-//! and translates macOS/Linux/Windows `Alt` chords cleanly.
-use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+//! and translates macOS/Linux/Windows `Alt` and `Ctrl` chords cleanly.
+use cadence_app::keys::{
+    format_key_stroke, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyStep,
+};
 use winit::event::{ElementState, KeyEvent as WinitKeyEvent};
 use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, NamedKey, PhysicalKey};
+
+/// Translate a physical/logical `winit` key event into a [`KeyStep`] preserving sustain `kind`.
+pub fn to_key_step(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyStep> {
+    let key = from_winit(event, mods)?;
+    let stroke = format_key_stroke(key.code, key.modifiers);
+    Some(KeyStep::Event {
+        key: stroke,
+        kind: key.kind,
+    })
+}
 
 pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEvent> {
     let mut modifiers = KeyModifiers::NONE;
@@ -138,6 +150,9 @@ fn physical_fallback(physical: PhysicalKey, shift: bool) -> Option<KeyCode> {
         PhysicalCode::Comma => ',',
         PhysicalCode::Period => '.',
         PhysicalCode::Slash => '/',
+        PhysicalCode::Semicolon => ';',
+        PhysicalCode::Quote => '\'',
+        PhysicalCode::Backquote => '`',
         PhysicalCode::BracketLeft => '[',
         PhysicalCode::BracketRight => ']',
         PhysicalCode::Backslash => '\\',
