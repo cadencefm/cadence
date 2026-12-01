@@ -870,6 +870,41 @@ impl ModularVoice {
         }
     }
 
+    /// Clear per-voice trigger locks and re-stage base `zone.modules` / `graph.cables`
+    /// targets in-place before a cross-port `PortMask::TrigOnly` gate re-fire, preserving
+    /// active DSP integrators, modal phasors, and `note_pitch`. Zero heap allocations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reset_targets_for_gate_retrig(
+        &mut self,
+        zone: &RackZone,
+        graph: &CompiledZoneGraph,
+        voice_settings: VoiceSettings,
+        zone_root_midi: u8,
+        zone_pan: f32,
+        rack_tune: f32,
+        bpm: f64,
+    ) {
+        self.clear_locks();
+        self.set_bpm(bpm);
+        self.voice_settings = voice_settings;
+        self.sync_glide_coeff();
+        self.zone_root_midi = zone_root_midi.min(127);
+        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
+        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+
+        let sr = self.sample_rate;
+        for s in 0..self.op_count {
+            let orig_idx = usize::from(self.ops[s].module_index);
+            if let Some(module) = zone.modules.get(orig_idx) {
+                self.nodes[s].stage_from_kind(&module.kind, sr);
+            }
+        }
+        let cable_count = self.cable_count.min(graph.cables.len());
+        for ci in 0..cable_count {
+            self.cable_target[ci] = sanitize_sample(graph.cables[ci].amount);
+        }
+    }
+
     /// Re-fire onset envelopes, sampler cursors, and internal resonator strike exciters
     /// (`PortMask::TrigOnly`) without overwriting `note_pitch` or `target_note_pitch`.
     pub fn trigger_gate_only(&mut self, velocity: f32, gate_frames: Option<u32>, seed: u32) {
@@ -888,6 +923,7 @@ impl ModularVoice {
         let sr = self.sample_rate;
         let base_seed = seed.max(1);
         for (idx, node) in self.nodes[..self.op_count].iter_mut().enumerate() {
+            node.sync_target_logs();
             node.on_gate_retrig(sr, vel, base_seed.wrapping_add(idx as u32));
         }
         if self.has_resonator {

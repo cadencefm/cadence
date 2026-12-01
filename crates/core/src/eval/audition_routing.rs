@@ -494,6 +494,92 @@ pub(super) fn strip_all_event_routes(graph: &mut ProjectGraph) {
     }
 }
 
+pub(super) fn collect_event_audition_chain(
+    graph: &mut ProjectGraph,
+    target: NodeId,
+) -> (BTreeSet<NodeId>, BTreeSet<NodeId>, Vec<(NodeId, InPort)>) {
+    let mut upstream_feeders = BTreeSet::new();
+    let mut up_stack = vec![target];
+    while let Some(cur) = up_stack.pop() {
+        let parents: Vec<NodeId> = graph
+            .wires()
+            .values()
+            .filter(|w| {
+                !w.muted && w.to.0 == cur && matches!(w.to.1, InPort::MainIn | InPort::SideIn)
+            })
+            .map(|w| w.from.0)
+            .collect();
+        for p in parents {
+            let is_ev = graph.node(p).is_some_and(|n| {
+                matches!(
+                    n.body,
+                    NodeBody::Notes(_) | NodeBody::Euclidean(_) | NodeBody::Transform(_)
+                )
+            });
+            if is_ev && upstream_feeders.insert(p) {
+                if let Some(n) = graph.nodes.get_mut(&p) {
+                    n.muted = false;
+                }
+                up_stack.push(p);
+            }
+        }
+    }
+
+    let mut downstream_emitters = BTreeSet::from([target]);
+    let mut downstream_sinks = Vec::new();
+    let mut down_stack = vec![target];
+    while let Some(cur) = down_stack.pop() {
+        let edges: Vec<(NodeId, InPort)> = graph
+            .wires()
+            .values()
+            .filter(|w| !w.muted && w.from == (cur, OutPort::Out))
+            .map(|w| w.to)
+            .collect();
+        for (dst, port) in edges {
+            if matches!(port, InPort::MainIn | InPort::SideIn)
+                && graph
+                    .node(dst)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Transform(_)))
+                && downstream_emitters.insert(dst)
+            {
+                if let Some(n) = graph.nodes.get_mut(&dst) {
+                    n.muted = false;
+                }
+                down_stack.push(dst);
+            } else if matches!(port, InPort::PitchCv | InPort::TrigIn)
+                && !downstream_sinks.contains(&(dst, port))
+            {
+                downstream_sinks.push((dst, port));
+            }
+        }
+    }
+
+    (upstream_feeders, downstream_emitters, downstream_sinks)
+}
+
+pub(super) fn prune_non_audition_event_sinks(
+    graph: &mut ProjectGraph,
+    kept_emitters: &BTreeSet<NodeId>,
+) {
+    let to_drop: Vec<WireId> = graph
+        .wires()
+        .iter()
+        .filter_map(|(&wid, w)| {
+            let is_ev_sink = matches!(
+                w.to.1,
+                InPort::PitchCv | InPort::TrigIn | InPort::SidechainTrig
+            ) && graph
+                .node(w.from.0)
+                .and_then(|n| out_port_signal(&n.body, w.from.1))
+                == Some(SignalKind::Events);
+            (is_ev_sink && !kept_emitters.contains(&w.from.0)).then_some(wid)
+        })
+        .collect();
+    for wid in to_drop {
+        graph.disconnect_wire(wid);
+    }
+}
+
 pub(super) fn mute_unrelated_sources(
     graph: &mut ProjectGraph,
     target: NodeId,
@@ -506,6 +592,26 @@ pub(super) fn mute_unrelated_sources(
             if let Some(grp) = graph.group(gid) {
                 keep.extend(grp.members.iter().copied());
             }
+        }
+    }
+    let ungrouped_mod: BTreeSet<NodeId> = graph
+        .nodes()
+        .iter()
+        .filter_map(|(&nid, n)| {
+            let in_poly_or_kit = n.group.and_then(|g| graph.group(g)).is_some_and(|grp| {
+                matches!(grp.scope, GroupScope::Poly { .. } | GroupScope::Kit { .. })
+            });
+            (!in_poly_or_kit && is_modular_body(&n.body)).then_some(nid)
+        })
+        .collect();
+    for comp in partition_continuous_rigs(graph, &ungrouped_mod) {
+        if comp.iter().any(|nid| keep.contains(nid)) {
+            for &nid in &comp {
+                if let Some(n) = graph.nodes.get_mut(&nid) {
+                    n.muted = false;
+                }
+            }
+            keep.extend(comp);
         }
     }
     for (&nid, node) in &mut graph.nodes {

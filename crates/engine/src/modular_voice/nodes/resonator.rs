@@ -237,6 +237,9 @@ impl VoiceModule for ResonatorNode {
 
     #[inline]
     fn on_gate_retrig(&mut self, sample_rate: f64, vel: f32, seed: u32) {
+        self.current.mode = self.target.mode;
+        self.current.pitch_tracking = self.target.pitch_tracking;
+        self.sync_target_logs();
         if !self.has_in {
             self.exciter_decay = decay_coeff_60db_ms(INTERNAL_STRIKE_DECAY_MS, sample_rate);
             self.noise = NoiseGen::new(seed, sample_rate);

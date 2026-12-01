@@ -9,10 +9,11 @@
 //!   drain steps (`EndRule::Stop`).
 
 use super::audition_routing::{
-    activate_all_control_modulators, clear_all_solos, estimate_release_tail_ms,
-    insert_default_preview_synth, insert_preview_synth_with_filter, install_isolated_section,
-    mute_unrelated_sources, prepare_grouped_audio_audition, prepare_stream_or_rig_audition,
-    strip_all_event_routes, unmute_and_ensure_master_path,
+    activate_all_control_modulators, clear_all_solos, collect_event_audition_chain,
+    estimate_release_tail_ms, insert_default_preview_synth, insert_preview_synth_with_filter,
+    install_isolated_section, mute_unrelated_sources, prepare_grouped_audio_audition,
+    prepare_stream_or_rig_audition, prune_non_audition_event_sinks, strip_all_event_routes,
+    unmute_and_ensure_master_path,
 };
 use super::bar_map::step_seconds_at_bpm;
 use super::compile::compile_graph_project;
@@ -117,21 +118,39 @@ fn compile_events_audition(project: &Project, target: NodeId) -> Result<Audition
         n.muted = false;
     }
 
+    let (upstream_feeders, downstream_emitters, downstream_sinks) =
+        collect_event_audition_chain(&mut aud.graph, target);
+    prune_non_audition_event_sinks(&mut aud.graph, &downstream_emitters);
+
     let resolved = project.resolve_section(project.start_section).ok();
     let spb = resolved
         .as_ref()
         .map_or(project.meta.time_signature, |r| r.time_signature)
         .steps_per_bar()
         .max(1);
-    let period = event_node_period_steps(&aud.graph, target)?.max(1.0);
+    // Size the loop window to the longest active emitter period so downstream `Every`/`Concat`/`TimeScale`
+    // transforms play a complete pattern cycle.
+    let mut period = event_node_period_steps(&aud.graph, target)?.max(1.0);
+    for &emit_id in &downstream_emitters {
+        if let Ok(p) = event_node_period_steps(&aud.graph, emit_id) {
+            period = period.max(p);
+        }
+    }
     let bars = ((period / (spb as f64)).ceil() as u16).clamp(1, 64);
 
     let aud_sec = install_isolated_section(&mut aud, resolved.as_ref(), bars, EndRule::Loop)?;
-    aud.graph.connect_wire(
-        (aud_sec, OutPort::Activate),
-        (target, InPort::ScoreActivate),
-        WirePayload::Activate,
-    )?;
+    for &ev_nid in upstream_feeders.iter().chain(downstream_emitters.iter()) {
+        let already = aud.graph.wires().values().any(|w| {
+            w.from == (aud_sec, OutPort::Activate) && w.to == (ev_nid, InPort::ScoreActivate)
+        });
+        if !already {
+            let _ = aud.graph.connect_wire(
+                (aud_sec, OutPort::Activate),
+                (ev_nid, InPort::ScoreActivate),
+                WirePayload::Activate,
+            );
+        }
+    }
     activate_all_control_modulators(&mut aud.graph, aud_sec)?;
 
     let master_id = aud
@@ -139,29 +158,19 @@ fn compile_events_audition(project: &Project, target: NodeId) -> Result<Audition
         .master_bus_id()
         .context("Project missing Master bus")?;
 
-    let downstream_targets: Vec<NodeId> = aud
-        .graph
-        .wires()
-        .values()
-        .filter(|w| {
-            !w.muted
-                && w.from == (target, OutPort::Out)
-                && matches!(w.to.1, InPort::PitchCv | InPort::TrigIn)
-        })
-        .map(|w| w.to.0)
-        .collect();
-
-    if downstream_targets.is_empty() {
+    if downstream_sinks.is_empty() {
         let preview_vco = insert_default_preview_synth(&mut aud.graph, master_id)?;
         aud.graph.connect_wire(
             (target, OutPort::Out),
             (preview_vco, InPort::PitchCv),
             WirePayload::signal_default(),
         )?;
+        mute_unrelated_sources(&mut aud.graph, target, &[(preview_vco, InPort::PitchCv)]);
     } else {
-        for dst in downstream_targets {
+        for &(dst, _) in &downstream_sinks {
             unmute_and_ensure_master_path(&mut aud.graph, dst, master_id)?;
         }
+        mute_unrelated_sources(&mut aud.graph, target, &downstream_sinks);
     }
 
     let score = compile_graph_project(&aud)?;

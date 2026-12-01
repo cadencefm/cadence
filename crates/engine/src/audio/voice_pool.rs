@@ -981,13 +981,7 @@ impl VoicePool {
         let mut match_count = 0usize;
         let mut choke_mask: u16 = 0;
         for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
-            let check_midi = if req.port_mask == PortMask::TrigOnly {
-                self.last_mono_pitch(track_id, zone.id)
-                    .map_or(zone.root_midi, |p| p.round().clamp(0.0, 127.0) as u8)
-            } else {
-                req.midi
-            };
-            if zone.matches(check_midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
+            if zone.matches(req.midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
                 matched[match_count] = z_idx;
                 match_count += 1;
                 if let Some(g) = zone.choke_group {
@@ -1009,7 +1003,7 @@ impl VoicePool {
             let eff_midi = if req.port_mask == PortMask::TrigOnly {
                 let z = &inst.rack.zones[zone_idx];
                 self.last_mono_pitch(track_id, z.id)
-                    .map_or(z.root_midi, |p| p.round().clamp(0.0, 127.0) as u8)
+                    .map_or(req.midi, |p| p.round().clamp(0.0, 127.0) as u8)
             } else {
                 req.midi
             };
@@ -1067,19 +1061,59 @@ impl VoicePool {
         });
         let is_mono_zone = zone_state.voice.voice_mode == VoiceMode::Mono;
 
-        // Fast cross-port `TrigOnly` re-fire on an already active mono voice: preserves
-        // active `note_pitch` / glide state and modal resonator phasors!
+        // Fast cross-port `TrigOnly` re-fire on an already active mono voice: clears prior
+        // per-hit `ParamLock`s and re-stages base targets while preserving `note_pitch` / glide
+        // state and modal resonator phasors.
         if req.port_mask == PortMask::TrigOnly && is_mono_zone {
             if let Some((slot, _)) = self.find_mono_retarget(track_id, zone_id, false) {
                 if self.voices[slot].modular.matches_topology(graph) {
                     let idx_u8 = req.inst_index as u8;
                     let voice = &mut self.voices[slot];
+                    voice.modular.reset_targets_for_gate_retrig(
+                        zone,
+                        graph,
+                        zone_state.voice,
+                        zone_state.root_midi,
+                        zone_state.pan,
+                        rack_bus.tune,
+                        bpm,
+                    );
+                    if zone_state.root_midi != base_zone_root {
+                        let root_norm =
+                            ModuleParam::RootMidi.normalize(f32::from(zone_state.root_midi));
+                        for m in &zone.modules {
+                            if matches!(m.kind, ModuleKind::Sampler(_)) {
+                                voice.modular.apply_trigger_module_param(
+                                    m.id,
+                                    ModuleParam::RootMidi,
+                                    root_norm,
+                                    0,
+                                    false,
+                                );
+                            }
+                        }
+                    }
                     apply_voice_trigger_targets(
                         voice, ctx, track_id, zone_id, idx_u8, auto_pos, req.locks,
                     );
                     voice
                         .modular
                         .trigger_gate_only(raw_vel, gate_frames, req.seed);
+                    voice.rack_locks = rack_locks;
+                    voice.zone_locks = zone_locks;
+                    voice.rack_gain_db = rack_bus.gain_db;
+                    voice.rack_pan = rack_bus.pan;
+                    voice.rack_tune = rack_bus.tune;
+                    voice.rack_cutoff_hz = rack_bus.cutoff;
+                    voice.rack_resonance = rack_bus.resonance;
+                    voice.zone_gain_db = zone_state.gain_db;
+                    voice.zone_pan = zone_state.pan;
+                    voice.set_rack_bus_targets(
+                        db_to_lin(rack_bus.gain_db + zone_state.gain_db),
+                        rack_bus.pan,
+                        rack_bus.cutoff,
+                        rack_bus.resonance,
+                    );
                     voice.age = 0;
                     voice.gate = gate_frames.unwrap_or(u32::MAX);
                     return;

@@ -309,6 +309,18 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
         )
         .expect("p->ch");
 
+    let plan = cadence_core::eval::compile_execution_plan(&project, sr).expect("compile kit");
+    assert_eq!(
+        plan.score.step_events(0).len(),
+        1,
+        "multi-zone Kit pattern must emit exactly 1 ScoreEvent at step 0"
+    );
+    assert_eq!(
+        plan.score.step_events(4).len(),
+        1,
+        "multi-zone Kit pattern must emit exactly 1 ScoreEvent at step 4"
+    );
+
     let (_, frames) = render_graph_project_f32(&project, Vec::new(), sr).expect("render kit");
     let spf = 6_000_usize;
     let rms_oh_ring = rms_slice(&frames, spf, 3 * spf);
@@ -316,5 +328,210 @@ fn kit_group_choke_silences_open_hat_when_closed_hat_fires() {
     assert!(
         rms_oh_ring > 0.03 && rms_after_choke < 1e-4,
         "CH in choke_group 1 at step 4 must choke OH tail by step 6 (oh_ring={rms_oh_ring:.5}, after_choke={rms_after_choke:.6})"
+    );
+}
+
+#[test]
+fn trig_only_per_hit_param_lock_resets_on_next_unlocked_strike_and_unblocks_modulation() {
+    let sr = 48_000_u32;
+    let mut project = Project::new("TrigOnly Non-Sticky Locks");
+    project.meta.bpm = 120.0;
+    project.meta.end_rule = EndRule::Stop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1; // 16 steps
+    }
+
+    let vco = project
+        .graph
+        .insert_node(
+            "Mono VCO",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Saw,
+                level: 0.85,
+                ..VcoModule::default()
+            }),
+        )
+        .expect("vco");
+    let env = project
+        .graph
+        .insert_node(
+            "Mono Env",
+            NodeBody::Env(EnvModule {
+                attack_ms: 2.0,
+                decay_ms: 90.0,
+                sustain: 0.85,
+                release_ms: 40.0,
+                ..EnvModule::default()
+            }),
+        )
+        .expect("env");
+    let vca = project
+        .graph
+        .insert_node("Mono VCA", NodeBody::Vca(VcaModule::default()))
+        .expect("vca");
+
+    project
+        .graph
+        .connect_wire(
+            (vco, OutPort::Out),
+            (vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("vco->vca");
+    project
+        .graph
+        .connect_wire(
+            (env, OutPort::Out),
+            (vca, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .expect("env->vca");
+    project
+        .graph
+        .connect_wire(
+            (vca, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .expect("vca->master");
+
+    // `Prog` holds pitch `C3 = 48` on `Vco.PitchCv` across the whole bar (`PortMask::PitchOnly`).
+    let prog = project
+        .graph
+        .insert_node(
+            "Pitch Hold",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![NoteSpan {
+                    gate: 16.0,
+                    velocity: 0.9,
+                    ..NoteSpan::new(0, PitchSpec::Midi(48))
+                }],
+            }),
+        )
+        .expect("prog");
+
+    // `Trig` fires `PortMask::TrigOnly` hits on `Env.TrigIn` at step 0 (unlocked warmup),
+    // step 4 (locked to near-zero VCO level `norm = 0.02`), and step 8 (unlocked — must restore
+    // and accept continuous Curve ModLane modulation!).
+    let mut locked_hit = NoteSpan {
+        gate: 2.0,
+        velocity: 0.95,
+        ..NoteSpan::new(4, PitchSpec::Trigger)
+    };
+    locked_hit.locks.push((
+        cadence_core::graph::ParamTarget::node(vco, cadence_core::graph::ParamId(5)), // VCO Level
+        0.02,
+    ));
+    let lfo = project
+        .graph
+        .insert_node(
+            "Level Mod",
+            NodeBody::Lfo(cadence_core::rack::LfoModule {
+                sync: true,
+                division_steps: 16.0,
+                bipolar: false,
+                ..cadence_core::rack::LfoModule::default()
+            }),
+        )
+        .expect("lfo");
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (lfo, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .expect("act lfo");
+    project
+        .graph
+        .connect_wire(
+            (lfo, OutPort::Out),
+            (vco, InPort::Param(cadence_core::graph::ParamId(5))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.10,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .expect("lfo->vco level");
+    let trig = project
+        .graph
+        .insert_node(
+            "Trig Stream",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 2.0,
+                        velocity: 0.95,
+                        ..NoteSpan::new(0, PitchSpec::Trigger)
+                    },
+                    locked_hit,
+                    NoteSpan {
+                        gate: 2.0,
+                        velocity: 0.95,
+                        ..NoteSpan::new(8, PitchSpec::Trigger)
+                    },
+                ],
+            }),
+        )
+        .expect("trig");
+
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (prog, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .expect("act prog");
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (trig, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .expect("act trig");
+    project
+        .graph
+        .connect_wire(
+            (prog, OutPort::Out),
+            (vco, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .expect("prog->vco");
+    project
+        .graph
+        .connect_wire(
+            (trig, OutPort::Out),
+            (env, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .expect("trig->env");
+
+    let (_, frames) = render_graph_project_f32(&project, Vec::new(), sr).expect("render");
+    let spf = 6_000_usize;
+    let rms_step0 = rms_slice(&frames, 256, spf);
+    let rms_step4_locked = rms_slice(&frames, 4 * spf + 256, 5 * spf);
+    let rms_step8_unlocked = rms_slice(&frames, 8 * spf + 256, 9 * spf);
+
+    assert!(
+        rms_step0 > 0.15,
+        "step 0 strike must be loud, got {rms_step0}"
+    );
+    assert!(
+        rms_step4_locked < rms_step0 * 0.15,
+        "step 4 TrigOnly ParamLock must attenuate VCO level (step0={rms_step0:.4}, step4={rms_step4_locked:.4})"
+    );
+    assert!(
+        rms_step8_unlocked > rms_step0 * 0.80 && rms_step8_unlocked > rms_step4_locked * 6.0,
+        "step 8 unlocked TrigOnly strike must clear prior ParamLock and restore full level (step4={rms_step4_locked:.4}, step8={rms_step8_unlocked:.4})"
     );
 }

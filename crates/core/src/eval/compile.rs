@@ -235,8 +235,7 @@ pub fn compile_execution_plan_with_live(
 struct EventRoute {
     ev_source: NodeId,
     vg_idx: Option<usize>,
-    target_zone_id: Option<u16>,
-    port_mask: PortMask,
+    wired_zones: Vec<(u16, PortMask)>,
     sidechain_targets: Vec<(NodeId, ChannelRef, f32, f32)>,
 }
 
@@ -323,8 +322,7 @@ fn collect_event_routes(
         }
     }
 
-    let mut routes = Vec::new();
-    let mut sidechain_attached = BTreeSet::new();
+    let mut vg_wired_zones: BTreeMap<(NodeId, usize), Vec<(u16, PortMask)>> = BTreeMap::new();
 
     for ((ev_src, vg_idx, zid), ports) in zone_port_wires {
         let has_pitch = ports.contains(&InPort::PitchCv);
@@ -353,17 +351,25 @@ fn collect_event_routes(
             PortMask::PitchAndTrig
         };
 
+        vg_wired_zones
+            .entry((ev_src, vg_idx))
+            .or_default()
+            .push((zid, port_mask));
+    }
+
+    let mut routes = Vec::new();
+    let mut sidechain_attached = BTreeSet::new();
+
+    for ((ev_src, vg_idx), wired_zones) in vg_wired_zones {
         let sc = if sidechain_attached.insert(ev_src) {
             sidechain_by_src.remove(&ev_src).unwrap_or_default()
         } else {
             Vec::new()
         };
-
         routes.push(EventRoute {
             ev_source: ev_src,
             vg_idx: Some(vg_idx),
-            target_zone_id: Some(zid),
-            port_mask,
+            wired_zones,
             sidechain_targets: sc,
         });
     }
@@ -373,8 +379,7 @@ fn collect_event_routes(
             routes.push(EventRoute {
                 ev_source: ev_src,
                 vg_idx: None,
-                target_zone_id: None,
-                port_mask: PortMask::TrigOnly,
+                wired_zones: Vec::new(),
                 sidechain_targets: sc,
             });
         }
@@ -461,6 +466,14 @@ fn extend_legato_slide_gates(events: &mut [EvalEvent]) {
     }
 }
 
+fn merge_port_masks(a: PortMask, b: PortMask) -> PortMask {
+    if a == b {
+        a
+    } else {
+        PortMask::PitchAndTrig
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_route_events(
     graph: &ProjectGraph,
@@ -475,24 +488,42 @@ fn emit_route_events(
 ) {
     let lane_id = (!route.sidechain_targets.is_empty()).then_some(route.ev_source.get());
 
-    let (inst_idx, zone_fallback_midi, poly_cap) = match route.vg_idx {
-        Some(vg_idx) => {
-            let vg = &lowered.voice_groups[vg_idx];
-            let z_root = lowered
-                .instruments
-                .get(usize::from(vg.inst_idx))
-                .and_then(|inst| {
-                    route
-                        .target_zone_id
-                        .and_then(|zid| inst.rack.zone(zid))
-                        .or_else(|| inst.rack.zones.first())
-                })
-                .map_or(60, |z| z.root_midi);
-            required_ids.insert(vg.inst_id);
-            (vg.inst_idx, z_root, vg.poly_voices)
+    let Some(vg_idx) = route.vg_idx else {
+        for ev in eval_evs {
+            let abs_pos = (span.start_step as f64) + ev.step_pos;
+            if !abs_pos.is_finite() || abs_pos < 0.0 {
+                continue;
+            }
+            let step_slot = abs_pos.floor() as usize;
+            if step_slot >= total_steps {
+                continue;
+            }
+            let offset = ((abs_pos - (step_slot as f64)) as f32).clamp(0.0, 0.9999);
+            let score_ev = ScoreEvent {
+                inst_idx: SIDECHAIN_ONLY_INST,
+                lane_id,
+                offset,
+                midi: 60,
+                velocity: ev.velocity.clamp(0.0, 1.0),
+                gate: ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS),
+                chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                chord_len: 0,
+                lock_start: 0,
+                lock_len: 0,
+            }
+            .with_port_mask(PortMask::TrigOnly);
+            step_buckets[step_slot].push((PortMask::TrigOnly.order_rank(), score_ev));
         }
-        None => (SIDECHAIN_ONLY_INST, 60, None),
+        return;
     };
+
+    let vg = &lowered.voice_groups[vg_idx];
+    let Some(inst) = lowered.instruments.get(usize::from(vg.inst_idx)) else {
+        return;
+    };
+    required_ids.insert(vg.inst_id);
+    let inst_idx = vg.inst_idx;
+    let poly_cap = vg.poly_voices;
 
     for ev in eval_evs {
         let abs_pos = (span.start_step as f64) + ev.step_pos;
@@ -507,62 +538,145 @@ fn emit_route_events(
         let gate = ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS);
         let vel = ev.velocity.clamp(0.0, 1.0);
 
+        let lock_start = locks_pool.len() as u32;
+        let mut lock_added = 0_u16;
+        for &(target, norm) in ev.locks.iter().take(MAX_LOCKS_PER_HIT) {
+            if let Some(pl) = resolve_voice_param_lock(graph, vg, target, norm) {
+                locks_pool.push(pl);
+                lock_added += 1;
+            }
+        }
+
         let tones = ev.pitch.resolve_tones(&span.scale, 0);
-        let (root_midi, chord_arr, chord_len) = match tones.as_deref() {
+        match tones.as_deref() {
             None | Some([]) => {
-                if route.port_mask == PortMask::PitchOnly {
+                // Unpitched `EvalPitch::Trigger`: emit at each wired zone's `root_midi`,
+                // deduplicated by `(root_midi, port_mask)` so layered zones on the same key
+                // dispatch once via `VoicePool::trigger_on_track`.
+                let mut trigger_dispatches: Vec<(u8, PortMask)> = Vec::new();
+                for &(zid, pmask) in &route.wired_zones {
+                    if pmask == PortMask::PitchOnly {
+                        continue;
+                    }
+                    let z_root = inst.rack.zone(zid).map_or(60, |z| z.root_midi);
+                    if !trigger_dispatches.contains(&(z_root, pmask)) {
+                        trigger_dispatches.push((z_root, pmask));
+                    }
+                }
+                if trigger_dispatches.is_empty() {
+                    if lane_id.is_some() {
+                        let sc_ev = ScoreEvent {
+                            inst_idx: SIDECHAIN_ONLY_INST,
+                            lane_id,
+                            offset,
+                            midi: 60,
+                            velocity: vel,
+                            gate,
+                            chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                            chord_len: 0,
+                            lock_start: 0,
+                            lock_len: 0,
+                        }
+                        .with_port_mask(PortMask::TrigOnly);
+                        step_buckets[step_slot].push((PortMask::TrigOnly.order_rank(), sc_ev));
+                    }
                     continue;
                 }
-                (
-                    zone_fallback_midi,
-                    [ResolvedChordTone::default(); MAX_CHORD_TONES],
-                    0,
-                )
+                for (disp_idx, (z_root, pmask)) in trigger_dispatches.into_iter().enumerate() {
+                    let score_ev = ScoreEvent {
+                        inst_idx,
+                        lane_id: (disp_idx == 0).then_some(lane_id).flatten(),
+                        offset,
+                        midi: z_root,
+                        velocity: vel,
+                        gate,
+                        chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                        chord_len: 0,
+                        lock_start,
+                        lock_len: lock_added,
+                    }
+                    .with_port_mask(pmask)
+                    .with_slide(ev.slide)
+                    .with_poly_voice_cap(poly_cap);
+                    step_buckets[step_slot].push((pmask.order_rank(), score_ev));
+                }
             }
-            Some([single]) => (*single, [ResolvedChordTone::default(); MAX_CHORD_TONES], 0),
-            Some(many) => {
+            Some(all_tones) => {
+                let mut matched_tones: Vec<u8> = Vec::with_capacity(all_tones.len());
+                let mut merged_mask: Option<PortMask> = None;
+                for &m in all_tones {
+                    let mut tone_matched = false;
+                    for &(zid, pmask) in &route.wired_zones {
+                        let matches_zone = inst.rack.zone(zid).is_some_and(|z| {
+                            if pmask == PortMask::PitchOnly {
+                                m >= z.low_midi && m <= z.high_midi
+                            } else {
+                                z.matches(m, vel)
+                            }
+                        });
+                        if matches_zone {
+                            tone_matched = true;
+                            merged_mask = Some(match merged_mask {
+                                Some(prev) => merge_port_masks(prev, pmask),
+                                None => pmask,
+                            });
+                        }
+                    }
+                    if tone_matched {
+                        matched_tones.push(m);
+                    }
+                }
+
+                let Some(eff_mask) = merged_mask else {
+                    if lane_id.is_some() {
+                        let sc_ev = ScoreEvent {
+                            inst_idx: SIDECHAIN_ONLY_INST,
+                            lane_id,
+                            offset,
+                            midi: all_tones[0],
+                            velocity: vel,
+                            gate,
+                            chord: [ResolvedChordTone::default(); MAX_CHORD_TONES],
+                            chord_len: 0,
+                            lock_start: 0,
+                            lock_len: 0,
+                        }
+                        .with_port_mask(PortMask::TrigOnly);
+                        step_buckets[step_slot].push((PortMask::TrigOnly.order_rank(), sc_ev));
+                    }
+                    continue;
+                };
+
+                let root_midi = matched_tones[0];
                 let mut chord = [ResolvedChordTone::default(); MAX_CHORD_TONES];
-                let extra = many.len().saturating_sub(1).min(MAX_CHORD_TONES);
-                for (i, &m) in many[1..1 + extra].iter().enumerate() {
+                let extra = matched_tones.len().saturating_sub(1).min(MAX_CHORD_TONES);
+                for (i, &m) in matched_tones[1..1 + extra].iter().enumerate() {
                     chord[i] = ResolvedChordTone {
                         midi: m,
                         velocity: vel,
                         gate,
                     };
                 }
-                (many[0], chord, extra as u8)
-            }
-        };
 
-        let lock_start = locks_pool.len() as u32;
-        let mut lock_added = 0_u16;
-        if let Some(vg_idx) = route.vg_idx {
-            let vg = &lowered.voice_groups[vg_idx];
-            for &(target, norm) in ev.locks.iter().take(MAX_LOCKS_PER_HIT) {
-                if let Some(pl) = resolve_voice_param_lock(graph, vg, target, norm) {
-                    locks_pool.push(pl);
-                    lock_added += 1;
+                let score_ev = ScoreEvent {
+                    inst_idx,
+                    lane_id,
+                    offset,
+                    midi: root_midi,
+                    velocity: vel,
+                    gate,
+                    chord,
+                    chord_len: extra as u8,
+                    lock_start,
+                    lock_len: lock_added,
                 }
+                .with_port_mask(eff_mask)
+                .with_slide(ev.slide)
+                .with_poly_voice_cap(poly_cap);
+
+                step_buckets[step_slot].push((eff_mask.order_rank(), score_ev));
             }
         }
-
-        let score_ev = ScoreEvent {
-            inst_idx,
-            lane_id,
-            offset,
-            midi: root_midi,
-            velocity: vel,
-            gate,
-            chord: chord_arr,
-            chord_len,
-            lock_start,
-            lock_len: lock_added,
-        }
-        .with_port_mask(route.port_mask)
-        .with_slide(ev.slide)
-        .with_poly_voice_cap(poly_cap);
-
-        step_buckets[step_slot].push((route.port_mask.order_rank(), score_ev));
     }
 }
 

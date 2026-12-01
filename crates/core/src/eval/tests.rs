@@ -900,3 +900,233 @@ fn compile_audition_score_covers_sections_unconnected_events_synths_samplers_and
     assert_eq!(rvb_plan.score.end_rule, EndRule::Stop);
     assert!(rvb_plan.release_tail_steps >= 16);
 }
+
+#[test]
+fn kit_multizone_wiring_emits_single_event_per_hit_and_skips_unwired_pads() {
+    let mut proj = Project::new("Kit Multi-Zone Routing");
+    let sec = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+
+    let kick = proj
+        .graph
+        .insert_node("Kick", NodeBody::Sampler(SamplerModule::default()))
+        .unwrap();
+    let ch = proj
+        .graph
+        .insert_node("CH", NodeBody::Sampler(SamplerModule::default()))
+        .unwrap();
+    let oh = proj
+        .graph
+        .insert_node("OH", NodeBody::Sampler(SamplerModule::default()))
+        .unwrap();
+
+    proj.graph
+        .create_group(
+            "Kit",
+            GroupScope::Kit {
+                zones: vec![
+                    KitZoneSpec::single_pad("Kick", 36, BTreeSet::from([kick])),
+                    KitZoneSpec {
+                        choke_group: Some(1),
+                        ..KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch]))
+                    },
+                    KitZoneSpec {
+                        choke_group: Some(1),
+                        ..KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh]))
+                    },
+                ],
+            },
+            BTreeSet::from([kick, ch, oh]),
+        )
+        .unwrap();
+
+    for n in [kick, ch, oh] {
+        proj.graph
+            .connect_wire(
+                (n, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+    }
+
+    // `Hat Pat` is wired ONLY to `CH` (42) and `OH` (46), NOT `Kick` (36).
+    let hat_pat = proj
+        .graph
+        .insert_node(
+            "Hat Pat",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan::new(0, PitchSpec::Midi(46)),
+                    NoteSpan::new(4, PitchSpec::Midi(42)),
+                    NoteSpan::new(8, PitchSpec::Midi(36)), // unwired Kick pitch!
+                ],
+            }),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (hat_pat, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (hat_pat, OutPort::Out),
+            (ch, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (hat_pat, OutPort::Out),
+            (oh, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let score = compile_graph_project(&proj).unwrap();
+    assert_eq!(score.step_events(0).len(), 1);
+    assert_eq!(score.step_events(0)[0].midi, 46);
+    assert_eq!(score.step_events(4).len(), 1);
+    assert_eq!(score.step_events(4)[0].midi, 42);
+    assert!(
+        score.step_events(8).is_empty(),
+        "note targeting unwired Kit zone 36 must not emit a ScoreEvent"
+    );
+}
+
+#[test]
+fn events_audition_follows_transitive_transform_chains_and_mutes_unrelated_drones() {
+    let mut proj = Project::new("Transitive Events Audition");
+    let sec = proj.start_section;
+    let master = proj.graph.master_bus_id().unwrap();
+
+    let notes = proj
+        .graph
+        .insert_node(
+            "Riff",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![NoteSpan::new(0, PitchSpec::Midi(48))],
+            }),
+        )
+        .unwrap();
+    let xpose = proj
+        .graph
+        .insert_node(
+            "Octave Up",
+            NodeBody::Transform(TransformOp::Transpose {
+                amount: 12,
+                mode: TransposeMode::Semitones,
+            }),
+        )
+        .unwrap();
+    let lead_vco = proj
+        .graph
+        .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let lead_env = proj
+        .graph
+        .insert_node("Lead Env", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let lead_vca = proj
+        .graph
+        .insert_node("Lead VCA", NodeBody::Vca(Default::default()))
+        .unwrap();
+    proj.graph
+        .create_group(
+            "Lead",
+            GroupScope::poly_default(),
+            BTreeSet::from([lead_vco, lead_env, lead_vca]),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lead_vco, OutPort::Out),
+            (lead_vca, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lead_env, OutPort::Out),
+            (lead_vca, InPort::Cv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (lead_vca, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Unrelated ungated continuous drone oscillator in the same project.
+    let drone_vco = proj
+        .graph
+        .insert_node("Background Drone", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (drone_vco, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    proj.graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (notes, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (notes, OutPort::Out),
+            (xpose, InPort::MainIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    proj.graph
+        .connect_wire(
+            (xpose, OutPort::Out),
+            (lead_vco, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    // Auditioning `notes` must traverse `notes -> xpose -> lead_vco` WITHOUT spawning a duplicate
+    // Preview Synth, and must mute `drone_vco`'s mixer channel!
+    let notes_aud = compile_audition_score(&proj, notes).unwrap();
+    assert_eq!(
+        notes_aud.instruments.len(),
+        2,
+        "must not inject duplicate Preview Synth when transitive Transform reaches Lead"
+    );
+    assert_eq!(notes_aud.step_events(0).len(), 1);
+    assert_eq!(notes_aud.step_events(0)[0].midi, 60);
+    let drone_inst = notes_aud
+        .instruments
+        .iter()
+        .find(|i| i.name.contains("Drone"))
+        .unwrap();
+    assert!(
+        notes_aud
+            .mixer
+            .flags
+            .channel_muted(crate::mixer::ChannelRef::Channel(drone_inst.channel)),
+        "unrelated ungated drone must be muted during Events audition"
+    );
+
+    // Auditioning `xpose` directly must activate upstream `notes` feeder and emit MIDI 60.
+    let xpose_aud = compile_audition_score(&proj, xpose).unwrap();
+    assert_eq!(xpose_aud.step_events(0).len(), 1);
+    assert_eq!(xpose_aud.step_events(0)[0].midi, 60);
+}
