@@ -1,14 +1,14 @@
-//! Offscreen `wgpu` GPU rendering harness for automated verification across every deck.
+//! Offscreen `wgpu` GPU rendering harness for automated verification across every workspace surface.
 //!
-//! Renders real `FrameView` scenes through the exact same `sdf_quad.wgsl`, `scope.wgsl`,
+//! Renders real `WorkspaceView` scenes through the exact same `sdf_quad.wgsl`, `scope.wgsl`,
 //! `bloom.wgsl`, and `glyphon` pipelines used by the live window, reading back RGBA8 pixels
 //! to assert zero WGSL/validation errors and non-empty rasterized output.
-use crate::decks::populate_display_list;
 use crate::display::DisplayList;
 use crate::gpu::GpuRenderer;
+use crate::populate_display_list;
 use crate::theme::{Color, Theme};
 use anyhow::{Context, Result};
-use cadence_app::view::FrameView;
+use cadence_app::view::WorkspaceView;
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -131,11 +131,11 @@ impl HeadlessGpu {
         self.height = height;
     }
 
-    /// Render `frame` into RGBA8 `(width * height * 4)` without test-only glyph assertions.
-    pub fn render_frame_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
+    /// Render `view` into RGBA8 `(width * height * 4)` without test-only glyph assertions.
+    pub fn render_frame_rgba8(&mut self, view: &WorkspaceView, theme: &Theme) -> Result<Vec<u8>> {
         populate_display_list(
             &mut self.display_list,
-            frame,
+            view,
             self.width as f32,
             self.height as f32,
             1.0,
@@ -153,10 +153,10 @@ impl HeadlessGpu {
 
     /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip`, non-empty base
     /// layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
-    pub fn render_rgba8(&mut self, frame: &FrameView, theme: &Theme) -> Result<Vec<u8>> {
+    pub fn render_rgba8(&mut self, view: &WorkspaceView, theme: &Theme) -> Result<Vec<u8>> {
         populate_display_list(
             &mut self.display_list,
-            frame,
+            view,
             self.width as f32,
             self.height as f32,
             1.0,

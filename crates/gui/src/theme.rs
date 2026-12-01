@@ -535,21 +535,14 @@ impl Theme {
         self.tracks[index % self.tracks.len()]
     }
 
-    /// Semantic accent color for any [`cadence_app::view::MacroTargetKind`] badge (SPOT).
-    pub fn macro_target_color(&self, kind: cadence_app::view::MacroTargetKind) -> Color {
-        use cadence_app::view::MacroTargetKind;
-        match kind {
-            MacroTargetKind::Rack | MacroTargetKind::Module => self.accent.routing,
-            MacroTargetKind::Cable => self.accent.jam,
-            MacroTargetKind::Zone => self.accent.focus,
-            MacroTargetKind::Effect => self.accent.modulation,
-            MacroTargetKind::Channel => self.accent.playhead,
-            MacroTargetKind::Send => self.accent.warning_key,
-            MacroTargetKind::Macro => self.badges.target_macro,
-            MacroTargetKind::Node => self.badges.target_node,
-            MacroTargetKind::Lane => self.badges.target_lane,
-            MacroTargetKind::Song => self.badges.target_song,
-            MacroTargetKind::Section => self.badges.target_section,
+    /// Semantic accent color for each [`cadence_core::graph::SignalKind`] domain (SPOT).
+    pub fn domain_color(&self, domain: cadence_core::graph::SignalKind) -> Color {
+        use cadence_core::graph::SignalKind;
+        match domain {
+            SignalKind::Score => self.badges.target_section,
+            SignalKind::Events => self.accent.focus,
+            SignalKind::Control => self.accent.modulation,
+            SignalKind::Audio => self.accent.routing,
         }
     }
 
@@ -568,6 +561,7 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_core::graph::SignalKind;
 
     fn color_distance(a: Color, b: Color) -> f32 {
         let dr = (a.r as f32 - b.r as f32) / 255.0;
@@ -577,7 +571,13 @@ mod tests {
     }
 
     #[test]
-    fn theme_tokens_expose_distinct_focus_overlay_and_jam_accents() {
+    fn theme_tokens_expose_distinct_focus_overlay_jam_and_domain_accents() {
+        let domains = [
+            SignalKind::Score,
+            SignalKind::Events,
+            SignalKind::Control,
+            SignalKind::Audio,
+        ];
         for (name, theme) in [
             ("Cadence Dark", Theme::cadence_dark()),
             ("Midnight Neon", Theme::midnight_neon()),
@@ -607,13 +607,20 @@ mod tests {
                 d_cp > 0.30,
                 "{name}: edit_cursor vs playhead accent too close ({d_cp:.3})"
             );
-            for kind in cadence_app::view::MacroTargetKind::ALL {
-                let col = theme.macro_target_color(kind);
+            for (i, &dom) in domains.iter().enumerate() {
+                let col = theme.domain_color(dom);
                 let d_bg = color_distance(col, theme.surface.recessed);
                 assert!(
                     d_bg > 0.25,
-                    "{name}: MacroTargetKind::{kind:?} color too close to recessed surface ({d_bg:.3})"
+                    "{name}: SignalKind::{dom:?} color too close to recessed surface ({d_bg:.3})"
                 );
+                for &other in &domains[i + 1..] {
+                    let d_pair = color_distance(col, theme.domain_color(other));
+                    assert!(
+                        d_pair > 0.14,
+                        "{name}: SignalKind::{dom:?} vs {other:?} too close ({d_pair:.3})"
+                    );
+                }
             }
             let d_warn_bg = color_distance(theme.badges.warning, theme.surface.recessed);
             assert!(

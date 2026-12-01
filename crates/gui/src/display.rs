@@ -41,6 +41,11 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    #[inline]
+    pub const fn center(self) -> [f32; 2] {
+        [self.x + self.w * 0.5, self.y + self.h * 0.5]
+    }
+
     pub fn right(self) -> f32 {
         self.x + self.w
     }
@@ -830,34 +835,6 @@ pub fn centered_window_start(selected: usize, total: usize, visible: usize) -> u
         .min(total.saturating_sub(1))
         .saturating_sub(visible / 2)
         .min(total.saturating_sub(visible))
-}
-
-/// Linearly interpolate `values` at normalized horizontal position `norm_x` and map into `plot` Y coordinates.
-pub(crate) fn sample_curve_y(values: &[f32], norm_x: f32, bounds: [f32; 2], plot: Rect) -> f32 {
-    let fidx = norm_x.clamp(0.0, 1.0) * (values.len() - 1) as f32;
-    let i0 = (fidx.floor() as usize).min(values.len() - 1);
-    let i1 = (i0 + 1).min(values.len() - 1);
-    let t = fidx - i0 as f32;
-    let v = values[i0] * (1.0 - t) + values[i1] * t;
-    let span = (bounds[1] - bounds[0]).max(1e-4);
-    let yn = ((v - bounds[0]) / span).clamp(0.0, 1.0);
-    plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0)
-}
-
-/// Map a uniformly sampled scalar curve (`values.len() >= 2`) into polyline vertices inside `plot`.
-pub(crate) fn build_curve_pts(values: &[f32], bounds: [f32; 2], plot: Rect) -> Vec<(f32, f32)> {
-    let n = values.len();
-    let span = (bounds[1] - bounds[0]).max(1e-4);
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let x = plot.x + plot.w * (i as f32 / (n - 1) as f32);
-            let yn = ((v - bounds[0]) / span).clamp(0.0, 1.0);
-            let y = plot.bottom() - 3.0 - yn * (plot.h - 6.0).max(1.0);
-            (x, y)
-        })
-        .collect()
 }
 
 #[cfg(test)]
