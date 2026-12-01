@@ -1,0 +1,574 @@
+//! Composable Dual-Pane Floating `Sheet` modal engine (`docs/spec/workspace-and-interaction.md` §6):
+//! `55%` `SheetBody::{TaggedForm, FilterList}` + `45%` live `SheetPreview`.
+
+pub mod builders;
+pub mod catalogs;
+
+use crate::action::Action;
+use crate::host_io::AssetRootKind;
+use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
+use cadence_core::graph::{NodeId, SafeTag, SubgraphPreset, ValueScale};
+use std::path::PathBuf;
+
+/// High-level surface represented by an open [`SheetSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetKind {
+    Settings,
+    Devices,
+    Browser { target_sampler: Option<NodeId> },
+    FileHub,
+    Macros,
+    CommandPalette,
+    Help,
+}
+
+/// Strongly typed row identifier for `SheetBody::TaggedForm` live hot-apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormFieldId {
+    Theme,
+    ShowTopBarCpu,
+    TopBarMeter,
+    ShowKeyHints,
+    OutputDevice,
+    SampleRate,
+    BufferSize,
+    InputDevice,
+    InputMode,
+    InputMonitor,
+    LatencyTrim,
+    TriggerTestTone,
+    MidiInPort,
+    MidiOutPort,
+    MidiProfile,
+    MidiEncoderMode,
+    MidiPickup,
+    MidiPadMode,
+    DefaultBpm,
+    DefaultRootMidi,
+    DefaultScale,
+    AutoRecordTakes,
+    MacroValue(NodeId),
+    CreateMacro,
+}
+
+/// Interactive control widget backing one `FormRow` inside `SheetBody::TaggedForm`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormControl {
+    Toggle(bool),
+    SegmentedChoice {
+        options: Vec<String>,
+        selected: usize,
+    },
+    ContinuousBar {
+        norm: f32,
+        scale: ValueScale,
+        default_norm: f32,
+    },
+    PopupList {
+        options: Vec<String>,
+        selected: usize,
+    },
+    TextPath {
+        text: String,
+    },
+    Trigger {
+        action_label: String,
+    },
+}
+
+/// One `{h, j, k, l}`-free tagged setting row in `SheetBody::TaggedForm`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormRow {
+    pub tag: SafeTag,
+    pub field: FormFieldId,
+    pub label: String,
+    pub control: FormControl,
+}
+
+impl FormRow {
+    pub fn value_label(&self) -> String {
+        match &self.control {
+            FormControl::Toggle(v) => if *v { "On" } else { "Off" }.into(),
+            FormControl::SegmentedChoice { options, selected }
+            | FormControl::PopupList { options, selected } => options
+                .get(*selected)
+                .cloned()
+                .unwrap_or_else(|| "-".into()),
+            FormControl::ContinuousBar { norm, scale, .. } => scale.format(*norm),
+            FormControl::TextPath { text } => text.clone(),
+            FormControl::Trigger { action_label } => action_label.clone(),
+        }
+    }
+}
+
+/// Executable payload carried by an item in `SheetBody::FilterList`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterItemPayload {
+    SamplePath {
+        label: String,
+        path: PathBuf,
+    },
+    SubgraphPreset(SubgraphPreset),
+    FileAction(Action),
+    CommandAction(Action),
+    OpenSheet(SheetKind),
+    CreateMacro,
+    HelpEntry {
+        chord: String,
+        scope: String,
+        summary: String,
+    },
+}
+
+/// One searchable entry inside `SheetBody::FilterList`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterItem {
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub root: Option<AssetRootKind>,
+    pub payload: FilterItemPayload,
+}
+
+/// Left interactive pane (`55%` width) of a [`SheetSession`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetBody {
+    TaggedForm {
+        rows: Vec<FormRow>,
+        focused: usize,
+        text_edit: Option<String>,
+    },
+    FilterList {
+        query: String,
+        scopes: Vec<String>,
+        active_scope: usize,
+        all_items: Vec<FilterItem>,
+        selected: usize,
+    },
+}
+
+/// Outcome of routing one [`KeyEvent`] through [`SheetSession::handle_key`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetStepOutcome {
+    Consumed,
+    Close,
+    SwitchTab(usize),
+    HotApplyForm {
+        field: FormFieldId,
+        control: FormControl,
+    },
+    ActivateItem(FilterItemPayload),
+    AuditionSample(PathBuf),
+    SubmitCommandText(String),
+}
+
+/// Active floating Dual-Pane `Sheet` modal session.
+#[derive(Clone, Debug)]
+pub struct SheetSession {
+    pub kind: SheetKind,
+    pub title: String,
+    pub tabs: Vec<String>,
+    pub active_tab: usize,
+    pub body: SheetBody,
+    pub auto_audition: bool,
+}
+
+impl SheetSession {
+    /// Return the currently filtered items for `FilterList` sheets, ranked by fuzzy score.
+    pub fn filtered_items(&self) -> Vec<&FilterItem> {
+        let SheetBody::FilterList {
+            query,
+            scopes,
+            active_scope,
+            all_items,
+            ..
+        } = &self.body
+        else {
+            return Vec::new();
+        };
+        let scope_filter = scopes.get(*active_scope).map(String::as_str);
+        let q = query.trim().to_ascii_lowercase();
+        let mut scored: Vec<(i32, usize, &FilterItem)> = all_items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                if let (Some(sf), Some(item_root)) = (scope_filter, item.root) {
+                    if sf != "All" && sf != item_root.label() {
+                        return None;
+                    }
+                }
+                if q.is_empty() {
+                    return Some((0, idx, item));
+                }
+                let hay =
+                    format!("{} {} {}", item.title, item.subtitle, item.badge).to_ascii_lowercase();
+                fuzzy_score(&q, &hay).map(|s| (s, idx, item))
+            })
+            .collect();
+        if !q.is_empty() {
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        scored.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    pub fn selected_filter_item(&self) -> Option<&FilterItem> {
+        let SheetBody::FilterList { selected, .. } = &self.body else {
+            return None;
+        };
+        let items = self.filtered_items();
+        items
+            .get((*selected).min(items.len().saturating_sub(1)))
+            .copied()
+    }
+
+    #[inline]
+    pub fn blocks_space_transport(&self) -> bool {
+        match &self.body {
+            SheetBody::TaggedForm { text_edit, .. } => text_edit.is_some(),
+            SheetBody::FilterList { query, .. } => !query.is_empty(),
+        }
+    }
+
+    /// Route one [`KeyEvent`] inside the open floating `Sheet`.
+    pub fn handle_key(&mut self, key: KeyEvent) -> SheetStepOutcome {
+        // Inline `TextPath` edit inside `TaggedForm`.
+        if let SheetBody::TaggedForm {
+            rows,
+            focused,
+            text_edit: Some(buf),
+        } = &mut self.body
+        {
+            match key.code {
+                KeyCode::Esc => {
+                    if let SheetBody::TaggedForm { text_edit, .. } = &mut self.body {
+                        *text_edit = None;
+                    }
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Backspace => {
+                    buf.pop();
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Enter => {
+                    let committed = buf.clone();
+                    let idx = (*focused).min(rows.len().saturating_sub(1));
+                    if let Some(row) = rows.get_mut(idx) {
+                        row.control = FormControl::TextPath { text: committed };
+                        let field = row.field;
+                        let control = row.control.clone();
+                        if let SheetBody::TaggedForm { text_edit, .. } = &mut self.body {
+                            *text_edit = None;
+                        }
+                        return SheetStepOutcome::HotApplyForm { field, control };
+                    }
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Char(c) if !c.is_control() => {
+                    buf.push(c);
+                    return SheetStepOutcome::Consumed;
+                }
+                _ => return SheetStepOutcome::Consumed,
+            }
+        }
+
+        if key.code == KeyCode::Esc {
+            return SheetStepOutcome::Close;
+        }
+
+        // Category tab switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` in `TaggedForm` / `Alt+1..9`.
+        if !self.tabs.is_empty() {
+            let len = self.tabs.len();
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+            match (key.code, shift) {
+                (KeyCode::Char('H'), _) | (KeyCode::Left, true) => {
+                    return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
+                }
+                (KeyCode::Char('L'), _) | (KeyCode::Right, true) => {
+                    return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
+                }
+                (KeyCode::Char(d @ '1'..='9'), _)
+                    if matches!(self.body, SheetBody::TaggedForm { .. })
+                        || key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    let idx = (d as usize) - ('1' as usize);
+                    if idx < len {
+                        return SheetStepOutcome::SwitchTab(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        match &mut self.body {
+            SheetBody::TaggedForm {
+                rows,
+                focused,
+                text_edit,
+            } => {
+                if rows.is_empty() {
+                    return SheetStepOutcome::Consumed;
+                }
+                *focused = (*focused).min(rows.len() - 1);
+
+                // `j / k` (`Down / Up`) row walk.
+                match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        *focused = (*focused + 1) % rows.len();
+                        return SheetStepOutcome::Consumed;
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        *focused = (*focused + rows.len() - 1) % rows.len();
+                        return SheetStepOutcome::Consumed;
+                    }
+                    KeyCode::Char('h') | KeyCode::Left => {
+                        return step_form_row(&mut rows[*focused], -1, text_edit);
+                    }
+                    KeyCode::Char('l') | KeyCode::Right => {
+                        return step_form_row(&mut rows[*focused], 1, text_edit);
+                    }
+                    KeyCode::Enter => {
+                        return activate_form_row(&mut rows[*focused], text_edit);
+                    }
+                    _ => {}
+                }
+
+                // 1-key `SafeTag` chorded row focus!
+                if let Some(ch) = key.plain_char() {
+                    if ch.is_ascii_lowercase() {
+                        if let Some(tag) = SafeTag::from_char(ch) {
+                            if let Some(idx) = rows.iter().position(|r| r.tag == tag) {
+                                *focused = idx;
+                                if matches!(rows[idx].control, FormControl::Trigger { .. }) {
+                                    return SheetStepOutcome::HotApplyForm {
+                                        field: rows[idx].field,
+                                        control: rows[idx].control.clone(),
+                                    };
+                                }
+                                return SheetStepOutcome::Consumed;
+                            }
+                        }
+                    }
+                }
+                SheetStepOutcome::Consumed
+            }
+            SheetBody::FilterList { .. } => self.handle_filter_list_key(key),
+        }
+    }
+
+    fn handle_filter_list_key(&mut self, key: KeyEvent) -> SheetStepOutcome {
+        // Auto-audition toggle (`Ctrl+a`) and manual replay (`Ctrl+Space`).
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('a' | 'A') => {
+                    self.auto_audition = !self.auto_audition;
+                    if self.auto_audition {
+                        if let Some(FilterItem {
+                            payload: FilterItemPayload::SamplePath { path, .. },
+                            ..
+                        }) = self.selected_filter_item()
+                        {
+                            return SheetStepOutcome::AuditionSample(path.clone());
+                        }
+                    }
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(FilterItem {
+                        payload: FilterItemPayload::SamplePath { path, .. },
+                        ..
+                    }) = self.selected_filter_item()
+                    {
+                        return SheetStepOutcome::AuditionSample(path.clone());
+                    }
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Char('u' | 'U') => {
+                    if let SheetBody::FilterList {
+                        query, selected, ..
+                    } = &mut self.body
+                    {
+                        query.clear();
+                        *selected = 0;
+                    }
+                    return SheetStepOutcome::Consumed;
+                }
+                KeyCode::Char('j') => return self.move_filter_selection(1),
+                KeyCode::Char('k') => return self.move_filter_selection(-1),
+                _ => {}
+            }
+        }
+
+        match key.code {
+            KeyCode::Down => self.move_filter_selection(1),
+            KeyCode::Up => self.move_filter_selection(-1),
+            KeyCode::Tab => {
+                if let SheetBody::FilterList {
+                    scopes,
+                    active_scope,
+                    selected,
+                    ..
+                } = &mut self.body
+                {
+                    if !scopes.is_empty() {
+                        *active_scope = (*active_scope + 1) % scopes.len();
+                        *selected = 0;
+                    }
+                }
+                SheetStepOutcome::Consumed
+            }
+            KeyCode::BackTab => {
+                if let SheetBody::FilterList {
+                    scopes,
+                    active_scope,
+                    selected,
+                    ..
+                } = &mut self.body
+                {
+                    if !scopes.is_empty() {
+                        *active_scope = (*active_scope + scopes.len() - 1) % scopes.len();
+                        *selected = 0;
+                    }
+                }
+                SheetStepOutcome::Consumed
+            }
+            KeyCode::Backspace => {
+                if let SheetBody::FilterList {
+                    query, selected, ..
+                } = &mut self.body
+                {
+                    query.pop();
+                    *selected = 0;
+                }
+                SheetStepOutcome::Consumed
+            }
+            KeyCode::Enter => {
+                if let Some(item) = self.selected_filter_item() {
+                    return SheetStepOutcome::ActivateItem(item.payload.clone());
+                }
+                if self.kind == SheetKind::CommandPalette {
+                    if let SheetBody::FilterList { query, .. } = &self.body {
+                        if !query.trim().is_empty() {
+                            return SheetStepOutcome::SubmitCommandText(query.trim().to_string());
+                        }
+                    }
+                }
+                SheetStepOutcome::Consumed
+            }
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let SheetBody::FilterList {
+                    query, selected, ..
+                } = &mut self.body
+                {
+                    if !(c == '/' && query.is_empty() && self.kind != SheetKind::CommandPalette) {
+                        query.push(c);
+                        *selected = 0;
+                    }
+                }
+                SheetStepOutcome::Consumed
+            }
+            _ => SheetStepOutcome::Consumed,
+        }
+    }
+
+    fn move_filter_selection(&mut self, delta: isize) -> SheetStepOutcome {
+        let count = self.filtered_items().len();
+        if count == 0 {
+            return SheetStepOutcome::Consumed;
+        }
+        if let SheetBody::FilterList { selected, .. } = &mut self.body {
+            let cur = (*selected).min(count - 1) as isize;
+            *selected = (cur + delta).rem_euclid(count as isize) as usize;
+        }
+        if self.auto_audition {
+            if let Some(FilterItem {
+                payload: FilterItemPayload::SamplePath { path, .. },
+                ..
+            }) = self.selected_filter_item()
+            {
+                return SheetStepOutcome::AuditionSample(path.clone());
+            }
+        }
+        SheetStepOutcome::Consumed
+    }
+}
+
+fn step_form_row(
+    row: &mut FormRow,
+    delta: i32,
+    text_edit: &mut Option<String>,
+) -> SheetStepOutcome {
+    match &mut row.control {
+        FormControl::Toggle(v) => *v = delta > 0,
+        FormControl::SegmentedChoice { options, selected }
+        | FormControl::PopupList { options, selected } => {
+            if !options.is_empty() {
+                let len = options.len() as i32;
+                *selected = ((*selected as i32) + delta).rem_euclid(len) as usize;
+            }
+        }
+        FormControl::ContinuousBar { norm, scale, .. } => {
+            *norm = scale.nudge(*norm, delta, false);
+        }
+        FormControl::TextPath { text } => {
+            *text_edit = Some(text.clone());
+            return SheetStepOutcome::Consumed;
+        }
+        FormControl::Trigger { .. } => {}
+    }
+    SheetStepOutcome::HotApplyForm {
+        field: row.field,
+        control: row.control.clone(),
+    }
+}
+
+fn activate_form_row(row: &mut FormRow, text_edit: &mut Option<String>) -> SheetStepOutcome {
+    match &mut row.control {
+        FormControl::Toggle(v) => *v = !*v,
+        FormControl::SegmentedChoice { options, selected }
+        | FormControl::PopupList { options, selected } => {
+            if !options.is_empty() {
+                *selected = (*selected + 1) % options.len();
+            }
+        }
+        FormControl::ContinuousBar {
+            norm, default_norm, ..
+        } => {
+            *norm = *default_norm;
+        }
+        FormControl::TextPath { text } => {
+            *text_edit = Some(text.clone());
+            return SheetStepOutcome::Consumed;
+        }
+        FormControl::Trigger { .. } => {}
+    }
+    SheetStepOutcome::HotApplyForm {
+        field: row.field,
+        control: row.control.clone(),
+    }
+}
+
+fn fuzzy_score(needle: &str, haystack: &str) -> Option<i32> {
+    if let Some(pos) = haystack.find(needle) {
+        return Some(200 - (pos as i32).min(100));
+    }
+    let mut score = 0_i32;
+    let mut h_chars = haystack.chars();
+    for nc in needle.chars() {
+        loop {
+            match h_chars.next() {
+                Some(hc) if hc == nc => {
+                    score += 5;
+                    break;
+                }
+                Some(_) => score -= 1,
+                None => return None,
+            }
+        }
+    }
+    Some(score)
+}

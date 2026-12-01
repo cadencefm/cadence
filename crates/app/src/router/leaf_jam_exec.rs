@@ -1,0 +1,269 @@
+//! Leaf drawer and Jam HUD routing + live capture graph auto-wiring.
+
+use crate::action::{Action, AppOutcome, ParamValueInput};
+use crate::apply::{leaf_ops, live_ops};
+use crate::cluster::FocusPane;
+use crate::jam::{build_captured_note_span, JamCaptureOp};
+use crate::keys::KeyEvent;
+use crate::leaf::LeafKeyOutcome;
+use crate::radial::{leaf_menus, menus, read_sculpt_norm};
+use crate::App;
+use cadence_core::graph::{
+    can_connect, InPort, NodeBody, NodeId, NotesSpec, OutPort, ValueScale, WirePayload,
+};
+
+pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
+    let sample_frames = app.doc.sample_buffer(app.nav.center_id).map(|s| s.frames);
+    match app
+        .leaf
+        .handle_key(key, app.doc.project(), app.nav.center_id, sample_frames)
+    {
+        LeafKeyOutcome::Passthrough => None,
+        LeafKeyOutcome::Consumed => Some(app.empty_outcome()),
+        LeafKeyOutcome::CloseDrawer => {
+            app.leaf.close();
+            app.nav.focus_pane = FocusPane::Cluster;
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::FocusCluster => {
+            app.nav.focus_pane = FocusPane::Cluster;
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::CommitCenter(nid) => {
+            app.nav.commit_node(nid, app.doc.project());
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::OpenNodeSculpt(nid) => {
+            app.radial =
+                menus::build_node_sculpt_radial(app.doc.project(), nid, [640.0, 560.0], None);
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
+            app.radial = Some(leaf_menus::build_note_sculpt_radial(
+                node,
+                step,
+                pitch,
+                [640.0, 560.0],
+            ));
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::OpenCurvePointSculpt { node, index } => {
+            app.radial = leaf_menus::build_curve_point_radial(
+                app.doc.project(),
+                node,
+                index,
+                [640.0, 560.0],
+            );
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::OpenSliceSculpt {
+            node,
+            slice_index,
+            total_frames,
+        } => {
+            app.radial = leaf_menus::build_slice_radial(
+                app.doc.project(),
+                node,
+                slice_index,
+                total_frames,
+                [640.0, 560.0],
+            );
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::DispatchAction(action) => Some(app.run_or_banner(action)),
+        LeafKeyOutcome::NudgeParam {
+            target,
+            steps,
+            coarse,
+        } => {
+            if let Ok(spec) = leaf_ops::resolve_param_spec(app.doc.project(), target) {
+                let cur = read_sculpt_norm(
+                    app.doc.project(),
+                    crate::radial::SculptTarget::Param(target),
+                    spec.scale,
+                )
+                .unwrap_or(spec.default_norm);
+                let next = spec.scale.nudge(cur, steps, coarse);
+                return Some(app.run_or_banner(Action::SetParam {
+                    target,
+                    value: ParamValueInput::Norm(next),
+                }));
+            }
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::NudgeCurvePoint {
+            node,
+            index,
+            steps,
+            coarse,
+        } => {
+            if let Some(NodeBody::Curve(c)) = app.doc.project().graph.node(node).map(|n| &n.body) {
+                let (vmin, vmax) = c.domain.value_bounds();
+                let scale = ValueScale::Linear {
+                    min: vmin,
+                    max: vmax,
+                    step: 0.05,
+                    unit: "",
+                };
+                let target = crate::radial::SculptTarget::CurvePoint {
+                    node,
+                    index,
+                    field: crate::radial::CurvePointSculptField::Value,
+                };
+                let cur = read_sculpt_norm(app.doc.project(), target, scale).unwrap_or(0.5);
+                let _ = live_ops::write_sculpt_norm(
+                    app,
+                    target,
+                    scale,
+                    scale.nudge(cur, steps, coarse),
+                );
+            }
+            Some(app.empty_outcome())
+        }
+    }
+}
+
+pub fn route_jam(app: &mut App, key: KeyEvent, sustain: bool) -> AppOutcome {
+    let scale = app
+        .doc
+        .project()
+        .resolve_section(app.nav.active_section)
+        .map(|r| r.scale)
+        .unwrap_or_else(|_| app.doc.project().meta.scale.clone());
+    let res = app.jam.handle_key(
+        key,
+        sustain,
+        app.doc.project(),
+        app.nav.focus,
+        app.nav.center_id,
+        &scale,
+        app.transport.step,
+        app.transport.step_fraction,
+        app.transport.record_armed,
+    );
+    let mut out = app.outcome_with_commands(res.commands);
+    if let Some(cap) = res.capture {
+        apply_jam_capture(app, cap, &mut out);
+    }
+    out
+}
+
+fn apply_jam_capture(app: &mut App, cap: JamCaptureOp, out: &mut AppOutcome) {
+    match cap {
+        JamCaptureOp::RecordOnset {
+            target_synth,
+            step_offset,
+            micro,
+            pitch,
+            velocity,
+            key_id,
+        } => {
+            let Some(nid) = ensure_jam_notes_node(app, target_synth) else {
+                return;
+            };
+            let len = match app.doc.project().graph.node(nid).map(|n| &n.body) {
+                Some(NodeBody::Notes(ns)) => u64::from(ns.length_steps.max(1)),
+                _ => 16,
+            };
+            let step = (step_offset % len) as u16;
+            let span = build_captured_note_span(step, micro, pitch, velocity);
+            let sub = app.run_or_banner(Action::SetNote {
+                node: nid,
+                note: span,
+            });
+            app.jam.attach_recorded_node(key_id, nid, step);
+            out.merge(sub);
+        }
+        JamCaptureOp::FinalizeGate {
+            notes_node,
+            step,
+            pitch,
+            gate,
+        } => {
+            if let Some(NodeBody::Notes(ns)) =
+                app.doc.project().graph.node(notes_node).map(|n| &n.body)
+            {
+                if let Some(mut existing) = ns
+                    .events
+                    .iter()
+                    .find(|ev| ev.step == step && ev.pitch == pitch)
+                    .cloned()
+                {
+                    existing.gate = gate;
+                    out.merge(app.run_or_banner(Action::SetNote {
+                        node: notes_node,
+                        note: existing,
+                    }));
+                }
+            }
+            app.doc.break_coalesce();
+        }
+    }
+}
+
+fn ensure_jam_notes_node(app: &mut App, target_synth: NodeId) -> Option<NodeId> {
+    if matches!(
+        app.doc
+            .project()
+            .graph
+            .node(app.nav.center_id)
+            .map(|n| &n.body),
+        Some(NodeBody::Notes(_))
+    ) {
+        return Some(app.nav.center_id);
+    }
+    if let Some(found) = app.doc.project().graph.wires().values().find_map(|w| {
+        (w.to.0 == target_synth
+            && matches!(
+                app.doc.project().graph.node(w.from.0).map(|n| &n.body),
+                Some(NodeBody::Notes(_))
+            ))
+        .then_some(w.from.0)
+    }) {
+        return Some(found);
+    }
+
+    let active_sec = app.nav.active_section;
+    let group_id = app
+        .doc
+        .project()
+        .graph
+        .node(target_synth)
+        .and_then(|n| n.group);
+    app.doc
+        .commit("Spawn Captured Notes", None, |p, _| {
+            let nid = p
+                .graph
+                .insert_node("Live Capture", NodeBody::Notes(NotesSpec::default()))?;
+            if p.graph
+                .node(active_sec)
+                .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+            {
+                let _ = p.graph.connect_wire(
+                    (active_sec, OutPort::Activate),
+                    (nid, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                );
+            }
+            let targets: Vec<NodeId> = match group_id.and_then(|g| p.graph.group(g)) {
+                Some(g) => g.members.iter().copied().collect(),
+                None => vec![target_synth],
+            };
+            let notes_body = NodeBody::Notes(NotesSpec::default());
+            for dst in targets {
+                if let Some(dn) = p.graph.node(dst).cloned() {
+                    for port in [InPort::PitchCv, InPort::TrigIn] {
+                        if can_connect(&notes_body, OutPort::Out, &dn.body, port) {
+                            let _ = p.graph.connect_wire(
+                                (nid, OutPort::Out),
+                                (dst, port),
+                                WirePayload::signal_default(),
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(nid)
+        })
+        .ok()
+}

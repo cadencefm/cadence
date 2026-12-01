@@ -1,625 +1,514 @@
-//! Action dispatch and shared preset I/O helpers.
-use crate::*;
+//! Domain-decomposed [`Action`] execution (`session`, `meta`, `topology`, and `leaf_ops`).
 
-mod material;
-mod mixer;
-mod rack;
-mod session;
-mod transport;
+pub mod leaf_ops;
+pub mod live_ops;
 
-#[cfg(test)]
-mod tests;
+use crate::action::{Action, AppOutcome, HostCommand, StateReport};
+use crate::authoring::{extract_subgraph_from_ref, infer_best_connection};
+use crate::document::CoalesceKey;
+use crate::App;
+use anyhow::{bail, ensure, Context, Result};
+use cadence_core::graph::{
+    parse_project_json, serialize_project_json, GroupScope, InPort, KitZoneSpec, NodeBody, OutPort,
+    Project, ProjectMeta, ScaleSpec, WirePayload, MAX_PROJECT_BYTES,
+};
+use cadence_core::runtime::TransportIntent;
 
-/// Single point of truth for resolving an explicit preset file path directly or relative to `asset_base`.
-pub(crate) fn resolve_preset_file_path_with(
-    io: &dyn HostIo,
-    asset_base: &Path,
-    raw: &str,
-) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
+    let mut out = match action {
+        Action::GetState { .. }
+        | Action::Transaction { .. }
+        | Action::Undo
+        | Action::Redo
+        | Action::New { .. }
+        | Action::Save { .. }
+        | Action::SaveBundle { .. }
+        | Action::Load { .. }
+        | Action::Export { .. }
+        | Action::ImportRbs { .. } => apply_session(app, action)?,
+
+        Action::SetTitle { .. }
+        | Action::SetTempo { .. }
+        | Action::SetTimeSignature { .. }
+        | Action::SetKey { .. }
+        | Action::SetSwing { .. }
+        | Action::SetEndRule { .. }
+        | Action::SetStartSection { .. } => apply_meta(app, action)?,
+
+        Action::CreateNode { .. }
+        | Action::RenameNode { .. }
+        | Action::DeleteNode { .. }
+        | Action::DissolveNode { .. }
+        | Action::SpliceNode { .. }
+        | Action::CloneSubgraph { .. }
+        | Action::InsertPreset { .. }
+        | Action::SetNodeMute { .. }
+        | Action::SetNodeSolo { .. }
+        | Action::ConnectWire { .. }
+        | Action::UpdateWire { .. }
+        | Action::DisconnectWire { .. }
+        | Action::WrapGroup { .. }
+        | Action::UnwrapGroup { .. }
+        | Action::SetGroupMembers { .. }
+        | Action::ToggleGroupFold { .. }
+        | Action::PinGroupMacro { .. } => apply_topology(app, action)?,
+
+        other => leaf_ops::apply_leaf_or_live(app, other)?,
+    };
+
+    app.nav.sanitize(app.doc.project());
+    app.authoring.sanitize(app.doc.project());
+    app.midi
+        .prune_deleted_nodes(|nid| app.doc.project().graph.node(nid).is_some());
+    out.revision = app.doc.revision();
+    out.dirty = app.doc.dirty();
+    Ok(out)
+}
+
+fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
+    let mut out = AppOutcome::default();
+    match action {
+        Action::GetState { compact } => {
+            let p = app.doc.project();
+            let resolved = p.resolve_section(app.nav.active_section).ok();
+            out.state = Some(StateReport {
+                revision: app.doc.revision(),
+                dirty: app.doc.dirty(),
+                mode: app.mode_name().to_string(),
+                title: p.meta.title.clone(),
+                bpm: p.meta.bpm,
+                active_bpm: resolved.as_ref().map_or(p.meta.bpm, |r| r.bpm),
+                time_signature: p.meta.time_signature,
+                active_time_signature: resolved
+                    .as_ref()
+                    .map_or(p.meta.time_signature, |r| r.time_signature),
+                playing: app.transport.playing,
+                step: app.transport.step,
+                center_node: app.nav.center_id,
+                active_section: app.nav.active_section,
+                nodes: p.graph.nodes().len(),
+                wires: p.graph.wires().len(),
+                groups: p.graph.groups().len(),
+                project: (!compact).then(|| p.clone()),
+            });
+        }
+        Action::Transaction { actions } => {
+            let snapshot = app.doc.clone();
+            for step in actions {
+                match execute_action(app, step) {
+                    Ok(sub) => out.merge(sub),
+                    Err(err) => {
+                        app.doc = snapshot;
+                        return Err(err);
+                    }
+                }
+            }
+            app.doc.break_coalesce();
+        }
+        Action::Undo => {
+            let lbl = app.doc.undo()?;
+            app.status = Some(format!("Undo: {lbl}"));
+        }
+        Action::Redo => {
+            let lbl = app.doc.redo()?;
+            app.status = Some(format!("Redo: {lbl}"));
+        }
+        Action::New { title } => {
+            let mut proj = Project::new(title.unwrap_or_else(|| "Untitled".into()));
+            let scale =
+                ScaleSpec::from_named(app.config.default_root_midi, &app.config.default_scale)
+                    .unwrap_or_default();
+            proj.meta = ProjectMeta {
+                title: proj.meta.title,
+                bpm: app.config.default_bpm,
+                scale,
+                ..proj.meta
+            };
+            let start = proj.start_section;
+            app.doc.replace_clean(proj, None, true)?;
+            app.reset_transient_for_new_project(start);
+            out.commands
+                .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
+        }
+        Action::Save { path } => {
+            let dst = path
+                .or_else(|| app.doc.project_path().map(std::path::Path::to_path_buf))
+                .context("Save requires a destination path when project has not been saved yet")?;
+            let bytes = serialize_project_json(app.doc.project())?;
+            app.host_io.write_atomic(&dst, MAX_PROJECT_BYTES, &bytes)?;
+            app.doc.mark_saved(Some(dst.clone()));
+            app.config.record_recent_project_canonical(dst.clone());
+            app.status = Some(format!("Saved {}", dst.display()));
+        }
+        Action::SaveBundle { dir } => {
+            let lib = app
+                .host_io
+                .discover_samples(&[], app.doc.project_path(), &app.config);
+            let report = app
+                .host_io
+                .save_portable_bundle(app.doc.project(), &lib, &dir)?;
+            app.doc.mark_saved(Some(report.project_path.clone()));
+            app.status = Some(format!(
+                "Saved bundle {} ({} sample(s))",
+                dir.display(),
+                report.samples_copied
+            ));
+        }
+        Action::Load { path } => {
+            let bytes = app.host_io.read_bounded(&path, MAX_PROJECT_BYTES)?;
+            let proj = parse_project_json(&bytes)?;
+            let start = proj.start_section;
+            app.doc.replace_clean(proj, Some(path.clone()), true)?;
+            app.reset_transient_for_new_project(start);
+            app.hydrate_project_samples();
+            app.config.record_recent_project_canonical(path);
+            out.commands
+                .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
+        }
+        Action::Export { path, bars, stems } => {
+            out.commands
+                .push(HostCommand::ExportWav { path, bars, stems });
+        }
+        Action::ImportRbs { path } => {
+            let proj = app.host_io.import_rbs(&path)?;
+            let start = proj.start_section;
+            app.doc.replace_clean(proj, None, false)?;
+            app.reset_transient_for_new_project(start);
+            app.hydrate_project_samples();
+            out.commands
+                .push(HostCommand::Transport(TransportIntent::Reset { step: 0 }));
+        }
+        _ => unreachable!(),
     }
-    let direct = PathBuf::from(trimmed);
-    if io.is_file(&direct) {
-        return Some(direct);
+    Ok(out)
+}
+
+fn apply_meta(app: &mut App, action: Action) -> Result<AppOutcome> {
+    match action {
+        Action::SetTitle { title } => {
+            app.doc.commit("Set Title", None, |p, _| {
+                p.meta.title = title;
+                Ok(())
+            })?;
+        }
+        Action::SetTempo { bpm } => {
+            app.doc
+                .commit("Set Tempo", Some(CoalesceKey::ProjectBpm), |p, _| {
+                    p.meta.bpm = bpm;
+                    Ok(())
+                })?;
+        }
+        Action::SetTimeSignature { time_signature } => {
+            app.doc.commit("Set Time Signature", None, |p, _| {
+                p.meta.time_signature = time_signature;
+                Ok(())
+            })?;
+        }
+        Action::SetKey { scale } => {
+            app.doc.commit("Set Key", None, |p, _| {
+                p.meta.scale = scale;
+                Ok(())
+            })?;
+        }
+        Action::SetSwing { swing } => {
+            app.doc
+                .commit("Set Swing", Some(CoalesceKey::ProjectSwing), |p, _| {
+                    p.meta.swing = swing;
+                    Ok(())
+                })?;
+        }
+        Action::SetEndRule { end_rule } => {
+            app.doc.commit("Set End Rule", None, |p, _| {
+                p.meta.end_rule = end_rule;
+                Ok(())
+            })?;
+        }
+        Action::SetStartSection { section } => {
+            app.doc.commit("Set Start Section", None, |p, _| {
+                p.start_section = section;
+                Ok(())
+            })?;
+        }
+        _ => unreachable!(),
     }
-    if direct.is_relative() {
-        let rel = asset_base.join(&direct);
-        if io.is_file(&rel) {
-            return Some(rel);
+    Ok(AppOutcome::default())
+}
+
+fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
+    let mut out = AppOutcome::default();
+    match action {
+        Action::CreateNode { name, body, group } => {
+            let nid = app.doc.commit("Create Node", None, |p, _| {
+                let id = p.graph.insert_node(name, body)?;
+                if let Some(gid) = group {
+                    let g = p.graph.group_mut(gid).context("Target group missing")?;
+                    g.members.insert(id);
+                    if let Some(n) = p.graph.node_mut(id) {
+                        n.group = Some(gid);
+                    }
+                }
+                Ok(id)
+            })?;
+            out.created_node = Some(nid);
+        }
+        Action::RenameNode { node, name } => {
+            app.doc.commit("Rename Node", None, |p, _| {
+                let n = p.graph.node_mut(node).context("Node does not exist")?;
+                n.name = name;
+                Ok(())
+            })?;
+        }
+        Action::DeleteNode { node } => {
+            app.doc.commit("Delete Node", None, |p, _| {
+                p.remove_node(node)?;
+                Ok(())
+            })?;
+        }
+        Action::DissolveNode { node } => {
+            let healed = app
+                .doc
+                .commit("Dissolve Node", None, |p, _| p.dissolve_node(node))?;
+            out.created_wire = healed.first().copied();
+        }
+        Action::SpliceNode { wire, name, body } => {
+            let (nid, _, w2) = app
+                .doc
+                .commit("Splice Node", None, |p, _| p.splice_node(wire, name, body))?;
+            out.created_node = Some(nid);
+            out.created_wire = Some(w2);
+        }
+        Action::CloneSubgraph { source, attach_to } => {
+            let preset = extract_subgraph_from_ref(&app.doc.project().graph, &source)?;
+            return execute_action(app, Action::InsertPreset { preset, attach_to });
+        }
+        Action::InsertPreset { preset, attach_to } => {
+            let (first_node, wired) = app.doc.commit("Insert Subgraph", None, |p, _| {
+                let ins = p.graph.insert_preset(&preset)?;
+                let mut attached_wire = None;
+                if let Some((target_nid, target_port)) = attach_to {
+                    if let Some((exit_nid, exit_port)) = ins.exit_port {
+                        let wid = p.graph.connect_wire(
+                            (exit_nid, exit_port),
+                            (target_nid, target_port),
+                            WirePayload::signal_default(),
+                        )?;
+                        attached_wire = Some(wid);
+                    }
+                }
+                let primary = ins.node_map.values().next().copied();
+                Ok((primary, attached_wire))
+            })?;
+            out.created_node = first_node;
+            out.created_wire = wired;
+        }
+        Action::SetNodeMute { node, muted } => {
+            app.doc.commit("Mute Node", None, |p, _| {
+                let n = p.graph.node_mut(node).context("Node does not exist")?;
+                n.muted = muted;
+                Ok(())
+            })?;
+        }
+        Action::SetNodeSolo { node, solo } => {
+            app.doc.commit("Solo Node", None, |p, _| {
+                let n = p.graph.node_mut(node).context("Node does not exist")?;
+                n.solo = solo;
+                Ok(())
+            })?;
+        }
+        Action::ConnectWire { from, to, payload } => {
+            let wid = app.doc.commit("Connect Wire", None, |p, _| {
+                p.graph.connect_wire(from, to, payload)
+            })?;
+            out.created_wire = Some(wid);
+        }
+        Action::UpdateWire {
+            wire,
+            payload,
+            muted,
+        } => {
+            app.doc.commit("Update Wire", None, |p, _| {
+                let w = p.graph.wire_mut(wire).context("Wire does not exist")?;
+                w.payload = payload;
+                if let Some(m) = muted {
+                    w.muted = m;
+                }
+                Ok(())
+            })?;
+        }
+        Action::DisconnectWire { wire } => {
+            app.doc.commit("Disconnect Wire", None, |p, _| {
+                ensure!(
+                    p.graph.disconnect_wire(wire).is_some(),
+                    "Wire {wire} does not exist"
+                );
+                Ok(())
+            })?;
+        }
+        Action::WrapGroup {
+            name,
+            mut scope,
+            members,
+        } => {
+            if let GroupScope::Kit { zones } = &mut scope {
+                if zones.is_empty() && !members.is_empty() {
+                    zones.push(KitZoneSpec::single_pad("Pad 1", 36, members.clone()));
+                }
+            }
+            let gid = app.doc.commit("Wrap Group", None, |p, _| {
+                p.graph.create_group(name, scope, members)
+            })?;
+            out.created_group = Some(gid);
+        }
+        Action::UnwrapGroup { group } => {
+            app.doc.commit("Unwrap Group", None, |p, _| {
+                ensure!(
+                    p.graph.unwrap_group(group).is_some(),
+                    "Group {group} does not exist"
+                );
+                Ok(())
+            })?;
+        }
+        Action::SetGroupMembers { group, members } => {
+            app.doc.commit("Update Group Members", None, |p, _| {
+                let old = p
+                    .graph
+                    .group(group)
+                    .context("Group does not exist")?
+                    .members
+                    .clone();
+                for nid in old.difference(&members) {
+                    if let Some(n) = p.graph.node_mut(*nid) {
+                        if n.group == Some(group) {
+                            n.group = None;
+                        }
+                    }
+                }
+                for &nid in &members {
+                    let prev_gid = p
+                        .graph
+                        .node(nid)
+                        .context("Member node does not exist")?
+                        .group;
+                    if let Some(pg) = prev_gid.filter(|&g| g != group) {
+                        if let Some(prev) = p.graph.group_mut(pg) {
+                            prev.members.remove(&nid);
+                            prev.macro_pins.retain(|&(_, _, m, _)| m != nid);
+                        }
+                    }
+                    if let Some(n) = p.graph.node_mut(nid) {
+                        n.group = Some(group);
+                    }
+                }
+                if let Some(g) = p.graph.group_mut(group) {
+                    g.members = members.clone();
+                    g.macro_pins.retain(|&(_, _, m, _)| members.contains(&m));
+                    if let GroupScope::Kit { zones } = &mut g.scope {
+                        for z in zones {
+                            z.nodes.retain(|n| members.contains(n));
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Action::ToggleGroupFold { group } => {
+            app.doc.commit("Toggle Group Fold", None, |p, _| {
+                let g = p.graph.group_mut(group).context("Group does not exist")?;
+                g.folded = !g.folded;
+                Ok(())
+            })?;
+        }
+        Action::PinGroupMacro {
+            group,
+            preferred_tag,
+            label,
+            node,
+            param,
+        } => {
+            app.doc.commit("Pin Group Macro", None, |p, _| {
+                p.graph
+                    .pin_group_macro(group, preferred_tag, label, node, param)?;
+                Ok(())
+            })?;
+        }
+        _ => bail!("Unhandled topology action"),
+    }
+    Ok(out)
+}
+
+/// Connect a newly created node to `hub_id` according to its attached compass sector.
+pub fn wire_attached_node_in_graph(
+    p: &mut Project,
+    hub_id: NodeId,
+    new_id: NodeId,
+    dir: crate::keys::CompassDir,
+    active_section: NodeId,
+) -> Result<()> {
+    use crate::keys::CompassDir;
+    let hub_body = p.graph.node(hub_id).context("Missing hub")?.body.clone();
+    let new_body = p
+        .graph
+        .node(new_id)
+        .context("Missing new node")?
+        .body
+        .clone();
+
+    match dir {
+        CompassDir::West | CompassDir::South | CompassDir::North => {
+            // Special case: outgoing Score transition in South on a Section hub.
+            if dir == CompassDir::South
+                && matches!(hub_body, NodeBody::Section(_))
+                && matches!(new_body, NodeBody::Section(_))
+            {
+                let (from, port, payload) = infer_best_connection(
+                    &hub_body,
+                    (hub_id, OutPort::Out),
+                    &new_body,
+                    new_id,
+                    None,
+                )?;
+                p.graph.connect_wire(from, (new_id, port), payload)?;
+            } else {
+                let (from, port, payload) = infer_best_connection(
+                    &new_body,
+                    (new_id, OutPort::Out),
+                    &hub_body,
+                    hub_id,
+                    None,
+                )?;
+                p.graph.connect_wire(from, (hub_id, port), payload)?;
+            }
+        }
+        CompassDir::East => {
+            let (from, port, payload) =
+                infer_best_connection(&hub_body, (hub_id, OutPort::Out), &new_body, new_id, None)?;
+            p.graph.connect_wire(from, (new_id, port), payload)?;
         }
     }
-    None
-}
 
-/// Single point of truth for bounded loading and parsing of an external [`InstrumentPreset`] via [`HostIo`].
-pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<InstrumentPreset> {
-    let bytes = io.read_bounded(path, cadence_core::presets::MAX_PRESET_BYTES)?;
-    InstrumentPreset::from_json_bytes(&bytes)
-}
-
-impl App {
-    pub fn apply(&mut self, action: Action) -> Result<Outcome> {
-        match action {
-            Action::GetState => Ok(Outcome::default()),
-            Action::SetArrangeView { view } => self.set_arrange_view(view),
-            Action::SelectArrangementEvent { event } => self.select_arrangement_event(event),
-            Action::InspectArrangementEvent { event } => {
-                self.apply_inspect_arrangement_event(event)
-            }
-            Action::InspectAssets => Ok(self.apply_inspect_assets()),
-            Action::ReloadSamples => Ok(self.apply_reload_samples()),
-            Action::ReloadPresets => Ok(self.apply_reload_presets()),
-            Action::LoadGrooveBank { path } => self.load_filter_groove_bank_from_path(&path),
-            Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
-            Action::SaveBundle { dir } => self.apply_save_bundle(dir),
-            Action::SavePreset { instrument, path } => self.apply_save_preset(instrument, path),
-            Action::Inspect { node } => Ok(Outcome {
-                inspection: Some(self.inspect(node)),
-                ..Outcome::default()
-            }),
-            Action::SelectNode { node } => {
-                self.select_node(node)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectLane { lane } => {
-                self.open_lane(lane)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectPlacement { placement } => {
-                self.select_placement(placement)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectInstrument { instrument } => {
-                self.open_instrument(instrument)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectChannel { channel } => {
-                self.open_channel(channel)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectEffect { device } => {
-                self.open_effect(device)?;
-                Ok(Outcome::default())
-            }
-            Action::Edit { edit } => {
-                let label = self.describe_edit(&edit);
-                self.commit(vec![edit], label)
-            }
-            Action::Transaction { edits } => {
-                self.commit(edits, "Committed musical transaction".into())
-            }
-            Action::CreateNode { name, body } => self.apply_create_node(name, body),
-            Action::RenameNode { node, name } => self.apply_rename_node(node, name),
-            Action::DeleteNode { node } => self.delete_node_safe(node),
-            Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
-            Action::SetNodeBypass { node, bypassed } => self.apply_set_node_bypass(node, bypassed),
-            Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
-            Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
-            Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),
-            Action::SetValueMode { node, mode } => self.set_value_mode(node, Some(mode)),
-            Action::VaryNode { base, name } => self.apply_vary_node(base, name),
-            Action::DetachNode { node, name } => self.apply_detach_node(node, name),
-            Action::SetVariationStep { node, step, events } => {
-                self.apply_set_variation_step(node, step, events)
-            }
-            Action::ForkNode { source, name } => self.apply_fork_node(source, name),
-            Action::FreezeNode {
-                source,
-                name,
-                start,
-                length,
-            } => self.apply_freeze_node(source, name, start, length),
-            Action::ExtractRhythm { source, name } => self.apply_extract_rhythm(source, name),
-            Action::ExtractContour { source, name } => self.apply_extract_contour(source, name),
-            Action::Wrap {
-                site,
-                transform,
-                side,
-                name,
-            } => self.apply_wrap(site, transform, side, name),
-            Action::Unwrap { site, stage } => self.apply_unwrap(site, stage),
-            Action::ReorderChain {
-                site,
-                stage,
-                direction,
-            } => self.apply_reorder_chain(site, stage, direction),
-            Action::CreateInstrument {
-                name,
-                sound,
-                channel,
-            } => {
-                let rack = self.materialize_sound_choice(&sound, false)?;
-                self.create_instrument(name, rack, channel)
-            }
-            Action::CreateLane { name, instrument } => self.apply_create_lane(name, instrument),
-            Action::UpdateLane {
-                lane,
-                instrument,
-                voice,
-            } => self.apply_update_lane(lane, instrument, voice),
-            Action::PlacedLane {
-                name,
-                sound,
-                length_steps,
-                events,
-                start_step,
-                duration_steps,
-                phase,
-                voice,
-            } => self.apply_placed_lane(material::PlacedLaneSpec {
-                name,
-                sound,
-                length_steps,
-                events,
-                start_step,
-                duration_steps,
-                phase,
-                voice,
-            }),
-            Action::PlaceNode {
-                lane,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            } => self.apply_place_node(material::PlaceNodeSpec {
-                lane,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            }),
-            Action::SetException {
-                placement,
-                step,
-                events,
-            } => self.apply_set_exception(placement, step, events),
-            Action::SetParam { address, value } => {
-                let label = self.describe_param(address, value);
-                self.commit_param(address, value, label, false)
-            }
-            Action::SetRack { instrument, rack } => self.commit(
-                vec![Edit::UpdateRackPatch {
-                    id: instrument,
-                    rack,
-                }],
-                "Updated Rack patch".into(),
-            ),
-            Action::RackAddModule {
-                instrument,
-                zone,
-                kind,
-                name,
-            } => self.apply_rack_add_module(instrument, zone, kind, name),
-            Action::RackRemoveModule {
-                instrument,
-                zone,
-                module,
-            } => self.apply_rack_remove_module(instrument, zone, module),
-            Action::RackRenameModule {
-                instrument,
-                zone,
-                module,
-                name,
-            } => self.apply_rack_rename_module(instrument, zone, module, name),
-            Action::RackConnectCable {
-                instrument,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            } => self.apply_rack_connect_cable(
-                instrument,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            ),
-            Action::RackDisconnectCable {
-                instrument,
-                zone,
-                cable,
-            } => self.apply_rack_disconnect_cable(instrument, zone, cable),
-            Action::RackPinControl { instrument, pin } => {
-                self.apply_rack_pin_control(instrument, pin)
-            }
-            Action::RackUnpinControl { instrument, index } => {
-                self.apply_rack_unpin_control(instrument, index)
-            }
-            Action::LoadPreset { instrument, preset } => {
-                self.load_instrument_preset(instrument, &preset)
-            }
-            Action::RenameInstrument { instrument, name } => {
-                self.apply_rename_instrument(instrument, name)
-            }
-            Action::RenameLane { lane, name } => self.apply_rename_lane(lane, name),
-            Action::ReorderLane { lane, target_index } => {
-                self.apply_reorder_lane(lane, target_index)
-            }
-            Action::DeleteInstrument { instrument } => self.apply_delete_instrument(instrument),
-            Action::DeleteLane { lane } => self.delete_lane_safe(lane),
-            Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
-            Action::DeleteSection { section } => self.delete_section_confirmed(section),
-            Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
-            Action::DeleteDuck { duck } => self.apply_delete_duck(duck),
-            Action::UpdateDuck {
-                duck,
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            } => self.apply_update_duck(duck, name, source_lane, target, depth, recovery_ms),
-            Action::CreateChannel { name, kind } => self.apply_create_channel(name, kind),
-            Action::RenameChannel { channel, name } => self.apply_rename_channel(channel, name),
-            Action::DeleteChannel { channel } => self.delete_channel_safe(channel),
-            Action::AddEffect { channel, kind } => self.apply_add_effect(channel, kind),
-            Action::DeleteEffect { device } => self.apply_delete_effect(device),
-            Action::MoveEffect {
-                device,
-                channel,
-                position,
-            } => self.apply_move_effect(device, channel, position),
-            Action::SetEffectBypass { device, bypassed } => {
-                self.apply_set_effect_bypass(device, bypassed)
-            }
-            Action::RenameEffect { device, name } => self.apply_rename_effect(device, name),
-            Action::RouteInstrument {
-                instrument,
-                channel,
-            } => self.apply_route_instrument(instrument, channel),
-            Action::SetLaneMuted { lane, muted } => self.set_lane_flags(lane, Some(muted), None),
-            Action::SetLaneSolo { lane, solo } => self.set_lane_flags(lane, None, Some(solo)),
-            Action::SetChannelMuted { channel, muted } => {
-                self.set_channel_flags(channel, Some(muted), None)
-            }
-            Action::SetChannelSolo { channel, solo } => {
-                ensure!(channel != ChannelRef::Master, "Master cannot be soloed");
-                self.set_channel_flags(channel, None, Some(solo))
-            }
-            Action::AddLaunchable { lane, entry } => self.add_launchable(lane, entry),
-            Action::DropLaunchable { lane, node } => self.drop_launchable(lane, node),
-            Action::Launch { lane, entry, at } => self.launch(lane, entry, at),
-            Action::Release { lane, at } => self.release_lane(lane, at),
-            Action::ReleaseAll { at } => self.release_all(at),
-            Action::ToggleLane { lane, at } => self.toggle_lane(lane, at),
-            Action::CancelPending { all } => self.cancel_pending(all),
-            Action::Advance { steps } => Ok(self.advance(steps)),
-            Action::SetTakeArmed { armed } => self.set_take_armed(armed),
-            Action::ToggleTakeArmed => self.set_take_armed(!self.takes.armed),
-            Action::DiscardTake => self.discard_take_action(),
-            Action::SaveTake { path } => self.save_take_action(path),
-            Action::LoadTake { path } => self.load_take_action(path),
-            Action::KeepOverride { lane } => match lane {
-                Some(lane) => self.keep_override(lane),
-                None => self.keep_all_overrides(),
-            },
-            Action::JumpSection { section, at } => self.apply_jump_section(section, at),
-            Action::KeepRange { start_bar, end_bar } => self.keep_take_range(start_bar, end_bar),
-            Action::Stage => self.start_staging(),
-            Action::FinishStaging { choice } => self.finish_staging(choice),
-            Action::SetChannelOutput { channel, output } => {
-                self.apply_set_channel_output(channel, output)
-            }
-            Action::SetChannelSend {
-                channel,
-                target,
-                amount,
-            } => self.apply_set_channel_send(channel, target, amount),
-            Action::CreateSection {
-                name,
-                start_step,
-                length_steps,
-            } => self.apply_create_section(name, start_step, length_steps),
-            Action::PlaceSection {
-                section,
-                start_step,
-            } => self.apply_place_section(section, start_step),
-            Action::UnplaceSection { instance } => self.apply_unplace_section(instance),
-            Action::MoveSectionInstance {
-                instance,
-                start_step,
-            } => self.apply_move_section_instance(instance, start_step),
-            Action::RenameSection { section, name } => self.apply_rename_section(section, name),
-            Action::ResizeSection {
-                section,
-                length_steps,
-            } => self.apply_resize_section(section, length_steps),
-            Action::SetSectionKey { section, key } => self.apply_set_section_key(section, key),
-            Action::SetSectionHarmony { section, harmony } => {
-                self.apply_set_section_harmony(section, harmony)
-            }
-            Action::SetSectionTempo { section, bpm } => self.apply_set_section_tempo(section, bpm),
-            Action::SetSectionTimeSignature {
-                section,
-                time_signature,
-            } => self.apply_set_section_time_signature(section, time_signature),
-            Action::SetSectionFeel { section, amount } => {
-                self.apply_set_section_feel(section, amount)
-            }
-            Action::SetSectionValue {
-                section,
-                address,
-                value,
-            } => self.apply_set_section_value(section, address, value),
-            Action::SetInstanceConductor {
-                instance,
-                conductor,
-            } => self.apply_set_instance_conductor(instance, conductor),
-            Action::SetInstanceValue {
-                instance,
-                address,
-                value,
-            } => self.apply_set_instance_value(instance, address, value),
-            Action::CaptureSection { section, at_step } => self.capture_section(section, at_step),
-            Action::DetachSection { section, at_step } => self.detach_section(section, at_step),
-            Action::OwnSectionBlock { placement } => self.own_section_block(placement),
-            Action::RevertSectionBlock { placement } => self.revert_section_block(placement),
-            Action::OpenLocalScope { placement } => self.apply_open_local_scope(placement),
-            Action::SilenceLane {
-                lane,
-                start_step,
-                length_steps,
-                section,
-                instance,
-            } => self.apply_silence_lane(lane, start_step, length_steps, section, instance),
-            Action::UpdatePlacement {
-                placement,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            } => self.apply_update_placement(material::UpdatePlacementSpec {
-                placement,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            }),
-            Action::SetTempo { bpm } => self.apply_set_tempo(bpm),
-            Action::SetTimeSignature { time_signature } => {
-                self.apply_set_time_signature(time_signature)
-            }
-            Action::SetBars { bars } => self.apply_set_bars(bars),
-            Action::SetKey { root_midi, scale } => self.apply_set_key(root_midi, scale),
-            Action::SetTitle { title } => self.apply_set_title(title),
-            Action::SetTiming {
-                launch,
-                edits,
-                late_tolerance_steps,
-            } => self.apply_set_timing(launch, edits, late_tolerance_steps),
-            Action::SetFilterEnvSource { device, node } => {
-                self.apply_set_filter_env_source(device, node)
-            }
-            Action::SetSongHarmony { node } => self.set_song_harmony(node),
-            Action::SetSongFeel { amount } => self.set_song_feel(amount, false),
-            Action::SetEndRule { rule } => self.set_end_rule(rule),
-            Action::ToggleLoop => self.toggle_song_loop(),
-            Action::DisableLoop => self.disable_loop(),
-            Action::ClearLoop => self.clear_loop_region(),
-            Action::SetLoopRegion {
-                start_step,
-                length_steps,
-            } => {
-                ensure!(length_steps > 0, "A loop is at least 1 bar long");
-                self.activate_loop((start_step, start_step.saturating_add(length_steps)))
-            }
-            Action::LoopSection { section } => self.apply_loop_section(section),
-            Action::AddModulation { name, target, node } => {
-                self.apply_add_modulation(name, target, node)
-            }
-            Action::AddDuck {
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            } => self.apply_add_duck(name, source_lane, target, depth, recovery_ms),
-            Action::ClearMeters { channel } => {
-                self.status = match channel {
-                    Some(ch) => format!("Cleared peak/clip hold on {}", self.channel_name(ch)),
-                    None => "Cleared all peak/clip holds".into(),
-                };
-                Ok(Outcome {
-                    clear_mixer_meters: Some(channel),
-                    ..Outcome::default()
-                })
-            }
-            Action::Play { playing } => self.apply_play(playing),
-            Action::Stop => self.apply_stop(),
-            Action::AudioPanic => self.apply_audio_panic(),
-            Action::RestartAudio => self.apply_restart_audio(),
-            Action::RescanAudio => self.apply_rescan_audio(),
-            Action::RestartLoop => self.apply_restart_loop(),
-            Action::CueSelection { play } => self.cue_song(self.arrange_ui.step as usize, play),
-            Action::CueSong { step, play } => self.cue_song(step, play),
-            Action::SetDeck { visible } => {
-                self.set_deck_visible(visible)?;
-                Ok(Outcome::default())
-            }
-            Action::PinDeck { pinned } => {
-                self.pin_deck(pinned)?;
-                Ok(Outcome::default())
-            }
-            Action::SetMonitor { visible } => {
-                self.set_output_visible(visible);
-                self.status = format!("Output scope {}", if visible { "shown" } else { "hidden" });
-                Ok(Outcome::default())
-            }
-            Action::SetFollow { enabled } => {
-                self.follow.set_enabled(enabled);
-                self.describe_follow();
-                Ok(Outcome::default())
-            }
-            Action::ToggleFollow => {
-                self.follow.toggle();
-                self.describe_follow();
-                Ok(Outcome::default())
-            }
-            Action::CueBar { bar } => self.apply_cue_bar(bar),
-            Action::Audition { node, length } => self.start_audition(node, length),
-            Action::StopAudition => self.stop_audition(),
-            Action::Undo => self.step_history(HistoryStep::Undo),
-            Action::Redo => self.step_history(HistoryStep::Redo),
-            Action::Save { path } => self.apply_save(path),
-            Action::Load { path } => self.apply_load(path),
-            Action::ImportRbs { path } => self.apply_import_rbs(path),
-            Action::New { title } => self.apply_new(title),
-            Action::Export { path, bars } => self.apply_export(path, bars),
-            Action::ZoneSelect { instrument, zone } => self.apply_zone_select(instrument, &zone),
-            Action::ZoneStep { instrument, delta } => self.apply_zone_step(instrument, delta),
-            Action::ZoneAdd {
-                instrument,
-                name,
-                midi,
-                sample_path,
-            } => self.apply_zone_add(instrument, name, midi, sample_path),
-            Action::ZoneDuplicate { instrument, name } => {
-                self.apply_zone_duplicate(instrument, name)
-            }
-            Action::ZoneRemove { instrument } => self.apply_zone_remove(instrument),
-            Action::ZoneSetSample { instrument, path } => {
-                self.apply_zone_set_sample(instrument, path)
-            }
-            Action::ZoneLoadPreset { instrument, preset } => {
-                self.apply_zone_load_preset(instrument, &preset)
-            }
-            Action::ZoneRename { instrument, name } => self.apply_zone_rename(instrument, name),
-            Action::ZoneSetRange {
-                instrument,
-                low_midi,
-                high_midi,
-                root_midi,
-            } => self.apply_zone_set_range(instrument, low_midi, high_midi, root_midi),
-            Action::ZoneSetVelocity {
-                instrument,
-                low_vel,
-                high_vel,
-            } => self.apply_zone_set_velocity(instrument, low_vel, high_vel),
-            Action::ZoneSetChoke {
-                instrument,
-                choke_group,
-            } => self.apply_zone_set_choke(instrument, choke_group),
-            Action::ZoneImportFolder { instrument, folder } => {
-                self.apply_zone_import_folder(instrument, folder)
-            }
-            Action::SetSamplerRegion {
-                instrument,
-                zone,
-                module,
-                sample_start,
-                sample_end,
-                loop_mode,
-                loop_start,
-                loop_end,
-                loop_xfade_ms,
-            } => self.apply_set_sampler_region(
-                instrument,
-                zone,
-                module,
-                sample_start,
-                sample_end,
-                loop_mode,
-                loop_start,
-                loop_end,
-                loop_xfade_ms,
-            ),
-            Action::SetSamplerSlices {
-                instrument,
-                zone,
-                module,
-                slices,
-            } => self.apply_set_sampler_slices(instrument, zone, module, slices),
-            Action::SliceToRackKit {
-                instrument,
-                zone,
-                module,
-                replace_existing,
-                create_node,
-                choke_group,
-                kit_name,
-            } => self.apply_slice_to_rack_kit(
-                instrument,
-                zone,
-                module,
-                replace_existing,
-                create_node,
-                choke_group,
-                kit_name,
-            ),
-            Action::WriteSampleRiffMetadata {
-                instrument,
-                zone,
-                module,
-            } => self.apply_write_sample_riff_metadata(instrument, zone, module),
-            Action::ProcessSample {
-                instrument,
-                zone,
-                module,
-                edit,
-            } => self.apply_process_sample(instrument, zone, module, edit),
-            Action::Bounce {
-                scope,
-                name,
-                create_lane,
-                target,
-            } => self.prepare_bounce(scope, name, create_lane, target),
-            Action::ToggleAudioRecord => self.toggle_audio_recording(),
-            Action::StartAudioRecord {
-                mode,
-                target,
-                place_in_arrange,
-                bars,
-                name,
-            } => self.start_audio_recording(StartRecordingOpts {
-                mode,
-                target,
-                place_in_arrange,
-                bars,
-                name,
-            }),
-            Action::StopAudioRecord => self.stop_audio_recording(),
-            Action::CancelAudioRecord => self.cancel_audio_recording(),
-            Action::CycleInputMonitor => self.cycle_input_monitor(),
-            Action::SetMidiProfile { profile } => self.apply_set_midi_profile(profile),
-            Action::SetMidiPadMode { mode } => Ok(self.set_midi_pad_mode_choice(mode)),
-            Action::SetMidiPickup { enabled } => Ok(self.set_midi_pickup_choice(enabled)),
-            Action::ConfigureAudioInput {
-                device,
-                mode,
-                latency_ms,
-                monitor,
-            } => self.apply_configure_audio_input(device, mode, latency_ms, monitor),
-            Action::SetMacro { index, value } => self.apply_set_macro(index, value),
-            Action::LiveValue { target, value } => self.apply_live_value(target, value),
-            Action::ReleaseLiveValues => self.release_live_values(),
-            Action::KeepLiveValue { target, flatten } => self.keep_live_value(target, flatten),
-            Action::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
-            Action::RenameMacro { index, name } => self.apply_rename_macro(index, name),
-            Action::BindMacro {
-                index,
-                target,
-                min,
-                max,
-            } => self.apply_bind_macro(index, target, min, max),
-            Action::UnbindMacro { index, binding } => self.apply_unbind_macro(index, binding),
-            Action::ClearMacro { index } => self.apply_clear_macro(index),
-        }
+    // Auto-activate root generators (`Notes`, `Euclidean`, `Curve`, `Lfo`, `Env`) in `active_section`.
+    if matches!(
+        new_body,
+        NodeBody::Notes(_)
+            | NodeBody::Euclidean(_)
+            | NodeBody::Curve(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Env(_)
+    ) && p
+        .graph
+        .node(active_section)
+        .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+        && !p.graph.wires().values().any(|w| {
+            w.from == (active_section, OutPort::Activate) && w.to == (new_id, InPort::ScoreActivate)
+        })
+    {
+        let _ = p.graph.connect_wire(
+            (active_section, OutPort::Activate),
+            (new_id, InPort::ScoreActivate),
+            WirePayload::Activate,
+        );
     }
+    Ok(())
 }
+
+use cadence_core::graph::NodeId;

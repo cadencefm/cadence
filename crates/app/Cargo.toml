@@ -3,16 +3,16 @@ name = "cadence-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Frontend-neutral modal session controller, authoring drafts, and deck view models for Cadence"
+description = "Headless Cluster-Radial-Sheet session controller and WorkspaceView projector for Cadence"
 
 [features]
 default = []
-rbs = ["cadence-formats/rbs"]
+rbs = ["dep:cadence-formats", "cadence-formats/rbs"]
 
 [dependencies]
 anyhow.workspace = true
 cadence-core.workspace = true
-cadence-formats.workspace = true
+cadence-formats = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

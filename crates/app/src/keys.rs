@@ -1,11 +1,32 @@
-//! Frontend-neutral keyboard input types and zero-delimiter key-step wire protocol.
-//!
-//! `cadence-gui` (from `winit`) and scripted/protocol hosts translate native
-//! key events or [`KeyStep`] lists into these types before handing them to `App`.
-use crate::input::{format_key_stroke, parse_key_stroke};
+//! Frontend-neutral keyboard input types and zero-delimiter [`KeySequence`] protocol.
+
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitOr, BitOrAssign};
+
+/// Compass direction used across Cluster roaming, sector commits, and attach chords.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompassDir {
+    North,
+    West,
+    East,
+    South,
+}
+
+impl CompassDir {
+    pub const ALL: [Self; 4] = [Self::North, Self::West, Self::East, Self::South];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::North => "North",
+            Self::West => "West",
+            Self::East => "East",
+            Self::South => "South",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyCode {
@@ -34,18 +55,22 @@ impl KeyModifiers {
     pub const CONTROL: Self = Self(1 << 1);
     pub const ALT: Self = Self(1 << 2);
 
+    #[inline]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
+    #[inline]
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
+    #[inline]
     pub const fn intersects(self, other: Self) -> bool {
         (self.0 & other.0) != 0
     }
 
+    #[inline]
     pub fn remove(&mut self, other: Self) {
         self.0 &= !other.0;
     }
@@ -53,7 +78,6 @@ impl KeyModifiers {
 
 impl BitOr for KeyModifiers {
     type Output = Self;
-
     fn bitor(self, rhs: Self) -> Self::Output {
         Self(self.0 | rhs.0)
     }
@@ -67,7 +91,6 @@ impl BitOrAssign for KeyModifiers {
 
 impl BitAnd for KeyModifiers {
     type Output = Self;
-
     fn bitand(self, rhs: Self) -> Self::Output {
         Self(self.0 & rhs.0)
     }
@@ -90,6 +113,7 @@ pub struct KeyEvent {
 }
 
 impl KeyEvent {
+    #[inline]
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Self {
             code,
@@ -98,6 +122,7 @@ impl KeyEvent {
         }
     }
 
+    #[inline]
     pub const fn new_with_kind(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> Self {
         Self {
             code,
@@ -105,25 +130,262 @@ impl KeyEvent {
             kind,
         }
     }
+
+    /// Plain character press without `Ctrl` or `Alt` modifiers (after shift normalization).
+    #[inline]
+    pub fn plain_char(self) -> Option<char> {
+        if self
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match self.code {
+            KeyCode::Char(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn is_space(self) -> bool {
+        self.code == KeyCode::Char(' ')
+            && !self
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    }
+
+    #[inline]
+    pub fn is_ctrl_shift_j(self) -> bool {
+        self.modifiers
+            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            && matches!(self.code, KeyCode::Char('j' | 'J'))
+    }
+
+    /// Map unshifted `h/j/k/l` or arrow keys onto [`CompassDir`].
+    pub fn compass_roam(self) -> Option<CompassDir> {
+        if self
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT) {
+            return None;
+        }
+        match self.code {
+            KeyCode::Char('h') | KeyCode::Left => Some(CompassDir::West),
+            KeyCode::Char('j') | KeyCode::Down => Some(CompassDir::South),
+            KeyCode::Char('k') | KeyCode::Up => Some(CompassDir::North),
+            KeyCode::Char('l') | KeyCode::Right => Some(CompassDir::East),
+            _ => None,
+        }
+    }
+
+    /// Map shifted `H/J/K/L` or `Shift+Arrow` onto [`CompassDir`].
+    pub fn compass_commit(self) -> Option<CompassDir> {
+        if self
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match (self.code, self.modifiers.contains(KeyModifiers::SHIFT)) {
+            (KeyCode::Char('H'), _) | (KeyCode::Left, true) => Some(CompassDir::West),
+            (KeyCode::Char('J'), _) | (KeyCode::Down, true) => Some(CompassDir::South),
+            (KeyCode::Char('K'), _) | (KeyCode::Up, true) => Some(CompassDir::North),
+            (KeyCode::Char('L'), _) | (KeyCode::Right, true) => Some(CompassDir::East),
+            _ => None,
+        }
+    }
+}
+
+/// Normalize bare `Shift + char` hardware events into shifted ASCII characters.
+pub fn normalize_shifted_key(mut key: KeyEvent) -> KeyEvent {
+    if key.modifiers.contains(KeyModifiers::SHIFT)
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        if let KeyCode::Char(c) = key.code {
+            let mapped = match c {
+                '/' => Some('?'),
+                '=' => Some('+'),
+                ',' => Some('<'),
+                '.' => Some('>'),
+                ';' => Some(':'),
+                '[' => Some('{'),
+                ']' => Some('}'),
+                '\\' => Some('|'),
+                '`' => Some('~'),
+                '1' => Some('!'),
+                '2' => Some('@'),
+                '3' => Some('#'),
+                '4' => Some('$'),
+                '5' => Some('%'),
+                '6' => Some('^'),
+                '7' => Some('&'),
+                '8' => Some('*'),
+                c if c.is_ascii_lowercase() => Some(c.to_ascii_uppercase()),
+                _ => None,
+            };
+            if let Some(ch) = mapped {
+                key.code = KeyCode::Char(ch);
+            }
+        }
+    }
+    key
+}
+
+/// Parse one discrete keystroke or `+`-separated chord into a [`KeyEvent`].
+pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
+    if input.is_empty() {
+        bail!("Key stroke cannot be empty");
+    }
+    if input.chars().count() == 1 {
+        let ch = input.chars().next().expect("verified len == 1");
+        if ch.is_control() {
+            bail!(
+                "Control character U+{:04X} must use a named key stroke (e.g. \"Enter\", \"Tab\", \"Esc\")",
+                ch as u32
+            );
+        }
+        return Ok(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+
+    let mut mods = KeyModifiers::NONE;
+    let mut rest = input;
+    while rest.chars().count() > 1 {
+        let Some(plus_idx) = rest.find('+') else {
+            break;
+        };
+        let prefix = &rest[..plus_idx];
+        let modifier = match prefix.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "c" => KeyModifiers::CONTROL,
+            "alt" | "meta" | "m" => KeyModifiers::ALT,
+            "shift" | "s" => KeyModifiers::SHIFT,
+            _ => bail!(
+                "Unknown modifier '{prefix}' in key stroke '{input}' (expected Ctrl, Alt, or Shift)"
+            ),
+        };
+        mods |= modifier;
+        rest = &rest[plus_idx + 1..];
+        if rest.is_empty() {
+            bail!("Missing key name after '+' in key stroke '{input}'");
+        }
+    }
+
+    if rest.chars().count() == 1 {
+        let mut ch = rest.chars().next().expect("verified len == 1");
+        if ch.is_control() {
+            bail!(
+                "Control character U+{:04X} is not valid in key stroke '{input}'",
+                ch as u32
+            );
+        }
+        if mods.contains(KeyModifiers::SHIFT) && ch.is_ascii_lowercase() {
+            ch = ch.to_ascii_uppercase();
+        } else if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && (ch.is_ascii_uppercase() || matches!(ch, '?' | '<'))
+        {
+            mods |= KeyModifiers::SHIFT;
+        }
+        return Ok(KeyEvent::new(KeyCode::Char(ch), mods));
+    }
+
+    let code = match rest.to_ascii_lowercase().as_str() {
+        "enter" | "return" | "cr" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "tab" => {
+            if mods == KeyModifiers::SHIFT {
+                KeyCode::BackTab
+            } else {
+                KeyCode::Tab
+            }
+        }
+        "backtab" => {
+            mods |= KeyModifiers::SHIFT;
+            KeyCode::BackTab
+        }
+        "backspace" | "bksp" | "bs" => KeyCode::Backspace,
+        "space" => KeyCode::Char(' '),
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" | "page-up" | "pgup" => KeyCode::PageUp,
+        "pagedown" | "page-down" | "pgdown" => KeyCode::PageDown,
+        _ => bail!("Unknown key stroke '{input}'"),
+    };
+    Ok(KeyEvent::new(code, mods))
+}
+
+/// Format a `(KeyCode, KeyModifiers)` pair back into a canonical stroke token.
+pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
+    if modifiers.is_empty() {
+        return match code {
+            KeyCode::Char(ch) => ch.to_string(),
+            KeyCode::Enter => "Enter".into(),
+            KeyCode::Esc => "Esc".into(),
+            KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Tab => "Tab".into(),
+            KeyCode::BackTab => "BackTab".into(),
+            KeyCode::Up => "Up".into(),
+            KeyCode::Down => "Down".into(),
+            KeyCode::Left => "Left".into(),
+            KeyCode::Right => "Right".into(),
+            KeyCode::Home => "Home".into(),
+            KeyCode::End => "End".into(),
+            KeyCode::PageUp => "PageUp".into(),
+            KeyCode::PageDown => "PageDown".into(),
+        };
+    }
+
+    let mut out = String::new();
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        out.push_str("Ctrl+");
+    }
+    if modifiers.contains(KeyModifiers::ALT) {
+        out.push_str("Alt+");
+    }
+    if modifiers.contains(KeyModifiers::SHIFT) {
+        out.push_str("Shift+");
+    }
+    match code {
+        KeyCode::Char(' ') => out.push_str("Space"),
+        KeyCode::Char(ch) => out.push(ch),
+        KeyCode::Enter => out.push_str("Enter"),
+        KeyCode::Esc => out.push_str("Esc"),
+        KeyCode::Backspace => out.push_str("Backspace"),
+        KeyCode::Tab => out.push_str("Tab"),
+        KeyCode::BackTab => {
+            if modifiers == KeyModifiers::SHIFT {
+                out.push_str("Tab");
+            } else {
+                out.push_str("BackTab");
+            }
+        }
+        KeyCode::Up => out.push_str("Up"),
+        KeyCode::Down => out.push_str("Down"),
+        KeyCode::Left => out.push_str("Left"),
+        KeyCode::Right => out.push_str("Right"),
+        KeyCode::Home => out.push_str("Home"),
+        KeyCode::End => out.push_str("End"),
+        KeyCode::PageUp => out.push_str("PageUp"),
+        KeyCode::PageDown => out.push_str("PageDown"),
+    }
+    out
 }
 
 /// One element of a zero-delimiter [`KeySequence`].
-///
-/// Every ASCII character — including `<`, `>`, `(`, `)`, `[`, `]`, `{`, `}` — is free for
-/// Cadence's keyboard grammar because strokes are discrete elements rather than bracket-delimited
-/// substrings:
-/// - `"g"`, `"<"`, `"("`, `" "` → literal character press
-/// - `"Enter"`, `"Esc"`, `"Alt+l"`, `"Ctrl+Shift+p"` → named key or `+`-separated chord
-/// - `{ "text": "Shared Ground" }` → literal character presses typed verbatim
-/// - `{ "key": "z", "kind": "press" | "repeat" | "release" }` → explicit sustained key event
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum KeyStep {
-    /// A single literal character or `+`-separated named key / chord.
     Stroke(String),
-    /// A literal run of printable characters pressed in order.
-    Text { text: String },
-    /// An explicit key event with `press`, `repeat`, or `release` semantics.
+    Text {
+        text: String,
+    },
     Event {
         key: String,
         #[serde(default)]
@@ -168,10 +430,7 @@ pub struct DecodedKey {
     pub sustain: bool,
 }
 
-/// Validated sequence of decoded keyboard events.
-///
-/// Deserializes from a JSON array of [`KeyStep`] items and validates every stroke strictly at
-/// decode time.
+/// Validated sequence of decoded keyboard events (`Vec<KeyStep>` wire format).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<KeyStep>", into = "Vec<KeyStep>")]
 pub struct KeySequence(pub Vec<DecodedKey>);
@@ -196,7 +455,7 @@ impl KeySequence {
                     for ch in text.chars() {
                         if ch.is_control() {
                             bail!(
-                                "Control character U+{:04X} is not allowed in text steps; use named key strokes such as \"Enter\" or \"Tab\"",
+                                "Control character U+{:04X} is not allowed in text steps",
                                 ch as u32
                             );
                         }
@@ -219,18 +478,22 @@ impl KeySequence {
         Ok(Self(decoded))
     }
 
+    #[inline]
     pub fn decoded(&self) -> &[DecodedKey] {
         &self.0
     }
 
+    #[inline]
     pub fn events(&self) -> impl Iterator<Item = KeyEvent> + '_ {
         self.0.iter().map(|k| k.event)
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -238,7 +501,6 @@ impl KeySequence {
 
 impl TryFrom<Vec<KeyStep>> for KeySequence {
     type Error = String;
-
     fn try_from(steps: Vec<KeyStep>) -> std::result::Result<Self, Self::Error> {
         Self::from_steps(steps).map_err(|err| format!("{err:#}"))
     }

@@ -1,663 +1,520 @@
-//! Frontend-neutral semantic view model (`FrameView`).
-//!
-//! `App::frame_view` projects the entire live session and `AudioSnapshot` into
-//! pure structured data with smooth sub-step coordinates, zoom factors, live
-//! waveforms/meters, and modal overlays. Both `cadence-gui` and pure tests read
-//! this layer directly without touching `App` internals or `model::Project`.
-mod arrange;
-mod bank;
-mod composition;
-pub mod effect;
-mod graph;
-mod instrument;
-mod live_params;
-mod macros;
-mod midi;
-mod mixer;
-mod overlays;
-mod pattern;
-mod sample;
-mod take;
-#[cfg(test)]
-mod tests;
+//! Unidirectional GPU Presentation Contract (`docs/spec/workspace-and-interaction.md` §1):
+//! Immutable, serialization-free [`WorkspaceView`] snapshot and [`AudioTelemetry`] inputs.
 
-pub use crate::{DevicesTab, MixerSlot, RackTab};
-pub use arrange::{
-    ArrangeBarView, ArrangeDeckView, ArrangeEvalNote, ArrangeEvaluatedView, ArrangeLaneRow,
-    ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock, SectionBand,
-};
-pub use bank::{
-    BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,
-    BankSectionItem,
-};
-pub use composition::{
-    CompositionColumn, CompositionDeckView, CompositionEdge, CompositionEdgeKind, CompositionNode,
-    CompositionTarget,
-};
-pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual};
-pub(crate) use graph::GraphCable;
-pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
-pub use instrument::{
-    ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectDeckView,
-    ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind, PatchbayCableView,
-    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
-    RackZoneView,
-};
-pub(crate) use live_params::Driven;
-pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
-pub use midi::{
-    AudioDeckRowView, AudioDeckView, AudioInputView, MidiDeckView, MidiDeviceRowView,
-    MidiMacroTileView, MidiMappingRowView, MidiPadTileView,
-};
-pub use mixer::{
-    mixer_bank_scroll_window, mixer_detail_scroll_window, MixerChannelView, MixerDeckView,
-    MixerRole,
-};
-pub use overlays::{
-    FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView, SettingsRowView,
-    SettingsView, HELP_ENTRIES,
-};
-pub use pattern::{
-    PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead,
-    PatternRhythmStep, PatternSourceChip, PatternVoiceView, SourcePreviewKind, SourcePreviewStrip,
-    SubStepNoteView,
-};
-pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
-pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
+pub mod projector;
+pub mod surfaces;
 
-/// Semantic UI modality driving deck border / halo shader styling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiModeKind {
-    Normal,
-    Edit,
-    Jam,
-    Overlay,
+use crate::cluster::LayoutRect;
+use crate::keys::CompassDir;
+use cadence_core::config::{ThemeId, TopBarMeterMode};
+use cadence_core::graph::{
+    BusRole, ChordVoicing, ClusterEndpoint, GroupId, NodeId, ParamId, PitchSpec, PortCoercion,
+    SafeTag, SegmentShape, SignalKind, WireId,
+};
+use cadence_core::music::TimeSignature;
+use cadence_core::runtime::{AudioHealth, AudioInputTelemetry};
+use cadence_core::sampler::SampleLoopMode;
+use std::collections::BTreeMap;
+
+/// Live per-bus audio meter snapshot supplied inside [`AudioTelemetry`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BusMeterTelemetry {
+    pub input_peak: [f32; 2],
+    pub input_peak_hold: [f32; 2],
+    pub output_peak: [f32; 2],
+    pub output_peak_hold: [f32; 2],
+    pub hot: bool,
+    pub clipped: bool,
 }
 
-use crate::layout::{Deck, DeckKind, Shape, Spot, Target};
-use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
-use cadence_core::follow::FollowMode;
-use cadence_core::live::Change;
-use cadence_core::mixer::ChannelRef;
-use cadence_core::music::{note_name, scale_label, EndRule};
-use cadence_core::runtime::AudioSnapshot;
+/// Live dynamics gain-reduction telemetry for `Compressor` and `Limiter` nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DynamicsMeterTelemetry {
+    pub gain_reduction_db: f32,
+    pub gr_hold_db: f32,
+}
 
-/// Complete semantic snapshot of one Cadence frame.
-#[derive(Clone, Debug)]
-pub struct FrameView {
-    pub chrome: ChromeView,
-    pub zoomed: bool,
-    pub focused: Spot,
-    pub decks: Vec<DeckSlot>,
+/// Lock-free real-time audio telemetry passed into [`crate::App::workspace_view`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioTelemetry {
+    pub playing: bool,
+    pub absolute_step: u64,
+    pub step_fraction: f32,
+    pub sample_rate: u32,
+    pub master_peak: [f32; 2],
+    pub master_peak_hold: [f32; 2],
+    pub master_clipped: bool,
+    pub master_waveform: Vec<f32>,
+    pub health: AudioHealth,
+    pub input: AudioInputTelemetry,
+    pub input_waveform: Vec<f32>,
+    pub bus_meters: BTreeMap<NodeId, BusMeterTelemetry>,
+    pub dynamics_meters: BTreeMap<NodeId, DynamicsMeterTelemetry>,
+    pub node_activity: BTreeMap<NodeId, f32>,
+    pub wire_activity: BTreeMap<WireId, f32>,
+    pub sampler_playheads: BTreeMap<NodeId, Vec<usize>>,
+    pub audition_active: bool,
+}
+
+/// Top-level immutable frame snapshot consumed by `cadence-gui` (`WorkspaceView -> DisplayList -> wgpu`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceView {
+    pub theme: ThemeId,
+    pub mode_badge: &'static str,
+    pub status_banner: Option<String>,
+    pub show_key_hints: bool,
+    pub chrome: ChromeBarView,
+    pub ribbon: ScoreRibbonView,
+    pub cluster: ClusterGraphView,
+    pub drawer: Option<LeafDrawerView>,
     pub jam_hud: Option<JamHudView>,
-    pub lane_layer: Option<LaneLayerView>,
-    pub overlay: Option<OverlayView>,
+    pub radial: Option<RadialHaloView>,
+    pub sheet: Option<SheetView>,
 }
 
-/// Live floating Jam keyboard HUD drawer (rendered only while in Jam mode).
-#[derive(Clone, Debug)]
-pub struct JamHudView {
-    pub instrument_name: String,
-    pub octave: i8,
-    pub bank: usize,
-    pub bank_count: usize,
-    pub held_midi: Vec<u8>,
-    pub sections: Vec<(char, String, bool, bool)>,
-    pub lanes: Vec<(char, String, bool, bool, bool, bool)>,
-}
-
-/// Floating lane-layer HUD card shown after pressing `Alt+q..p` or Jam `q..p`.
-#[derive(Clone, Debug)]
-pub struct LaneLayerView {
-    pub lane_name: String,
-    pub lane_index: usize,
-    pub key_char: char,
-    pub overriding: bool,
-    pub launches: Vec<(usize, String, bool, bool)>,
-}
-
-/// Top transport bar, trail, mode/hints bar, and status line.
-#[derive(Clone, Debug)]
-pub struct ChromeView {
-    pub theme: cadence_core::config::ThemeId,
+/// Top status & transport chrome bar (`ChromeBarView`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChromeBarView {
     pub title: String,
+    pub revision: u64,
     pub dirty: bool,
-    pub audio_status: String,
-    pub audio_health: cadence_core::runtime::AudioHealth,
-    pub ready: bool,
-    pub follow_mode: FollowMode,
-    pub source_label: &'static str,
     pub playing: bool,
     pub bpm: f64,
-    pub time_signature: String,
-    pub song_step: u64,
-    pub song_step_smooth: Option<f64>,
-    pub bar: u64,
-    pub beat: u64,
-    pub substep: u64,
-    pub root_note: String,
-    pub scale_name: &'static str,
-    /// What every lane inherits from the song, such as `follows Harmony · swing 18%`.
-    pub song_context: Option<String>,
-    pub loop_label: String,
-    pub live_timing_label: String,
-    pub live_timing_cycle: bool,
-    pub live_edits_on_launch: bool,
-    pub override_count: usize,
-    pub pending_count: usize,
-    pub staged_count: Option<usize>,
-    pub end_rule_label: Option<&'static str>,
-    pub take_armed: bool,
-    pub take_recording: Option<usize>,
-    pub take_capped: bool,
-    pub recording_phase: cadence_core::runtime::CapturePhase,
-    pub recording_badge: Option<String>,
-    pub input_active: bool,
-    pub input_monitoring: bool,
-    pub input_peak: [f32; 2],
-    pub input_clipped: bool,
-    pub from_here: bool,
-    pub jam_active: bool,
-    pub midi_port: Option<String>,
-    pub midi_out_port: Option<String>,
-    pub midi_learning: bool,
-    pub midi_recording: bool,
-    pub midi_cc_last_recorded: Option<String>,
-    pub midi_last: Option<String>,
-    pub active_macro_count: usize,
-    pub active_macro_automated: usize,
-    /// How many driven parameters have a live value heard in place of their curve.
-    pub live_values: usize,
-    pub output_observed: bool,
-    pub show_dsp_cpu: bool,
-    pub show_compact_meter: bool,
-    pub peak_left: f32,
-    pub peak_right: f32,
+    pub meter: TimeSignature,
+    pub active_section_name: String,
+    pub active_pass_label: String,
+    pub cord_register: Option<String>,
+    pub yank_register: Option<String>,
+    pub any_solo: bool,
+    pub record_armed: bool,
+    pub vamp_enabled: bool,
+    pub follow_enabled: bool,
+    pub audition_node: Option<NodeId>,
+    pub midi_learn_badge: Option<String>,
+    pub cpu_load: Option<f32>,
+    pub master_peak: Option<[f32; 2]>,
     pub master_clipped: bool,
-    pub master_hot: bool,
-    pub mode_name: &'static str,
-    pub mode_kind: UiModeKind,
-    pub pending_key_count: Option<usize>,
-    pub chain: String,
-    pub search_line: Option<String>,
-    pub hints: Vec<(String, String)>,
-    pub status: String,
-    pub status_alert: bool,
-    pub trail: Vec<String>,
 }
 
-/// One visible deck placed in the workspace layout.
-#[derive(Clone, Debug)]
-pub struct DeckSlot {
-    pub spot: Spot,
-    pub kind: DeckKind,
-    pub shape: Shape,
-    pub pinned: bool,
-    pub focused: bool,
+/// One unrolled section block in [`ScoreRibbonView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RibbonSpanView {
+    pub section_id: NodeId,
+    pub name: String,
+    pub pass_label: Option<String>,
+    pub start_bar: u32,
+    pub bars: u16,
+    pub width_fraction: f32,
+    pub pickup_steps: i8,
+    pub has_loop_back: bool,
+    pub is_active: bool,
+    pub is_cued: bool,
+    pub is_vamped: bool,
+}
+
+/// Derived deterministic Score Ribbon across the top of the workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreRibbonView {
+    pub spans: Vec<RibbonSpanView>,
+    pub total_bars: u32,
+    pub total_steps: u64,
+    pub playhead_fraction: f32,
+    pub cued_section: Option<(NodeId, Option<u8>)>,
+    pub vamp_enabled: bool,
+}
+
+/// Compact read-only parameter summary chip rendered on a [`ClusterCardView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamChipView {
+    pub param_id: ParamId,
+    pub label: String,
+    pub value_text: String,
+    pub base_norm: f32,
+    pub effective_norm: f32,
+    pub modulated: bool,
+}
+
+/// Node or folded-group card inside [`ClusterGraphView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterCardView {
+    pub endpoint: ClusterEndpoint,
+    pub sector: Option<CompassDir>,
+    pub rect: LayoutRect,
     pub title: String,
-    pub view: DeckView,
+    pub kind_label: String,
+    pub domain: SignalKind,
+    pub muted: bool,
+    pub solo: bool,
+    pub group_badge: Option<String>,
+    pub is_hub: bool,
+    pub is_focused: bool,
+    pub is_active_context: bool,
+    pub flash_tag: Option<SafeTag>,
+    pub params: Vec<ParamChipView>,
+    pub activity: f32,
 }
 
-/// Semantic contents of one deck.
-#[derive(Clone, Debug)]
-pub enum DeckView {
-    Arrange(ArrangeDeckView),
-    Pattern(PatternDeckView),
-    Sample(SampleDeckView),
-    Bank(BankDeckView),
-    Mixer(MixerDeckView),
-    Take(TakeDeckView),
-    Graph(GraphDeckView),
-    Composition(CompositionDeckView),
-    Midi(MidiDeckView),
-    Macros(MacrosDeckView),
-    Instrument(InstrumentDeckView),
-    Effect(EffectDeckView),
-    Object(ObjectDeckView),
-    Output(OutputDeckView),
+/// Bezier `SmartWire` curve rendered across spacious `>= 100 px` corridors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SmartWireView {
+    pub wire_ids: Vec<WireId>,
+    pub primary_wire: WireId,
+    pub from: ClusterEndpoint,
+    pub to: ClusterEndpoint,
+    pub sector: CompassDir,
+    pub domain: SignalKind,
+    pub coercion: Option<PortCoercion>,
+    pub p0: [f32; 2],
+    pub ctrl1: [f32; 2],
+    pub ctrl2: [f32; 2],
+    pub p3: [f32; 2],
+    pub midpoint: [f32; 2],
+    pub corridor_px: f32,
+    pub modifier_pill: Option<String>,
+    pub muted: bool,
+    pub is_focused: bool,
+    pub pulse: f32,
 }
 
-pub(crate) fn output_observed(snapshot: &AudioSnapshot) -> bool {
-    snapshot.sample_rate != 0
-        || !snapshot.waveform.is_empty()
-        || !snapshot.channel_meters.is_empty()
+/// Ghost sector attachment slot (`a` + `h/j/k/l`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GhostSlotView {
+    pub dir: CompassDir,
+    pub rect: LayoutRect,
+    pub label: String,
+    pub armed: bool,
 }
 
-pub(crate) fn format_db(peak: f32) -> String {
-    cadence_core::dsp::format_db_value(peak)
+/// Primary Compass Cluster canvas view (`ClusterGraphView`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterGraphView {
+    pub hub: ClusterCardView,
+    pub north: Vec<ClusterCardView>,
+    pub west: Vec<ClusterCardView>,
+    pub east: Vec<ClusterCardView>,
+    pub south: Vec<ClusterCardView>,
+    pub wires: Vec<SmartWireView>,
+    pub ghosts: Vec<GhostSlotView>,
+    pub drawer_has_focus: bool,
 }
 
-pub(crate) fn loop_label(
-    region: Option<(u32, u32)>,
-    end_rule: EndRule,
-    bar_map: &cadence_core::material::BarMap,
-) -> String {
-    match region {
-        None => match end_rule {
-            EndRule::Loop => "loop song".into(),
-            EndRule::Stop | EndRule::Continue => "no loop".into(),
-        },
-        Some((start_step, end_step)) => {
-            let start_span = bar_map.bar_at_step(u64::from(start_step));
-            let end_bar = bar_map.bars_covering(u64::from(end_step));
-            let aligned_start = u64::from(start_step) == start_span.start_step;
-            let aligned_end = u64::from(end_step) == bar_map.bar_start(end_bar);
-            if aligned_start && aligned_end && end_bar > start_span.bar {
-                format!("loop B{:02}–{:02}", start_span.bar + 1, end_bar)
-            } else {
-                format!("loop s{}–{}", start_step + 1, end_step)
-            }
-        }
-    }
+/// Note cell inside `PianoRollView`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteCellView {
+    pub step: u16,
+    pub micro: i8,
+    pub midi_pitch: u8,
+    pub pitch: PitchSpec,
+    pub gate: f32,
+    pub velocity: f32,
+    pub probability: f32,
+    pub ratchet: u8,
+    pub slide: bool,
 }
 
-impl App {
-    /// Build a complete, frontend-neutral semantic snapshot of the current frame.
-    pub fn frame_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> FrameView {
-        let chrome = self.build_chrome_view(snapshot, audio_status);
-        let layout = self.layout();
-        let focused_spot = layout.focus();
-        let mut decks = Vec::new();
-        for spot in layout.visible() {
-            let Some(deck) = layout.deck(spot) else {
-                continue;
-            };
-            let focused = spot == focused_spot;
-            let pinned = layout.is_pinned(spot);
-            let title = self.deck_label(deck);
-            let view = self.build_deck_view(deck, focused, snapshot);
-            decks.push(DeckSlot {
-                spot,
-                kind: deck.kind,
-                shape: deck.kind.shape(),
-                pinned,
-                focused,
-                title,
-                view,
-            });
-        }
-        let jam_hud = self.is_jam().then(|| self.build_jam_hud());
-        let lane_layer = self.build_lane_layer_hud();
-        let overlay = self.build_overlay_view();
-        FrameView {
-            chrome,
-            zoomed: layout.zoomed(),
-            focused: focused_spot,
-            decks,
-            jam_hud,
-            lane_layer,
-            overlay,
-        }
-    }
+/// Step × pitch Piano Roll drawer view (`Notes` & `Euclidean`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PianoRollView {
+    pub node_id: NodeId,
+    pub title: String,
+    pub length_steps: u16,
+    pub step_div: u8,
+    pub cursor_step: u16,
+    pub cursor_midi: u8,
+    pub notes: Vec<NoteCellView>,
+    pub ghost_steps: Vec<(u16, NodeId)>,
+    pub playhead_step: Option<f32>,
+}
 
-    /// Total Jam banks needed to address all lanes (`q..p`) and sections (`1..0`) in groups of 10.
-    pub(crate) fn jam_bank_count(&self) -> usize {
-        let project = self.project();
-        let lanes = project.lanes.len().div_ceil(LANE_KEYS.len());
-        let sections = project.sections.len().div_ceil(SECTION_KEYS.len());
-        lanes.max(sections).max(1)
-    }
+/// One generator row in `EnsembleStaveView`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaveLaneView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub length_steps: u16,
+    pub active_steps: Vec<u16>,
+    pub selected: bool,
+}
 
-    fn build_jam_hud(&self) -> JamHudView {
-        let project = self.project();
-        let bank_count = self.jam_bank_count();
-        let bank = self.clamped_bank();
-        let heard_section = self.section_heard_at(self.song_step_heard());
-        let queued_section = self
-            .live
-            .pending
-            .iter()
-            .find_map(|p| match p.change {
-                Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            })
-            .and_then(|start| self.section_starting_at(start));
-        let sections = self
-            .effective_bank_sections()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let s = project.section(id)?;
-                Some((
-                    SECTION_KEYS[i],
-                    s.name.clone(),
-                    heard_section == Some(id),
-                    queued_section == Some(id),
-                ))
-            })
-            .collect();
-        let focused = self.focused_lane();
-        let lanes = self
-            .play_bank_lanes()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let lane = self.lane(id)?;
-                Some((
-                    LANE_KEYS[i],
-                    lane.name.clone(),
-                    focused == Some(id),
-                    self.live.lane_state(id).is_some(),
-                    self.flags().lane_muted(id),
-                    self.flags().lane_solo(id),
-                ))
-            })
-            .collect();
-        let instrument_name = self
-            .jam_instrument()
-            .and_then(|id| self.instrument(id))
-            .map_or_else(|| "Preview Rack".into(), |i| i.name.clone());
-        JamHudView {
-            instrument_name,
-            octave: self.note_octave(),
-            bank,
-            bank_count,
-            held_midi: self.held_midi_notes(),
-            sections,
-            lanes,
-        }
-    }
+/// Section-level synchronized multi-generator Ensemble Phrase Stave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnsembleStaveView {
+    pub section_id: NodeId,
+    pub section_name: String,
+    pub cursor_step: u16,
+    pub cursor_lane: usize,
+    pub lanes: Vec<StaveLaneView>,
+}
 
-    fn build_lane_layer_hud(&self) -> Option<LaneLayerView> {
-        let lane_id = self.lane_layer()?;
-        let lane = self.lane(lane_id)?;
-        let bank_lanes = self.play_bank_lanes();
-        let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
-        let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self.live.lane_state(lane_id).map(|s| s.entry.node);
-        let heard = self.song_step_heard();
-        let arranged = self
-            .project()
-            .sheets()
-            .at(lane_id, heard)
-            .and_then(|played| played.as_play())
-            .map(|p| p.node);
-        let parts = lane
-            .launch
-            .iter()
-            .enumerate()
-            .take(9)
-            .map(|(i, entry)| {
-                let name = self
-                    .node(entry.node)
-                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
-                let is_ov = active_ov == Some(entry.node);
-                let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
-                (i + 1, name, is_active, is_ov)
-            })
-            .collect();
-        Some(LaneLayerView {
-            lane_name: lane.name.clone(),
-            lane_index,
-            key_char,
-            overriding: active_ov.is_some(),
-            launches: parts,
-        })
-    }
+/// Breakpoint handle in `CurveDrawerView`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurvePointView {
+    pub index: usize,
+    pub step_pos: f32,
+    pub value: f32,
+    pub shape: SegmentShape,
+    pub selected: bool,
+}
 
-    fn build_chrome_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> ChromeView {
-        let source_label = match self.audition() {
-            Some(aud) if aud.solo => "PATTERN AUDITION",
-            Some(_) if self.playing_loop().is_some() => "LOOP · AUDITION",
-            Some(_) => "SONG · AUDITION",
-            None if self.playing_loop().is_some() => "LOOP",
-            None => "SONG",
-        };
-        let song_step = if self.is_solo_auditioning() {
-            snapshot.absolute_step
-        } else {
-            self.song_position(self.observed_transport_step(snapshot))
-        };
-        let song_step_smooth = self.song_position_smooth(snapshot);
-        let bar_map = self.project().bar_map();
-        let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
-            loop_label(Some((0, aud.length as u32)), self.end_rule(), &bar_map)
-        } else {
-            loop_label(self.playing_loop(), self.end_rule(), &bar_map)
-        };
-        let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
-        let master_meter = snapshot.channel_meter(ChannelRef::Master);
-        let master_clipped = master_meter.is_some_and(|m| m.clipped);
-        let master_hot = master_meter.is_some_and(|m| m.hot);
-        let status = if !self.ready() {
-            format!("REQUIRED SAMPLE UNAVAILABLE · {}", self.status)
-        } else {
-            self.status.clone()
-        };
-        let timing = self.project().timing;
-        let live_timing_label = timing.launch.label(self.project());
-        let live_timing_cycle = matches!(
-            timing.launch,
-            cadence_core::material::Boundary::Cycle { .. }
-        );
-        let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
-        let inp = snapshot.input;
-        let rec_phase = if self.recording.phase != cadence_core::runtime::CapturePhase::Idle {
-            self.recording.phase
-        } else {
-            inp.capture_phase
-        };
-        let recording_badge = match rec_phase {
-            cadence_core::runtime::CapturePhase::Idle => None,
-            cadence_core::runtime::CapturePhase::Armed => {
-                if let Some(req) = &self.recording.active_request {
-                    let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
-                    if req.mode == crate::recording::RecordingMode::CountIn {
-                        Some(format!("○ ARM · count-in → B{bar:02}"))
-                    } else {
-                        Some(format!("○ ARM · B{bar:02}"))
-                    }
-                } else {
-                    Some("○ ARM".into())
-                }
-            }
-            cadence_core::runtime::CapturePhase::Recording => {
-                let sr = inp
-                    .sample_rate
-                    .max(self.recording.input_sample_rate)
-                    .max(snapshot.sample_rate)
-                    .max(48_000);
-                let frames = self.recording.captured_frames.max(inp.captured_frames);
-                let secs = frames as f32 / sr as f32;
-                if let Some(req) = &self.recording.active_request {
-                    if let Some(end) = req.punch_out_abs_step {
-                        let bar_map = self.project().bar_map();
-                        let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
-                        let end_bar = bar_map.bars_covering(end);
-                        let total_bars = end_bar.saturating_sub(start_bar).max(1);
-                        let cur_bar = bar_map.bar_at_step(snapshot.absolute_step).bar;
-                        let done_bars = (cur_bar.saturating_sub(start_bar) + 1).min(total_bars);
-                        Some(format!("● REC {done_bars}/{total_bars}B · {secs:.1}s"))
-                    } else {
-                        Some(format!("● REC · {secs:.1}s"))
-                    }
-                } else {
-                    Some(format!("● REC · {secs:.1}s"))
-                }
-            }
-            cadence_core::runtime::CapturePhase::Finishing => Some("● REC · saving…".into()),
-        };
+/// Breakpoint & analytical `cadence_core::dsp::*` transfer curve drawer view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveDrawerView {
+    pub node_id: NodeId,
+    pub title: String,
+    pub curve_samples: Vec<[f32; 2]>,
+    pub points: Vec<CurvePointView>,
+    pub selected_point: usize,
+}
 
-        // The key and meter shown are those at the playhead: a section may set its own.
-        let (key_root, key_scale) = self.project().key_at(song_step);
-        let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
-        ChromeView {
-            theme: self.config.theme,
-            title: self.project().title.clone(),
-            dirty: self.dirty(),
-            audio_status: audio_status.into(),
-            audio_health: snapshot.health,
-            ready: self.ready(),
-            follow_mode: self.follow_mode(),
-            source_label,
-            playing: snapshot.playing,
-            bpm: self.project().tempo_at(song_step, self.live.live_values()),
-            time_signature: self.project().time_signature_at(song_step).label(),
-            song_step,
-            song_step_smooth,
-            bar: bar as u64,
-            beat: beat as u64,
-            substep: substep as u64,
-            root_note: note_name(key_root),
-            scale_name: scale_label(key_scale),
-            song_context: self.song_context_label(song_step),
-            loop_label: loop_text,
-            live_timing_label,
-            live_timing_cycle,
-            live_edits_on_launch,
-            override_count: self.live.active().len(),
-            pending_count: self.live.pending.len(),
-            staged_count: self.staging().map(<[_]>::len),
-            end_rule_label,
-            take_armed: self.takes.armed,
-            take_recording: self.take_recording().map(|(_, n)| n),
-            take_capped: self.take_capped(),
-            recording_phase: rec_phase,
-            recording_badge,
-            input_active: inp.status == cadence_core::runtime::AudioInputStatus::Running,
-            input_monitoring: inp.monitoring,
-            input_peak: inp.peak,
-            input_clipped: inp.clipped,
-            from_here: self.from_here,
-            jam_active: self.is_jam(),
-            midi_port: self.midi.port.clone(),
-            midi_out_port: self.midi.out_port.clone(),
-            midi_learning: self.midi.learn.is_some(),
-            midi_recording: self.midi.record,
-            midi_cc_last_recorded: self.midi_cc_last_recorded().map(str::to_owned),
-            midi_last: self.midi.last.clone(),
-            active_macro_count: self.project().macros.len(),
-            active_macro_automated: self
-                .project()
-                .macros
-                .iter()
-                .filter(|mc| {
-                    self.project()
-                        .is_driven(cadence_core::params::ParamAddress::Macro { index: mc.index })
-                })
-                .count(),
-            live_values: self.live.live_values().len(),
-            output_observed: output_observed(snapshot),
-            show_dsp_cpu: self.config.show_top_bar_cpu,
-            show_compact_meter: match self.config.top_bar_meter {
-                cadence_core::config::TopBarMeterMode::Auto => !self.view_state.monitor_visible,
-                cadence_core::config::TopBarMeterMode::Always => true,
-                cadence_core::config::TopBarMeterMode::Off => false,
-            },
-            peak_left: snapshot.peak_left,
-            peak_right: snapshot.peak_right,
-            master_clipped,
-            master_hot,
-            mode_name: self.mode_name(),
-            mode_kind: self.ui_mode_kind(),
-            pending_key_count: self.pending_count(),
-            chain: self.chain(),
-            search_line: self.search_line().map(str::to_owned),
-            hints: if self.view_state.tips {
-                self.hints()
-            } else {
-                Vec::new()
-            },
-            status,
-            status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
-            trail: self.trail(),
-        }
-    }
+/// Slice marker inside `WaveformDrawerView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SliceMarkerView {
+    pub index: usize,
+    pub frame: usize,
+    pub label: Option<String>,
+    pub selected: bool,
+}
 
-    fn build_deck_view(&self, deck: &Deck, focused: bool, snapshot: &AudioSnapshot) -> DeckView {
-        match deck.kind {
-            DeckKind::Arrange => DeckView::Arrange(self.build_arrange_view(focused, snapshot)),
-            DeckKind::Pattern => {
-                let node_id = match deck.target {
-                    Target::Node(id) => Some(id),
-                    _ => self.selected_node,
-                };
-                let (scope, cursor, source_cursor) = if focused {
-                    (self.scope, self.cursor, self.source_cursor)
-                } else {
-                    (
-                        deck.state
-                            .local
-                            .map_or(EditScope::Definition, EditScope::Placement),
-                        deck.state.cursor,
-                        deck.state.source_cursor,
-                    )
-                };
-                DeckView::Pattern(self.build_pattern_view(
-                    pattern::PatternViewTarget {
-                        node_id,
-                        scope,
-                        cursor,
-                        source_cursor,
-                        focused,
-                    },
-                    snapshot,
-                ))
-            }
-            DeckKind::Sample => {
-                let (instrument, zone, module) = match deck.target {
-                    Target::Sample {
-                        instrument,
-                        zone,
-                        module,
-                    } => (instrument, zone, module),
-                    _ => self.resolve_sample_deck_target().unwrap_or((0, 0, 0)),
-                };
-                DeckView::Sample(self.build_sample_deck_view(instrument, zone, module, snapshot))
-            }
-            DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
-            DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
-            DeckKind::Take => DeckView::Take(self.build_take_view()),
-            DeckKind::Graph => match self.view_state.graph_mode {
-                crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(snapshot)),
-                crate::GraphMode::Composition => {
-                    DeckView::Composition(self.build_composition_view())
-                }
-            },
-            DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
-            DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
-            DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
-            DeckKind::Instrument => {
-                let id = match deck.target {
-                    Target::Instrument(id) => id,
-                    _ => self.selected_instrument.unwrap_or(0),
-                };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Instrument(self.build_instrument_view(id, cursor, snapshot))
-            }
-            DeckKind::Effect => {
-                let id = match deck.target {
-                    Target::Effect(id) => id,
-                    _ => match self.detail {
-                        Detail::Effect(id) => id,
-                        _ => 0,
-                    },
-                };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
-            }
-            DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
-                let detail = match deck.target {
-                    Target::Placement(id) => Detail::Placement(id),
-                    Target::Lane(id) => Detail::Lane(id),
-                    Target::Channel(ch) => Detail::Channel(ch),
-                    _ => self.detail,
-                };
-                let cursor = if focused {
-                    self.control_cursor
-                } else {
-                    deck.state.control_cursor
-                };
-                DeckView::Object(self.build_object_view(deck.kind, detail, cursor, snapshot))
-            }
-        }
-    }
+/// `Sampler` stereo waveform & slice editor drawer view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveformDrawerView {
+    pub node_id: NodeId,
+    pub title: String,
+    pub sample_label: Option<String>,
+    pub total_frames: usize,
+    pub view_start: usize,
+    pub view_end: usize,
+    pub peaks: Vec<(f32, f32)>,
+    pub sample_start: usize,
+    pub sample_end: usize,
+    pub loop_mode: SampleLoopMode,
+    pub loop_start: usize,
+    pub loop_end: usize,
+    pub root_midi: u8,
+    pub slices: Vec<SliceMarkerView>,
+    pub playheads: Vec<usize>,
+}
+
+/// One console bus strip inside `ConsoleStripView`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusStripView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub role: BusRole,
+    pub gain_norm: f32,
+    pub gain_label: String,
+    pub pan_norm: f32,
+    pub width_norm: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub selected: bool,
+    pub input_peak: [f32; 2],
+    pub output_peak: [f32; 2],
+    pub peak_hold: [f32; 2],
+    pub hot: bool,
+    pub clipped: bool,
+    pub gr_db: f32,
+    pub gr_hold_db: f32,
+}
+
+/// Horizontal Console Meter/Fader Strip drawer view (`g -> b`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConsoleStripView {
+    pub strips: Vec<BusStripView>,
+    pub selected_bus: usize,
+}
+
+/// Docked in-context Leaf Drawer (`LeafDrawerView`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LeafDrawerView {
+    PianoRoll(PianoRollView),
+    EnsembleStave(EnsembleStaveView),
+    Curve(CurveDrawerView),
+    Waveform(WaveformDrawerView),
+    ConsoleStrip(ConsoleStripView),
+}
+
+/// Translucent bottom Jam Performance Overlay (`JamHudView`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JamHudView {
+    pub target_node: Option<NodeId>,
+    pub target_name: String,
+    pub octave: i8,
+    pub base_velocity: f32,
+    pub accent_latch: bool,
+    pub chord_latch: ChordVoicing,
+    pub scale_label: String,
+    pub held_midi_notes: Vec<u8>,
+    pub record_armed: bool,
+}
+
+/// One petal rendered on [`RadialHaloView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialPetalView {
+    pub tag: String,
+    pub label: String,
+    pub value_label: Option<String>,
+    pub norm: Option<f32>,
+    pub effective_norm: Option<f32>,
+    pub is_sculpt: bool,
+    pub is_selected: bool,
+}
+
+/// `{h, j, k, l}`-free Radial Halo overlay (`RadialHaloView`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadialHaloView {
+    pub title: String,
+    pub anchor: [f32; 2],
+    pub petals: Vec<RadialPetalView>,
+    pub selected: usize,
+    pub value_input: Option<String>,
+}
+
+/// Interactive row widget projection inside `SheetBodyView::TaggedForm`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormControlView {
+    Toggle(bool),
+    SegmentedChoice {
+        options: Vec<String>,
+        selected: usize,
+    },
+    ContinuousBar {
+        norm: f32,
+        default_norm: f32,
+    },
+    PopupList {
+        options: Vec<String>,
+        selected: usize,
+    },
+    TextPath {
+        text: String,
+        editing: bool,
+    },
+    Trigger {
+        action_label: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormRowView {
+    pub tag: SafeTag,
+    pub label: String,
+    pub value_label: String,
+    pub control: FormControlView,
+    pub focused: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterItemView {
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetBodyView {
+    TaggedForm {
+        rows: Vec<FormRowView>,
+        focused_row: usize,
+        inline_edit: Option<String>,
+    },
+    FilterList {
+        query: String,
+        scope_tabs: Vec<String>,
+        active_scope: usize,
+        items: Vec<FilterItemView>,
+        selected: usize,
+        auto_audition: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplePreviewCard {
+    pub name: String,
+    pub peaks: Vec<(f32, f32)>,
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub frames: usize,
+    pub root_midi: u8,
+    pub loop_mode: SampleLoopMode,
+    pub slice_count: usize,
+    pub auto_audition: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubgraphPreviewCard {
+    pub name: String,
+    pub category: String,
+    pub node_labels: Vec<String>,
+    pub wire_count: usize,
+    pub group_count: usize,
+    pub macro_pins: Vec<(SafeTag, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioDiagCard {
+    pub out_peak: [f32; 2],
+    pub in_peak: [f32; 2],
+    pub callback_ms: Option<f32>,
+    pub round_trip_ms: Option<f32>,
+    pub xruns: u64,
+    pub status_label: String,
+    pub input_status_label: String,
+    pub format_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiMonitorCard {
+    pub profile: String,
+    pub in_port: Option<String>,
+    pub out_port: Option<String>,
+    pub encoder_mode: String,
+    pub pickup: bool,
+    pub recent_events: Vec<String>,
+    pub bindings: Vec<(u64, String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemePreviewCard {
+    pub theme: ThemeId,
+    pub show_cpu: bool,
+    pub top_bar_meter: TopBarMeterMode,
+    pub default_bpm: f64,
+    pub default_scale: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpDocCard {
+    pub chord: String,
+    pub scope: String,
+    pub summary: String,
+}
+
+/// Right diagnostic & context preview pane (`45%` width) of [`SheetView`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetPreviewView {
+    Waveform(SamplePreviewCard),
+    SubgraphCard(SubgraphPreviewCard),
+    AudioDiag(AudioDiagCard),
+    MidiMonitor(MidiMonitorCard),
+    ThemePreview(ThemePreviewCard),
+    HelpDoc(HelpDocCard),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetTabView {
+    pub index: usize,
+    pub label: String,
+    pub active: bool,
+}
+
+/// Composable Dual-Pane Floating `Sheet` view (`SheetView`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetView {
+    pub group_id: Option<GroupId>,
+    pub title: String,
+    pub tabs: Vec<SheetTabView>,
+    pub body: SheetBodyView,
+    pub preview: SheetPreviewView,
 }
