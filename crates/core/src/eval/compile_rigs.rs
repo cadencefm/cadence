@@ -369,7 +369,6 @@ fn build_group_instrument(
         tune_semitones: 0.0,
         cutoff_hz: 20_000.0,
         resonance: 0.0,
-        panel_pins: Vec::new(),
     };
     let mut inst = ScoreInstrument {
         id: inst_id,
@@ -473,7 +472,6 @@ fn build_continuous_instrument(
         tune_semitones: 0.0,
         cutoff_hz: 20_000.0,
         resonance: 0.0,
-        panel_pins: Vec::new(),
     };
     let inst = ScoreInstrument {
         id: inst_id,

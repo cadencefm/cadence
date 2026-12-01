@@ -14,7 +14,7 @@ use std::path::PathBuf;
 struct ObservedAppSnapshot {
     revision: u64,
     project: Project,
-    cued_section: Option<NodeId>,
+    cued_section: Option<(NodeId, Option<u8>)>,
     vamp: bool,
     live_values: BTreeMap<ParamTarget, f32>,
 }
@@ -24,7 +24,7 @@ impl ObservedAppSnapshot {
         Self {
             revision: app.revision(),
             project: app.project().clone(),
-            cued_section: app.transport.cued_section.map(|(s, _)| s),
+            cued_section: app.transport.cued_section,
             vamp: app.transport.vamp,
             live_values: app.live_values.clone(),
         }
@@ -115,9 +115,12 @@ impl HostTakeRecorder {
             }
         }
 
-        let cur_cue = app.transport.cued_section.map(|(s, _)| s);
-        if cur_cue != prev.cued_section {
-            changes.push(("cue_section", TakeChange::CueSection { section: cur_cue }));
+        if app.transport.cued_section != prev.cued_section {
+            let (section, pass) = match app.transport.cued_section {
+                Some((s, p)) => (Some(s), p),
+                None => (None, None),
+            };
+            changes.push(("cue_section", TakeChange::CueSection { section, pass }));
         }
         if app.transport.vamp != prev.vamp {
             changes.push((
@@ -290,7 +293,7 @@ pub fn replay_take_into_app(
         }
     }
     if let Some(cued) = final_state.cued_section {
-        app.transport.cued_section = Some((cued, None));
+        app.transport.cued_section = Some((cued, final_state.cued_pass));
     }
     app.transport.vamp = final_state.vamp;
     app.transport.step = take.end_step;
@@ -336,6 +339,14 @@ mod tests {
         app.apply(Action::SetVamp { enabled: true }).unwrap();
         rec.observe(&mut app, 12);
 
+        let start_sec = app.project().start_section;
+        app.apply(Action::CueSection {
+            section: Some(start_sec),
+            pass: Some(2),
+        })
+        .unwrap();
+        rec.observe(&mut app, 14);
+
         app.apply(Action::SetNodeMute {
             node: mac,
             muted: true,
@@ -351,7 +362,7 @@ mod tests {
         rec.observe(&mut app, 20);
 
         let sealed = rec.seal_all(32).unwrap().expect("non-empty take");
-        assert_eq!(sealed.events.len(), 4);
+        assert_eq!(sealed.events.len(), 5);
         assert!(matches!(
             sealed.events[0].change,
             TakeChange::LiveValue {
@@ -365,13 +376,20 @@ mod tests {
         ));
         assert!(matches!(
             sealed.events[2].change,
+            TakeChange::CueSection {
+                section: Some(sec),
+                pass: Some(2),
+            } if sec == start_sec
+        ));
+        assert!(matches!(
+            sealed.events[3].change,
             TakeChange::NodeMute {
                 node,
                 muted: true
             } if node == mac
         ));
         assert!(matches!(
-            sealed.events[3].change,
+            sealed.events[4].change,
             TakeChange::RecordedNote { node, .. } if node == notes
         ));
 
@@ -380,6 +398,7 @@ mod tests {
         let replayed =
             replay_take_into_app(&parsed, UserConfig::default(), Arc::new(CoreHostIo)).unwrap();
         assert!(replayed.transport.vamp);
+        assert_eq!(replayed.transport.cued_section, Some((start_sec, Some(2))));
         assert_eq!(replayed.live_values.get(&target), Some(&0.75));
         assert!(replayed.project().graph.node(mac).unwrap().muted);
     }

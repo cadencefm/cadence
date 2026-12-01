@@ -5,7 +5,6 @@ use cadence::host;
 use cadence_app::{Action, App, CoreHostIo};
 use cadence_core::{
     config::{ThemeId, UserConfig},
-    follow::FollowMode,
     graph::{save_project, NodeBody},
     take::Take,
 };
@@ -299,11 +298,7 @@ fn run() -> Result<()> {
     }
     app.doc
         .mark_saved(app.doc.project_path().map(Path::to_path_buf));
-    app.transport.follow = if args.no_follow {
-        false
-    } else {
-        user_config.default_follow != FollowMode::Off
-    };
+    app.transport.follow = !args.no_follow && user_config.default_follow;
 
     if let Some(status) = import_status {
         app.status = Some(status);

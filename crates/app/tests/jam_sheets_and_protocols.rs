@@ -1030,3 +1030,205 @@ fn build_minimal_rbs_42() -> Vec<u8> {
         ],
     )
 }
+
+#[test]
+fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
+    use cadence_app::view::RadialAnchor;
+    use cadence_app::SubgraphRef;
+    use cadence_core::graph::{
+        GroupScope, KitZoneSpec, NoteSpan, NotesSpec, ProjectGraph, SubgraphPreset,
+    };
+    use cadence_core::rack::{EnvModule, NoiseModule, VcaModule};
+    use std::collections::BTreeSet;
+
+    // 1. Build a 3-zone Kit preset (`Kick`: VCO -> VCA + Env, `Snare`: Noise -> VCA + Env,
+    //    `Hat`: Noise -> VCA + Env) where `exit_port` only names Zone 1's VCA.
+    let mut g = ProjectGraph::new();
+    let k_vco = g
+        .insert_node("KickVco", NodeBody::Vco(VcoModule::default()))
+        .unwrap();
+    let k_env = g
+        .insert_node("KickEnv", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let k_vca = g
+        .insert_node("KickVca", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    g.connect_wire(
+        (k_vco, OutPort::Out),
+        (k_vca, InPort::AudioIn),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+    g.connect_wire(
+        (k_env, OutPort::Out),
+        (k_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+
+    let s_ns = g
+        .insert_node("SnareNoise", NodeBody::Noise(NoiseModule::default()))
+        .unwrap();
+    let s_env = g
+        .insert_node("SnareEnv", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let s_vca = g
+        .insert_node("SnareVca", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    g.connect_wire(
+        (s_ns, OutPort::Out),
+        (s_vca, InPort::AudioIn),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+    g.connect_wire(
+        (s_env, OutPort::Out),
+        (s_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+
+    let h_ns = g
+        .insert_node("HatNoise", NodeBody::Noise(NoiseModule::default()))
+        .unwrap();
+    let h_env = g
+        .insert_node("HatEnv", NodeBody::Env(EnvModule::default()))
+        .unwrap();
+    let h_vca = g
+        .insert_node("HatVca", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    g.connect_wire(
+        (h_ns, OutPort::Out),
+        (h_vca, InPort::AudioIn),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+    g.connect_wire(
+        (h_env, OutPort::Out),
+        (h_vca, InPort::Cv),
+        WirePayload::signal_default(),
+    )
+    .unwrap();
+
+    let z1 = BTreeSet::from([k_vco, k_env, k_vca]);
+    let z2 = BTreeSet::from([s_ns, s_env, s_vca]);
+    let z3 = BTreeSet::from([h_ns, h_env, h_vca]);
+    let mut members = BTreeSet::new();
+    members.extend(&z1);
+    members.extend(&z2);
+    members.extend(&z3);
+    g.create_group(
+        "TriKit",
+        GroupScope::Kit {
+            zones: vec![
+                KitZoneSpec::single_pad("BD", 36, z1),
+                KitZoneSpec::single_pad("SD", 38, z2),
+                KitZoneSpec::single_pad("CH", 42, z3),
+            ],
+        },
+        members.clone(),
+    )
+    .unwrap();
+    let mut preset = SubgraphPreset::extract(&g, "TriKit", Some("Kit".into()), &members).unwrap();
+    preset.exit_port = Some((k_vca, OutPort::Out));
+    preset.validate().unwrap();
+
+    // 2. Round-trip `Action::InsertPreset` through `serde_json::from_str` (internally tagged
+    //    `#[serde(tag = "op")]` buffering over `BTreeMap<NodeId/WireId/GroupId, _>`!).
+    let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+    let master = app.project().graph.master_bus_id().unwrap();
+    let raw_action = Action::InsertPreset {
+        preset,
+        attach_to: Some((master, InPort::AudioIn)),
+    };
+    let encoded = serde_json::to_string(&raw_action).unwrap();
+    let decoded: Action = serde_json::from_str(&encoded)
+        .expect("Action::InsertPreset must deserialize cleanly via serde_json::from_str");
+
+    // 3. Apply `InsertPreset` -> `created_group` is populated AND all 3 kit zone terminal VCAs
+    //    are wired to `(master, InPort::AudioIn)`.
+    let out = app.apply(decoded).unwrap();
+    let inserted_gid = out
+        .created_group
+        .expect("InsertPreset on a grouped preset must populate created_group");
+    let master_audio_wires: Vec<_> = app
+        .project()
+        .graph
+        .wires()
+        .values()
+        .filter(|w| w.to == (master, InPort::AudioIn))
+        .collect();
+    assert_eq!(
+        master_audio_wires.len(),
+        3,
+        "all 3 Kit zone terminal VCAs must be wired to attach_to, got {}",
+        master_audio_wires.len()
+    );
+
+    // `CloneSubgraph` on that Kit group also populates `created_group` and wires all 3 cloned pads!
+    let clone_out = app
+        .apply(Action::CloneSubgraph {
+            source: SubgraphRef::Group {
+                group: inserted_gid,
+            },
+            attach_to: Some((master, InPort::AudioIn)),
+        })
+        .unwrap();
+    assert!(clone_out.created_group.is_some());
+    assert_ne!(clone_out.created_group, Some(inserted_gid));
+    let master_audio_after_clone = app
+        .project()
+        .graph
+        .wires()
+        .values()
+        .filter(|w| w.to == (master, InPort::AudioIn))
+        .count();
+    assert_eq!(master_audio_after_clone, 6);
+
+    // 4. Note Radial inside Piano Roll uses `RadialAnchor::Drawer` and formats Octave as `"oct"`.
+    let notes_out = app
+        .apply(Action::CreateNode {
+            name: "Seq".into(),
+            body: NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![NoteSpan::new(0, PitchSpec::degree(1))],
+            }),
+            group: None,
+        })
+        .unwrap();
+    let seq_id = notes_out.created_node.unwrap();
+    app.commit_center(seq_id);
+    // Open Leaf Drawer (`Enter` on hub) and open Note Sculpt radial (`e`).
+    press_steps(&mut app, &["Enter", "e"]);
+    let view = app.workspace_view(&AudioTelemetry::default());
+    let halo = view.radial.expect("Note Sculpt radial open");
+    assert_eq!(halo.anchor, RadialAnchor::Drawer);
+    let oct_petal = halo
+        .petals
+        .iter()
+        .find(|p| p.label == "Octave")
+        .expect("Octave petal");
+    let oct_label = oct_petal.value_label.as_deref().unwrap_or("");
+    assert!(
+        oct_label.contains("oct") && !oct_label.contains("st"),
+        "Note Radial Octave petal must format in octaves ('oct'), got {oct_label:?}"
+    );
+    press_steps(&mut app, &["Esc"]);
+
+    // 5. Interactive `:w` on an unsaved project emits `HostCommand::PromptSaveProject`.
+    let save_seq = KeySequence::from_steps([
+        KeyStep::stroke(":"),
+        KeyStep::text(":w"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    let save_out = app.handle_key_sequence(&save_seq);
+    assert!(
+        save_out
+            .commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::PromptSaveProject)),
+        "interactive :w on unsaved project must emit HostCommand::PromptSaveProject"
+    );
+}

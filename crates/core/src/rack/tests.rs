@@ -1,9 +1,7 @@
 use super::*;
-use crate::params::InstrumentParam;
 
 #[test]
 fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
-    // FilterMode: serde JSON matches slug(), and both "low_pass_6" and "low_pass6" parse cleanly.
     for (i, &mode) in FilterMode::ALL.iter().enumerate() {
         assert_eq!(mode.to_index(), i);
         assert_eq!(FilterMode::from_index(i), mode);
@@ -64,16 +62,13 @@ fn shared_enums_roundtrip_serde_slug_label_and_parse_aliases() {
 }
 
 #[test]
-fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
+fn all_templates_validate_compile_and_roundtrip_json() {
     let racks = [
         ("default_synth", RackPatch::default_synth()),
         ("default_sampler", RackPatch::default_sampler()),
         ("default_kit", RackPatch::default_kit()),
         ("blank_modular", RackPatch::blank_modular()),
         ("acid_303", RackPatch::acid_303()),
-        ("demo_lead", RackPatch::demo_lead()),
-        ("demo_bass", RackPatch::demo_bass()),
-        ("demo_kick", RackPatch::demo_kick()),
     ];
     for (name, rack) in racks {
         rack.validate()
@@ -100,20 +95,7 @@ fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
         }
     }
 
-    // Check lifetime_envs specifically on default_synth (1 amp env) and demo_kick (2 parallel amp envs).
     let synth = RackPatch::default_synth();
-    assert_eq!(
-        synth
-            .panel_pins
-            .iter()
-            .map(|p| p.label.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "Cutoff", "Res", "Env Mod", "Drive", "Attack", "Decay", "Sustain", "Release", "Pan",
-            "Wave",
-        ],
-        "default_synth Quick Panel must put Cutoff first and continuous controls ahead of discrete Wave"
-    );
     let g_synth = compile_zone_graph(&synth.zones[0]).unwrap();
     assert_eq!(g_synth.lifetime_envs.len(), 1);
     assert_eq!(
@@ -122,12 +104,44 @@ fn all_templates_and_demo_racks_validate_compile_and_roundtrip_json() {
         "only Amp Env (#4) gates default_synth lifetime, not Filter Env (#5)"
     );
 
-    let kick = RackPatch::demo_kick();
-    let g_kick = compile_zone_graph(&kick.zones[0]).unwrap();
+    // Dual-branch drum patch with 2 parallel amp envelopes (Body Amp #5 + Click Env #8) and Pitch Env (#2).
+    let dual_amp_zone = RackZone {
+        id: 1,
+        name: "DualAmp".into(),
+        low_midi: 0,
+        high_midi: 127,
+        root_midi: 36,
+        low_vel: 0.0,
+        high_vel: 1.0,
+        gain_db: 0.0,
+        pan: 0.0,
+        choke_group: None,
+        voice: VoiceSettings::default(),
+        modules: vec![
+            RackModule::new(1, "Body VCO", ModuleKind::Vco(VcoModule::default())),
+            RackModule::new(2, "Pitch Env", ModuleKind::Env(EnvModule::default())),
+            RackModule::new(4, "Body VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(5, "Body Amp", ModuleKind::Env(EnvModule::default())),
+            RackModule::new(6, "Click Noise", ModuleKind::Noise(NoiseModule::default())),
+            RackModule::new(7, "Click VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(8, "Click Env", ModuleKind::Env(EnvModule::default())),
+            RackModule::new(9, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        cables: vec![
+            PatchCable::new(1, 2, 1, InPort::PitchCv, 24.0),
+            PatchCable::new(2, 1, 4, InPort::In, 1.0),
+            PatchCable::new(3, 5, 4, InPort::Cv, 1.0),
+            PatchCable::new(4, 4, 9, InPort::In, 1.0),
+            PatchCable::new(5, 6, 7, InPort::In, 1.0),
+            PatchCable::new(6, 8, 7, InPort::Cv, 1.0),
+            PatchCable::new(7, 7, 9, InPort::In, 1.0),
+        ],
+    };
+    let g_dual = compile_zone_graph(&dual_amp_zone).unwrap();
     assert_eq!(
-        g_kick.lifetime_envs.len(),
+        g_dual.lifetime_envs.len(),
         2,
-        "demo_kick has 2 parallel amp envelopes (Body Amp #5 + Click Env #8), not Pitch Env (#2)"
+        "both parallel amp envelopes (#5 and #8) gate lifetime, excluding Pitch Env (#2)"
     );
 }
 
@@ -136,8 +150,6 @@ fn dag_compiler_handles_feedback_cycles_and_self_loops_deterministically() {
     let mut rack = RackPatch::default_synth();
     {
         let zone = &mut rack.zones[0];
-        // Add Drive module (#7) and create a cycle: Filter (#2) -> Drive (#7) -> Filter (#2),
-        // plus a self-FM loop: VCO 1 (#1) -> VCO 1 (#1) FmIn!
         zone.modules.push(RackModule::new(
             7,
             "Drive",
@@ -155,7 +167,6 @@ fn dag_compiler_handles_feedback_cycles_and_self_loops_deterministically() {
     assert!(graph.has_feedback());
     assert_eq!(graph.ops.len(), rack.zones[0].modules.len());
 
-    // Self-loop cable #12 MUST be marked feedback == true (from_slot == to_slot).
     let self_idx = graph.cable_index_for_id(12).unwrap();
     assert!(graph.cables[self_idx].feedback);
     assert_eq!(
@@ -163,27 +174,23 @@ fn dag_compiler_handles_feedback_cycles_and_self_loops_deterministically() {
         graph.cables[self_idx].to_slot
     );
 
-    // Exactly one of the Filter<->Drive pair (#10 or #11) must be marked feedback == true!
     let c10 = graph.cables[graph.cable_index_for_id(10).unwrap()];
     let c11 = graph.cables[graph.cable_index_for_id(11).unwrap()];
     assert_ne!(
         c10.feedback, c11.feedback,
         "exactly one edge in a 2-cycle must be a z^-1 feedback edge"
     );
-    // Every compiled cable must uphold the invariant: feedback == (from_slot >= to_slot).
     for c in graph.cables.iter() {
         assert_eq!(c.feedback, c.from_slot >= c.to_slot);
     }
 }
 
 #[test]
-fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
-    // 1. Missing Out module rejected.
+fn validation_rejects_port_mismatches_and_missing_or_duplicate_out() {
     let mut no_out = RackPatch::blank_modular();
     no_out.zones[0].modules.clear();
     assert!(no_out.validate().is_err());
 
-    // 2. Duplicate Out module rejected.
     let mut two_outs = RackPatch::blank_modular();
     two_outs.zones[0].modules.push(RackModule::new(
         2,
@@ -192,22 +199,18 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
     ));
     assert!(two_outs.validate().is_err());
 
-    // 3. Cable originating from Out module rejected.
     let mut from_out = RackPatch::default_synth();
     from_out.zones[0]
         .cables
         .push(PatchCable::new(99, 6, 2, InPort::In, 0.5));
     assert!(from_out.validate().is_err());
 
-    // 4. Incompatible port connections rejected across module kinds.
     let mut bad_port = RackPatch::default_synth();
-    // VCO rejects InPort::In
     bad_port.zones[0]
         .cables
         .push(PatchCable::new(99, 4, 1, InPort::In, 0.5));
     assert!(bad_port.validate().is_err());
 
-    // LoFi rejects InPort::Cv
     let mut bad_lofi = RackPatch::default_synth();
     bad_lofi.zones[0].modules.push(RackModule::new(
         7,
@@ -219,7 +222,6 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
         .push(PatchCable::new(99, 4, 7, InPort::Cv, 0.5));
     assert!(bad_lofi.validate().is_err());
 
-    // Resonator accepts In / PitchCv / Cv, rejects FmIn, and caps at MAX_RESONATORS_PER_ZONE.
     let mut res_ok = RackPatch::default_synth();
     res_ok.zones[0].modules.push(RackModule::new(
         7,
@@ -237,7 +239,7 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
         .push(PatchCable::new(92, 4, 7, InPort::PitchCv, 12.0));
     assert!(res_ok.validate().is_ok());
 
-    let mut bad_res_port = res_ok.clone();
+    let mut bad_res_port = res_ok;
     bad_res_port.zones[0]
         .cables
         .push(PatchCable::new(93, 1, 7, InPort::FmIn, 0.5));
@@ -253,23 +255,15 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
     }
     assert!(too_many_res.validate().is_err());
 
-    // 5. Out-of-range cable amount & NaN rejected.
     let mut bad_amt = RackPatch::default_synth();
-    bad_amt.zones[0].cables[0].amount = 5.0; // Audio In max is 2.0
+    bad_amt.zones[0].cables[0].amount = 5.0;
     assert!(bad_amt.validate().is_err());
     bad_amt.zones[0].cables[0].amount = f32::NAN;
     assert!(bad_amt.validate().is_err());
-
-    // 6. Invalid PanelPin (wrong param for module kind or missing module) rejected.
-    let mut bad_pin = RackPatch::default_synth();
-    bad_pin
-        .panel_pins
-        .push(PanelPin::module(1, 1, ModuleParam::Cutoff, "Wrong"));
-    assert!(bad_pin.validate().is_err());
 }
 
 #[test]
-fn all_module_params_roundtrip_normalize_format_and_nudge() {
+fn all_module_params_roundtrip_normalize_and_validate() {
     for (idx, &param) in ModuleParam::ALL.iter().enumerate() {
         assert_eq!(param.id(), idx);
         assert_eq!(ModuleParam::from_slot(idx), Some(param));
@@ -278,28 +272,18 @@ fn all_module_params_roundtrip_normalize_format_and_nudge() {
     for &tag in ModuleKindTag::ALL {
         let mut kind = tag.default_kind();
         kind.validate().unwrap();
-        let descs = kind.descriptors(48_000);
-        assert_eq!(descs.len(), tag.params().len());
 
         for &param in tag.params() {
             let v = kind.read_native(param).unwrap();
             let n = kind.read_normalized(param, 48_000).unwrap();
             assert!(n.is_finite() && (0.0..=1.0).contains(&n));
-            let formatted = kind.format_param(param, 48_000).unwrap();
-            assert!(!formatted.is_empty());
-
-            // Nudge up and down stays valid!
-            let _ = kind.nudge_param(param, 1, false, 48_000).unwrap();
-            let _ = kind.nudge_param(param, -1, false, 48_000).unwrap();
+            assert!(kind.write_normalized(param, n, 48_000));
             kind.validate()
-                .unwrap_or_else(|e| panic!("{tag:?}.{param:?} invalid after nudge: {e:#}"));
-
-            // Restore native value cleanly.
+                .unwrap_or_else(|e| panic!("{tag:?}.{param:?} invalid after write: {e:#}"));
             kind.write_native(param, v).unwrap();
         }
     }
 
-    // Frame-based sampler write_normalized(LoopEnd) must not flip loop_mode.
     let mut smp = ModuleKind::Sampler(SamplerModule::default());
     assert!(smp.write_normalized(ModuleParam::LoopEnd, 0.5, 10_000));
     if let ModuleKind::Sampler(ref s) = smp {
@@ -351,12 +335,11 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
     assert_eq!(rack.zones[1].high_midi + 1, rack.zones[2].low_midi);
     assert_eq!(rack.sampler_modules().count(), 3);
 
-    // Unified Rack parameter read/write/format for cable amounts.
     let mut acid = RackPatch::acid_303();
     let env_mod = InstrumentParam::Cable { zone: 1, cable: 5 };
     assert!((acid.read_param_native(env_mod).unwrap() - 3.2).abs() < 1e-5);
     acid.write_param_native(env_mod, -1.5).unwrap();
-    assert_eq!(acid.format_param(env_mod, 0).unwrap(), "-1.50 oct");
+    assert!((acid.read_param_native(env_mod).unwrap() + 1.5).abs() < 1e-5);
 }
 
 #[test]
@@ -379,8 +362,6 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
         }
     };
 
-    // 1. Out.Cv strictly driven by lifetime Env: env_gated_vcas is empty and only Out is post-gate,
-    //    even if an upstream VCA exists in series.
     let z_out_cv = make_zone(
         vec![
             RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
@@ -399,7 +380,6 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     assert!(g_out.env_gated_vcas.is_empty());
     assert_eq!(g_out.post_gate_tail_slots.as_ref(), &[g_out.out_slot]);
 
-    // 2. Chained VCAs (Vca1 -> Vca2 -> Out): only frontier Vca2 is recorded in env_gated_vcas.
     let z_chain = make_zone(
         vec![
             RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
@@ -421,7 +401,6 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     assert_eq!(g_chain.env_gated_vcas.as_ref(), &[vca2_slot]);
     assert_eq!(g_chain.post_gate_tail_slots.as_ref(), &[g_chain.out_slot]);
 
-    // 3. Diamond with ungated parallel branch retains shared upstream Resonator in post_gate_tail_slots.
     let z_diamond = make_zone(
         vec![
             RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),
@@ -446,7 +425,6 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     assert!(g_dia.post_gate_tail_slots.contains(&res_slot));
     assert!(g_dia.post_gate_tail_slots.contains(&flt_slot));
 
-    // 4. VCA driven by both Env and LFO on Cv is NOT strictly env-gated.
     let z_mixed = make_zone(
         vec![
             RackModule::new(1, "Vco", ModuleKind::Vco(VcoModule::default())),

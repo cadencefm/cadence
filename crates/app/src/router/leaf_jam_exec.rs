@@ -34,8 +34,12 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenNodeSculpt(nid) => {
-            app.radial =
-                menus::build_node_sculpt_radial(app.doc.project(), nid, [640.0, 560.0], None);
+            app.radial = menus::build_node_sculpt_radial(
+                app.doc.project(),
+                nid,
+                crate::view::RadialAnchor::Drawer,
+                None,
+            );
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
@@ -43,7 +47,7 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 node,
                 step,
                 pitch,
-                [640.0, 560.0],
+                crate::view::RadialAnchor::Drawer,
             ));
             Some(app.empty_outcome())
         }
@@ -52,7 +56,7 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 app.doc.project(),
                 node,
                 index,
-                [640.0, 560.0],
+                crate::view::RadialAnchor::Drawer,
             );
             Some(app.empty_outcome())
         }
@@ -66,7 +70,7 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 node,
                 slice_index,
                 total_frames,
-                [640.0, 560.0],
+                crate::view::RadialAnchor::Drawer,
             );
             Some(app.empty_outcome())
         }

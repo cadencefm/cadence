@@ -1143,10 +1143,3 @@ impl Shared {
         false
     }
 }
-
-/// Load every required sampler asset, returning track/path diagnostics on failure.
-pub fn build_sample_bank(project: &ScoreWindow, library: &mut SampleLibrary) -> Result<SampleBank> {
-    let report = load_project_samples(project, library);
-    report.ensure_ready()?;
-    Ok(report.bank)
-}

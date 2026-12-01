@@ -29,9 +29,16 @@ pub enum CurveClock {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CurveDomain {
+    /// Unipolar normalized modulation `[0.0, 1.0]`.
     #[default]
     Unipolar,
+    /// Bipolar normalized modulation `[-1.0, 1.0]`.
     Bipolar,
+    /// 0-indexed relative scale-degree shift (`MIN_DEGREE..=MAX_DEGREE`), where `0.0` is unison /
+    /// tonic no-op (`+0` degrees) and `±1.0` steps one diatonic scale degree up or down.
+    ///
+    /// Contrasts intentionally with [`super::generators::PitchSpec::Degree`], which uses
+    /// 1-indexed musical scale degrees (`1` = root, `3` = third, `5` = fifth, with `0` rejected).
     Degrees,
 }
 

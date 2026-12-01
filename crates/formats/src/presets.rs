@@ -122,28 +122,7 @@ impl SubgraphPresetCatalog {
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = extra_dirs.to_vec();
-        if let Some(proj) = project_path {
-            let base = if proj.is_dir() {
-                Some(proj)
-            } else {
-                proj.parent()
-            };
-            if let Some(dir) = base {
-                roots.push(dir.join("presets"));
-            }
-        }
-        for dir in &config.preset_dirs {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                roots.push(PathBuf::from(trimmed));
-            }
-        }
-        if let Some(cfg_dir) = UserConfig::default_config_dir() {
-            roots.push(cfg_dir.join("presets"));
-        }
-        roots.push(PathBuf::from("presets"));
-        roots
+        config.default_preset_roots(extra_dirs, project_path)
     }
 
     /// Discover and scan all default preset roots cleanly without failing on missing paths.

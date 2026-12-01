@@ -1,6 +1,6 @@
 //! Universal sample loader (PCM/Float WAV, FL Ogg-in-RIFF WAV, FLAC, Ogg, MP3,
 //! AIFF, and pure-Rust WavPack `.wv`), RIFF `smpl`/`inst`/`cue `/`LIST(adtl)`
-//! loop & slice metadata codec, shared `ParamDescriptor`, and fast fuzzy `SampleLibrary` index.
+//! loop & slice metadata codec, and fast fuzzy `SampleLibrary` index.
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -217,17 +217,6 @@ impl SamplePreview {
         }
         spec
     }
-}
-
-/// Unified parameter metadata shared by Sampler and Synth decks.
-#[derive(Clone, Debug)]
-pub struct ParamDescriptor {
-    pub id: usize,
-    pub module: &'static str,
-    pub name: &'static str,
-    pub display: String,
-    /// `0.0..=1.0` normalized value for rendering sliders/gauges.
-    pub normalized: f32,
 }
 
 struct RiffParse<'a> {

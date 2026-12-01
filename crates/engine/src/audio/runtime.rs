@@ -485,14 +485,6 @@ pub struct AudioRuntime {
 }
 
 impl AudioRuntime {
-    pub fn start(project: ScoreWindow, silent: bool) -> Result<Self> {
-        let mut lib = SampleLibrary::discover(&[], None);
-        // Live sessions may open incomplete projects for repair. Missing sampler
-        // voices stay silent; callers needing diagnostics use load_project_samples.
-        let report = load_project_samples(&project, &mut lib);
-        Self::start_with_samples(project, report.bank, silent)
-    }
-
     /// Compile a unified [`cadence_core::graph::Project`] and start the audio runtime,
     /// loading all referenced [`SampleBank`] assets automatically.
     pub fn start_graph(project: &cadence_core::graph::Project, silent: bool) -> Result<Self> {
@@ -2112,20 +2104,20 @@ where
 #[cfg(test)]
 mod effect_meter_tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, CompressorPatch, EffectDevice, EffectKind};
-    use cadence_core::music::{EndRule, NoteEvent};
+    use cadence_core::mixer::{
+        Channel, ChannelKind, CompressorPatch, EffectDevice, EffectKind, Mixer,
+    };
+    use cadence_core::music::{EndRule, TimeSignature};
     use cadence_core::rack::{ModuleKind, RackPatch};
+    use cadence_core::score::{ScoreEvent, ScoreInstrument};
 
     #[test]
     fn silent_runtime_publishes_live_effect_gr_and_hold_db() {
-        let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 2;
-        p.end = EndRule::Loop;
-        p.mixer.master.strip.gain = 1.0;
         let comp_id = 42_u64;
-        p.mixer.master.inserts.push(EffectDevice {
+        let mut mixer = Mixer::default();
+        mixer.channels.clear();
+        mixer.master.strip.gain = 1.0;
+        mixer.master.inserts.push(EffectDevice {
             id: comp_id,
             name: "Master Comp".into(),
             bypassed: false,
@@ -2138,20 +2130,10 @@ mod effect_meter_tests {
                 mix: 1.0,
             }),
         });
-        p.mixer
+        mixer
             .channels
             .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        let events: Vec<NoteEvent> = (0..16u32)
-            .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
-            .collect();
-        p.nodes.push(Node::named(
-            1,
-            "Sustained",
-            NodeBody::Notes {
-                length_steps: 16,
-                events,
-            },
-        ));
+
         let mut rack = RackPatch::default_synth();
         if let Some(m) = rack.zones[0].module_mut(4) {
             if let ModuleKind::Env(ref mut env) = m.kind {
@@ -2159,18 +2141,54 @@ mod effect_meter_tests {
                 env.sustain = 1.0;
             }
         }
-        p.instruments.push(InstrumentInstance {
+        let mut inst = ScoreInstrument {
             id: 1,
             name: "Lead".into(),
             rack,
+            compiled_zones: Vec::new(),
             channel: 1,
-        });
-        let mut lane = Lane::new(1, "Lead", 1);
-        lane.placements.push(Placement::new(1, 1, 0, 32));
-        p.lanes.push(lane);
+        };
+        inst.compile_zones().unwrap();
 
-        let score = p.compile().unwrap();
-        let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
+        let mut events = Vec::with_capacity(32);
+        let mut step_ranges = Vec::with_capacity(32);
+        for s in 0..32_u32 {
+            events.push(ScoreEvent {
+                inst_idx: 0,
+                lane_id: Some(1),
+                offset: 0.0,
+                midi: 60,
+                velocity: 1.0,
+                gate: 0.9,
+                chord: Default::default(),
+                chord_len: 0,
+                lock_start: 0,
+                lock_len: 0,
+            });
+            step_ranges.push((s, s + 1));
+        }
+
+        let mut score = ScoreWindow {
+            title: String::new(),
+            bpm: 120.0,
+            time_signature: TimeSignature::COMMON,
+            root_midi: 60,
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+            bars: 2,
+            end_rule: EndRule::Loop,
+            live_window: None,
+            instruments: vec![inst],
+            mixer,
+            events,
+            step_ranges,
+            step_bpm: Vec::new(),
+            locks: Vec::new(),
+            mod_lanes: Vec::new(),
+            required_instrument_ids: vec![1],
+        };
+        score.validate().unwrap();
+
+        let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
         assert!(rt.transport(TransportIntent::Play { playing: true }));
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -2197,8 +2215,8 @@ mod effect_meter_tests {
         );
 
         // Bypassing the compressor resets its live GR and GR hold readouts to 0.0 dB.
-        p.mixer.master.inserts[0].bypassed = true;
-        rt.replace_project(p.compile().unwrap()).unwrap();
+        score.mixer.master.inserts[0].bypassed = true;
+        rt.replace_project(score).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut bypassed_gr = observed_gr;
         let mut bypassed_hold = observed_gr_hold;

@@ -52,7 +52,7 @@ pub fn build_flash_radial(
     RadialSession::new(
         RadialKind::Flash { two_hop },
         title,
-        cluster.hub.rect.center(),
+        crate::view::RadialAnchor::Cluster(cluster.hub.rect.center()),
         petals,
     )
 }
@@ -61,7 +61,7 @@ pub fn build_flash_radial(
 pub fn build_node_sculpt_radial(
     project: &Project,
     node_id: NodeId,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
     preferred_param: Option<(NodeId, ParamId)>,
 ) -> Option<RadialSession> {
     let node = project.graph.node(node_id)?;
@@ -132,7 +132,7 @@ pub fn build_node_sculpt_radial(
 pub fn build_folded_group_sculpt_radial(
     project: &Project,
     group_id: GroupId,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> Option<RadialSession> {
     let group = project.graph.group(group_id)?;
     let mut petals = Vec::new();
@@ -195,7 +195,7 @@ pub fn build_param_bind_radial(
     project: &Project,
     target: ParamTarget,
     cord_source: Option<(NodeId, OutPort)>,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
     let mut alloc = SafeTagAllocator::new();
     for reserved in [SafeTag::M, SafeTag::C, SafeTag::O, SafeTag::P, SafeTag::I] {

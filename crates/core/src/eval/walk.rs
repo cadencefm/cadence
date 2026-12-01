@@ -3,6 +3,7 @@
 //! `MAX_BARS`, and building the mixed-meter [`BarMap`].
 
 use super::bar_map::BarMap;
+use super::control::{resolve_target_norm, ControlEvalCtx};
 use crate::graph::{
     InPort, NodeBody, NodeId, OutPort, ParamId, ParamTarget, Project, ResolvedSection, ScaleSpec,
     ScoreEdge, ScoreTransition, WireId, WirePayload, MAX_BARS,
@@ -180,6 +181,8 @@ pub fn walk_score_with_live(
             current_id,
             SECTION_PARAM_BPM,
             resolved.bpm,
+            step_cursor as f64,
+            resolved.bpm,
             &resolved.pins,
             live_values,
         )
@@ -189,6 +192,8 @@ pub fn walk_score_with_live(
             current_id,
             SECTION_PARAM_SWING,
             resolved.swing,
+            step_cursor as f64,
+            eff_bpm,
             &resolved.pins,
             live_values,
         )
@@ -346,11 +351,14 @@ fn has_conductor_override(
         .any(|w| !w.muted && w.to == (node, InPort::Param(param)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_section_conductor_f64(
     project: &Project,
     section_id: NodeId,
     param: ParamId,
     fallback: f64,
+    song_step: f64,
+    bpm: f64,
     pins: &BTreeMap<ParamTarget, f32>,
     live: Option<&BTreeMap<ParamTarget, f32>>,
 ) -> f64 {
@@ -365,17 +373,21 @@ fn resolve_section_conductor_f64(
     else {
         return fallback;
     };
-    project
-        .graph
-        .resolve_param(target, Some(pins), live, None)
+    let ctx = ControlEvalCtx::at_song_step(song_step, bpm)
+        .with_section(0.0, Some(pins))
+        .with_live(live);
+    resolve_target_norm(&project.graph, target, &ctx)
         .map_or(fallback, |norm| f64::from(spec.denormalize(norm)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_section_conductor_f32(
     project: &Project,
     section_id: NodeId,
     param: ParamId,
     fallback: f32,
+    song_step: f64,
+    bpm: f64,
     pins: &BTreeMap<ParamTarget, f32>,
     live: Option<&BTreeMap<ParamTarget, f32>>,
 ) -> f32 {
@@ -390,8 +402,9 @@ fn resolve_section_conductor_f32(
     else {
         return fallback;
     };
-    project
-        .graph
-        .resolve_param(target, Some(pins), live, None)
+    let ctx = ControlEvalCtx::at_song_step(song_step, bpm)
+        .with_section(0.0, Some(pins))
+        .with_live(live);
+    resolve_target_norm(&project.graph, target, &ctx)
         .map_or(fallback, |norm| spec.denormalize(norm))
 }

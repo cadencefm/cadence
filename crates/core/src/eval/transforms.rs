@@ -3,12 +3,12 @@
 //! `Every`, `Mask`, `Shape`, `Concat`, `Stack`).
 
 use super::control::{evaluate_control_node, resolve_node_param_denorm, sample_harmony_degrees};
+use super::det_hash;
 use super::events::{
     evaluate_node_raw, event_node_period_depth, sort_eval_events, upstream_control_source,
     upstream_event_source, EvalEvent, EventEvalEnv, MAX_EVENT_DAG_DEPTH,
 };
 use super::transforms_pitch::{apply_follow_to_pitch, eval_arp, fold_pitch, transpose_pitch};
-use crate::evaluate::det_hash;
 use crate::graph::{
     CurveDomain, InPort, NodeBody, NodeId, ParamId, ProjectGraph, TransformOp, MAX_RATCHET,
 };

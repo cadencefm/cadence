@@ -8,10 +8,9 @@ use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
 use cadence_core::dsp::{
     db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
 };
-use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
 use cadence_core::rack::{
-    module_sample_key, ModuleKind, ModuleParam, PitchTracking, RackPatch, RackZone, VoiceMode,
-    VoiceSettings,
+    module_sample_key, InstrumentParam, ModuleKind, ModuleParam, PitchTracking, RackParam,
+    RackPatch, RackZone, VoiceMode, VoiceSettings, ZoneParam,
 };
 use cadence_core::runtime::{lookup_sample_in_bank, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, PortMask, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};

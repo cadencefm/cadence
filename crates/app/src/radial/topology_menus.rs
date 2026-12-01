@@ -47,7 +47,7 @@ pub fn build_wire_sculpt_radial(
     Some(RadialSession::new(
         RadialKind::WireSculpt { wire: wire_id },
         format!("Wire · {wire_id}"),
-        midpoint,
+        crate::view::RadialAnchor::Cluster(midpoint),
         petals,
     ))
 }
@@ -56,7 +56,7 @@ pub fn build_wire_sculpt_radial(
 pub fn build_hub_wire_picker_radial(
     project: &Project,
     hub_id: NodeId,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
     let mut alloc = SafeTagAllocator::new();
     let mut petals = Vec::new();
@@ -224,7 +224,7 @@ pub fn build_splice_radial(
     Some(RadialSession::new(
         RadialKind::Splice { wire: wire_id },
         format!("Splice Inline ({sig:?})"),
-        midpoint,
+        crate::view::RadialAnchor::Cluster(midpoint),
         petals,
     ))
 }
@@ -234,7 +234,7 @@ pub fn build_attach_sector_radial(
     project: &Project,
     hub_id: NodeId,
     dir: CompassDir,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> Option<RadialSession> {
     let hub = project.graph.node(hub_id)?;
     let hub_dom = body_domain(&hub.body);

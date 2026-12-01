@@ -2,8 +2,8 @@
 //! composed by [`super::transforms::apply_transform_op`].
 
 use super::control::resolve_node_param_denorm;
+use super::det_hash;
 use super::events::{evaluate_node_raw, EvalEvent, EvalPitch, EventEvalEnv};
-use crate::evaluate::det_hash;
 use crate::graph::{ArpMode, NodeId, ParamId, ProjectGraph, ScaleSpec, TransposeMode};
 use crate::music::{midi_to_degree, MAX_GATE_STEPS, MIN_GATE_STEPS};
 use anyhow::Result;

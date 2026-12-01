@@ -19,7 +19,7 @@ pub use channel::{
     ChannelStrip, Duck, MasterChannel, MixerAutomation, MixerBreakpoint, MixerParamTarget,
     DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS,
 };
-pub use effect_params::{EffectParam, EffectParamDescriptor, ParameterUnit};
+pub use effect_params::EffectParam;
 pub use effects::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectDevice,
     EffectKind, EffectKindTag, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
@@ -28,7 +28,7 @@ pub use flags::LiveFlags;
 pub use validate::valid_output_targets;
 
 use crate::filter_patterns::CompiledFilterPattern;
-use crate::params::ValueMode;
+use crate::score::{ValueMode, MAX_INSTRUMENTS};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ pub const MAX_GROUPS: usize = 4;
 pub const MAX_RETURNS: usize = 4;
 pub const MAX_MIXER_CHANNELS: usize = MAX_AUDIO_CHANNELS + MAX_GROUPS + MAX_RETURNS;
 pub const MAX_DUCKS: usize = 16;
-pub const MAX_CHANNELS: usize = crate::material::MAX_INSTRUMENTS + MAX_MIXER_CHANNELS + 1;
+pub const MAX_CHANNELS: usize = MAX_INSTRUMENTS + MAX_MIXER_CHANNELS + 1;
 pub const MAX_INSERTS: usize = 4;
 pub const MAX_EFFECT_DEVICES: usize = 24;
 pub const MAX_SENDS: usize = 4;

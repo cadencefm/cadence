@@ -16,9 +16,8 @@ use crate::graph::{
 use crate::mixer::{
     ChannelParam, MixerAutomation, MixerBreakpoint, MixerParamTarget, MAX_MIXER_AUTOMATIONS,
 };
-use crate::params::{InstrumentParam, ValueMode};
-use crate::rack::{normalize_cable_amount, ModuleKindTag, ModuleParam};
-use crate::score::{ModLane, ParamLock};
+use crate::rack::{normalize_cable_amount, InstrumentParam, ModuleKindTag, ModuleParam};
+use crate::score::{ModLane, ParamLock, ValueMode};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn resolve_voice_param_lock(

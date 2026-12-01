@@ -120,7 +120,11 @@ fn sync_last_sculpted_param(app: &mut App, rad: &crate::radial::RadialSession) {
     }
 }
 
-fn execute_radial_effect(app: &mut App, effect: RadialEffect, anchor: [f32; 2]) -> AppOutcome {
+fn execute_radial_effect(
+    app: &mut App,
+    effect: RadialEffect,
+    anchor: crate::view::RadialAnchor,
+) -> AppOutcome {
     match effect {
         RadialEffect::CommitEndpoint(ep) => commit_cluster_endpoint(app, ep),
         RadialEffect::OpenSheet(req) => {

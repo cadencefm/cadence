@@ -583,6 +583,11 @@ impl App {
     }
 
     pub(crate) fn run_or_banner(&mut self, action: Action) -> AppOutcome {
+        if matches!(&action, Action::Save { path: None }) && self.doc.project_path().is_none() {
+            self.status =
+                Some("Save requires a destination path when project has not been saved yet".into());
+            return self.outcome_with_commands(vec![HostCommand::PromptSaveProject]);
+        }
         match self.apply(action) {
             Ok(out) => out,
             Err(err) => {

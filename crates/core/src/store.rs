@@ -3,8 +3,7 @@
 //! All project, preset and take persistence goes through one buffered atomic
 //! write (size-checked before touching disk, temp file, fsync of file and
 //! parent directory, rename) and one bounded reader.
-use crate::material::{parse_document_json, write_document_json, Project};
-use crate::mixer::LiveFlags;
+use crate::graph::{parse_project_json, serialize_project_json, Project};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
@@ -358,11 +357,9 @@ impl SessionDir {
     }
 
     /// Atomically write a crash-recovery snapshot without touching the user's saved project.
-    pub fn write_recovery(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
-        project.validate()?;
-        write_atomic(&self.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-            write_document_json(&mut *buf, project, flags)
-        })
+    pub fn write_recovery(&self, project: &Project) -> Result<()> {
+        let bytes = serialize_project_json(project)?;
+        write_atomic_bytes(&self.recovery_path(), MAX_RECOVERY_BYTES, &bytes)
     }
 
     pub fn has_recovery(&self) -> bool {
@@ -370,14 +367,15 @@ impl SessionDir {
     }
 
     /// Load and validate a crash-recovery snapshot if one exists.
-    pub fn load_recovery(&self) -> Result<Option<(Project, LiveFlags)>> {
+    pub fn load_recovery(&self) -> Result<Option<Project>> {
         let path = self.recovery_path();
         if !path.is_file() {
             return Ok(None);
         }
         let bytes = read_bounded(&path, MAX_RECOVERY_BYTES)?;
-        let (project, flags) = parse_document_json(&bytes).context("Invalid recovery snapshot")?;
-        Ok(Some((project, flags)))
+        let project =
+            parse_project_json(&bytes).context("Invalid crash-recovery graph snapshot")?;
+        Ok(Some(project))
     }
 
     pub fn clear_recovery(&self) {
@@ -556,21 +554,20 @@ mod tests {
     fn recovery_snapshot_roundtrips_and_prune_keeps_newest_takes() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
-        let mut project = Project::demo();
-        project.bpm = 142.0;
-        let flags = LiveFlags::default();
+        let mut project = Project::new("Recovery Check");
+        project.meta.bpm = 142.0;
 
         assert!(!session.has_recovery());
-        session.write_recovery(&project, &flags).unwrap();
+        session.write_recovery(&project).unwrap();
         assert!(session.has_recovery());
         let raw = fs::read(session.recovery_path()).unwrap();
         assert!(
             raw.ends_with(b"\n") && !raw.ends_with(b"\n\n"),
             "recovery.json should end with exactly one trailing newline"
         );
-        let (loaded, loaded_flags) = session.load_recovery().unwrap().unwrap();
-        assert_eq!(loaded.bpm, 142.0);
-        assert_eq!(loaded_flags, flags);
+        let loaded = session.load_recovery().unwrap().unwrap();
+        assert_eq!(loaded.meta.bpm, 142.0);
+        assert_eq!(loaded, project);
         session.clear_recovery();
         assert!(!session.has_recovery());
 

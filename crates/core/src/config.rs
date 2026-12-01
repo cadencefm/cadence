@@ -1,7 +1,6 @@
 //! Persisted user preferences (`config.json`), loaded on startup and edited live
 //! via Cadence's Settings Sheet (`g,` or `:settings`).
 
-use crate::follow::FollowMode;
 use crate::graph::{Project, ScaleSpec};
 use crate::midi_map::{MidiMapping, MidiPadMode};
 use crate::runtime::{
@@ -55,8 +54,9 @@ crate::define_choice_enum! {
 pub struct UserConfig {
     /// Active semantic GPU theme.
     pub theme: ThemeId,
-    /// Default playhead follow behavior on startup.
-    pub default_follow: FollowMode,
+    /// Automatically follow the active section / playhead on startup.
+    #[serde(default)]
+    pub default_follow: bool,
     /// Automatically arm live take recording when playback starts (`t -> r` toggles live).
     #[serde(default)]
     pub auto_record_takes: bool,
@@ -163,7 +163,7 @@ impl Default for UserConfig {
     fn default() -> Self {
         Self {
             theme: ThemeId::CadenceDark,
-            default_follow: FollowMode::Off,
+            default_follow: false,
             auto_record_takes: false,
             show_output_monitor: true,
             show_top_bar_cpu: true,
@@ -357,6 +357,37 @@ impl UserConfig {
             .map(Path::to_path_buf)
     }
 
+    /// Standard preset search root order (highest priority first):
+    /// `extra_dirs` -> project-adjacent `presets/` -> `self.preset_dirs` -> user config `presets/` -> `./presets/`.
+    pub fn default_preset_roots(
+        &self,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+    ) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = extra_dirs.to_vec();
+        if let Some(proj) = project_path {
+            let base = if proj.is_dir() {
+                Some(proj)
+            } else {
+                proj.parent()
+            };
+            if let Some(dir) = base {
+                roots.push(dir.join("presets"));
+            }
+        }
+        for dir in &self.preset_dirs {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                roots.push(crate::store::expand_tilde(trimmed));
+            }
+        }
+        if let Some(cfg_dir) = Self::default_config_dir() {
+            roots.push(cfg_dir.join("presets"));
+        }
+        roots.push(PathBuf::from("presets"));
+        roots
+    }
+
     pub fn load_from(path: &Path) -> Result<Self> {
         let bytes = read_bounded(path, MAX_CONFIG_BYTES)
             .with_context(|| format!("Reading config {}", path.display()))?;
@@ -435,7 +466,7 @@ mod tests {
         let nid = NodeId::new(2).unwrap();
         let mut cfg = UserConfig {
             theme: ThemeId::MidnightNeon,
-            default_follow: FollowMode::Active,
+            default_follow: true,
             auto_record_takes: true,
             show_output_monitor: false,
             show_top_bar_cpu: false,

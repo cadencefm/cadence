@@ -4,7 +4,7 @@ use super::validate::validate_name;
 use super::{
     channel_gain_to_norm, norm_to_channel_gain, EffectDevice, EffectParam, MAX_CHANNEL_GAIN,
 };
-use crate::params::ValueMode;
+use crate::score::ValueMode;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -224,32 +224,6 @@ pub enum MixerParamTarget {
         device_id: u64,
         param: EffectParam,
     },
-}
-
-impl MixerParamTarget {
-    pub fn label(self) -> String {
-        match self {
-            Self::Channel { channel, param } => format!("{channel} {}", param.label()),
-            Self::ChannelGainScale { channel } => format!("{channel} Level Shape"),
-            Self::Send { channel, target } => format!("{channel} send → channel:{target}"),
-            Self::Device { device_id, param } => format!("device:{device_id} {}", param.label()),
-        }
-    }
-
-    pub fn format_normalized(self, value: f32) -> String {
-        match self {
-            Self::Channel {
-                param: ChannelParam::Gain,
-                ..
-            } => crate::dsp::format_gain_db(ChannelParam::Gain.denormalize(value)),
-            Self::Channel {
-                param: ChannelParam::Pan,
-                ..
-            } => crate::params::format_pan(ChannelParam::Pan.denormalize(value)),
-            Self::Device { param, .. } => param.format_normalized(value),
-            _ => format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
-use cadence_core::params::{InstrumentParam, RackParam};
+use cadence_core::rack::{InstrumentParam, RackParam};
 use cadence_core::score::{
     ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS, SIDECHAIN_ONLY_INST,
 };

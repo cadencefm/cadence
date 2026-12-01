@@ -13,6 +13,13 @@ pub const WIRE_PARAM_CURVE: ParamId = ParamId(2);
 pub const WIRE_PARAM_RANGE_MIN: ParamId = ParamId(3);
 pub const WIRE_PARAM_RANGE_MAX: ParamId = ParamId(4);
 
+/// Minimum and maximum native attenuverter `amount` on a [`WirePayload::Signal`] wire,
+/// spanning `±4.0` so `scale_wire_to_cable_amount` covers the full `cable_amount_range`
+/// across `PitchCv` (`±48 st`), `Filter.Cv` (`±6 oct`), `FmIn` (`±1.0`), and `PwCv` (`±0.45`).
+pub const WIRE_AMOUNT_MIN: f32 = -4.0;
+pub const WIRE_AMOUNT_MAX: f32 = 4.0;
+pub const WIRE_AMOUNT_DEFAULT_NORM: f32 = 0.625;
+
 /// Modulation combination operator on a [`WirePayload::Signal`] edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -198,8 +205,8 @@ impl WirePayload {
         match *self {
             Self::Signal { amount, range, .. } => {
                 ensure!(
-                    amount.is_finite() && (-2.0..=2.0).contains(&amount),
-                    "Signal wire amount must be finite and within -2.0..=2.0, got {amount}"
+                    amount.is_finite() && (WIRE_AMOUNT_MIN..=WIRE_AMOUNT_MAX).contains(&amount),
+                    "Signal wire amount must be finite and within {WIRE_AMOUNT_MIN}..={WIRE_AMOUNT_MAX}, got {amount}"
                 );
                 if let Some((lo, hi)) = range {
                     ensure!(
@@ -237,12 +244,12 @@ const WIRE_SIGNAL_SPECS: &[ParamSpec] = &[
         SafeTag::A,
         "Amount",
         ValueScale::Linear {
-            min: -2.0,
-            max: 2.0,
+            min: WIRE_AMOUNT_MIN,
+            max: WIRE_AMOUNT_MAX,
             step: 0.05,
             unit: "",
         },
-        0.75,
+        WIRE_AMOUNT_DEFAULT_NORM,
         UpdatePolicy::Continuous,
     ),
     ParamSpec::new(
@@ -337,7 +344,7 @@ impl SmartWire {
             return false;
         };
         match id.0 {
-            0 => *amount = v.clamp(-2.0, 2.0),
+            0 => *amount = v.clamp(WIRE_AMOUNT_MIN, WIRE_AMOUNT_MAX),
             1 => *mode = CombineMode::from_index(v.round().max(0.0) as usize),
             2 => *curve = WireCurve::from_index(v.round().max(0.0) as usize),
             3 => {
@@ -396,7 +403,7 @@ fn apply_control_step(v: f32, w: &IncomingControlWire) -> f32 {
         None => (0.0, 1.0),
     };
     let amt = if w.amount.is_finite() {
-        w.amount.clamp(-2.0, 2.0)
+        w.amount.clamp(WIRE_AMOUNT_MIN, WIRE_AMOUNT_MAX)
     } else {
         0.0
     };

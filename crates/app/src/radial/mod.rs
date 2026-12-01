@@ -287,7 +287,7 @@ pub enum RadialStepOutcome {
 pub struct RadialSession {
     pub kind: RadialKind,
     pub title: String,
-    pub anchor: [f32; 2],
+    pub anchor: crate::view::RadialAnchor,
     pub petals: Vec<RadialPetal>,
     pub selected: usize,
     pub value_input: Option<String>,
@@ -297,7 +297,7 @@ impl RadialSession {
     pub fn new(
         kind: RadialKind,
         title: impl Into<String>,
-        anchor: [f32; 2],
+        anchor: crate::view::RadialAnchor,
         petals: Vec<RadialPetal>,
     ) -> Self {
         Self {

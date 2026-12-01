@@ -1,29 +1,30 @@
 //! Synthetic, self-contained full-engine test fixtures covering every studio
 //! effect kind, modular rack primitive, mixer routing topology, PDC alignment
 //! path, muted-channel metering path, silent sleep window, and live modulation
-//! lane — with zero dependency on `Project::demo()` or bundled `examples/`.
+//! lane — built directly on the unified [`cadence_core::graph::Project`] model.
 
-use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp,
-    ValuePoint, ValueUnit,
+use cadence_core::eval::compile_execution_plan;
+use cadence_core::filter_patterns::CompiledFilterPattern;
+use cadence_core::graph::{
+    BusRole, BusSpec, ChordVoicing, CombineMode, CurveClock, CurveDomain, CurvePoint, CurveSpec,
+    GroupScope, InPort, KitZoneSpec, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamId,
+    ParamTarget, PitchSpec, Project, ScoreEdge, SectionSpec, SegmentShape, TransformOp, WireCurve,
+    WirePayload,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, CompressorPatch,
-    DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind, EffectKindTag,
-    EffectParam, EqPatch, FilterPatch, LimiterPatch, LiveFlags, ReverbPatch,
+    ChannelRef, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, EffectKind,
+    EffectKindTag, EqPatch, LimiterPatch, ReverbPatch,
 };
-use cadence_core::music::{ChordTone, EndRule, NoteEvent};
-use cadence_core::params::{ParamAddress, RackParam, ValueMode};
+use cadence_core::music::EndRule;
 use cadence_core::rack::{
-    drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape,
-    ModuleKind, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode, VcaModule,
-    VcoModule, VoiceMode, VoiceSettings, Waveform,
+    drum_midi, module_sample_key, DriveModule, EnvModule, FilterMode, FilterModule, LfoModule,
+    LfoShape, NoiseColor, NoiseModule, PitchTracking, ResonatorMode, ResonatorModule,
+    SamplerModule, TriggerMode, VcaModule, VcoModule, Waveform,
 };
 use cadence_core::runtime::SampleBank;
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
 use cadence_core::score::ScoreWindow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::f64::consts::TAU;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,496 +66,177 @@ fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
     })
 }
 
-fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
-    NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
-}
-
-fn drum_kit_rack() -> RackPatch {
-    let kick_zone = RackZone {
-        id: 1,
-        name: "Kick".into(),
-        low_midi: drum_midi::BD,
-        high_midi: drum_midi::BD,
-        root_midi: drum_midi::BD,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        voice: VoiceSettings::default(),
-        modules: vec![
-            RackModule::new(
-                1,
-                "Body",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    pitch_tracking: PitchTracking::Fixed,
-                    fixed_hz: 58.0,
-                    level: 0.85,
-                    ..VcoModule::default()
-                }),
-            ),
-            RackModule::new(
-                2,
-                "PitchEnv",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 35.0,
-                    sustain: 0.0,
-                    release_ms: 20.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                4,
-                "AmpEnv",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 110.0,
-                    sustain: 0.0,
-                    release_ms: 25.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        cables: vec![
-            PatchCable::new(1, 2, 1, InPort::PitchCv, 2.0),
-            PatchCable::new(2, 1, 3, InPort::In, 1.0),
-            PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
-            PatchCable::new(4, 3, 5, InPort::In, 1.0),
-        ],
-    };
-
-    let open_hat_zone = RackZone {
-        id: 2,
-        name: "OpenHat".into(),
-        low_midi: drum_midi::OH,
-        high_midi: drum_midi::OH,
-        root_midi: drum_midi::OH,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: -3.0,
-        pan: 0.25,
-        choke_group: Some(1),
-        voice: VoiceSettings::default(),
-        modules: vec![
-            RackModule::new(
-                1,
-                "Noise",
-                ModuleKind::Noise(NoiseModule {
-                    color: NoiseColor::White,
-                    highpass_hz: 5_500.0,
-                    lowpass_hz: 16_000.0,
-                    level: 0.6,
-                }),
-            ),
-            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                3,
-                "Env",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 240.0,
-                    sustain: 0.0,
-                    release_ms: 40.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        cables: vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-            PatchCable::new(3, 2, 4, InPort::In, 1.0),
-        ],
-    };
-
-    let closed_hat_zone = RackZone {
-        id: 3,
-        name: "ClosedHat".into(),
-        low_midi: drum_midi::CH,
-        high_midi: drum_midi::CH,
-        root_midi: drum_midi::CH,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: -4.0,
-        pan: -0.2,
-        choke_group: Some(1),
-        voice: VoiceSettings::default(),
-        modules: vec![
-            RackModule::new(
-                1,
-                "Noise",
-                ModuleKind::Noise(NoiseModule {
-                    color: NoiseColor::Pink,
-                    highpass_hz: 6_500.0,
-                    lowpass_hz: 15_000.0,
-                    level: 0.55,
-                }),
-            ),
-            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                3,
-                "Env",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 35.0,
-                    sustain: 0.0,
-                    release_ms: 15.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        cables: vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-            PatchCable::new(3, 2, 4, InPort::In, 1.0),
-        ],
-    };
-
-    RackPatch {
-        kit_name: "SyntheticKit".into(),
-        zones: vec![kick_zone, open_hat_zone, closed_hat_zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+fn sig(amount: f32) -> WirePayload {
+    WirePayload::Signal {
+        mode: CombineMode::Add,
+        amount,
+        range: None,
+        curve: WireCurve::Linear,
     }
 }
 
-fn mono_acid_bass_rack() -> RackPatch {
-    let mut rack = RackPatch::acid_303();
-    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
-    rack.zones[0].voice.glide_ms = 24.0;
-    rack.zones[0].voice.legato = true;
-    rack
+fn sig_set() -> WirePayload {
+    WirePayload::Signal {
+        mode: CombineMode::Set,
+        amount: 1.0,
+        range: None,
+        curve: WireCurve::Linear,
+    }
 }
 
-fn poly_air_rack() -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Air".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: -3.0,
-            pan: 0.0,
-            choke_group: None,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Poly,
-                ..VoiceSettings::default()
+fn add_node(p: &mut Project, name: &str, body: NodeBody) -> NodeId {
+    p.graph.insert_node(name, body).expect("insert_node")
+}
+
+fn wire(p: &mut Project, from: (NodeId, OutPort), to: (NodeId, InPort)) {
+    p.graph
+        .connect_wire(from, to, WirePayload::signal_default())
+        .expect("connect_wire");
+}
+
+fn wire_amt(p: &mut Project, from: (NodeId, OutPort), to: (NodeId, InPort), amount: f32) {
+    p.graph
+        .connect_wire(from, to, sig(amount))
+        .expect("connect_wire amount");
+}
+
+fn deg_span(step: u16, gate: f32, degree: i8, octave: i8, vel: f32) -> NoteSpan {
+    NoteSpan {
+        gate,
+        velocity: vel,
+        ..NoteSpan::new(
+            step,
+            PitchSpec::Degree {
+                degree,
+                accidental: 0,
+                octave,
+                chord: ChordVoicing::Single,
             },
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Saw,
-                        unison_voices: 3,
-                        unison_detune_cents: 12.0,
-                        unison_width: 0.75,
-                        level: 0.55,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    2,
-                    "LFO",
-                    ModuleKind::Lfo(LfoModule {
-                        shape: LfoShape::Sine,
-                        rate_hz: 2.5,
-                        sync: false,
-                        retrigger: false,
-                        ..LfoModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    3,
-                    "Filter",
-                    ModuleKind::Filter(FilterModule {
-                        mode: FilterMode::LowPass,
-                        cutoff_hz: 2_200.0,
-                        resonance: 0.35,
-                        ..FilterModule::default()
-                    }),
-                ),
-                RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    5,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 8.0,
-                        decay_ms: 120.0,
-                        sustain: 0.5,
-                        release_ms: 90.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 3, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::Cv, 0.4),
-                PatchCable::new(3, 3, 4, InPort::In, 1.0),
-                PatchCable::new(4, 5, 4, InPort::Cv, 1.0),
-                PatchCable::new(5, 4, 6, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+        )
     }
 }
 
-fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "SamplerRes".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: -3.0,
-            pan: 0.0,
-            choke_group: None,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Sampler",
-                    ModuleKind::Sampler(SamplerModule {
-                        path: Some("./synthetic_pad.wav".into()),
-                        root_midi: 60,
-                        sample_start: 0,
-                        sample_end: sample_frames,
-                        loop_mode: SampleLoopMode::PingPong,
-                        loop_start: 128,
-                        loop_end: sample_frames.saturating_sub(128).max(256),
-                        one_shot: false,
-                        ..SamplerModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 4.0,
-                        decay_ms: 90.0,
-                        sustain: 0.35,
-                        release_ms: 60.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Resonator",
-                    ModuleKind::Resonator(ResonatorModule {
-                        mode: ResonatorMode::String,
-                        decay_ms: 140.0,
-                        brightness: 0.6,
-                        structure: 0.45,
-                        mix: 0.5,
-                        ..ResonatorModule::default()
-                    }),
-                ),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-                PatchCable::new(3, 2, 4, InPort::In, 1.0),
-                PatchCable::new(4, 4, 5, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+fn midi_span(step: u16, gate: f32, midi: u8, vel: f32) -> NoteSpan {
+    NoteSpan {
+        gate,
+        velocity: vel,
+        ..NoteSpan::new(step, PitchSpec::Midi(midi))
+    }
+}
+
+fn attach_clocked_air_filter(score: &mut ScoreWindow) {
+    let pattern_steps = [
+        true, false, true, false, false, true, false, true, true, false, false, true, false, true,
+        false, false,
+    ];
+    let mut steps = [0u8; cadence_core::filter_patterns::MAX_FILTER_ENV_STEPS];
+    for (i, &on) in pattern_steps.iter().enumerate() {
+        steps[i] = if on { 127 } else { 0 };
+    }
+    let pat = CompiledFilterPattern {
+        resolution: 16,
+        length: 16,
+        smooth_attack: false,
+        steps,
+    };
+    score.mixer.filter_env_triggers.push((200, pat));
+    for dev in score.mixer.all_inserts_mut() {
+        if dev.name == "AirFilter" {
+            if let EffectKind::Filter(ref mut f) = dev.kind {
+                f.env_node_id = Some(200);
+                f.env_amount = 2.6;
+                f.env_decay_ms = 90.0;
+            }
+        }
+    }
+}
+
+fn mute_named_channel(score: &mut ScoreWindow, name: &str) {
+    if let Some(cid) = score
+        .mixer
+        .channels
+        .iter()
+        .find(|c| c.name == name)
+        .map(|c| c.id)
+    {
+        score
+            .mixer
+            .flags
+            .set_channel_muted(ChannelRef::Channel(cid), true)
+            .expect("mute channel");
     }
 }
 
 /// Build a 4-bar (`64`-step) synthetic project exercising every studio effect kind,
-/// chained Groups (`Group 2 -> Group 1 -> Master`), multi-Return sends, parallel +
+/// chained Groups (`MusicBus -> DrumsBus -> Master`), multi-Return sends, parallel +
 /// send + sidechain-duck PDC, muted-channel live input metering, late-entering
 /// `Chorus` & clocked `RhythmicFilter` sleeping across bars under live automation,
 /// sub-step fractional offsets, chokes, mono legato glide, and P-locks.
 pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
-    let mut p = Project::empty();
-    p.title = "KitchenSink".into();
-    p.bpm = 126.0;
-    p.bars = 4;
-    p.root_midi = 48;
-    p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 0.85;
+    let mut p = Project::new("KitchenSink");
+    p.meta.bpm = 126.0;
+    p.meta.scale.root_midi = 48;
+    p.meta.end_rule = EndRule::Loop;
 
-    // Channel IDs:
-    // Audio: 10 (Kick), 11 (Bass), 12 (Air), 13 (Sampler), 14 (MutedFX)
-    // Group: 30 (Drums -> Master), 31 (Music -> Drums)
-    // Return: 40 (DelayRet -> Master), 41 (VerbRet -> Master)
-    let mut ch_kick = Channel::new(10, ChannelKind::Audio, "Kick");
-    ch_kick.output = ChannelRef::Channel(30);
-    ch_kick.strip.gain = 0.8;
-    ch_kick.sends.push(ChannelSend {
-        target: 40,
-        amount: 0.25,
-    });
-    ch_kick.inserts.push(EffectDevice {
-        id: 101,
-        name: "KickComp".into(),
-        bypassed: false,
-        kind: EffectKind::Compressor(CompressorPatch {
-            threshold_db: -18.0,
-            ratio: 6.0,
-            attack_ms: 2.0,
-            release_ms: 45.0,
-            makeup_db: 2.0,
-            mix: 0.9,
-        }),
-    });
+    let bar0 = p.start_section;
+    if let Some(NodeBody::Section(ref mut s)) = p.graph.node_mut(bar0).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+    let master_nid = p.graph.master_bus_id().expect("master bus");
+    if let Some(NodeBody::Bus(ref mut m)) = p.graph.node_mut(master_nid).map(|n| &mut n.body) {
+        m.gain = 0.85;
+    }
 
-    let mut ch_bass = Channel::new(11, ChannelKind::Audio, "Bass");
-    ch_bass.output = ChannelRef::Channel(30);
-    ch_bass.strip.gain = 0.72;
-    ch_bass.strip.pan = -0.15;
-    ch_bass.inserts.push(EffectDevice {
-        id: 102,
-        name: "BassDrive".into(),
-        bypassed: false,
-        kind: EffectKind::Drive(DrivePatch {
-            mode: DriveMode::Fold,
-            drive: 0.55,
-            asymmetry: 0.25,
-            tone_hz: 5_200.0,
-            output_db: -2.0,
+    // Shared Master insert chain (`MasterComp -> MasterLim -> Master`).
+    let master_comp = add_node(
+        &mut p,
+        "MasterComp",
+        NodeBody::Compressor(CompressorPatch {
+            threshold_db: -12.0,
+            ratio: 3.0,
+            attack_ms: 6.0,
+            release_ms: 80.0,
+            makeup_db: 1.0,
             mix: 0.75,
         }),
-    });
-    ch_bass.inserts.push(EffectDevice {
-        id: 103,
-        name: "BassEq".into(),
-        bypassed: false,
-        kind: EffectKind::Eq(EqPatch {
-            hpf_hz: 55.0,
-            low_db: 2.5,
-            mid_db: -3.0,
-            mid_hz: 650.0,
-            mid_q: 1.6,
-            high_db: 1.5,
-        }),
-    });
-    // Per-channel Limiter forces parallel PDC on Audio 1, Group 2, Sends, and Ducking!
-    ch_bass.inserts.push(EffectDevice {
-        id: 104,
-        name: "BassLim".into(),
-        bypassed: false,
-        kind: EffectKind::Limiter(LimiterPatch {
-            ceiling_db: -3.5,
-            input_drive_db: 5.0,
-            release_ms: 45.0,
+    );
+    let master_lim = add_node(
+        &mut p,
+        "MasterLim",
+        NodeBody::Limiter(LimiterPatch {
+            ceiling_db: -1.0,
+            input_drive_db: 4.0,
+            release_ms: 60.0,
             mix: 1.0,
         }),
-    });
+    );
+    wire(
+        &mut p,
+        (master_comp, OutPort::Out),
+        (master_lim, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (master_lim, OutPort::Out),
+        (master_nid, InPort::AudioIn),
+    );
 
-    let mut ch_air = Channel::new(12, ChannelKind::Audio, "Air");
-    ch_air.output = ChannelRef::Channel(31);
-    ch_air.strip.gain = 0.7;
-    ch_air.strip.pan = 0.2;
-    ch_air.inserts.push(EffectDevice {
-        id: 105,
-        name: "AirChorus".into(),
-        bypassed: false,
-        kind: EffectKind::Chorus(ChorusPatch {
-            rate_hz: 1.35,
-            depth: 0.65,
-            width: 0.95,
-            mix: 0.65,
+    // Group & Return buses (`MusicBus -> MusicEq -> DrumsBus -> DrumsComp -> MasterComp`).
+    let grp_drums = add_node(
+        &mut p,
+        "DrumsBus",
+        NodeBody::Bus(BusSpec {
+            role: BusRole::Group,
+            gain: 0.88,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
         }),
-    });
-    ch_air.inserts.push(EffectDevice {
-        id: 106,
-        name: "AirFilter".into(),
-        bypassed: false,
-        kind: EffectKind::Filter(FilterPatch {
-            mode: FilterMode::BandPass,
-            cutoff_hz: 700.0,
-            resonance: 0.55,
-            drive: 0.3,
-            mix: 0.85,
-            env_pattern: 0,
-            env_node_id: Some(200),
-            env_amount: 2.6,
-            env_decay_ms: 90.0,
-        }),
-    });
-
-    let mut ch_sampler = Channel::new(13, ChannelKind::Audio, "Sampler");
-    ch_sampler.output = ChannelRef::Channel(31);
-    ch_sampler.strip.gain = 0.68;
-    ch_sampler.sends.push(ChannelSend {
-        target: 41,
-        amount: 0.35,
-    });
-
-    let mut ch_muted = Channel::new(14, ChannelKind::Audio, "MutedFX");
-    ch_muted.output = ChannelRef::Master;
-    ch_muted.strip.gain = 0.75;
-    ch_muted.inserts.push(EffectDevice {
-        id: 107,
-        name: "MutedDelay".into(),
-        bypassed: false,
-        kind: EffectKind::Delay(DelayPatch {
-            mode: DelayMode::Stereo,
-            steps: 1.0,
-            feedback: 0.4,
-            mix: 0.5,
-        }),
-    });
-    ch_muted.inserts.push(EffectDevice {
-        id: 108,
-        name: "MutedEq".into(),
-        bypassed: false,
-        kind: EffectKind::Eq(EqPatch {
-            hpf_hz: 110.0,
-            low_db: -2.0,
-            mid_db: 2.0,
-            mid_hz: 1_400.0,
-            mid_q: 1.2,
-            high_db: 2.0,
-        }),
-    });
-
-    let mut grp_drums = Channel::new(30, ChannelKind::Group, "DrumsBus");
-    grp_drums.output = ChannelRef::Master;
-    grp_drums.strip.gain = 0.88;
-    grp_drums.inserts.push(EffectDevice {
-        id: 109,
-        name: "DrumsComp".into(),
-        bypassed: false,
-        kind: EffectKind::Compressor(CompressorPatch {
+    );
+    let drums_comp = add_node(
+        &mut p,
+        "DrumsComp",
+        NodeBody::Compressor(CompressorPatch {
             threshold_db: -14.0,
             ratio: 4.0,
             attack_ms: 4.0,
@@ -562,21 +244,33 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             makeup_db: 1.0,
             mix: 0.8,
         }),
-    });
+    );
+    wire(
+        &mut p,
+        (grp_drums, OutPort::Out),
+        (drums_comp, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (drums_comp, OutPort::Out),
+        (master_comp, InPort::AudioIn),
+    );
 
-    // Chained group: MusicBus -> DrumsBus -> Master!
-    let mut grp_music = Channel::new(31, ChannelKind::Group, "MusicBus");
-    grp_music.output = ChannelRef::Channel(30);
-    grp_music.strip.gain = 0.85;
-    grp_music.sends.push(ChannelSend {
-        target: 41,
-        amount: 0.25,
-    });
-    grp_music.inserts.push(EffectDevice {
-        id: 110,
-        name: "MusicEq".into(),
-        bypassed: false,
-        kind: EffectKind::Eq(EqPatch {
+    let grp_music = add_node(
+        &mut p,
+        "MusicBus",
+        NodeBody::Bus(BusSpec {
+            role: BusRole::Group,
+            gain: 0.85,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 140.0,
+        }),
+    );
+    let music_eq = add_node(
+        &mut p,
+        "MusicEq",
+        NodeBody::Eq(EqPatch {
             hpf_hz: 90.0,
             low_db: -1.5,
             mid_db: 1.5,
@@ -584,29 +278,65 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             mid_q: 1.0,
             high_db: 2.0,
         }),
-    });
+    );
+    wire(
+        &mut p,
+        (grp_music, OutPort::Out),
+        (music_eq, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (music_eq, OutPort::Out),
+        (grp_drums, InPort::AudioIn),
+    );
 
-    let mut ret_delay = Channel::new(40, ChannelKind::Return, "DelayRet");
-    ret_delay.strip.gain = 0.5;
-    ret_delay.inserts.push(EffectDevice {
-        id: 111,
-        name: "RetDelay".into(),
-        bypassed: false,
-        kind: EffectKind::Delay(DelayPatch {
+    let ret_delay = add_node(
+        &mut p,
+        "DelayRet",
+        NodeBody::Bus(BusSpec {
+            role: BusRole::Return,
+            gain: 0.5,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
+        }),
+    );
+    let ret_delay_fx = add_node(
+        &mut p,
+        "RetDelay",
+        NodeBody::Delay(DelayPatch {
             mode: DelayMode::PingPong,
             steps: 1.5,
             feedback: 0.5,
             mix: 1.0,
         }),
-    });
+    );
+    wire(
+        &mut p,
+        (ret_delay, OutPort::Out),
+        (ret_delay_fx, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (ret_delay_fx, OutPort::Out),
+        (master_comp, InPort::AudioIn),
+    );
 
-    let mut ret_verb = Channel::new(41, ChannelKind::Return, "VerbRet");
-    ret_verb.strip.gain = 0.45;
-    ret_verb.inserts.push(EffectDevice {
-        id: 112,
-        name: "RetVerb".into(),
-        bypassed: false,
-        kind: EffectKind::Reverb(ReverbPatch {
+    let ret_verb = add_node(
+        &mut p,
+        "VerbRet",
+        NodeBody::Bus(BusSpec {
+            role: BusRole::Return,
+            gain: 0.45,
+            pan: 0.0,
+            width: 1.0,
+            duck_release_ms: 180.0,
+        }),
+    );
+    let ret_verb_fx = add_node(
+        &mut p,
+        "RetVerb",
+        NodeBody::Reverb(ReverbPatch {
             size: 0.5,
             decay_seconds: 0.65,
             damping_hz: 7_200.0,
@@ -614,53 +344,760 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             mix: 1.0,
             width: 0.9,
         }),
-    });
-    ret_verb.inserts.push(EffectDevice {
-        id: 113,
-        name: "RetLim".into(),
-        bypassed: false,
-        kind: EffectKind::Limiter(LimiterPatch {
+    );
+    let ret_lim = add_node(
+        &mut p,
+        "RetLim",
+        NodeBody::Limiter(LimiterPatch {
             ceiling_db: -4.0,
             input_drive_db: 3.0,
             release_ms: 50.0,
             mix: 1.0,
         }),
-    });
+    );
+    wire(
+        &mut p,
+        (ret_verb, OutPort::Out),
+        (ret_verb_fx, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (ret_verb_fx, OutPort::Out),
+        (ret_lim, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (ret_lim, OutPort::Out),
+        (master_comp, InPort::AudioIn),
+    );
 
-    p.mixer.channels = vec![
-        ch_kick, ch_bass, ch_air, ch_sampler, ch_muted, grp_drums, grp_music, ret_delay, ret_verb,
-    ];
-    p.mixer.master.inserts = vec![
-        EffectDevice {
-            id: 114,
-            name: "MasterComp".into(),
-            bypassed: false,
-            kind: EffectKind::Compressor(CompressorPatch {
-                threshold_db: -12.0,
-                ratio: 3.0,
-                attack_ms: 6.0,
-                release_ms: 80.0,
-                makeup_db: 1.0,
-                mix: 0.75,
+    // MusicBus send -> VerbRet (0.25).
+    wire_amt(
+        &mut p,
+        (grp_music, OutPort::Out),
+        (ret_verb, InPort::AudioIn),
+        0.25,
+    );
+
+    // 1. KickKit (`GroupScope::Kit` with BD + OH/CH choke group 1).
+    let kick_vco = add_node(
+        &mut p,
+        "KickBody",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Sine,
+            pitch_tracking: PitchTracking::Fixed,
+            fixed_hz: 58.0,
+            level: 0.85,
+            ..VcoModule::default()
+        }),
+    );
+    let kick_penv = add_node(
+        &mut p,
+        "KickPEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 0.5,
+            decay_ms: 35.0,
+            sustain: 0.0,
+            release_ms: 20.0,
+            trigger_mode: TriggerMode::OneShot,
+            ..EnvModule::default()
+        }),
+    );
+    let kick_vca = add_node(&mut p, "KickVca", NodeBody::Vca(VcaModule::default()));
+    let kick_aenv = add_node(
+        &mut p,
+        "KickAEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 0.5,
+            decay_ms: 110.0,
+            sustain: 0.0,
+            release_ms: 25.0,
+            trigger_mode: TriggerMode::OneShot,
+            ..EnvModule::default()
+        }),
+    );
+    wire_amt(
+        &mut p,
+        (kick_penv, OutPort::Out),
+        (kick_vco, InPort::PitchCv),
+        2.0,
+    );
+    wire(
+        &mut p,
+        (kick_vco, OutPort::Out),
+        (kick_vca, InPort::AudioIn),
+    );
+    wire(&mut p, (kick_aenv, OutPort::Out), (kick_vca, InPort::Cv));
+
+    let oh_noise = add_node(
+        &mut p,
+        "OhNoise",
+        NodeBody::Noise(NoiseModule {
+            color: NoiseColor::White,
+            highpass_hz: 5_500.0,
+            lowpass_hz: 16_000.0,
+            level: 0.6,
+        }),
+    );
+    let oh_vca = add_node(&mut p, "OhVca", NodeBody::Vca(VcaModule::default()));
+    let oh_env = add_node(
+        &mut p,
+        "OhEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 0.5,
+            decay_ms: 240.0,
+            sustain: 0.0,
+            release_ms: 40.0,
+            trigger_mode: TriggerMode::OneShot,
+            ..EnvModule::default()
+        }),
+    );
+    wire(&mut p, (oh_noise, OutPort::Out), (oh_vca, InPort::AudioIn));
+    wire(&mut p, (oh_env, OutPort::Out), (oh_vca, InPort::Cv));
+
+    let ch_noise = add_node(
+        &mut p,
+        "ChNoise",
+        NodeBody::Noise(NoiseModule {
+            color: NoiseColor::Pink,
+            highpass_hz: 6_500.0,
+            lowpass_hz: 15_000.0,
+            level: 0.55,
+        }),
+    );
+    let ch_vca = add_node(&mut p, "ChVca", NodeBody::Vca(VcaModule::default()));
+    let ch_env = add_node(
+        &mut p,
+        "ChEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 0.5,
+            decay_ms: 35.0,
+            sustain: 0.0,
+            release_ms: 15.0,
+            trigger_mode: TriggerMode::OneShot,
+            ..EnvModule::default()
+        }),
+    );
+    wire(&mut p, (ch_noise, OutPort::Out), (ch_vca, InPort::AudioIn));
+    wire(&mut p, (ch_env, OutPort::Out), (ch_vca, InPort::Cv));
+
+    let kick_zone_nodes = BTreeSet::from([kick_vco, kick_penv, kick_vca, kick_aenv]);
+    let oh_zone_nodes = BTreeSet::from([oh_noise, oh_vca, oh_env]);
+    let ch_zone_nodes = BTreeSet::from([ch_noise, ch_vca, ch_env]);
+    let mut kit_members = BTreeSet::new();
+    kit_members.extend(&kick_zone_nodes);
+    kit_members.extend(&oh_zone_nodes);
+    kit_members.extend(&ch_zone_nodes);
+    let mut oh_spec = KitZoneSpec::single_pad("OpenHat", drum_midi::OH, oh_zone_nodes);
+    oh_spec.choke_group = Some(1);
+    let mut ch_spec = KitZoneSpec::single_pad("ClosedHat", drum_midi::CH, ch_zone_nodes);
+    ch_spec.choke_group = Some(1);
+    p.graph
+        .create_group(
+            "KickKit",
+            GroupScope::Kit {
+                zones: vec![
+                    KitZoneSpec::single_pad("Kick", drum_midi::BD, kick_zone_nodes),
+                    oh_spec,
+                    ch_spec,
+                ],
+            },
+            kit_members,
+        )
+        .unwrap();
+
+    let kick_comp = add_node(
+        &mut p,
+        "KickComp",
+        NodeBody::Compressor(CompressorPatch {
+            threshold_db: -18.0,
+            ratio: 6.0,
+            attack_ms: 2.0,
+            release_ms: 45.0,
+            makeup_db: 2.0,
+            mix: 0.9,
+        }),
+    );
+    for &out_vca in &[kick_vca, oh_vca, ch_vca] {
+        wire(
+            &mut p,
+            (out_vca, OutPort::Out),
+            (kick_comp, InPort::AudioIn),
+        );
+    }
+    wire(
+        &mut p,
+        (kick_comp, OutPort::Out),
+        (grp_drums, InPort::AudioIn),
+    );
+    wire_amt(
+        &mut p,
+        (kick_vca, OutPort::Out),
+        (ret_delay, InPort::AudioIn),
+        0.25,
+    );
+
+    // 2. Mono legato Acid Bass (`voices = 1, legato = true, glide_ms = 24.0`).
+    let bass_vco = add_node(
+        &mut p,
+        "BassVco",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Saw,
+            level: 0.8,
+            ..VcoModule::default()
+        }),
+    );
+    let bass_flt = add_node(
+        &mut p,
+        "BassFlt",
+        NodeBody::Filter(FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 620.0,
+            resonance: 0.55,
+            drive: 0.35,
+            vel_amount: 1.8,
+            ..FilterModule::default()
+        }),
+    );
+    let bass_vca = add_node(&mut p, "BassVca", NodeBody::Vca(VcaModule::default()));
+    let bass_env = add_node(
+        &mut p,
+        "BassEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 1.5,
+            decay_ms: 140.0,
+            sustain: 0.35,
+            release_ms: 45.0,
+            ..EnvModule::default()
+        }),
+    );
+    wire(
+        &mut p,
+        (bass_vco, OutPort::Out),
+        (bass_flt, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (bass_flt, OutPort::Out),
+        (bass_vca, InPort::AudioIn),
+    );
+    wire(&mut p, (bass_env, OutPort::Out), (bass_vca, InPort::Cv));
+    p.graph
+        .create_group(
+            "Bass",
+            GroupScope::Poly {
+                voices: 1,
+                legato: true,
+                glide_ms: 24.0,
+            },
+            BTreeSet::from([bass_vco, bass_flt, bass_vca, bass_env]),
+        )
+        .unwrap();
+
+    let bass_drive = add_node(
+        &mut p,
+        "BassDrive",
+        NodeBody::Drive(DriveModule {
+            mode: DriveMode::Fold,
+            drive: 0.55,
+            asymmetry: 0.25,
+            tone_hz: 5_200.0,
+            output_db: -2.0,
+            mix: 0.75,
+        }),
+    );
+    let bass_eq = add_node(
+        &mut p,
+        "BassEq",
+        NodeBody::Eq(EqPatch {
+            hpf_hz: 55.0,
+            low_db: 2.5,
+            mid_db: -3.0,
+            mid_hz: 650.0,
+            mid_q: 1.6,
+            high_db: 1.5,
+        }),
+    );
+    let bass_lim = add_node(
+        &mut p,
+        "BassLim",
+        NodeBody::Limiter(LimiterPatch {
+            ceiling_db: -3.5,
+            input_drive_db: 5.0,
+            release_ms: 45.0,
+            mix: 1.0,
+        }),
+    );
+    wire(
+        &mut p,
+        (bass_vca, OutPort::Out),
+        (bass_drive, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (bass_drive, OutPort::Out),
+        (bass_eq, InPort::AudioIn),
+    );
+    wire(&mut p, (bass_eq, OutPort::Out), (bass_lim, InPort::AudioIn));
+    wire(
+        &mut p,
+        (bass_lim, OutPort::Out),
+        (grp_drums, InPort::AudioIn),
+    );
+
+    // 3. Polyphonic Air synth (`Chorus` + `Filter` -> `MusicBus`).
+    let air_vco = add_node(
+        &mut p,
+        "AirVco",
+        NodeBody::Vco(VcoModule {
+            waveform: Waveform::Saw,
+            unison_voices: 3,
+            unison_detune_cents: 12.0,
+            unison_width: 0.75,
+            level: 0.55,
+            ..VcoModule::default()
+        }),
+    );
+    let air_lfo = add_node(
+        &mut p,
+        "AirLfo",
+        NodeBody::Lfo(LfoModule {
+            shape: LfoShape::Sine,
+            rate_hz: 2.5,
+            sync: false,
+            retrigger: false,
+            ..LfoModule::default()
+        }),
+    );
+    let air_vflt = add_node(
+        &mut p,
+        "AirVFlt",
+        NodeBody::Filter(FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 2_200.0,
+            resonance: 0.35,
+            ..FilterModule::default()
+        }),
+    );
+    let air_vca = add_node(&mut p, "AirVca", NodeBody::Vca(VcaModule::default()));
+    let air_env = add_node(
+        &mut p,
+        "AirEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 8.0,
+            decay_ms: 120.0,
+            sustain: 0.5,
+            release_ms: 90.0,
+            ..EnvModule::default()
+        }),
+    );
+    wire(&mut p, (air_vco, OutPort::Out), (air_vflt, InPort::AudioIn));
+    wire_amt(&mut p, (air_lfo, OutPort::Out), (air_vflt, InPort::Cv), 0.4);
+    wire(&mut p, (air_vflt, OutPort::Out), (air_vca, InPort::AudioIn));
+    wire(&mut p, (air_env, OutPort::Out), (air_vca, InPort::Cv));
+    p.graph
+        .create_group(
+            "Air",
+            GroupScope::Poly {
+                voices: 8,
+                legato: false,
+                glide_ms: 0.0,
+            },
+            BTreeSet::from([air_vco, air_lfo, air_vflt, air_vca, air_env]),
+        )
+        .unwrap();
+
+    let air_chorus = add_node(
+        &mut p,
+        "AirChorus",
+        NodeBody::Chorus(ChorusPatch {
+            rate_hz: 1.35,
+            depth: 0.65,
+            width: 0.95,
+            mix: 0.65,
+        }),
+    );
+    let air_filter = add_node(
+        &mut p,
+        "AirFilter",
+        NodeBody::Filter(FilterModule {
+            mode: FilterMode::BandPass,
+            cutoff_hz: 700.0,
+            resonance: 0.55,
+            drive: 0.3,
+            mix: 0.85,
+            ..FilterModule::default()
+        }),
+    );
+    wire(
+        &mut p,
+        (air_vca, OutPort::Out),
+        (air_chorus, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (air_chorus, OutPort::Out),
+        (air_filter, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (air_filter, OutPort::Out),
+        (grp_music, InPort::AudioIn),
+    );
+
+    // 4. Sampler (`PingPong` loop + `Resonator` -> `MusicBus`, + send -> `VerbRet`).
+    let sample_frames = (sample_rate as usize / 8).max(1024);
+    let sample = synthetic_stereo_sample(sample_frames, sample_rate);
+    let smp_node = add_node(
+        &mut p,
+        "SamplerMod",
+        NodeBody::Sampler(SamplerModule {
+            path: Some("./synthetic_pad.wav".into()),
+            root_midi: 60,
+            sample_start: 0,
+            sample_end: sample_frames,
+            loop_mode: SampleLoopMode::PingPong,
+            loop_start: 128,
+            loop_end: sample_frames.saturating_sub(128).max(256),
+            one_shot: false,
+            ..SamplerModule::default()
+        }),
+    );
+    let smp_vca = add_node(&mut p, "SmpVca", NodeBody::Vca(VcaModule::default()));
+    let smp_env = add_node(
+        &mut p,
+        "SmpEnv",
+        NodeBody::Env(EnvModule {
+            attack_ms: 4.0,
+            decay_ms: 90.0,
+            sustain: 0.35,
+            release_ms: 60.0,
+            ..EnvModule::default()
+        }),
+    );
+    let smp_res = add_node(
+        &mut p,
+        "SmpRes",
+        NodeBody::Resonator(ResonatorModule {
+            mode: ResonatorMode::String,
+            decay_ms: 140.0,
+            brightness: 0.6,
+            structure: 0.45,
+            mix: 0.5,
+            ..ResonatorModule::default()
+        }),
+    );
+    wire(&mut p, (smp_node, OutPort::Out), (smp_vca, InPort::AudioIn));
+    wire(&mut p, (smp_env, OutPort::Out), (smp_vca, InPort::Cv));
+    wire(&mut p, (smp_vca, OutPort::Out), (smp_res, InPort::AudioIn));
+    p.graph
+        .create_group(
+            "Sampler",
+            GroupScope::Poly {
+                voices: 4,
+                legato: false,
+                glide_ms: 0.0,
+            },
+            BTreeSet::from([smp_node, smp_vca, smp_env, smp_res]),
+        )
+        .unwrap();
+    wire(
+        &mut p,
+        (smp_res, OutPort::Out),
+        (grp_music, InPort::AudioIn),
+    );
+    wire_amt(
+        &mut p,
+        (smp_res, OutPort::Out),
+        (ret_verb, InPort::AudioIn),
+        0.35,
+    );
+
+    // 5. MutedFX (`MutedDelay -> MutedEq -> MasterComp`; channel muted in `score.mixer.flags`
+    //    so live pre-insert input metering runs while inserts stay silent).
+    let muted_vco = add_node(&mut p, "MutedVco", NodeBody::Vco(VcoModule::default()));
+    let muted_vca = add_node(&mut p, "MutedVca", NodeBody::Vca(VcaModule::default()));
+    let muted_env = add_node(&mut p, "MutedEnv", NodeBody::Env(EnvModule::default()));
+    wire(
+        &mut p,
+        (muted_vco, OutPort::Out),
+        (muted_vca, InPort::AudioIn),
+    );
+    wire(&mut p, (muted_env, OutPort::Out), (muted_vca, InPort::Cv));
+    p.graph
+        .create_group(
+            "MutedFX",
+            GroupScope::Poly {
+                voices: 4,
+                legato: false,
+                glide_ms: 0.0,
+            },
+            BTreeSet::from([muted_vco, muted_vca, muted_env]),
+        )
+        .unwrap();
+    let muted_delay = add_node(
+        &mut p,
+        "MutedDelay",
+        NodeBody::Delay(DelayPatch {
+            mode: DelayMode::Stereo,
+            steps: 1.0,
+            feedback: 0.4,
+            mix: 0.5,
+        }),
+    );
+    let muted_eq = add_node(
+        &mut p,
+        "MutedEq",
+        NodeBody::Eq(EqPatch {
+            hpf_hz: 110.0,
+            low_db: -2.0,
+            mid_db: 2.0,
+            mid_hz: 1_400.0,
+            mid_q: 1.2,
+            high_db: 2.0,
+        }),
+    );
+    wire(
+        &mut p,
+        (muted_vca, OutPort::Out),
+        (muted_delay, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (muted_delay, OutPort::Out),
+        (muted_eq, InPort::AudioIn),
+    );
+    wire(
+        &mut p,
+        (muted_eq, OutPort::Out),
+        (master_comp, InPort::AudioIn),
+    );
+
+    // Event generators & transforms.
+    let mut kit_spans = Vec::new();
+    for s in [0_u16, 4, 8, 12] {
+        kit_spans.push(midi_span(s, 0.5, drum_midi::BD, 0.95));
+    }
+    for s in [2_u16, 10] {
+        kit_spans.push(midi_span(s, 0.5, drum_midi::OH, 0.8));
+    }
+    for s in [3_u16, 11] {
+        kit_spans.push(midi_span(s, 0.25, drum_midi::CH, 0.85));
+    }
+    let kit_pat = add_node(
+        &mut p,
+        "KitPat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: kit_spans,
+        }),
+    );
+    wire(&mut p, (kit_pat, OutPort::Out), (kick_vco, InPort::PitchCv));
+    wire(&mut p, (kit_pat, OutPort::Out), (oh_env, InPort::TrigIn));
+    wire(&mut p, (kit_pat, OutPort::Out), (ch_env, InPort::TrigIn));
+    wire_amt(
+        &mut p,
+        (kit_pat, OutPort::Out),
+        (grp_music, InPort::SidechainTrig),
+        0.6,
+    );
+
+    let mut bass_n0 = deg_span(0, 2.2, 1, 0, 0.96);
+    bass_n0
+        .locks
+        .push((ParamTarget::node(bass_flt, ParamId(1)), 0.35));
+    let mut bass_n2 = deg_span(4, 2.5, 5, 0, 0.94);
+    bass_n2
+        .locks
+        .push((ParamTarget::node(bass_flt, ParamId(1)), 0.82));
+    let bass_pat = add_node(
+        &mut p,
+        "BassPat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![
+                bass_n0,
+                deg_span(2, 1.5, 3, 0, 0.78),
+                bass_n2,
+                deg_span(7, 1.2, 4, 0, 0.72),
+                deg_span(10, 1.8, 1, 0, 0.92),
+                deg_span(12, 2.0, 6, 0, 0.82),
+            ],
+        }),
+    );
+    let bass_substep = add_node(
+        &mut p,
+        "BassSubStep",
+        NodeBody::Transform(TransformOp::TimeScale { num: 3, den: 2 }),
+    );
+    wire(
+        &mut p,
+        (bass_pat, OutPort::Out),
+        (bass_substep, InPort::MainIn),
+    );
+    wire(
+        &mut p,
+        (bass_substep, OutPort::Out),
+        (bass_vco, InPort::PitchCv),
+    );
+
+    let air_chord_pitch = PitchSpec::Degree {
+        degree: 1,
+        accidental: 0,
+        octave: 1,
+        chord: ChordVoicing::Triad,
+    };
+    let air_pat = add_node(
+        &mut p,
+        "AirPat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![
+                NoteSpan {
+                    gate: 3.5,
+                    velocity: 0.85,
+                    ..NoteSpan::new(0, air_chord_pitch)
+                },
+                NoteSpan {
+                    gate: 3.5,
+                    velocity: 0.85,
+                    ..NoteSpan::new(8, air_chord_pitch)
+                },
+            ],
+        }),
+    );
+    wire(&mut p, (air_pat, OutPort::Out), (air_vco, InPort::PitchCv));
+
+    let smp_pat = add_node(
+        &mut p,
+        "SamplerPat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![deg_span(0, 3.0, 1, 1, 0.85), deg_span(8, 2.5, 3, 1, 0.8)],
+        }),
+    );
+    wire(&mut p, (smp_pat, OutPort::Out), (smp_node, InPort::PitchCv));
+
+    let muted_pat = add_node(
+        &mut p,
+        "MutedPat",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![
+                deg_span(0, 1.0, 1, 1, 0.9),
+                deg_span(4, 1.0, 3, 1, 0.85),
+                deg_span(8, 1.0, 5, 1, 0.9),
+                deg_span(12, 1.0, 1, 1, 0.8),
+            ],
+        }),
+    );
+    wire(
+        &mut p,
+        (muted_pat, OutPort::Out),
+        (muted_vco, InPort::PitchCv),
+    );
+
+    // 4 Sections (`Bar0..Bar3`, 16 steps each = 64 steps total) with deliberate sleep windows:
+    // - Kick & Muted: unbound -> active all 4 bars
+    // - Bass (`bass_substep`): active bars 0, 1, 3 (sleeps bar 2 = steps 32..48)
+    // - Air (`air_pat`): active bars 1, 3 (sleeps bars 0 & 2)
+    // - Sampler (`smp_pat`): active bars 0, 2 (sleeps bars 1 & 3)
+    let new_bar = |p: &mut Project, name: &str| -> NodeId {
+        add_node(
+            p,
+            name,
+            NodeBody::Section(SectionSpec {
+                bars: 1,
+                ..SectionSpec::default()
             }),
-        },
-        EffectDevice {
-            id: 115,
-            name: "MasterLim".into(),
-            bypassed: false,
-            kind: EffectKind::Limiter(LimiterPatch {
-                ceiling_db: -1.0,
-                input_drive_db: 4.0,
-                release_ms: 60.0,
-                mix: 1.0,
+        )
+    };
+    let bar1 = new_bar(&mut p, "Bar1");
+    let bar2 = new_bar(&mut p, "Bar2");
+    let bar3 = new_bar(&mut p, "Bar3");
+    for &(from_s, to_s) in &[(bar0, bar1), (bar1, bar2), (bar2, bar3)] {
+        p.graph
+            .connect_wire(
+                (from_s, OutPort::Out),
+                (to_s, InPort::ScoreIn),
+                WirePayload::Score(ScoreEdge::next()),
+            )
+            .unwrap();
+    }
+    let activate = |p: &mut Project, sec: NodeId, targets: &[NodeId]| {
+        for &t in targets {
+            p.graph
+                .connect_wire(
+                    (sec, OutPort::Activate),
+                    (t, InPort::ScoreActivate),
+                    WirePayload::Activate,
+                )
+                .unwrap();
+        }
+    };
+    activate(&mut p, bar0, &[kit_pat, muted_pat, bass_pat, smp_pat]);
+    activate(&mut p, bar1, &[kit_pat, muted_pat, bass_pat, air_pat]);
+    activate(&mut p, bar2, &[kit_pat, muted_pat, smp_pat]);
+    activate(&mut p, bar3, &[kit_pat, muted_pat, bass_pat, air_pat]);
+
+    // Continuous Song-clocked modulation curves sweeping across both silent and active bars.
+    let add_ramp = |p: &mut Project, name: &str, a: f32, b: f32| -> NodeId {
+        add_node(
+            p,
+            name,
+            NodeBody::Curve(CurveSpec {
+                length_steps: 64,
+                clock: CurveClock::Song,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: a,
+                        shape: SegmentShape::Linear,
+                    },
+                    CurvePoint {
+                        step_pos: 32.0,
+                        value: b,
+                        shape: SegmentShape::Linear,
+                    },
+                ],
             }),
-        },
-    ];
-    let mut flags = LiveFlags::default();
-    flags.muted_channels.insert(14);
+        )
+    };
+    let c_chorus = add_ramp(&mut p, "ChorusRateMod", 0.15, 0.85);
+    let c_air_flt = add_ramp(&mut p, "AirFilterCutoffMod", 0.2, 0.85);
+    let c_delay_fb = add_ramp(&mut p, "DelayFbMod", 0.25, 0.65);
+    let c_verb_damp = add_ramp(&mut p, "VerbDampMod", 0.25, 0.9);
+    let c_music_gain = add_ramp(&mut p, "MusicGainMod", 0.6, 0.95);
+
+    for (src, dst, pid) in [
+        (c_chorus, air_chorus, ParamId(0)),
+        (c_air_flt, air_filter, ParamId(1)),
+        (c_delay_fb, ret_delay_fx, ParamId(2)),
+        (c_verb_damp, ret_verb_fx, ParamId(2)),
+        (c_music_gain, grp_music, ParamId(0)),
+        (c_air_flt, air_vflt, ParamId(1)),
+    ] {
+        p.graph
+            .connect_wire((src, OutPort::Out), (dst, InPort::Param(pid)), sig_set())
+            .unwrap();
+    }
+
+    p.validate()
+        .expect("synthetic kitchen_sink_fixture project must validate");
+    let plan = compile_execution_plan(&p, sample_rate)
+        .expect("synthetic kitchen_sink_fixture must compile");
+    let mut score = plan.score;
+    mute_named_channel(&mut score, "MutedFX");
+    attach_clocked_air_filter(&mut score);
 
     // Exhaustive self-check: every EffectKindTag::ALL must exist and be un-bypassed in this rig.
-    let present: HashSet<EffectKindTag> = p
+    let present: HashSet<EffectKindTag> = score
         .mixer
         .all_inserts()
         .filter(|d| !d.bypassed)
@@ -673,337 +1110,24 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         );
     }
 
-    // Instruments (IDs 1..=5).
-    let sample_frames = (sample_rate as usize / 8).max(1024);
-    let sample = synthetic_stereo_sample(sample_frames, sample_rate);
-    p.instruments = vec![
-        InstrumentInstance {
-            id: 1,
-            name: "KickKit".into(),
-            rack: drum_kit_rack(),
-            channel: 10,
-        },
-        InstrumentInstance {
-            id: 2,
-            name: "Bass".into(),
-            rack: mono_acid_bass_rack(),
-            channel: 11,
-        },
-        InstrumentInstance {
-            id: 3,
-            name: "Air".into(),
-            rack: poly_air_rack(),
-            channel: 12,
-        },
-        InstrumentInstance {
-            id: 4,
-            name: "Sampler".into(),
-            rack: sampler_resonator_rack(sample_frames),
-            channel: 13,
-        },
-        InstrumentInstance {
-            id: 5,
-            name: "MutedSrc".into(),
-            rack: RackPatch::default_synth(),
-            channel: 14,
-        },
-    ];
-
-    // Nodes:
-    // 1: Drum kit pattern (Kick + OpenHat choked by ClosedHat) using fixed MIDI pitches.
-    let mut kit_events = Vec::new();
-    // Kick hits on 0, 4, 8, 12; OpenHat on 2, 10; ClosedHat choking OpenHat on 3, 11.
-    for s in [0u32, 4, 8, 12] {
-        kit_events.push(
-            NoteEvent::midi(s, drum_midi::BD)
-                .with_velocity(0.95)
-                .with_gate(0.5),
-        );
-    }
-    for s in [2u32, 10] {
-        kit_events.push(
-            NoteEvent::midi(s, drum_midi::OH)
-                .with_velocity(0.8)
-                .with_gate(0.5),
-        );
-    }
-    for s in [3u32, 11] {
-        kit_events.push(
-            NoteEvent::midi(s, drum_midi::CH)
-                .with_velocity(0.85)
-                .with_gate(0.25),
-        );
-    }
-    // Node 2: Mono legato bass with overlapping gates and velocity accents (> 0.85).
-    let bass_events = vec![
-        hit(0, 1, 0.96, 2.2),
-        hit(2, 3, 0.78, 1.5),
-        hit(4, 5, 0.94, 2.5),
-        hit(7, 4, 0.72, 1.2),
-        hit(10, 1, 0.92, 1.8),
-        hit(12, 6, 0.82, 2.0),
-    ];
-
-    // Node 3: TimeScaled bass/sub-step variant generating true fractional sub-step offsets (3/2).
-    // Node 7: Per-hit Rack cutoff control transform wrapping node 3 with ramp node 201.
-    // Node 4: Polyphonic chord node for Air (enters late on bar 1, sleeps bars 0 & 2, wakes bar 3).
-    let chord_tones = vec![
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 10,
-                accidental: 0,
-            },
-            velocity: 0.8,
-            gate: 3.5,
-        },
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 12,
-                accidental: 0,
-            },
-            velocity: 0.78,
-            gate: 3.5,
-        },
-    ];
-    let air_events = vec![
-        hit(0, 8, 0.85, 3.5).with_chord(chord_tones.clone()),
-        hit(8, 8, 0.85, 3.5).with_chord(chord_tones),
-    ];
-
-    // Node 5: Sampler node (plays bars 0 & 2, sleeps bars 1 & 3).
-    let smp_events = vec![hit(0, 8, 0.85, 3.0), hit(8, 10, 0.8, 2.5)];
-
-    // Node 6: Muted channel live note node.
-    let muted_events = vec![
-        hit(0, 8, 0.9, 1.0),
-        hit(4, 10, 0.85, 1.0),
-        hit(8, 12, 0.9, 1.0),
-        hit(12, 8, 0.8, 1.0),
-    ];
-
-    // Node 200: Custom rhythmic filter trigger grid bound to AirFilter (`id=106`).
-    let filter_rhythm = vec![
-        true, false, true, false, false, true, false, true, true, false, false, true, false, true,
-        false, false,
-    ];
-
-    // Value nodes for P-locks (201) and continuous modulation lanes (202..=207).
-    let ramp = |id: u64, name: &str, period: u32, a: f32, b: f32| {
-        Node::named(
-            id,
-            name,
-            NodeBody::Values {
-                unit: ValueUnit::Normalized,
-                period,
-                mode: ValueMode::Ramp,
-                points: vec![
-                    ValuePoint { step: 0, value: a },
-                    ValuePoint {
-                        step: period / 2,
-                        value: b,
-                    },
-                ],
-            },
-        )
-    };
-
-    p.nodes = vec![
-        Node::named(
-            1,
-            "KitPat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: kit_events,
-            },
-        ),
-        Node::named(
-            2,
-            "BassPat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: bass_events,
-            },
-        ),
-        Node::named(
-            3,
-            "BassSubStep",
-            NodeBody::Apply {
-                op: TransformOp::TimeScale { num: 3, den: 2 },
-                bypassed: false,
-                main: 2,
-                side: Vec::new(),
-            },
-        ),
-        Node::named(
-            4,
-            "AirPat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: air_events,
-            },
-        ),
-        Node::named(
-            5,
-            "SamplerPat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: smp_events,
-            },
-        ),
-        Node::named(
-            6,
-            "MutedPat",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: muted_events,
-            },
-        ),
-        Node::named(
-            7,
-            "BassCutoffLocked",
-            NodeBody::Apply {
-                op: TransformOp::Control {
-                    target: "cutoff".into(),
-                },
-                bypassed: false,
-                main: 3,
-                side: vec![201],
-            },
-        ),
-        Node::named(
-            200,
-            "FilterTrig",
-            NodeBody::Rhythm {
-                steps: filter_rhythm,
-            },
-        ),
-        ramp(201, "BassCutoffLock", 16, 0.25, 0.85),
-        ramp(202, "ChorusRateMod", 64, 0.15, 0.85),
-        ramp(203, "AirFilterCutoffMod", 64, 0.2, 0.85),
-        ramp(204, "DelayFbMod", 64, 0.25, 0.65),
-        ramp(205, "VerbDampMod", 64, 0.25, 0.9),
-        ramp(206, "BassGainMod", 64, 0.6, 1.0),
-        ramp(207, "KickSendMod", 64, 0.15, 0.55),
-    ];
-
-    // Lanes with deliberate active + silent sleep windows across the 4 bars (0..64):
-    // - Kick (inst 1): bars 0..4 (continuous, drives sidechain ducking on MusicBus)
-    // - Bass (inst 2): bars 0..2 & bar 3 (sleeps across bar 2 = steps 32..47)
-    // - Air (inst 3, Chorus + clocked RhythmicFilter): bars 1 & 3 (sleeps bar 0 = steps 0..15 AND bar 2 = steps 32..47!)
-    // - Sampler (inst 4, PingPong + Resonator): bars 0 & 2 (sleeps bars 1 & 3)
-    // - MutedFX (inst 5): bars 0..4 (muted live input metering + silent insert drain)
-    let mut lane_kick = Lane::new(1, "Kick", 1);
-    lane_kick.placements.push(Placement::new(1, 1, 0, 64));
-
-    let mut lane_bass = Lane::new(2, "Bass", 2);
-    lane_bass.placements.push(Placement::new(2, 7, 0, 32));
-    lane_bass.placements.push(Placement::new(3, 7, 48, 16));
-
-    let mut lane_air = Lane::new(3, "Air", 3);
-    lane_air.placements.push(Placement::new(4, 4, 16, 16));
-    lane_air.placements.push(Placement::new(5, 4, 48, 16));
-
-    let mut lane_sampler = Lane::new(4, "Sampler", 4);
-    lane_sampler.placements.push(Placement::new(6, 5, 0, 16));
-    lane_sampler.placements.push(Placement::new(7, 5, 32, 16));
-
-    let mut lane_muted = Lane::new(5, "Muted", 5);
-    lane_muted.placements.push(Placement::new(8, 6, 0, 64));
-
-    p.lanes = vec![lane_kick, lane_bass, lane_air, lane_sampler, lane_muted];
-
-    // Sidechain duck from Kick Lane (1) ducking Group 2 (MusicBus, id=31).
-    p.ducks.push(Duck {
-        id: 1,
-        name: "KickDuckMusic".into(),
-        source_lane: 1,
-        target: ChannelRef::Channel(31),
-        depth: 0.6,
-        recovery_ms: 140.0,
-    });
-
-    // Continuous modulation lanes actively moving across BOTH silent and active bars.
-    p.modulations = vec![
-        Modulation {
-            id: 1,
-            name: "ChorusRate".into(),
-            target: ParamAddress::Effect {
-                device: 105,
-                param: EffectParam::Rate,
-            },
-            node: 202,
-        },
-        Modulation {
-            id: 2,
-            name: "AirFilterCutoff".into(),
-            target: ParamAddress::Effect {
-                device: 106,
-                param: EffectParam::Cutoff,
-            },
-            node: 203,
-        },
-        Modulation {
-            id: 3,
-            name: "DelayFeedback".into(),
-            target: ParamAddress::Effect {
-                device: 111,
-                param: EffectParam::Feedback,
-            },
-            node: 204,
-        },
-        Modulation {
-            id: 4,
-            name: "VerbDamping".into(),
-            target: ParamAddress::Effect {
-                device: 112,
-                param: EffectParam::Damping,
-            },
-            node: 205,
-        },
-        Modulation {
-            id: 5,
-            name: "BassGain".into(),
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(11),
-                param: ChannelParam::Gain,
-            },
-            node: 206,
-        },
-        Modulation {
-            id: 6,
-            name: "KickDelaySend".into(),
-            target: ParamAddress::Send {
-                channel: ChannelRef::Channel(10),
-                target: 40,
-            },
-            node: 207,
-        },
-        Modulation {
-            id: 7,
-            name: "AirRackCutoff".into(),
-            target: ParamAddress::Rack {
-                instrument: 3,
-                param: RackParam::Cutoff,
-            },
-            node: 203,
-        },
-    ];
-
-    p.validate()
-        .expect("synthetic kitchen_sink_fixture project must validate");
-    let score = p
-        .compile_with_flags(&flags)
-        .expect("synthetic kitchen_sink_fixture must compile");
     for required_midi in [drum_midi::BD, drum_midi::OH, drum_midi::CH] {
         assert!(
             score
                 .events
                 .iter()
-                .any(|ev| ev.inst_idx == 0 && ev.lane_id == Some(1) && ev.midi == required_midi),
+                .any(|ev| ev.inst_idx == 0 && ev.midi == required_midi),
             "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events"
         );
     }
-    let samples = vec![(module_sample_key(4, 1, 1), sample)];
+
+    let smp_vg = plan
+        .voice_groups
+        .iter()
+        .find(|vg| vg.node_to_module.contains_key(&smp_node))
+        .expect("Sampler voice group lowered");
+    let &(zid, mid) = smp_vg.node_to_module.get(&smp_node).unwrap();
+    let samples = vec![(module_sample_key(smp_vg.inst_id, zid, mid), sample)];
+
     KitchenSinkFixture {
         project: p,
         score,
@@ -1012,24 +1136,28 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
 }
 
 /// Build a live hot-swap variant of [`kitchen_sink_fixture`] (changed BPM, effect
-/// bypass toggle, Drive/Filter mode switches, and mute/send flip) for Take & live
+/// bypass toggle, Drive/Filter mode switches, and mute flip) for Take & live
 /// score replacement parity tests.
-pub(crate) fn kitchen_sink_hotswap_variant(base: &Project) -> ScoreWindow {
+pub(crate) fn kitchen_sink_hotswap_variant(base: &Project, sample_rate: u32) -> ScoreWindow {
     let mut next = base.clone();
-    next.bpm = 134.0;
-    let mut flags = LiveFlags::default();
-    flags.muted_channels.insert(13);
-    for dev in next.mixer.all_inserts_mut() {
-        match dev.id {
-            102 => {
-                if let EffectKind::Drive(ref mut d) = dev.kind {
+    next.meta.bpm = 134.0;
+    let node_ids: Vec<NodeId> = next.graph.nodes().keys().copied().collect();
+    for nid in node_ids {
+        let Some(node) = next.graph.node_mut(nid) else {
+            continue;
+        };
+        match node.name.as_str() {
+            "BassDrive" => {
+                if let NodeBody::Drive(ref mut d) = node.body {
                     d.mode = DriveMode::HardClip;
                     d.drive = 0.72;
                 }
             }
-            105 => dev.bypassed = true,
-            106 => {
-                if let EffectKind::Filter(ref mut f) = dev.kind {
+            "AirChorus" => {
+                node.muted = true;
+            }
+            "AirFilter" => {
+                if let NodeBody::Filter(ref mut f) = node.body {
                     f.mode = FilterMode::HighPass;
                     f.cutoff_hz = 1_100.0;
                 }
@@ -1039,6 +1167,10 @@ pub(crate) fn kitchen_sink_hotswap_variant(base: &Project) -> ScoreWindow {
     }
     next.validate()
         .expect("kitchen_sink_hotswap_variant must validate");
-    next.compile_with_flags(&flags)
+    let mut score = compile_execution_plan(&next, sample_rate)
         .expect("kitchen_sink_hotswap_variant must compile")
+        .score;
+    mute_named_channel(&mut score, "Sampler");
+    attach_clocked_air_filter(&mut score);
+    score
 }

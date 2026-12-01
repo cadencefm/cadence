@@ -1,16 +1,27 @@
 //! Flat executable score (`ScoreWindow`) shared by real-time playback,
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
-use crate::material::{EventOrigin, Id};
 use crate::mixer::{Channel, ChannelParam, ChannelRef, EffectDevice, Mixer, MixerParamTarget};
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
-use crate::params::{InstrumentParam, ValueMode};
+pub use crate::rack::InstrumentParam;
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
-pub use crate::material::MAX_INSTRUMENTS;
-pub const MAX_BARS: usize = crate::material::MAX_BARS;
+pub const MAX_INSTRUMENTS: usize = 32;
+pub const MAX_BARS: usize = crate::graph::MAX_BARS as usize;
+pub const TEMPO_BPM: RangeInclusive<f64> = 20.0..=300.0;
+
+crate::define_choice_enum! {
+    /// Step-grid interpolation law for compiled [`ModLane`]s and [`crate::mixer::MixerAutomation`]s.
+    #[derive(Default)]
+    pub enum ValueMode {
+        #[default]
+        Hold => ("hold", "Hold", ["step"]),
+        Ramp => ("ramp", "Ramp", ["linear", "smooth"]),
+    }
+}
 
 /// Sentinel `ScoreEvent::inst_idx` for pure sidechain-ducking trigger events (`Events -> SidechainTrig`)
 /// that pulse `MixerEngine` duck envelopes via `lane_id` without spawning an audio voice.
@@ -114,12 +125,12 @@ pub struct ParamLock {
 /// One dense instrument entry inside a `ScoreWindow`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreInstrument {
-    pub id: Id,
+    pub id: u64,
     pub name: String,
     pub rack: RackPatch,
     /// Pre-compiled flat topological DAGs aligned 1:1 with `rack.zones`.
     pub compiled_zones: Vec<CompiledZoneGraph>,
-    pub channel: Id,
+    pub channel: u64,
 }
 
 impl ScoreInstrument {
@@ -151,7 +162,7 @@ impl ScoreInstrument {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreEvent {
     pub inst_idx: u8,
-    pub lane_id: Option<Id>,
+    pub lane_id: Option<u64>,
     /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
     pub offset: f32,
     pub midi: u8,
@@ -306,9 +317,7 @@ pub struct ScoreWindow {
     /// Active continuous/step instrument modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Sorted unique instrument IDs that emit at least one event in this window.
-    pub required_instrument_ids: Vec<Id>,
-    /// Provenance records linking emitted events back to source lanes, placements, and nodes.
-    pub provenance: Vec<EventOrigin>,
+    pub required_instrument_ids: Vec<u64>,
 }
 
 impl ScoreWindow {
@@ -334,7 +343,7 @@ impl ScoreWindow {
         self.step_bpm.get(step_slot).copied().unwrap_or(self.bpm)
     }
 
-    pub fn instrument_index(&self, id: Id) -> Option<usize> {
+    pub fn instrument_index(&self, id: u64) -> Option<usize> {
         self.instruments.iter().position(|inst| inst.id == id)
     }
 
@@ -467,7 +476,7 @@ impl ScoreWindow {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.bpm.is_finite() && crate::material::TEMPO_BPM.contains(&self.bpm),
+            self.bpm.is_finite() && TEMPO_BPM.contains(&self.bpm),
             "Tempo must be finite and between 20 and 300 BPM"
         );
         ensure!(
@@ -497,27 +506,12 @@ impl ScoreWindow {
         );
         for &bpm in &self.step_bpm {
             ensure!(
-                bpm.is_finite() && crate::material::TEMPO_BPM.contains(&bpm),
+                bpm.is_finite() && TEMPO_BPM.contains(&bpm),
                 "Per-step tempo must be finite and between 20 and 300 BPM"
             );
         }
         self.mixer.validate(self.arrangement_steps() as u32)?;
         Ok(())
-    }
-
-    /// Fast sound-only patch update: updates BPM, instrument patches, and mixer state
-    /// while reusing all evaluated events, locks, modulations, and provenance!
-    pub fn with_sound_updates(
-        &self,
-        bpm: f64,
-        instruments: Vec<ScoreInstrument>,
-        mixer: Mixer,
-    ) -> Self {
-        let mut next = self.clone();
-        next.bpm = bpm;
-        next.instruments = instruments;
-        next.mixer = mixer;
-        next
     }
 }
 
@@ -544,7 +538,6 @@ mod tests {
             locks: Vec::new(),
             mod_lanes: Vec::new(),
             required_instrument_ids: Vec::new(),
-            provenance: Vec::new(),
         };
         score.validate().unwrap();
         assert_eq!(score.bpm_at(0), 120.0);

@@ -16,7 +16,7 @@ mod tests;
 pub use groups::{
     effective_cluster_node, ClusterEndpoint, Group, GroupScope, KitZoneSpec, MAX_CHOKE_GROUPS,
     MAX_GROUP_MEMBERS, MAX_KIT_ZONES, MAX_MACRO_PINS, MAX_MODULES_PER_ZONE,
-    MAX_POLY_VOICES_PER_GROUP,
+    MAX_POLY_VOICES_PER_GROUP, MAX_ZONE_MEMBERS,
 };
 pub use ids::{
     GroupId, NodeId, ParamId, ParamTarget, SafeTag, SafeTagAllocator, WireId, MAX_SAFE_ID,
@@ -32,7 +32,7 @@ pub use nodes::{
     TransposeMode, MAX_BARS, MAX_CHORD_TONES, MAX_RATCHET, MAX_SECTION_INHERITANCE_DEPTH,
     MAX_STEPS_PER_PATTERN,
 };
-pub use params::{ParamSpec, UpdatePolicy, ValueScale};
+pub use params::{normalize_choice_token, ChoiceEnum, ParamSpec, UpdatePolicy, ValueScale};
 pub use ports::{
     accepts_in_port, can_connect, coerce_port, out_port_signal, InPort, OutPort, PortCoercion,
     SignalKind,
@@ -43,6 +43,7 @@ pub use project::{
 };
 pub use wires::{
     resolve_effective_param, wire_param_specs, CombineMode, IncomingControlWire, ScoreEdge,
-    ScoreTransition, SmartWire, WireCurve, WirePayload, WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE,
-    WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX, WIRE_PARAM_RANGE_MIN,
+    ScoreTransition, SmartWire, WireCurve, WirePayload, WIRE_AMOUNT_DEFAULT_NORM, WIRE_AMOUNT_MAX,
+    WIRE_AMOUNT_MIN, WIRE_PARAM_AMOUNT, WIRE_PARAM_CURVE, WIRE_PARAM_MODE, WIRE_PARAM_RANGE_MAX,
+    WIRE_PARAM_RANGE_MIN,
 };

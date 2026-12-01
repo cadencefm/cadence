@@ -14,9 +14,6 @@
 //! ([`CompiledFilterPattern::neutral`]) without aliasing onto another groove.
 
 use crate::config::UserConfig;
-use crate::material::{Id, Node, NodeBody, TransformOp, ValuePoint, ValueUnit};
-use crate::params::ValueMode;
-use crate::presets::PresetCatalog;
 use crate::store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -239,81 +236,6 @@ impl FilterEnvPreset {
             steps,
         }
     }
-
-    /// Convert this groove's step contour into an editable literal Cadence `Values(Normalized)`
-    /// node (`Ramp` when `smooth_attack` is true, `Hold` when snappy).
-    pub fn to_node(&self, id: Id) -> Node {
-        let len = usize::from(self.length)
-            .min(self.steps.len())
-            .clamp(1, MAX_FILTER_ENV_STEPS);
-        let points = self.steps[..len]
-            .iter()
-            .enumerate()
-            .map(|(step, &vel)| ValuePoint {
-                step: step as u32,
-                value: f32::from(vel.min(127)) / 127.0,
-            })
-            .collect();
-        let name = strip_groove_id_prefix(&self.name).to_string();
-        Node::named(
-            id,
-            if name.is_empty() {
-                format!("Groove {:02}", self.id)
-            } else {
-                name
-            },
-            NodeBody::Values {
-                unit: ValueUnit::Normalized,
-                period: len as u32,
-                mode: if self.smooth_attack {
-                    ValueMode::Ramp
-                } else {
-                    ValueMode::Hold
-                },
-                points,
-            },
-        )
-    }
-
-    /// Convert this groove into project node(s) that preserve exact timing & step values
-    /// across `compile_filter_node` for ALL resolutions (`8`, `16`, and `32`):
-    /// - `16th`: 1 editable literal `Values(Normalized)` node (`base_id`).
-    /// - `8th` / `32nd`: editable literal `Values(Normalized)` (`base_id`) + `TimeScale` wrapper
-    ///   (`1/2` for 8th, `2/1` for 32nd) at `wrapper_id`.
-    ///
-    /// Returns `(nodes_to_add, bound_node_id)`.
-    pub fn to_project_nodes(
-        &self,
-        base_id: Id,
-        wrapper_id: Id,
-        base_name: String,
-        wrapper_name: Option<String>,
-    ) -> (Vec<Node>, Id) {
-        let mut base = self.to_node(base_id);
-        base.name = Some(base_name.clone());
-        match self.resolution {
-            8 | 32 => {
-                let (num, den, suffix) = if self.resolution == 32 {
-                    (2, 1, "1/32")
-                } else {
-                    (1, 2, "1/8")
-                };
-                let wrap_name = wrapper_name.unwrap_or_else(|| format!("{base_name} {suffix}"));
-                let wrapper = Node::named(
-                    wrapper_id,
-                    wrap_name,
-                    NodeBody::Apply {
-                        op: TransformOp::TimeScale { num, den },
-                        bypassed: false,
-                        main: base_id,
-                        side: Vec::new(),
-                    },
-                );
-                (vec![base, wrapper], wrapper_id)
-            }
-            _ => (vec![base], base_id),
-        }
-    }
 }
 
 /// On-disk schema for `presets/filter_grooves.json`.
@@ -452,7 +374,7 @@ impl FilterGrooveCatalog {
 
     /// Discover `filter_grooves.json` across default preset roots cleanly.
     pub fn discover(project_path: Option<&Path>, config: &UserConfig) -> Self {
-        let roots = PresetCatalog::default_roots(&[], project_path, config);
+        let roots = config.default_preset_roots(&[], project_path);
         Self::load_from_roots(&roots)
     }
 
@@ -637,7 +559,7 @@ impl CompiledFilterPattern {
 }
 
 /// Process-default catalog fallback used strictly by stateless `cadence-core` helpers
-/// (`EffectParam::format_native`, `Project::compile` outside `cadence-app`, and CLI `--render`).
+/// (`CompiledFilterPattern::from_preset`, `filter_env_preset`, and CLI `--render`).
 ///
 /// Interactive sessions in `cadence-app` own an isolated `FilterGrooveCatalog` loaded through
 /// `HostIo` so tests (including `MemoryHostIo`) never race on or pollute global state.
@@ -708,7 +630,6 @@ pub fn step_filter_groove_id(current_id: u8, delta: isize) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::Project;
 
     #[test]
     fn missing_filter_grooves_file_falls_back_gracefully_to_neutral_pulse() {
@@ -859,40 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn all_24_factory_grooves_round_trip_through_project_nodes_bit_identically() {
+    fn all_24_factory_grooves_round_trip_through_from_compiled_identically() {
         let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
         let catalog = FilterGrooveCatalog::load_file(&path).unwrap();
         for groove in catalog.grooves() {
-            let mut project = Project::empty();
-            let (nodes, bound_id) =
-                groove.to_project_nodes(10, 11, strip_groove_id_prefix(&groove.name).into(), None);
-            for node in nodes {
-                project.nodes.push(node);
-            }
-            project
-                .validate()
-                .unwrap_or_else(|e| panic!("groove {} failed validate: {e:#}", groove.name));
-            let round_tripped = project
-                .compile_filter_node(bound_id)
-                .unwrap_or_else(|| panic!("groove {} failed compile_filter_node", groove.name));
-            assert_eq!(
-                round_tripped,
-                groove.compile(),
-                "groove '{}' (res={}, len={}, smooth={}) must round-trip identically",
-                groove.name,
-                groove.resolution,
-                groove.length,
-                groove.smooth_attack
-            );
-
-            // And converting CompiledFilterPattern back via from_compiled preserves everything!
-            let rebuilt = FilterEnvPreset::from_compiled(
-                groove.id,
-                &groove.name,
-                &groove.category,
-                round_tripped,
-            )
-            .unwrap();
+            let compiled = groove.compile();
+            let rebuilt =
+                FilterEnvPreset::from_compiled(groove.id, &groove.name, &groove.category, compiled)
+                    .unwrap();
             assert_eq!(rebuilt, *groove);
         }
     }

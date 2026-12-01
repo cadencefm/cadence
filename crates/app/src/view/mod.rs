@@ -360,11 +360,20 @@ pub struct RadialPetalView {
     pub is_selected: bool,
 }
 
+/// Spatial origin of a [`RadialHaloView`] overlay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RadialAnchor {
+    /// Logical cluster-space coordinates `[x, y]` mapped through the cluster viewport transform.
+    Cluster([f32; 2]),
+    /// Centered inside the docked bottom Leaf Drawer pane.
+    Drawer,
+}
+
 /// `{h, j, k, l}`-free Radial Halo overlay (`RadialHaloView`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadialHaloView {
     pub title: String,
-    pub anchor: [f32; 2],
+    pub anchor: RadialAnchor,
     pub petals: Vec<RadialPetalView>,
     pub selected: usize,
     pub value_input: Option<String>,

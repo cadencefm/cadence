@@ -170,15 +170,19 @@ fn macro_modulates_wire_param_amount_cascades_disconnect_and_remaps_preset() {
         .unwrap();
     assert!((eff_zero - 0.5).abs() < 1e-5, "eff_zero={eff_zero}");
 
-    // Raise Macro to 0.5 -> w_lfo amount norm becomes 0.5 + 0.25 = 0.75 (+1.0 native) -> Tune = 0.5 + 0.4 = 0.9!
+    // Raise Macro to 0.5 -> w_lfo amount norm becomes 0.5 + 0.25 = 0.75 (+2.0 native on -4.0..=4.0)
+    // -> Tune = 0.5 + 0.4 * 2.0 = 1.0 (clamped to [0.0, 1.0]); at Macro = 0.25 -> norm 0.625 (+1.0 native) -> Tune = 0.9!
     g.node_mut(macro_id)
         .unwrap()
         .body
-        .write_param_norm(MacroSpec::PARAM_VALUE, 0.5);
-    let eff_half = g
+        .write_param_norm(MacroSpec::PARAM_VALUE, 0.25);
+    let eff_quarter = g
         .resolve_param(tune_target, None, None, Some(&signals))
         .unwrap();
-    assert!((eff_half - 0.9).abs() < 1e-5, "eff_half={eff_half}");
+    assert!(
+        (eff_quarter - 0.9).abs() < 1e-5,
+        "eff_quarter={eff_quarter}"
+    );
 
     // Macro cycle through WireParam (Macro B -> w_on_macro_a -> Macro A -> Macro B) must be rejected.
     let macro_b = g

@@ -18,7 +18,7 @@ pub fn build_group_radial(
     center_id: NodeId,
     focus: ClusterEndpoint,
     last_sculpted_param: Option<(NodeId, ParamId)>,
-    anchor: [f32; 2],
+    anchor: crate::view::RadialAnchor,
 ) -> RadialSession {
     let active_group = match focus {
         ClusterEndpoint::FoldedGroup(gid) => Some(gid),
@@ -119,7 +119,7 @@ pub fn build_group_radial(
 
 /// Build `g` Go & Surfaces Radial (`[m]` Macros, `[b]` Console Strip, `[s]` Browser,
 /// `[d]` Devices, `[o]` File Hub, `[,]` Settings, `[p]` Jam HUD + Section jumps).
-pub fn build_go_radial(project: &Project, anchor: [f32; 2]) -> RadialSession {
+pub fn build_go_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
     let mut alloc = SafeTagAllocator::new();
     for reserved in [
         SafeTag::M,
@@ -189,7 +189,7 @@ pub fn build_go_radial(project: &Project, anchor: [f32; 2]) -> RadialSession {
 }
 
 /// Build `c` Section Cue Radial from the unrolled `ScoreTimeline` + `[x]` Clear Cue.
-pub fn build_cue_radial(project: &Project, anchor: [f32; 2]) -> RadialSession {
+pub fn build_cue_radial(project: &Project, anchor: crate::view::RadialAnchor) -> RadialSession {
     let timeline = walk_score(project);
     let mut alloc = SafeTagAllocator::new();
     alloc.reserve(SafeTag::X);
@@ -225,7 +225,7 @@ pub fn build_cue_radial(project: &Project, anchor: [f32; 2]) -> RadialSession {
 
 /// Build `t` Transport Radial (`[p]` Play, `[v]` Vamp, `[f]` Follow, `[u]` Audition,
 /// `[r]` Record, `[b]` BPM sculpt, `[s]` Swing sculpt).
-pub fn build_transport_radial(anchor: [f32; 2]) -> RadialSession {
+pub fn build_transport_radial(anchor: crate::view::RadialAnchor) -> RadialSession {
     let petals = vec![
         RadialPetal {
             tag: PetalTag::Safe(SafeTag::P),
