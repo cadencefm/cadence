@@ -1,19 +1,21 @@
-//! Portable project bundle exporter: packages a `Project` + `LiveFlags` and copies
-//! every referenced `SamplerModule` audio file across all Rack zones into
-//! `<bundle_dir>/samples/`, rewriting all sample locators to portable `./samples/<filename>` paths.
-use crate::material::{write_document_json, Project};
-use crate::mixer::LiveFlags;
-use crate::rack::module_sample_key;
-use crate::sampler::SampleLibrary;
-use crate::store::write_atomic;
-use anyhow::{Context, Result};
-use std::collections::{HashMap, HashSet};
+//! Portable `.cadpkg` project bundle exporter and loader: packages a [`Project`] and
+//! copies every referenced `NodeBody::Sampler` audio file across the graph into
+//! `<bundle_dir>/samples/`, rewriting locators to `./samples/<filename>` and writing
+//! all files atomically via [`crate::store`].
+
+use crate::graph::{load_project, save_project, NodeBody, NodeId, Project};
+use crate::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
+use crate::store::{create_dir_all, read_bounded, write_atomic_bytes};
+use anyhow::{bail, Context, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const MAX_BUNDLE_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+pub const BUNDLE_EXTENSION: &str = "cadpkg";
+pub const BUNDLE_PROJECT_FILE: &str = "project.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleReport {
+    pub bundle_dir: PathBuf,
     pub project_path: PathBuf,
     pub samples_dir: PathBuf,
     pub samples_copied: usize,
@@ -36,7 +38,7 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-fn unique_dest_name(source: &Path, used: &mut HashSet<String>) -> String {
+fn unique_dest_name(source: &Path, used: &mut BTreeSet<String>) -> String {
     let raw_name = source
         .file_name()
         .and_then(|s| s.to_str())
@@ -85,495 +87,326 @@ fn resolve_sample_source(
     None
 }
 
-/// Export a self-contained portable Cadence project directory (`project.json` + `samples/`).
-pub fn save_portable_bundle(
+/// Relativize all `NodeBody::Sampler` assets into `<target_dir>/samples/` and atomically
+/// write `<target_dir>/project.json`, returning both the rewritten [`Project`] and [`BundleReport`].
+pub fn bundle_graph_project(
     project: &Project,
-    flags: &LiveFlags,
     asset_base: &Path,
     library: &SampleLibrary,
-    resolved_samplers: &HashMap<u64, PathBuf>,
+    resolved_samplers: &BTreeMap<NodeId, PathBuf>,
     target_dir: &Path,
-) -> Result<BundleReport> {
-    std::fs::create_dir_all(target_dir)
+) -> Result<(Project, BundleReport)> {
+    create_dir_all(target_dir)
         .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
     let samples_dir = target_dir.join("samples");
+    let canonical_samples_dir = samples_dir.canonicalize().ok();
 
     let mut bundled = project.clone();
-    let mut copied_by_canonical: HashMap<PathBuf, String> = HashMap::new();
-    let mut used_names: HashSet<String> = HashSet::new();
+
+    // Pass 1: Resolve all sampler source files before touching disk so in-place files
+    // already residing inside `<target_dir>/samples/` reserve their basenames first and
+    // can never be overwritten by an earlier external sample with a colliding filename.
+    let mut resolved_by_node: BTreeMap<NodeId, PathBuf> = BTreeMap::new();
     let mut missing_samples: Vec<String> = Vec::new();
-    let mut samples_copied = 0usize;
-
-    let mut copy_one = |locator: &str, hint: Option<&PathBuf>| -> Result<Option<String>> {
-        let Some(src) = resolve_sample_source(locator, asset_base, library, hint) else {
-            missing_samples.push(locator.to_string());
-            return Ok(None);
+    for (&nid, node) in bundled.graph.nodes() {
+        let NodeBody::Sampler(smp) = &node.body else {
+            continue;
         };
-        let canonical = src.canonicalize().unwrap_or_else(|_| src.clone());
-        if let Some(rel) = copied_by_canonical.get(&canonical) {
-            return Ok(Some(rel.clone()));
+        let Some(locator) = smp.path.as_deref() else {
+            continue;
+        };
+        match resolve_sample_source(locator, asset_base, library, resolved_samplers.get(&nid)) {
+            Some(src) => {
+                let canonical = src.canonicalize().unwrap_or(src);
+                resolved_by_node.insert(nid, canonical);
+            }
+            None => missing_samples.push(locator.to_string()),
         }
-        std::fs::create_dir_all(&samples_dir)
-            .with_context(|| format!("Creating bundle samples dir {}", samples_dir.display()))?;
-        let dest_name = unique_dest_name(&canonical, &mut used_names);
-        let dest_path = samples_dir.join(&dest_name);
-        if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
-            std::fs::copy(&canonical, &dest_path).with_context(|| {
-                format!(
-                    "Copying sample {} to {}",
-                    canonical.display(),
-                    dest_path.display()
-                )
-            })?;
-        }
-        let rel = format!("./samples/{dest_name}");
-        copied_by_canonical.insert(canonical, rel.clone());
-        samples_copied += 1;
-        Ok(Some(rel))
-    };
+    }
 
-    for inst in &mut bundled.instruments {
-        let inst_id = inst.id;
-        for (zone_id, mod_id, smp) in inst.rack.sampler_modules_mut() {
-            if let Some(locator) = smp.path.clone() {
-                let hint = resolved_samplers.get(&module_sample_key(inst_id, zone_id, mod_id));
-                if let Some(rel) = copy_one(&locator, hint)? {
-                    smp.path = Some(rel);
+    let mut used_names: BTreeSet<String> = BTreeSet::new();
+    let mut dest_by_canonical: BTreeMap<PathBuf, (String, bool)> = BTreeMap::new();
+
+    // Reserve filenames for samples that are already inside `<target_dir>/samples/` with a safe name.
+    if let Some(ref canon_dir) = canonical_samples_dir {
+        for canonical in resolved_by_node.values() {
+            if dest_by_canonical.contains_key(canonical) {
+                continue;
+            }
+            if canonical.parent() == Some(canon_dir.as_path()) {
+                if let Some(fname) = canonical.file_name().and_then(|s| s.to_str()) {
+                    let clean = sanitize_filename(fname);
+                    if clean == fname && used_names.insert(clean.clone()) {
+                        dest_by_canonical.insert(canonical.clone(), (clean, true));
+                    }
                 }
             }
         }
     }
 
-    bundled.validate()?;
-    let project_path = target_dir.join("project.json");
-    write_atomic(&project_path, MAX_BUNDLE_PROJECT_BYTES, |buf| {
-        write_document_json(&mut *buf, &bundled, flags)
-    })?;
+    // Also reserve any other existing files in `<target_dir>/samples/` that are not in-place sources
+    // only if needed? No — unreferenced stale files may be replaced, whereas referenced in-place
+    // files are protected above! Now assign unique names for all remaining resolved sources.
+    for canonical in resolved_by_node.values() {
+        if dest_by_canonical.contains_key(canonical) {
+            continue;
+        }
+        let dest_name = unique_dest_name(canonical, &mut used_names);
+        dest_by_canonical.insert(canonical.clone(), (dest_name, false));
+    }
 
-    Ok(BundleReport {
-        project_path,
-        samples_dir,
-        samples_copied,
-        missing_samples,
-    })
+    // Pass 2: Copy external samples atomically via bounded reads + `store::write_atomic_bytes`.
+    let mut samples_copied = 0usize;
+    if !dest_by_canonical.is_empty() {
+        create_dir_all(&samples_dir)
+            .with_context(|| format!("Creating bundle samples dir {}", samples_dir.display()))?;
+    }
+    for (canonical, (dest_name, already_in_place)) in &dest_by_canonical {
+        if !*already_in_place {
+            let dest_path = samples_dir.join(dest_name);
+            let payload = read_bounded(canonical, MAX_SAMPLE_FILE_BYTES)
+                .with_context(|| format!("Reading sample {}", canonical.display()))?;
+            write_atomic_bytes(&dest_path, MAX_SAMPLE_FILE_BYTES, &payload).with_context(|| {
+                format!(
+                    "Writing bundled sample {} to {}",
+                    canonical.display(),
+                    dest_path.display()
+                )
+            })?;
+        }
+        samples_copied += 1;
+    }
+
+    // Rewrite sampler locators on the cloned graph project.
+    for (nid, canonical) in &resolved_by_node {
+        if let Some((dest_name, _)) = dest_by_canonical.get(canonical) {
+            if let Some(node) = bundled.graph.node_mut(*nid) {
+                if let NodeBody::Sampler(smp) = &mut node.body {
+                    smp.path = Some(format!("./samples/{dest_name}"));
+                }
+            }
+        }
+    }
+
+    let project_path = target_dir.join(BUNDLE_PROJECT_FILE);
+    save_project(&project_path, &bundled)?;
+
+    Ok((
+        bundled,
+        BundleReport {
+            bundle_dir: target_dir.to_path_buf(),
+            project_path,
+            samples_dir,
+            samples_copied,
+            missing_samples,
+        },
+    ))
+}
+
+/// Export a self-contained `.cadpkg` bundle directory (`project.json` + `samples/`).
+pub fn export_bundle(
+    project: &Project,
+    asset_base: &Path,
+    library: &SampleLibrary,
+    target_dir: &Path,
+) -> Result<BundleReport> {
+    bundle_graph_project(project, asset_base, library, &BTreeMap::new(), target_dir)
+        .map(|(_, report)| report)
+}
+
+/// Load a `.cadpkg` bundle directory (or its inner `project.json`), returning the validated
+/// [`Project`] alongside its bundle root directory (for resolving `./samples/...` assets).
+pub fn load_bundle(bundle_path: &Path) -> Result<(Project, PathBuf)> {
+    let (bundle_dir, project_path) = if bundle_path.is_dir() {
+        (
+            bundle_path.to_path_buf(),
+            bundle_path.join(BUNDLE_PROJECT_FILE),
+        )
+    } else if bundle_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n == BUNDLE_PROJECT_FILE)
+    {
+        let dir = bundle_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        (dir, bundle_path.to_path_buf())
+    } else {
+        bail!(
+            "Expected a .{} bundle directory or {}, got {}",
+            BUNDLE_EXTENSION,
+            BUNDLE_PROJECT_FILE,
+            bundle_path.display()
+        );
+    };
+    let project = load_project(&project_path)?;
+    Ok((project, bundle_dir))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{parse_document_json, InstrumentInstance};
-    use crate::rack::{RackPatch, RackZone};
+    use crate::graph::{GroupScope, KitZoneSpec};
+    use crate::rack::SamplerModule;
+
+    fn insert_sampler(project: &mut Project, name: &str, path: &str) -> NodeId {
+        let smp = SamplerModule {
+            path: Some(path.to_string()),
+            ..SamplerModule::default()
+        };
+        project
+            .graph
+            .insert_node(name, NodeBody::Sampler(smp))
+            .unwrap()
+    }
+
+    fn sampler_path(project: &Project, id: NodeId) -> Option<&str> {
+        match &project.graph.node(id)?.body {
+            NodeBody::Sampler(s) => s.path.as_deref(),
+            _ => None,
+        }
+    }
 
     #[test]
-    fn portable_bundle_copies_samples_and_rewrites_paths() {
+    fn export_and_load_bundle_roundtrips_samples_and_rewrites_paths() {
         let src_dir = tempfile::tempdir().unwrap();
-        let sample_file = src_dir.path().join("kick hit.wav");
-        std::fs::write(&sample_file, b"RIFF0000WAVE").unwrap();
+        std::fs::write(src_dir.path().join("kick hit.wav"), b"RIFF0000WAVE").unwrap();
 
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = 9999u64;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-            smp.path = Some("./kick hit.wav".into());
-        }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Bundled Kick".into(),
-            channel: ch_id,
-            rack,
-        });
+        let mut project = Project::new("Bundle Song");
+        let kick_id = insert_sampler(&mut project, "Bundled Kick", "./kick hit.wav");
 
         let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("my-song-bundle");
+        let bundle_dir = out_dir.path().join("song.cadpkg");
         let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
-            &project,
-            &LiveFlags::default(),
-            src_dir.path(),
-            &library,
-            &HashMap::new(),
-            &bundle_dir,
-        )
-        .unwrap();
+        let report = export_bundle(&project, src_dir.path(), &library, &bundle_dir).unwrap();
 
         assert_eq!(report.samples_copied, 1);
         assert!(report.missing_samples.is_empty());
-        assert!(report.project_path.is_file());
         assert!(bundle_dir.join("samples/kick_hit.wav").is_file());
 
-        let bytes = std::fs::read(&report.project_path).unwrap();
-        assert!(
-            bytes.ends_with(b"\n") && !bytes.ends_with(b"\n\n"),
-            "bundle project.json should have exactly one trailing newline"
+        let raw = std::fs::read(&report.project_path).unwrap();
+        assert!(raw.ends_with(b"\n") && !raw.ends_with(b"\n\n"));
+
+        let (reloaded, resolved_dir) = load_bundle(&bundle_dir).unwrap();
+        assert_eq!(resolved_dir, bundle_dir);
+        assert_eq!(
+            sampler_path(&reloaded, kick_id),
+            Some("./samples/kick_hit.wav")
         );
-        let (reloaded, _) = parse_document_json(&bytes).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let (_, _, _, smp) = inst
-            .rack
-            .sampler_modules()
-            .next()
-            .expect("expected sampler");
-        assert_eq!(smp.path.as_deref(), Some("./samples/kick_hit.wav"));
     }
 
     #[test]
-    fn portable_bundle_uses_resolved_hint_for_multizone_rack_samplers() {
+    fn bundle_supports_kit_group_hints_deduplication_and_partial_missing() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let hat_wav = src_dir.path().join("hat.wav");
+        std::fs::write(&hat_wav, b"RIFF_HAT_WAVE").unwrap();
+
         let hidden_dir = tempfile::tempdir().unwrap();
-        let zone_file = hidden_dir.path().join("snare_hint.wav");
-        std::fs::write(&zone_file, b"RIFF0000WAVE").unwrap();
+        let snare_hint = hidden_dir.path().join("snare_hint.wav");
+        std::fs::write(&snare_hint, b"RIFF_SNARE_WAVE").unwrap();
 
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = 8888u64;
-        let mut kit = RackPatch::default_kit();
-        let zone_id = kit.next_zone_id();
-        let snare_zone =
-            RackZone::sample_pad(zone_id, "HintSnare", 38, "nonexistent_catalog_label.wav");
-        let mod_id = snare_zone
-            .modules
-            .iter()
-            .find(|m| matches!(m.kind, crate::rack::ModuleKind::Sampler(_)))
-            .unwrap()
-            .id;
-        kit.zones.push(snare_zone);
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "HintKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
+        let mut project = Project::new("Kit Bundle");
+        let ch = insert_sampler(&mut project, "CH", "./hat.wav");
+        let oh = insert_sampler(&mut project, "OH", "./../".to_string().as_str());
+        if let Some(NodeBody::Sampler(s)) = project.graph.node_mut(oh).map(|n| &mut n.body) {
+            s.path = Some(hat_wav.to_string_lossy().into_owned());
+        }
+        let sd = insert_sampler(&mut project, "SD", "unresolvable_label.wav");
+        let ghost = insert_sampler(&mut project, "Ghost", "./missing.wav");
 
-        let mut hints = HashMap::new();
-        hints.insert(module_sample_key(inst_id, zone_id, mod_id), zone_file);
-        let empty_base = tempfile::tempdir().unwrap();
+        let members = BTreeSet::from([ch, oh, sd, ghost]);
+        let zones = vec![
+            KitZoneSpec::single_pad("CH", 42, BTreeSet::from([ch])),
+            KitZoneSpec::single_pad("OH", 46, BTreeSet::from([oh])),
+            KitZoneSpec::single_pad("SD", 38, BTreeSet::from([sd])),
+            KitZoneSpec::single_pad("Ghost", 39, BTreeSet::from([ghost])),
+        ];
+        project
+            .graph
+            .create_group("Kit", GroupScope::Kit { zones }, members)
+            .unwrap();
+
+        let mut hints = BTreeMap::new();
+        hints.insert(sd, snare_hint);
+
         let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("kit-bundle");
+        let bundle_dir = out_dir.path().join("kit.cadpkg");
         let library = SampleLibrary::from_roots_only(&[], None);
+        let (bundled, report) =
+            bundle_graph_project(&project, src_dir.path(), &library, &hints, &bundle_dir).unwrap();
 
-        let report = save_portable_bundle(
-            &project,
-            &LiveFlags::default(),
-            empty_base.path(),
-            &library,
-            &hints,
-            &bundle_dir,
-        )
-        .unwrap();
-        assert_eq!(report.samples_copied, 1);
-        assert!(report.missing_samples.is_empty());
-        assert!(bundle_dir.join("samples/snare_hint.wav").is_file());
+        assert_eq!(report.samples_copied, 2);
+        assert_eq!(report.missing_samples, vec!["./missing.wav"]);
+        assert_eq!(sampler_path(&bundled, ch), Some("./samples/hat.wav"));
+        assert_eq!(sampler_path(&bundled, oh), Some("./samples/hat.wav"));
+        assert_eq!(sampler_path(&bundled, sd), Some("./samples/snare_hint.wav"));
+        assert_eq!(sampler_path(&bundled, ghost), Some("./missing.wav"));
     }
 
     #[test]
-    fn portable_bundle_suffixes_filename_collisions_from_distinct_sources() {
-        let src_root = tempfile::tempdir().unwrap();
-        let dir_a = src_root.path().join("pack_a");
-        let dir_b = src_root.path().join("pack_b");
-        std::fs::create_dir_all(&dir_a).unwrap();
-        std::fs::create_dir_all(&dir_b).unwrap();
-        std::fs::write(dir_a.join("kick.wav"), b"RIFF_PACK_A_WAVE").unwrap();
-        std::fs::write(dir_b.join("kick.wav"), b"RIFF_PACK_B_WAVE").unwrap();
+    fn in_place_rebundling_protects_existing_sample_from_external_name_collision() {
+        let bundle_dir = tempfile::tempdir().unwrap();
+        let samples_dir = bundle_dir.path().join("samples");
+        std::fs::create_dir_all(&samples_dir).unwrap();
+        std::fs::write(samples_dir.join("kick.wav"), b"IN_PLACE_KICK").unwrap();
 
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let id_a = project.max_id() + 1;
-        let id_b = id_a + 1;
-        for (inst_id, name, path) in [
-            (id_a, "Kick A", "./pack_a/kick.wav"),
-            (id_b, "Kick B", "./pack_b/kick.wav"),
-        ] {
-            let mut rack = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-                smp.path = Some(path.into());
-            }
-            project.instruments.push(InstrumentInstance {
-                id: inst_id,
-                name: name.into(),
-                channel: ch_id,
-                rack,
-            });
-        }
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_kick = ext_dir.path().join("kick.wav");
+        std::fs::write(&ext_kick, b"EXTERNAL_KICK").unwrap();
 
-        let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("collision-bundle");
+        let mut project = Project::new("InPlace Collision");
+        // External node has a LOWER NodeId than the in-place node!
+        let ext_id = insert_sampler(&mut project, "Ext Kick", &ext_kick.to_string_lossy());
+        let local_id = insert_sampler(&mut project, "Local Kick", "./samples/kick.wav");
+
         let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
+        let (bundled, report) = bundle_graph_project(
             &project,
-            &LiveFlags::default(),
-            src_root.path(),
+            bundle_dir.path(),
             &library,
-            &HashMap::new(),
-            &bundle_dir,
+            &BTreeMap::new(),
+            bundle_dir.path(),
         )
         .unwrap();
 
         assert_eq!(report.samples_copied, 2);
-        assert!(report.missing_samples.is_empty());
         assert_eq!(
-            std::fs::read(bundle_dir.join("samples/kick.wav")).unwrap(),
-            b"RIFF_PACK_A_WAVE"
+            std::fs::read(samples_dir.join("kick.wav")).unwrap(),
+            b"IN_PLACE_KICK",
+            "existing in-place sample must never be clobbered by an external basename collision"
         );
         assert_eq!(
-            std::fs::read(bundle_dir.join("samples/kick_2.wav")).unwrap(),
-            b"RIFF_PACK_B_WAVE"
+            std::fs::read(samples_dir.join("kick_2.wav")).unwrap(),
+            b"EXTERNAL_KICK"
         );
-
-        let (reloaded, _) =
-            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let path_for = |id: u64| -> String {
-            reloaded
-                .instruments
-                .iter()
-                .find(|i| i.id == id)
-                .unwrap()
-                .rack
-                .sampler_modules()
-                .next()
-                .unwrap()
-                .3
-                .path
-                .clone()
-                .unwrap()
-        };
-        assert_eq!(path_for(id_a), "./samples/kick.wav");
-        assert_eq!(path_for(id_b), "./samples/kick_2.wav");
+        assert_eq!(sampler_path(&bundled, local_id), Some("./samples/kick.wav"));
+        assert_eq!(sampler_path(&bundled, ext_id), Some("./samples/kick_2.wav"));
     }
 
     #[test]
-    fn portable_bundle_deduplicates_canonical_samples_across_zones() {
-        let src_root = tempfile::tempdir().unwrap();
-        let sub = src_root.path().join("drums");
-        std::fs::create_dir_all(&sub).unwrap();
-        let shared_wav = sub.join("hat.wav");
-        std::fs::write(&shared_wav, b"RIFF_SHARED_HAT_WAVE").unwrap();
-
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut kit = RackPatch::default_kit();
-        let z1 = kit.next_zone_id();
-        kit.zones
-            .push(RackZone::sample_pad(z1, "CH", 42, "./drums/hat.wav"));
-        let z2 = kit.next_zone_id();
-        kit.zones.push(RackZone::sample_pad(
-            z2,
-            "OH",
-            46,
-            "./drums/../drums/hat.wav",
-        ));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "SharedKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
-
-        let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("dedup-bundle");
-        let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
-            &project,
-            &LiveFlags::default(),
-            src_root.path(),
-            &library,
-            &HashMap::new(),
-            &bundle_dir,
-        )
-        .unwrap();
-
-        assert_eq!(report.samples_copied, 1);
-        assert!(report.missing_samples.is_empty());
-        assert!(bundle_dir.join("samples/hat.wav").is_file());
-        assert!(!bundle_dir.join("samples/hat_2.wav").exists());
-
-        let (reloaded, _) =
-            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let kit_inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let paths: Vec<String> = kit_inst
-            .rack
-            .sampler_modules()
-            .filter_map(|(_, _, _, smp)| smp.path.clone())
-            .collect();
-        assert_eq!(paths, vec!["./samples/hat.wav", "./samples/hat.wav"]);
-    }
-
-    #[test]
-    fn portable_bundle_reports_partial_missing_samples_while_bundling_available_ones() {
-        let src_root = tempfile::tempdir().unwrap();
-        std::fs::write(src_root.path().join("present.wav"), b"RIFF_OK_WAVE").unwrap();
-
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut kit = RackPatch::default_kit();
-        let z1 = kit.next_zone_id();
-        kit.zones
-            .push(RackZone::sample_pad(z1, "Present", 36, "./present.wav"));
-        let z2 = kit.next_zone_id();
-        kit.zones
-            .push(RackZone::sample_pad(z2, "Ghost", 38, "./missing_snare.wav"));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "PartialKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
-
-        let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("partial-bundle");
-        let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
-            &project,
-            &LiveFlags::default(),
-            src_root.path(),
-            &library,
-            &HashMap::new(),
-            &bundle_dir,
-        )
-        .unwrap();
-
-        assert_eq!(report.samples_copied, 1);
-        assert_eq!(report.missing_samples, vec!["./missing_snare.wav"]);
-        assert!(bundle_dir.join("samples/present.wav").is_file());
-        let (reloaded, _) =
-            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let paths: Vec<String> = inst
-            .rack
-            .sampler_modules()
-            .filter_map(|(_, _, _, smp)| smp.path.clone())
-            .collect();
-        assert_eq!(paths, vec!["./samples/present.wav", "./missing_snare.wav"]);
-    }
-
-    #[test]
-    fn portable_bundle_in_place_rebundling_preserves_sample_contents() {
-        let bundle_dir = tempfile::tempdir().unwrap();
-        let samples_dir = bundle_dir.path().join("samples");
-        std::fs::create_dir_all(&samples_dir).unwrap();
-        let payload = b"RIFF_ORIGINAL_IN_PLACE_BYTES_1234567890";
-        std::fs::write(samples_dir.join("loop.wav"), payload).unwrap();
-
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-            smp.path = Some("./samples/loop.wav".into());
-        }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "InPlaceSampler".into(),
-            channel: ch_id,
-            rack,
-        });
-
-        let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
-            &project,
-            &LiveFlags::default(),
-            bundle_dir.path(),
-            &library,
-            &HashMap::new(),
-            bundle_dir.path(),
-        )
-        .unwrap();
-
-        assert_eq!(report.samples_copied, 1);
-        assert!(report.missing_samples.is_empty());
-        assert_eq!(
-            std::fs::read(samples_dir.join("loop.wav")).unwrap(),
-            payload,
-            "in-place re-bundling must not truncate or corrupt existing sample files"
-        );
-        let (reloaded, _) =
-            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        assert_eq!(
-            inst.rack
-                .sampler_modules()
-                .next()
-                .unwrap()
-                .3
-                .path
-                .as_deref(),
-            Some("./samples/loop.wav")
-        );
-    }
-
-    #[test]
-    fn portable_bundle_sanitizes_dot_files_and_unsafe_characters() {
+    fn bundle_sanitizes_dotfiles_and_unsafe_characters() {
         let src_dir = tempfile::tempdir().unwrap();
-        let hidden = src_dir.path().join(".secret hit!?.wav");
-        std::fs::write(&hidden, b"RIFF_DOTFILE_WAVE").unwrap();
+        std::fs::write(src_dir.path().join(".secret hit!?.wav"), b"RIFF_DOT").unwrap();
 
-        let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-            smp.path = Some("./.secret hit!?.wav".into());
-        }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "DotSampler".into(),
-            channel: ch_id,
-            rack,
-        });
+        let mut project = Project::new("Dot Bundle");
+        let id = insert_sampler(&mut project, "Dot", "./.secret hit!?.wav");
 
         let out_dir = tempfile::tempdir().unwrap();
-        let bundle_dir = out_dir.path().join("dot-bundle");
+        let bundle_dir = out_dir.path().join("dot.cadpkg");
         let library = SampleLibrary::from_roots_only(&[], None);
-        let report = save_portable_bundle(
+        let (bundled, _) = bundle_graph_project(
             &project,
-            &LiveFlags::default(),
             src_dir.path(),
             &library,
-            &HashMap::new(),
+            &BTreeMap::new(),
             &bundle_dir,
         )
         .unwrap();
 
-        assert_eq!(report.samples_copied, 1);
-        assert!(report.missing_samples.is_empty());
-        assert!(bundle_dir.join("samples/sample_.secret_hit.wav").is_file());
-        let (reloaded, _) =
-            parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let bundled_path = inst
-            .rack
-            .sampler_modules()
-            .next()
-            .unwrap()
-            .3
-            .path
-            .as_deref()
-            .unwrap();
-        assert_eq!(bundled_path, "./samples/sample_.secret_hit.wav");
-        assert!(!bundled_path
-            .strip_prefix("./samples/")
-            .unwrap()
-            .starts_with('.'));
+        let p = sampler_path(&bundled, id).unwrap();
+        assert_eq!(p, "./samples/sample_.secret_hit.wav");
+        assert!(!p.strip_prefix("./samples/").unwrap().starts_with('.'));
     }
 }

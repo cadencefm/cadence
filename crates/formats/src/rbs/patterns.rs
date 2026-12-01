@@ -1,24 +1,40 @@
-//! Musical node builders, fixed-MIDI drum decoding with sub-step TR-909 flams,
-//! content deduplication, and TB-303 transposition sharing via `TransformOp::Transpose`.
+//! Musical `NotesSpec` builders, fixed-MIDI drum decoding with sub-step TR-909 flams,
+//! `TransformOp::Swing` groove wrapping, and `TransformOp::Transpose` TB-303 motif sharing.
 
 use super::calibration::{
-    rbs_909_flam_offset, rbs_drum_velocities, RBS_303_ACCENT_VEL, RBS_303_NORMAL_VEL,
+    norm_node_param, rbs_909_flam_micro, rbs_drum_velocities, RBS_303_ACCENT_VEL,
+    RBS_303_NORMAL_VEL,
 };
-use super::controls::TR808_SELECTOR_SPECS;
+use super::controls::{TR808_SELECTOR_SPECS, TX_TRANSPOSE_PARAM_AMOUNT};
 use super::model::{DrumPattern, Tb303Pattern, Tb303Step};
-use cadence_core::material::{Node, NodeBody, TransformOp};
-use cadence_core::music::{NoteEvent, Pitch};
+use anyhow::Result;
+use cadence_core::graph::{
+    ChordVoicing, InPort, NodeBody, NodeId, NoteSpan, NotesSpec, OutPort, ParamTarget, PitchSpec,
+    ProjectGraph, TransformOp, TransposeMode, WirePayload,
+};
 use cadence_core::rack::drum_midi;
 use std::collections::{HashMap, HashSet};
 
-/// Allocate a node name that does not collide with any existing named node in `used_names`.
+/// Allocate a printable node name (`<= 64` chars) that does not collide with `used_names`.
 pub(super) fn alloc_unique_node_name(used_names: &mut HashSet<String>, base: &str) -> String {
-    if used_names.insert(base.to_string()) {
-        return base.to_string();
+    let trimmed: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(56)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let stem = if trimmed.is_empty() {
+        "Node".to_string()
+    } else {
+        trimmed
+    };
+    if used_names.insert(stem.clone()) {
+        return stem;
     }
     let mut suffix = 2usize;
     loop {
-        let candidate = format!("{base} {suffix}");
+        let candidate = format!("{stem} {suffix}");
         if used_names.insert(candidate.clone()) {
             return candidate;
         }
@@ -29,41 +45,25 @@ pub(super) fn alloc_unique_node_name(used_names: &mut HashSet<String>, base: &st
 /// Next sounding boundary state following a slid TB-303 step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tb303NextStep {
-    /// Followed by an active note on the next step: overlap past max Swing (`1.52`) for smooth Mono+Legato glide.
+    /// Followed by an active note: overlap past max Swing (`1.52`) for smooth Mono+Legato glide.
     Note,
-    /// Followed by a rest step inside an active pattern (`F~ .`): authentic TB-303 2-step tie (`1.65`)
-    /// sustaining across the rest step and releasing cleanly before step `i + 2`.
+    /// Followed by a rest inside an active pattern: authentic TB-303 2-step tie (`1.65`).
     Rest,
-    /// Followed by device mute/disable or non-looped song stop: trim cleanly (`1.05`) so audio doesn't bleed.
+    /// Followed by device mute/disable or non-looped song stop: trim cleanly (`1.05`).
     Stop,
 }
 
-/// Convert a single TB-303 step into a Cadence [`NoteEvent`] (or `None` on a rest),
-/// given what follows on the next step.
-pub(super) fn tb303_step_to_event(
-    step: u32,
-    s: Tb303Step,
-    next: Tb303NextStep,
-) -> Option<NoteEvent> {
+/// Convert a single TB-303 step into a [`NoteSpan`] (or `None` on a rest).
+///
+/// Uses `PitchSpec::Degree` (`degree = 1..=13`, `octave = up - down`) against the project's
+/// 12-tone chromatic C2 (`root_midi = 36`) scale so `degree` is always nonzero and
+/// `TransformOp::Transpose` transposes 303 motifs cleanly while leaving drum `PitchSpec::Midi` untouched.
+pub(super) fn tb303_step_to_span(step: u16, s: Tb303Step, next: Tb303NextStep) -> Option<NoteSpan> {
     if s.rest {
         return None;
     }
-    let mut semitones = i16::from(s.note);
-    if s.up {
-        semitones += 12;
-    }
-    if s.down {
-        semitones -= 12;
-    }
-    // Chromatic scale from C2 (MIDI 36): `pitch_midi` subtracts 1 from every degree
-    // (including negative/zero down-octave degrees), so `degree = semitones + 1`.
-    let degree = semitones + 1;
-    // On a slid step:
-    // - into another note: extend past max Swing offset (0.45) for smooth Mono+Legato glide (`1.52`);
-    // - into a rest (`Note+Slide` + `Rest`): sustain across the rest step (`1.65`, classic TB-303 tie)
-    //   while releasing well before step `i + 2` (even when `i` is swung);
-    // - into a device disable or song stop: release cleanly at `1.05`.
-    // On a non-slide step, keep gate < 1.0 - max_swing (0.55) so consecutive swung notes retrigger cleanly.
+    let degree = (s.note.min(12) + 1) as i8;
+    let octave = i8::from(s.up) - i8::from(s.down);
     let gate = if s.slide {
         match next {
             Tb303NextStep::Note => 1.52,
@@ -78,14 +78,25 @@ pub(super) fn tb303_step_to_event(
     } else {
         RBS_303_NORMAL_VEL
     };
-    Some(
-        NoteEvent::degree(step, degree)
-            .with_velocity(velocity)
-            .with_gate(gate),
-    )
+    Some(NoteSpan {
+        step,
+        micro: 0,
+        gate,
+        pitch: PitchSpec::Degree {
+            degree,
+            accidental: 0,
+            octave,
+            chord: ChordVoicing::Single,
+        },
+        velocity,
+        probability: 1.0,
+        ratchet: 1,
+        slide: s.slide,
+        locks: Vec::new(),
+    })
 }
 
-pub(super) fn tb303_pattern_to_notes(pat: &Tb303Pattern) -> (u32, Vec<NoteEvent>) {
+pub(super) fn tb303_pattern_to_spans(pat: &Tb303Pattern) -> (u16, Vec<NoteSpan>) {
     let len = usize::from(pat.length.clamp(1, 16));
     let mut events = Vec::with_capacity(len);
     for (i, &s) in pat.steps[..len].iter().enumerate() {
@@ -94,19 +105,15 @@ pub(super) fn tb303_pattern_to_notes(pat: &Tb303Pattern) -> (u32, Vec<NoteEvent>
         } else {
             Tb303NextStep::Note
         };
-        if let Some(ev) = tb303_step_to_event(i as u32, s, next) {
-            events.push(ev);
+        if let Some(span) = tb303_step_to_span(i as u16, s, next) {
+            events.push(span);
         }
     }
-    (len as u32, events)
+    (len as u16, events)
 }
 
-/// Map each ReBirth drum pattern voice column to its fixed GM/Cadence kit MIDI note.
-/// Drum hits use [`Pitch::Midi`] so imported kits remain immune to song key, harmony,
-/// and transposition changes.
 fn drum_col_to_midi(is_909: bool, sel_mask_808: u8) -> [(usize, u8); 11] {
     if is_909 {
-        // 909 cols: 0=AC, 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CP, 8=CH, 9=OH, 10=CC, 11=RC
         [
             (1, drum_midi::BD),
             (2, drum_midi::SD),
@@ -121,7 +128,6 @@ fn drum_col_to_midi(is_909: bool, sel_mask_808: u8) -> [(usize, u8); 11] {
             (5, drum_midi::HT),
         ]
     } else {
-        // 808 cols: 0=AC, 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CP, 8=CB, 9=CY, 10=OH, 11=CH
         let sel_midi = |idx: usize| {
             let spec = TR808_SELECTOR_SPECS[idx];
             if sel_mask_808 & (1 << idx) != 0 {
@@ -154,32 +160,27 @@ pub(super) fn drum_pattern_has_accent(pat: &DrumPattern, is_909: bool) -> bool {
     })
 }
 
-/// Decode a TR-808 or TR-909 drum pattern directly into a single flat `NodeBody::Notes`
-/// event list using fixed [`Pitch::Midi`] pitches.
-///
-/// All simultaneous drum voices (`1..=11`) live directly in the step slot with zero
-/// overflow stacking, and TR-909 flam triggers (`step[col] >= 3`) emit both the on-step
-/// grace hit (`offset = 0.0`) and the delayed main hit at BPM-calibrated sub-step offset
-/// `rbs_909_flam_offset(flam_interval, song_bpm)`.
-pub(super) fn drum_pattern_to_notes(
+/// Decode a TR-808 or TR-909 drum pattern into fixed [`PitchSpec::Midi`] [`NoteSpan`]s,
+/// preserving simultaneous multi-voice hits, global/per-voice accents, and BPM-calibrated
+/// TR-909 sub-step flams (`micro: i8`).
+pub(super) fn drum_pattern_to_spans(
     pat: &DrumPattern,
     is_909: bool,
     sel_mask_808: u8,
     accent_knob: u8,
     flam_interval: u8,
     song_bpm: f64,
-) -> (u32, Vec<NoteEvent>) {
+) -> (u16, Vec<NoteSpan>) {
     let col_to_midi = drum_col_to_midi(is_909, sel_mask_808);
     let vels = rbs_drum_velocities(accent_knob);
-    let flam_offset = rbs_909_flam_offset(flam_interval, song_bpm);
+    let flam_micro = rbs_909_flam_micro(flam_interval, song_bpm);
     let len = usize::from(pat.length.clamp(1, 16));
-    let mut events: Vec<NoteEvent> = Vec::with_capacity(len * 2);
+    let mut events: Vec<NoteSpan> = Vec::with_capacity(len * 2);
 
     for (step_idx, row) in pat.steps[..len].iter().enumerate() {
-        let step = step_idx as u32;
+        let step = step_idx as u16;
         let global_accent = row[0] != 0;
 
-        // 1. On-step hits (offset = 0.0) in canonical drum voice priority order.
         for &(col, midi) in &col_to_midi {
             let v = row[col];
             if v == 0 {
@@ -196,14 +197,19 @@ pub(super) fn drum_pattern_to_notes(
             } else {
                 vels.normal
             };
-            events.push(
-                NoteEvent::midi(step, midi)
-                    .with_velocity(vel)
-                    .with_gate(0.5),
-            );
+            events.push(NoteSpan {
+                step,
+                micro: 0,
+                gate: 0.5,
+                pitch: PitchSpec::Midi(midi),
+                velocity: vel,
+                probability: 1.0,
+                ratchet: 1,
+                slide: false,
+                locks: Vec::new(),
+            });
         }
 
-        // 2. TR-909 delayed flam main hits at calibrated sub-step offset.
         if is_909 {
             for &(col, midi) in &col_to_midi {
                 if row[col] >= 3 {
@@ -212,18 +218,23 @@ pub(super) fn drum_pattern_to_notes(
                     } else {
                         vels.normal
                     };
-                    events.push(
-                        NoteEvent::midi(step, midi)
-                            .with_offset(flam_offset)
-                            .with_velocity(main_vel)
-                            .with_gate(0.5),
-                    );
+                    events.push(NoteSpan {
+                        step,
+                        micro: flam_micro,
+                        gate: 0.5,
+                        pitch: PitchSpec::Midi(midi),
+                        velocity: main_vel,
+                        probability: 1.0,
+                        ratchet: 1,
+                        slide: false,
+                        locks: Vec::new(),
+                    });
                 }
             }
         }
     }
 
-    (len as u32, events)
+    (len as u16, events)
 }
 
 pub(super) fn tb303_pattern_non_empty(pat: &Tb303Pattern) -> bool {
@@ -238,16 +249,25 @@ pub(super) fn drum_pattern_non_empty(pat: &DrumPattern) -> bool {
         .any(|row| row[1..12].iter().any(|&v| v != 0))
 }
 
+fn degree_semitones(pitch: PitchSpec) -> Option<i32> {
+    match pitch {
+        PitchSpec::Degree {
+            degree,
+            accidental,
+            octave,
+            chord: ChordVoicing::Single,
+        } => Some((i32::from(degree) - 1) + i32::from(accidental) + i32::from(octave) * 12),
+        _ => None,
+    }
+}
+
 /// Detect whether `cand` is an exact constant-semitone transposition (`Δ ∈ -36..=36`, `Δ != 0`)
-/// of an earlier TB-303 pattern `base` with identical length, step positions, offsets,
-/// velocities, gates/slides, conditions, probabilities, retriggers, and chords.
-/// Since `.rbs` projects use chromatic `0..12` degrees, `degree` delta equals exact
-/// semitone transposition (`TransformOp::Transpose { semitones: Δ }`).
-fn find_303_transposition(
-    base_len: u32,
-    base: &[NoteEvent],
-    cand_len: u32,
-    cand: &[NoteEvent],
+/// of `base` with identical step timing, gates, slides, and accent velocities.
+pub(super) fn find_303_transposition(
+    base_len: u16,
+    base: &[NoteSpan],
+    cand_len: u16,
+    cand: &[NoteSpan],
 ) -> Option<i16> {
     if base_len != cand_len || base.len() != cand.len() || base.is_empty() {
         return None;
@@ -255,33 +275,20 @@ fn find_303_transposition(
     let mut delta: Option<i32> = None;
     for (a, b) in base.iter().zip(cand.iter()) {
         if a.step != b.step
-            || a.offset != b.offset
-            || a.velocity != b.velocity
-            || a.gate != b.gate
-            || a.condition != b.condition
-            || a.probability != b.probability
-            || a.retrigger != b.retrigger
-            || a.chord != b.chord
+            || a.micro != b.micro
+            || (a.velocity - b.velocity).abs() > 1e-5
+            || (a.gate - b.gate).abs() > 1e-5
+            || (a.probability - b.probability).abs() > 1e-5
+            || a.ratchet != b.ratchet
+            || a.slide != b.slide
+            || a.locks != b.locks
         {
             return None;
         }
-        let (
-            Pitch::Degree {
-                degree: from,
-                accidental: from_accidental,
-            },
-            Pitch::Degree {
-                degree: to,
-                accidental: to_accidental,
-            },
-        ) = (a.pitch, b.pitch)
-        else {
+        let (Some(sa), Some(sb)) = (degree_semitones(a.pitch), degree_semitones(b.pitch)) else {
             return None;
         };
-        if from_accidental != to_accidental {
-            return None;
-        }
-        let d = i32::from(to) - i32::from(from);
+        let d = sb - sa;
         if d == 0 || !(-36..=36).contains(&d) {
             return None;
         }
@@ -294,213 +301,293 @@ fn find_303_transposition(
     delta.map(|d| d as i16)
 }
 
-struct MaterializedBase {
-    is_303: bool,
-    length_steps: u32,
-    events: Vec<NoteEvent>,
-    base_node_id: u64,
-    swing_node_id: Option<u64>,
-    /// Cached `TransformOp::Transpose` wrappers keyed by `(need_swing, semitones)` so
-    /// identical transposed motifs (including across 303A <-> 303B) share one node.
-    transposed_nodes: HashMap<(bool, i16), u64>,
-    base_name: String,
+#[inline]
+pub(super) fn normalize_transpose_amount(semitones: i16) -> f32 {
+    let sample = NodeBody::Transform(TransformOp::Transpose {
+        amount: 0,
+        mode: TransposeMode::Semitones,
+    });
+    norm_node_param(&sample, TX_TRANSPOSE_PARAM_AMOUNT, f32::from(semitones))
 }
 
-/// Deduplicating catalog of materialized musical [`Node`]s (`Notes`, `Swing`, `Transpose`).
-pub(super) struct NodeCatalog {
-    bases: Vec<MaterializedBase>,
+/// Handle returned when materializing a placed pattern chain for a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MaterializedChain {
+    /// Root `NodeBody::Notes` generator activated via `Section.Activate -> ScoreActivate`.
+    pub root_notes_id: NodeId,
+    /// Index into this device's `DevicePatternCatalog::bases`.
+    pub base_idx: usize,
+    /// Semitone transposition delta relative to `bases[base_idx]` (`0` on base, `Δ` on transposed).
+    pub transpose_delta: i16,
+}
+
+struct DeviceBaseChain {
+    is_303: bool,
+    need_swing: bool,
+    length_steps: u16,
+    events: Vec<NoteSpan>,
+    root_notes_id: NodeId,
+    pre_transpose_id: NodeId,
+    terminal_events_id: NodeId,
+    transpose_node_id: Option<NodeId>,
+}
+
+/// Per-device deduplicating catalog of `Notes` (`+ Swing` `+ Transpose`) event chains.
+pub(super) struct DevicePatternCatalog {
+    bases: Vec<DeviceBaseChain>,
     swing_amount: f32,
     node_budget: usize,
+    wired_terminals: HashSet<NodeId>,
+    /// Cached unplaced bank transpositions `(base_idx, semitones) -> tx_node_id` (not wired to live synth).
+    unplaced_transpositions: HashMap<(usize, i16), NodeId>,
 }
 
-impl NodeCatalog {
+impl DevicePatternCatalog {
     pub(super) fn new(swing_amount: f32, node_budget: usize) -> Self {
         Self {
             bases: Vec::new(),
             swing_amount,
             node_budget,
+            wired_terminals: HashSet::new(),
+            unplaced_transpositions: HashMap::new(),
         }
     }
 
+    /// Return the final downstream `terminal_events_id` for each independent base chain on this
+    /// device that has not yet been wired to its target instrument.
+    pub(super) fn take_unwired_terminals(&mut self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for b in &self.bases {
+            if self.wired_terminals.insert(b.terminal_events_id) {
+                out.push(b.terminal_events_id);
+            }
+        }
+        out
+    }
+
+    /// Canonical `SectionDelta::Pin` for `chain` once all placed transpositions on this device
+    /// have been materialized (`0` semitones on base spans, `Δ` semitones on transposed spans).
+    pub(super) fn resolve_transpose_pin(
+        &self,
+        chain: &MaterializedChain,
+    ) -> Option<(ParamTarget, f32)> {
+        let tx = self.bases.get(chain.base_idx)?.transpose_node_id?;
+        Some((
+            ParamTarget::node(tx, TX_TRANSPOSE_PARAM_AMOUNT),
+            normalize_transpose_amount(chain.transpose_delta),
+        ))
+    }
+
+    /// Materialize a section-placed pattern chain (sharing `Notes -> [Swing] -> Transpose` via
+    /// `SectionDelta::Pin` when a TB-303 motif is transposed across sections on the same device).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn materialize_node(
+    pub(super) fn materialize_placed(
         &mut self,
-        is_303: bool,
-        pat_name: String,
-        length_steps: u32,
-        events: Vec<NoteEvent>,
-        pat_shuffle: bool,
-        nodes: &mut Vec<Node>,
+        graph: &mut ProjectGraph,
         used_names: &mut HashSet<String>,
-        fresh: &mut dyn FnMut() -> u64,
-    ) -> Option<u64> {
-        // Skip completely silent patterns to keep the arrangement & launchpads clean.
+        is_303: bool,
+        pat_name: &str,
+        length_steps: u16,
+        events: Vec<NoteSpan>,
+        pat_shuffle: bool,
+    ) -> Result<Option<MaterializedChain>> {
         if events.is_empty() {
-            return None;
+            return Ok(None);
         }
         let need_swing = pat_shuffle && self.swing_amount > 0.01;
 
-        // 1. Exact duplicate match (including across 303A <-> 303B).
-        let exact_match = self
-            .bases
-            .iter()
-            .position(|b| b.length_steps == length_steps && b.events == events)
-            .map(|idx| (idx, 0i16));
+        // 1. Exact duplicate match on this device.
+        if let Some(idx) = self.bases.iter().position(|b| {
+            b.need_swing == need_swing && b.length_steps == length_steps && b.events == events
+        }) {
+            return Ok(Some(MaterializedChain {
+                root_notes_id: self.bases[idx].root_notes_id,
+                base_idx: idx,
+                transpose_delta: 0,
+            }));
+        }
 
-        // 2. Exact TB-303 constant-semitone transposition (`TransformOp::Transpose`).
-        let matched = exact_match.or_else(|| {
-            if !is_303 {
-                return None;
-            }
-            self.bases.iter().enumerate().find_map(|(idx, b)| {
-                if !b.is_303 {
+        // 2. TB-303 constant-semitone transposition match on this device: splice/reuse a single
+        //    `TransformOp::Transpose { amount: 0 }` inline on the base chain and pin `Δ` per section!
+        if is_303 {
+            if let Some((idx, delta)) = self.bases.iter().enumerate().find_map(|(idx, b)| {
+                if !b.is_303 || b.need_swing != need_swing {
                     return None;
                 }
                 find_303_transposition(b.length_steps, &b.events, length_steps, &events)
-                    .map(|delta| (idx, delta))
-            })
-        });
-
-        if let Some((base_idx, transpose)) = matched {
-            if transpose != 0 {
-                if let Some(&existing_tx) = self.bases[base_idx]
-                    .transposed_nodes
-                    .get(&(need_swing, transpose))
-                {
-                    return Some(existing_tx);
-                }
-            }
-
-            let need_new_swing = need_swing && self.bases[base_idx].swing_node_id.is_none();
-            let need_new_tx = transpose != 0;
-            let reserve = usize::from(need_new_swing) + usize::from(need_new_tx);
-            if nodes.len() + reserve > self.node_budget {
-                return None;
-            }
-
-            let play_id = if need_swing {
-                if let Some(sw_id) = self.bases[base_idx].swing_node_id {
-                    sw_id
-                } else {
-                    let sw_id = fresh();
-                    let base_id = self.bases[base_idx].base_node_id;
-                    let sw_label = if transpose == 0 {
-                        alloc_unique_node_name(used_names, &pat_name)
-                    } else {
-                        alloc_unique_node_name(
-                            used_names,
-                            &format!("{} Swing", self.bases[base_idx].base_name),
-                        )
-                    };
-                    nodes.push(Node::named(
-                        sw_id,
-                        sw_label,
-                        NodeBody::Apply {
-                            op: TransformOp::Swing {
-                                amount: self.swing_amount,
-                            },
-                            bypassed: false,
-                            main: base_id,
-                            side: Vec::new(),
-                        },
-                    ));
-                    self.bases[base_idx].swing_node_id = Some(sw_id);
-                    sw_id
-                }
-            } else {
-                let base_id = self.bases[base_idx].base_node_id;
-                // If the base Notes node was created unnamed inside a single-consumer Swing chain,
-                // name it cleanly now that a second consumer points at it.
-                if let Some(base_node) = nodes.iter_mut().find(|n| n.id == base_id) {
-                    if !base_node.is_named() {
-                        let label = alloc_unique_node_name(
-                            used_names,
-                            &format!("{} Base", self.bases[base_idx].base_name),
-                        );
-                        base_node.name = Some(label);
+                    .map(|d| (idx, d))
+            }) {
+                if self.bases[idx].transpose_node_id.is_none() {
+                    if graph.nodes().len() + 1 > self.node_budget {
+                        return Ok(None);
                     }
+                    let prev_term = self.bases[idx].pre_transpose_id;
+                    let tx_name =
+                        alloc_unique_node_name(used_names, &format!("{pat_name} Transpose"));
+                    let tx_body = NodeBody::Transform(TransformOp::Transpose {
+                        amount: 0,
+                        mode: TransposeMode::Semitones,
+                    });
+                    // If `prev_term` was already wired downstream, splice inline; otherwise append.
+                    let existing_down: Vec<cadence_core::graph::WireId> = graph
+                        .wires()
+                        .iter()
+                        .filter_map(|(&wid, w)| {
+                            (w.from == (prev_term, OutPort::Out)).then_some(wid)
+                        })
+                        .collect();
+                    let tx = if let Some(&first_w) = existing_down.first() {
+                        let (tx, _, _) = graph.splice_node(first_w, tx_name, tx_body)?;
+                        for &other_w in &existing_down[1..] {
+                            if let Some(orig) = graph.disconnect_wire(other_w) {
+                                let _ =
+                                    graph.connect_wire((tx, OutPort::Out), orig.to, orig.payload);
+                            }
+                        }
+                        self.wired_terminals.insert(tx);
+                        tx
+                    } else {
+                        let tx = graph.insert_node(tx_name, tx_body)?;
+                        graph.connect_wire(
+                            (prev_term, OutPort::Out),
+                            (tx, InPort::MainIn),
+                            WirePayload::signal_default(),
+                        )?;
+                        tx
+                    };
+                    self.bases[idx].terminal_events_id = tx;
+                    self.bases[idx].transpose_node_id = Some(tx);
                 }
-                base_id
-            };
-
-            if transpose == 0 {
-                return Some(play_id);
+                return Ok(Some(MaterializedChain {
+                    root_notes_id: self.bases[idx].root_notes_id,
+                    base_idx: idx,
+                    transpose_delta: delta,
+                }));
             }
-
-            let tx_id = fresh();
-            let tx_name = alloc_unique_node_name(used_names, &pat_name);
-            nodes.push(Node::named(
-                tx_id,
-                tx_name,
-                NodeBody::Apply {
-                    op: TransformOp::Transpose {
-                        semitones: transpose,
-                    },
-                    bypassed: false,
-                    main: play_id,
-                    side: Vec::new(),
-                },
-            ));
-            self.bases[base_idx]
-                .transposed_nodes
-                .insert((need_swing, transpose), tx_id);
-            return Some(tx_id);
         }
 
-        // Brand-new base Notes node (+ optional Swing wrapper).
-        let reserve = 1 + usize::from(need_swing);
-        if nodes.len() + reserve > self.node_budget {
-            return None;
+        // 3. Brand-new `Notes` (+ optional `TransformOp::Swing`).
+        let needed = 1 + usize::from(need_swing);
+        if graph.nodes().len() + needed > self.node_budget {
+            return Ok(None);
         }
-
-        let base_id = fresh();
-        let (play_id, swing_id, base_name) = if need_swing {
-            // Keep the inner Notes node unnamed while only Swing points at it (renders inline
-            // in the chain without cluttering the Bank; promoted to named if shared later).
-            nodes.push(Node::new(
-                base_id,
-                NodeBody::Notes {
-                    length_steps,
-                    events: events.clone(),
-                },
-            ));
-            let sw_id = fresh();
-            let sw_name = alloc_unique_node_name(used_names, &pat_name);
-            nodes.push(Node::named(
-                sw_id,
-                sw_name.clone(),
-                NodeBody::Apply {
-                    op: TransformOp::Swing {
-                        amount: self.swing_amount,
-                    },
-                    bypassed: false,
-                    main: base_id,
-                    side: Vec::new(),
-                },
-            ));
-            (sw_id, Some(sw_id), sw_name)
+        let notes_name = if need_swing {
+            alloc_unique_node_name(used_names, &format!("{pat_name} Notes"))
         } else {
-            let name = alloc_unique_node_name(used_names, &pat_name);
-            nodes.push(Node::named(
-                base_id,
-                name.clone(),
-                NodeBody::Notes {
-                    length_steps,
-                    events: events.clone(),
-                },
-            ));
-            (base_id, None, name)
+            alloc_unique_node_name(used_names, pat_name)
+        };
+        let root_notes_id = graph.insert_node(
+            notes_name,
+            NodeBody::Notes(NotesSpec {
+                length_steps,
+                step_div: 4,
+                events: events.clone(),
+            }),
+        )?;
+        let pre_transpose_id = if need_swing {
+            let sw_name = alloc_unique_node_name(used_names, pat_name);
+            let sw_id = graph.insert_node(
+                sw_name,
+                NodeBody::Transform(TransformOp::Swing {
+                    amount: self.swing_amount,
+                }),
+            )?;
+            graph.connect_wire(
+                (root_notes_id, OutPort::Out),
+                (sw_id, InPort::MainIn),
+                WirePayload::signal_default(),
+            )?;
+            sw_id
+        } else {
+            root_notes_id
         };
 
-        self.bases.push(MaterializedBase {
+        let base_idx = self.bases.len();
+        self.bases.push(DeviceBaseChain {
             is_303,
+            need_swing,
             length_steps,
             events,
-            base_node_id: base_id,
-            swing_node_id: swing_id,
-            transposed_nodes: HashMap::new(),
-            base_name,
+            root_notes_id,
+            pre_transpose_id,
+            terminal_events_id: pre_transpose_id,
+            transpose_node_id: None,
         });
-        Some(play_id)
+        Ok(Some(MaterializedChain {
+            root_notes_id,
+            base_idx,
+            transpose_delta: 0,
+        }))
+    }
+
+    /// Materialize an unplaced bank pattern (`A1..D8`) for browsing/auditioning without attaching
+    /// parallel active branches onto placed `Notes` roots.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn materialize_unplaced_bank_slot(
+        &mut self,
+        graph: &mut ProjectGraph,
+        used_names: &mut HashSet<String>,
+        is_303: bool,
+        pat_name: &str,
+        length_steps: u16,
+        events: Vec<NoteSpan>,
+        pat_shuffle: bool,
+    ) -> Result<Option<NodeId>> {
+        if events.is_empty() {
+            return Ok(None);
+        }
+        let need_swing = pat_shuffle && self.swing_amount > 0.01;
+        if let Some(b) = self.bases.iter().find(|b| {
+            b.need_swing == need_swing && b.length_steps == length_steps && b.events == events
+        }) {
+            return Ok(Some(b.terminal_events_id));
+        }
+        if is_303 {
+            if let Some((idx, delta)) = self.bases.iter().enumerate().find_map(|(idx, b)| {
+                if !b.is_303 || b.need_swing != need_swing {
+                    return None;
+                }
+                find_303_transposition(b.length_steps, &b.events, length_steps, &events)
+                    .map(|d| (idx, d))
+            }) {
+                if let Some(&existing) = self.unplaced_transpositions.get(&(idx, delta)) {
+                    return Ok(Some(existing));
+                }
+                if graph.nodes().len() + 1 > self.node_budget {
+                    return Ok(None);
+                }
+                // Connect from the base chain's pre-transpose output (`Swing` when shuffled, else
+                // `Notes`) into an unactivated/unwired `Transform(Transpose { amount: delta })`!
+                let src = self.bases[idx].pre_transpose_id;
+                let tx_name = alloc_unique_node_name(used_names, pat_name);
+                let tx_id = graph.insert_node(
+                    tx_name,
+                    NodeBody::Transform(TransformOp::Transpose {
+                        amount: delta,
+                        mode: TransposeMode::Semitones,
+                    }),
+                )?;
+                graph.connect_wire(
+                    (src, OutPort::Out),
+                    (tx_id, InPort::MainIn),
+                    WirePayload::signal_default(),
+                )?;
+                self.unplaced_transpositions.insert((idx, delta), tx_id);
+                return Ok(Some(tx_id));
+            }
+        }
+        // Unplaced independent pattern: create `Notes` (+ `Swing`), registered on `self.bases`
+        // so `take_unwired_terminals` wires it to the synth/kit (silent until activated!).
+        Ok(self
+            .materialize_placed(
+                graph,
+                used_names,
+                is_303,
+                pat_name,
+                length_steps,
+                events,
+                pat_shuffle,
+            )?
+            .map(|c| self.bases[c.base_idx].terminal_events_id))
     }
 }

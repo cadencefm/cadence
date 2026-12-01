@@ -2,19 +2,22 @@
 //!
 //! Each format lives in its own isolated submodule behind an explicit Cargo
 //! feature (e.g., `rbs` for clean-room ReBirth RB-338 `.rbs` import) and
-//! constructs strictly public [`cadence_core::material::Project`] values with
+//! constructs strictly public [`cadence_core::graph::Project`] values with
 //! zero runtime hooks into `cadence-core` or `cadence-engine`.
 //!
 //! Host and UI layers can route through the format-agnostic façade in this
 //! module so adding future formats (such as Standard MIDI `.mid`) does not
 //! require scattering per-format `#[cfg]` ladders across `cadence-app`.
 
+pub mod presets;
 #[cfg(feature = "rbs")]
 pub mod rbs;
 
+pub use presets::{normalize_preset_key, SubgraphPresetCatalog, SubgraphPresetEntry};
+
 use anyhow::{bail, Result};
-use cadence_core::material::Project;
-use cadence_core::presets::PresetCatalog;
+use cadence_core::config::UserConfig;
+use cadence_core::graph::Project;
 use std::path::Path;
 
 /// Static metadata describing a supported external song import format.
@@ -116,12 +119,18 @@ pub fn peek_import_header_bytes(ext: &str, bytes: &[u8], fallback_title: &str) -
     }
 }
 
+/// Import an in-memory external song payload using default preset discovery into a validated [`Project`].
+pub fn import_bytes(ext: &str, bytes: &[u8], fallback_title: &str) -> Result<ImportedProject> {
+    let catalog = SubgraphPresetCatalog::discover(&[], None, &UserConfig::load_default());
+    import_bytes_with_presets(ext, bytes, fallback_title, &catalog)
+}
+
 /// Import an in-memory external song payload using `catalog` into a validated Cadence [`Project`].
 pub fn import_bytes_with_presets(
     ext: &str,
     bytes: &[u8],
     fallback_title: &str,
-    catalog: &PresetCatalog,
+    catalog: &SubgraphPresetCatalog,
 ) -> Result<ImportedProject> {
     let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
     match ext_lower.as_str() {
@@ -146,8 +155,17 @@ pub fn import_bytes_with_presets(
     }
 }
 
+/// Import an external song file from disk using default preset discovery into a validated [`Project`].
+pub fn import_file(path: &Path) -> Result<ImportedProject> {
+    let catalog = SubgraphPresetCatalog::discover(&[], Some(path), &UserConfig::load_default());
+    import_file_with_presets(path, &catalog)
+}
+
 /// Import an external song file from disk using `catalog` into a validated Cadence [`Project`].
-pub fn import_file_with_presets(path: &Path, catalog: &PresetCatalog) -> Result<ImportedProject> {
+pub fn import_file_with_presets(
+    path: &Path,
+    catalog: &SubgraphPresetCatalog,
+) -> Result<ImportedProject> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -195,7 +213,8 @@ mod tests {
             assert!(find_import_format_by_ext("rbs").is_none());
             assert!(supported_import_formats().is_empty());
             let err =
-                import_bytes_with_presets("rbs", b"", "Test", &PresetCatalog::empty()).unwrap_err();
+                import_bytes_with_presets("rbs", b"", "Test", &SubgraphPresetCatalog::empty())
+                    .unwrap_err();
             assert!(err.to_string().contains("--features rbs"));
         }
     }
