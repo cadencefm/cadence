@@ -109,10 +109,11 @@ impl PillStyle {
     }
 
     pub fn badge(accent: Color, theme: &Theme) -> Self {
+        let (fill, border, text_color) = theme.pill_colors(accent, false);
         Self {
-            fill: accent.with_alpha(0.16),
-            border: accent.with_alpha(0.68),
-            text_color: accent,
+            fill,
+            border,
+            text_color,
             font_size: theme.font.small,
             bold: true,
             radius: theme.radii.badge,
@@ -137,10 +138,11 @@ impl PillStyle {
     }
 
     pub fn active_tab(accent: Color, theme: &Theme) -> Self {
+        let (fill, border, text_color) = theme.pill_colors(accent, true);
         Self {
-            fill: accent.with_alpha(0.22),
-            border: accent,
-            text_color: theme.text.primary,
+            fill,
+            border,
+            text_color,
             font_size: theme.font.body,
             bold: true,
             radius: theme.radii.pill,
@@ -199,24 +201,11 @@ pub fn draw_safe_tag(
     let font_size = (height * 0.62).clamp(10.0, theme.font.body);
     let w = (mono_text_width(tag, font_size, theme) + 10.0).max(height + 2.0);
     let rect = Rect::new(x, y, w, height);
-    let (fill_top, fill_bot, border, text_col, border_w, emissive) = if active {
-        (
-            accent.with_alpha(0.34),
-            accent.with_alpha(0.18),
-            accent,
-            theme.text.primary,
-            1.5,
-            theme.glow.edit_border * 0.65,
-        )
+    let (fill_top, fill_bot, border, bevel, text_col) = theme.keycap_colors(accent, active);
+    let (border_w, emissive) = if active {
+        (1.5, theme.glow.edit_border * 0.65)
     } else {
-        (
-            theme.surface.elevated,
-            theme.surface.recessed,
-            accent.with_alpha(0.58),
-            accent,
-            1.0,
-            0.0,
-        )
+        (1.0, 0.0)
     };
     dl.quad_full(
         rect,
@@ -234,11 +223,7 @@ pub fn draw_safe_tag(
     if height >= 14.0 {
         dl.rounded(
             Rect::new(x + 1.5, y + height - 2.0, (w - 3.0).max(1.0), 1.5),
-            if active {
-                accent.with_alpha(0.75)
-            } else {
-                theme.border.hairline
-            },
+            bevel,
             1.0,
         );
     }
@@ -255,6 +240,11 @@ pub fn draw_safe_tag(
     w
 }
 
+/// Authoritative normalized level-meter zone boundaries (`cadence_core::dsp::channel_gain_to_norm` scale).
+pub const METER_LOW_MAX_NORM: f32 = 0.28;
+pub const METER_MID_MAX_NORM: f32 = 0.56;
+pub const METER_UNITY_NORM: f32 = CHANNEL_GAIN_UNITY_NORM;
+
 /// Parameters for [`draw_meter_bar`] (horizontal when `rect.w >= rect.h`, vertical otherwise).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeterBarSpec {
@@ -265,7 +255,8 @@ pub struct MeterBarSpec {
 }
 
 /// Render a studio dB-tapered level meter bar (`cadence_core::dsp::channel_gain_to_norm`)
-/// with `0 dBFS` unity reference tick, `peak_hold` marker, and `hot` / `clip` states.
+/// with ONE authoritative threshold scale, `0 dBFS` unity reference tick, `peak_hold` marker,
+/// and `hot` (`> 0 dBFS` amber) / `clip` (red latch) states.
 pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, theme: &Theme) {
     if rect.is_empty() {
         return;
@@ -286,41 +277,48 @@ pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, them
         return;
     }
 
-    let level = channel_gain_to_norm(spec.peak).clamp(0.0, 1.0);
-    let hold = channel_gain_to_norm(spec.peak_hold)
-        .max(level)
-        .clamp(0.0, 1.0);
-    let unity = CHANNEL_GAIN_UNITY_NORM;
-
-    let zone_color = |end_norm: f32| -> Color {
-        if spec.clipped && end_norm > unity {
-            theme.meter.clip
-        } else if spec.hot || end_norm > unity {
-            theme.meter.hot
-        } else if end_norm > 0.56 {
-            theme.meter.high
-        } else if end_norm > 0.28 {
-            theme.meter.mid
-        } else {
-            theme.meter.low
-        }
+    let safe_peak = if spec.peak.is_finite() {
+        spec.peak.max(0.0)
+    } else {
+        0.0
     };
+    let safe_hold = if spec.peak_hold.is_finite() {
+        spec.peak_hold.max(0.0)
+    } else {
+        0.0
+    };
+    let level = channel_gain_to_norm(safe_peak).clamp(0.0, 1.0);
+    let hold = channel_gain_to_norm(safe_hold).max(level).clamp(0.0, 1.0);
+    let unity = METER_UNITY_NORM;
+    let is_hot = spec.hot || safe_peak > 1.0 || safe_hold > 1.0;
 
-    // Segmented studio zones: [0..0.56] cool/green, [0.56..0.75] warm pre-unity, [0.75..1.0] hot/clip.
-    let bands: [(f32, f32); 3] = [(0.0, 0.56), (0.56, unity), (unity, 1.0)];
-    for (b0, b1) in bands {
+    // Authoritative 4-band studio scale:
+    // [0..0.28] low, [0.28..0.56] mid, [0.56..0.75] high (pre-unity), [0.75..1.0] hot/clip (> 0 dBFS).
+    let bands: [(f32, f32, Color, f32); 4] = [
+        (0.0, METER_LOW_MAX_NORM, theme.meter.low, 0.0),
+        (METER_LOW_MAX_NORM, METER_MID_MAX_NORM, theme.meter.mid, 0.0),
+        (METER_MID_MAX_NORM, unity, theme.meter.high, 0.0),
+        (
+            unity,
+            1.0,
+            if spec.clipped {
+                theme.meter.clip
+            } else {
+                theme.meter.hot
+            },
+            if spec.clipped {
+                theme.glow.clip
+            } else {
+                theme.glow.override_bar * 0.55
+            },
+        ),
+    ];
+
+    for (b0, b1, col, glow) in bands {
         if level <= b0 {
             break;
         }
         let seg_end = level.min(b1);
-        let col = zone_color(seg_end);
-        let glow = if spec.clipped && b0 >= unity {
-            theme.glow.clip
-        } else if seg_end > unity {
-            theme.glow.override_bar * 0.5
-        } else {
-            0.0
-        };
         let seg_rect = if horizontal {
             Rect::new(
                 inner.x + inner.w * b0,
@@ -347,12 +345,14 @@ pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, them
             1.0,
         )
     };
-    dl.fill(unity_rect, theme.meter.zero_db.with_alpha(0.42));
+    dl.fill(unity_rect, theme.dimmed(theme.meter.zero_db, 0.45));
 
     // Peak-hold tick.
     if hold > 0.015 {
         let tick_col = if spec.clipped {
             theme.meter.clip
+        } else if is_hot && hold > unity {
+            theme.meter.hot
         } else {
             theme.meter.hold_tick
         };
@@ -368,19 +368,24 @@ pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, them
         dl.fill(tick_rect, tick_col);
     }
 
-    // True digital clip indicator cap at upper bound.
-    if spec.clipped {
+    // Upper-bound headroom latch cap: solid clip red on digital clip, amber cap on latched hot (> 0 dBFS).
+    if spec.clipped || is_hot {
+        let (cap_col, cap_glow, cap_len) = if spec.clipped {
+            (theme.meter.clip, theme.glow.clip, 4.0)
+        } else {
+            (theme.meter.hot, theme.glow.override_bar * 0.45, 2.5)
+        };
         let cap = if horizontal {
             Rect::new(
-                (inner.right() - 4.0).max(inner.x),
+                (inner.right() - cap_len).max(inner.x),
                 inner.y,
-                4.0_f32.min(inner.w),
+                cap_len.min(inner.w),
                 inner.h,
             )
         } else {
-            Rect::new(inner.x, inner.y, inner.w, 4.0_f32.min(inner.h))
+            Rect::new(inner.x, inner.y, inner.w, cap_len.min(inner.h))
         };
-        dl.rounded_glow(cap, theme.meter.clip, 1.0, theme.glow.clip);
+        dl.rounded_glow(cap, cap_col, 1.0, cap_glow);
     }
 }
 
@@ -395,7 +400,8 @@ pub struct NormGaugeSpec {
     pub emissive: f32,
 }
 
-/// Render a normalized `[0.0, 1.0]` continuous/bipolar fill gauge with live modulation span.
+/// Render a normalized `[0.0, 1.0]` continuous/bipolar fill gauge with bipolar center tick
+/// and live modulation span.
 pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, theme: &Theme) {
     if rect.is_empty() {
         return;
@@ -414,9 +420,16 @@ pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, th
         return;
     }
 
-    let base = spec.base_norm.clamp(0.0, 1.0);
-    let eff = spec.effective_norm.clamp(0.0, 1.0);
+    let sanitize = |v: f32, fallback: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            fallback
+        }
+    };
     let origin: f32 = if spec.bipolar { 0.5 } else { 0.0 };
+    let base = sanitize(spec.base_norm, origin);
+    let eff = sanitize(spec.effective_norm, base);
     let lo = origin.min(base);
     let hi = origin.max(base);
     if hi - lo > 0.004 {
@@ -444,25 +457,36 @@ pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, th
                 (inner.w * (m_hi - m_lo)).max(2.0),
                 inner.h,
             ),
-            theme.accent.modulation.with_alpha(0.85),
+            theme.dimmed(theme.accent.modulation, 0.85),
             1.0,
             theme.glow.override_bar * 0.6,
         );
     }
 
-    if let Some(def) = spec.default_norm {
-        let dx = inner.x + inner.w * def.clamp(0.0, 1.0);
+    // Always draw a crisp center tick for bipolar gauges; also show explicit default detent when distinct.
+    if spec.bipolar {
+        let cx = inner.x + inner.w * 0.5;
         dl.fill(
-            Rect::new(dx - 0.5, inner.y, 1.0, inner.h),
-            theme.text.muted.with_alpha(0.55),
+            Rect::new(cx - 0.5, inner.y, 1.0, inner.h),
+            theme.dimmed(theme.text.secondary, 0.65),
         );
+    }
+    if let Some(def) = spec.default_norm.filter(|d| d.is_finite()) {
+        let def = def.clamp(0.0, 1.0);
+        if !spec.bipolar || (def - 0.5).abs() > 0.02 {
+            let dx = inner.x + inner.w * def;
+            dl.fill(
+                Rect::new(dx - 0.5, inner.y, 1.0, inner.h),
+                theme.dimmed(theme.text.muted, 0.55),
+            );
+        }
     }
 
     // Crisp thumb marker at effective value.
     let tx = (inner.x + inner.w * eff - 1.0).clamp(inner.x, (inner.right() - 2.0).max(inner.x));
     dl.fill(
         Rect::new(tx, inner.y, 2.0_f32.min(inner.w), inner.h),
-        theme.text.primary.with_alpha(0.92),
+        theme.dimmed(theme.text.primary, 0.92),
     );
 }
 
@@ -481,10 +505,12 @@ pub struct CardFrameSpec {
 
 impl CardFrameSpec {
     pub fn elevated(theme: &Theme) -> Self {
+        let (fill_top, fill_bottom, border) =
+            theme.card_surface(theme.border.hairline, false, false);
         Self {
-            fill_top: theme.surface.elevated,
-            fill_bottom: theme.surface.elevated.mix(theme.surface.recessed, 0.35),
-            border: theme.border.hairline,
+            fill_top,
+            fill_bottom,
+            border,
             border_width: 1.0,
             radius: theme.radii.panel,
             emissive: 0.0,

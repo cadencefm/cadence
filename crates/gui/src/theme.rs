@@ -556,12 +556,223 @@ impl Theme {
     pub fn char_width(&self, font_size: f32) -> f32 {
         font_size * self.font.mono_advance_ratio
     }
+
+    /// True when the active theme is a daylight/light polarity palette (`StudioLight`).
+    #[inline]
+    pub fn is_light(&self) -> bool {
+        let c = self.surface.canvas;
+        let luma = 0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b);
+        luma > 128.0
+    }
+
+    /// Blend `accent` into the elevated surface with polarity-aware weight scaled by `emphasis` (`0.0..=1.0`).
+    pub fn tint_surface(&self, accent: Color, emphasis: f32) -> Color {
+        let e = if emphasis.is_finite() {
+            emphasis.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let max_mix = if self.is_light() { 0.24 } else { 0.30 };
+        self.surface.elevated.mix(accent, e * max_mix)
+    }
+
+    /// Polarity-aware `(background, border, text)` triplet for accented pills, badges, and tabs.
+    pub fn pill_colors(&self, accent: Color, active: bool) -> (Color, Color, Color) {
+        if active {
+            let bg = if self.is_light() {
+                self.surface.elevated.mix(accent, 0.18)
+            } else {
+                self.surface.elevated.mix(accent, 0.28)
+            };
+            (bg, self.focus_ring(accent), self.text.primary)
+        } else if self.is_light() {
+            let bg = self.surface.elevated.mix(accent, 0.11);
+            let border = self.surface.elevated.mix(accent, 0.56);
+            let text = accent.scale_rgb(0.84);
+            (bg, border, text)
+        } else {
+            let bg = self.surface.elevated.mix(accent, 0.15);
+            let border = self.surface.elevated.mix(accent, 0.62);
+            (bg, border, accent)
+        }
+    }
+
+    /// Polarity-aware `(background, border, text)` triplet for list and form rows.
+    pub fn row_colors(&self, selected: bool, focused: bool) -> (Color, Color, Color) {
+        match (selected, focused) {
+            (true, true) => (
+                self.surface.selection,
+                self.focus_ring(self.accent.edit),
+                self.text.primary,
+            ),
+            (true, false) => (
+                self.surface.selection.mix(
+                    self.surface.elevated,
+                    if self.is_light() { 0.32 } else { 0.26 },
+                ),
+                self.focus_ring(self.border.focused),
+                self.text.primary,
+            ),
+            (false, true) => (
+                self.surface.active_row,
+                self.focus_ring(self.border.focused),
+                self.text.primary,
+            ),
+            (false, false) => (
+                self.surface.active_row.mix(
+                    self.surface.elevated,
+                    if self.is_light() { 0.35 } else { 0.42 },
+                ),
+                self.border.subtle,
+                self.text.secondary,
+            ),
+        }
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border)` triplet for workspace node and hub cards.
+    pub fn card_surface(
+        &self,
+        domain_accent: Color,
+        is_hub: bool,
+        is_focused: bool,
+    ) -> (Color, Color, Color) {
+        let fill_top = if is_hub {
+            self.tint_surface(domain_accent, if is_focused { 0.48 } else { 0.32 })
+        } else if is_focused {
+            self.surface.selection.mix(
+                self.surface.elevated,
+                if self.is_light() { 0.35 } else { 0.48 },
+            )
+        } else {
+            self.surface.elevated
+        };
+        let grad_depth = if self.is_light() { 0.22 } else { 0.42 };
+        let fill_bottom = fill_top.mix(self.surface.recessed, grad_depth);
+        let border = if is_focused {
+            self.focus_ring(self.border.focused)
+        } else if is_hub {
+            self.subtle_border(domain_accent)
+        } else {
+            self.border.hairline
+        };
+        (fill_top, fill_bottom, border)
+    }
+
+    /// High-contrast focus ring stroke color derived from `accent` for both dark and light themes.
+    pub fn focus_ring(&self, accent: Color) -> Color {
+        if self.is_light() {
+            accent.scale_rgb(0.90)
+        } else {
+            accent
+        }
+    }
+
+    /// Polarity-calibrated modal/halo backdrop scrim scaled by `strength` (`0.0..=1.0`).
+    pub fn scrim(&self, strength: f32) -> Color {
+        let s = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.surface
+            .overlay_scrim
+            .with_alpha((self.surface.overlay_scrim.a * s).clamp(0.0, 0.96))
+    }
+
+    /// Studio plot/canvas grid line color (`major == true` for bar/zero-axis divisions,
+    /// `false` for minor subdivisions).
+    pub fn grid_line(&self, major: bool) -> Color {
+        if major {
+            self.border.grid_bar
+        } else {
+            self.border.grid_step
+        }
+    }
+
+    /// Secondary accented border blended toward the active surface polarity.
+    pub fn subtle_border(&self, accent: Color) -> Color {
+        let t = if self.is_light() { 0.64 } else { 0.72 };
+        self.surface.elevated.mix(accent, t)
+    }
+
+    /// Softened metadata/subtitle color combining an accent with `text.secondary`.
+    pub fn muted_accent(&self, accent: Color) -> Color {
+        let t = if self.is_light() { 0.38 } else { 0.46 };
+        accent.mix(self.text.secondary, t)
+    }
+
+    /// Translucent tinted accent wash (for hatched cue/loop bands, ghost cursor fills, and soft highlights).
+    pub fn translucent_tint(&self, accent: Color, emphasis: f32) -> Color {
+        let e = if emphasis.is_finite() {
+            emphasis.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let scale = if self.is_light() { 0.22 } else { 0.26 };
+        accent.with_alpha((e * scale).clamp(0.0, 0.85))
+    }
+
+    /// Translucent overlay surface backdrop (`opacity` in `0.0..=1.0`) for floating HUDs and halos.
+    pub fn translucent_overlay(&self, opacity: f32) -> Color {
+        let a = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.92
+        };
+        self.surface.overlay.with_alpha(a)
+    }
+
+    /// Scale a color's opacity cleanly when dimming unfocused or muted elements.
+    pub fn dimmed(&self, color: Color, factor: f32) -> Color {
+        let f = if factor.is_finite() {
+            factor.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        color.with_alpha((color.a * f).clamp(0.0, 1.0))
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border, bevel, text)` styling for `SafeTag` keycaps.
+    pub fn keycap_colors(
+        &self,
+        accent: Color,
+        active: bool,
+    ) -> (Color, Color, Color, Color, Color) {
+        if active {
+            let (bg, border, text) = self.pill_colors(accent, true);
+            let fill_top = bg.mix(accent, if self.is_light() { 0.14 } else { 0.18 });
+            let fill_bot = bg;
+            let bevel = self.subtle_border(accent);
+            (fill_top, fill_bot, border, bevel, text)
+        } else {
+            let (_, border, text) = self.pill_colors(accent, false);
+            (
+                self.surface.elevated,
+                self.surface.recessed,
+                border,
+                self.border.hairline,
+                text,
+            )
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cadence_core::graph::SignalKind;
+
+    fn relative_luminance(c: Color) -> f32 {
+        let [r, g, b, _] = c.to_linear();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
 
     fn color_distance(a: Color, b: Color) -> f32 {
         let dr = (a.r as f32 - b.r as f32) / 255.0;
@@ -632,6 +843,81 @@ mod tests {
                 d_byp_bg > 0.25,
                 "{name}: bypass badge too close to recessed surface ({d_byp_bg:.3})"
             );
+        }
+    }
+
+    #[test]
+    fn semantic_theme_helpers_preserve_polarity_and_legible_contrast() {
+        let dark = Theme::cadence_dark();
+        let neon = Theme::midnight_neon();
+        let light = Theme::studio_light();
+
+        assert!(!dark.is_light());
+        assert!(!neon.is_light());
+        assert!(light.is_light());
+
+        for (name, theme) in [
+            ("Cadence Dark", dark),
+            ("Midnight Neon", neon),
+            ("Studio Light", light),
+        ] {
+            let accents = [
+                theme.accent.focus,
+                theme.accent.edit,
+                theme.accent.routing,
+                theme.accent.modulation,
+                theme.badges.target_section,
+            ];
+            for accent in accents {
+                // Active and passive pills maintain clean text-on-background contrast.
+                let (abg, _aborder, atext) = theme.pill_colors(accent, true);
+                let c_active = contrast_ratio(atext, abg);
+                assert!(
+                    c_active >= 4.2,
+                    "{name}: active pill contrast too low ({c_active:.2})"
+                );
+
+                let (pbg, _pborder, ptext) = theme.pill_colors(accent, false);
+                let c_passive = contrast_ratio(ptext, pbg);
+                assert!(
+                    c_passive >= 3.0,
+                    "{name}: passive pill contrast too low ({c_passive:.2})"
+                );
+
+                // Card surfaces keep primary text clearly readable on hub and focused cards.
+                for (is_hub, is_focused) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let (top, bot, _border) = theme.card_surface(accent, is_hub, is_focused);
+                    assert!(
+                        contrast_ratio(theme.text.primary, top) >= 4.5,
+                        "{name}: card top contrast too low (hub={is_hub}, focused={is_focused})"
+                    );
+                    assert!(
+                        contrast_ratio(theme.text.primary, bot) >= 4.5,
+                        "{name}: card bottom contrast too low (hub={is_hub}, focused={is_focused})"
+                    );
+                }
+
+                // Tinted surfaces stay finite and distinct from raw accent.
+                let tinted = theme.tint_surface(accent, 0.5);
+                assert!(contrast_ratio(theme.text.primary, tinted) >= 4.5);
+            }
+
+            // Row colors across all 4 (selected, focused) states.
+            for (sel, foc) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (bg, _border, text) = theme.row_colors(sel, foc);
+                assert!(
+                    contrast_ratio(text, bg) >= 4.0,
+                    "{name}: row_colors({sel}, {foc}) contrast too low"
+                );
+            }
+
+            // Scrim scaling & grid line distinction.
+            assert_eq!(theme.scrim(0.0).a, 0.0);
+            assert!((theme.scrim(1.0).a - theme.surface.overlay_scrim.a).abs() < 1e-6);
+            assert!(theme.scrim(0.45).a < theme.scrim(1.0).a);
+            assert_ne!(theme.grid_line(true), theme.grid_line(false));
         }
     }
 }

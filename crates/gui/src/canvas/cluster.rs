@@ -50,7 +50,8 @@ impl ClusterTransform {
     }
 }
 
-/// Render the Compass Cluster workspace and return the [`ClusterTransform`] used for radial anchoring.
+/// Render the Compass Cluster base layer (`base`) and return the [`ClusterTransform`] used
+/// for `base_float` pills and radial anchoring.
 pub fn draw_cluster_canvas(
     dl: &mut DisplayList,
     rect: Rect,
@@ -63,37 +64,79 @@ pub fn draw_cluster_canvas(
         return xform;
     }
 
-    dl.push_clip(rect);
+    dl.with_clip(rect, |dl| {
+        // 1. Subtle studio crosshair guides & compass sector watermarks.
+        draw_compass_backdrop(dl, rect, xform, theme);
 
-    // 1. Subtle studio crosshair guides & compass sector watermarks.
-    draw_compass_backdrop(dl, rect, xform, theme);
-
-    // 2. Ghost sector attachment slots (`a + h/j/k/l`).
-    for ghost in &cluster.ghosts {
-        // When vertical height is compact (< 500 px) and attach mode isn't armed, hide top/bottom
-        // ghosts if North/South cards are populated so sector cards have extra breathing room.
-        let crowded_v = rect.h < 500.0
-            && !ghost.armed
-            && ((ghost.dir == cadence_app::CompassDir::North && !cluster.north.is_empty())
-                || (ghost.dir == cadence_app::CompassDir::South && !cluster.south.is_empty()));
-        if !crowded_v {
-            draw_ghost_slot(dl, xform.map_rect(ghost.rect), ghost, theme);
+        // 2. Ghost sector attachment slots (`a + h/j/k/l`).
+        for ghost in &cluster.ghosts {
+            // When vertical height is compact (< 500 px) and attach mode isn't armed, hide top/bottom
+            // ghosts if North/South cards are populated so sector cards have extra breathing room.
+            let crowded_v = rect.h < 500.0
+                && !ghost.armed
+                && ((ghost.dir == cadence_app::CompassDir::North && !cluster.north.is_empty())
+                    || (ghost.dir == cadence_app::CompassDir::South && !cluster.south.is_empty()));
+            if !crowded_v {
+                draw_ghost_slot(dl, xform.map_rect(ghost.rect), ghost, theme);
+            }
         }
+
+        // 3. Bezier `SmartWire` curves, directional chevrons, and animated pulse orbs.
+        let screen_wires = map_screen_wires(cluster, xform);
+        draw_cluster_wire_strokes(dl, &screen_wires, playhead_fraction, theme);
+
+        // 4. Compass sector cards (`North`, `West`, `East`, `South`) + central `Hub` card.
+        let dimmed = cluster.drawer_has_focus;
+        for card in cluster
+            .north
+            .iter()
+            .chain(cluster.west.iter())
+            .chain(cluster.east.iter())
+            .chain(cluster.south.iter())
+        {
+            draw_cluster_card(dl, xform.map_rect(card.rect), card, dimmed, theme);
+        }
+        draw_cluster_card(
+            dl,
+            xform.map_rect(cluster.hub.rect),
+            &cluster.hub,
+            dimmed,
+            theme,
+        );
+    });
+    xform
+}
+
+/// Render floating Compass Cluster badges (inline wire modifier/coercion pills) on the
+/// `base_float` layer strictly above base text and below modal overlays.
+pub fn draw_cluster_float_layer(
+    dl: &mut DisplayList,
+    rect: Rect,
+    cluster: &ClusterGraphView,
+    xform: ClusterTransform,
+    theme: &Theme,
+) {
+    if rect.is_empty() || cluster.wires.is_empty() {
+        return;
     }
+    dl.with_clip(rect, |dl| {
+        let card_rects: Vec<Rect> = std::iter::once(&cluster.hub)
+            .chain(cluster.north.iter())
+            .chain(cluster.west.iter())
+            .chain(cluster.east.iter())
+            .chain(cluster.south.iter())
+            .map(|c| xform.map_rect(c.rect))
+            .collect();
+        let screen_wires = map_screen_wires(cluster, xform);
+        draw_cluster_wire_pills(dl, &screen_wires, &card_rects, rect, theme);
+    });
+}
 
-    // Collect mapped card rects so wire midpoint pills avoid every card cleanly.
-    let all_cards_iter = std::iter::once(&cluster.hub)
-        .chain(cluster.north.iter())
-        .chain(cluster.west.iter())
-        .chain(cluster.east.iter())
-        .chain(cluster.south.iter());
-    let card_rects: Vec<Rect> = all_cards_iter
-        .clone()
-        .map(|c| xform.map_rect(c.rect))
-        .collect();
-
-    // 3. Bezier `SmartWire` curves, pulses, and collision-free inline modifier pills.
-    let screen_wires: Vec<ScreenWire<'_>> = cluster
+fn map_screen_wires<'a>(
+    cluster: &'a ClusterGraphView,
+    xform: ClusterTransform,
+) -> Vec<ScreenWire<'a>> {
+    cluster
         .wires
         .iter()
         .map(|w| ScreenWire {
@@ -104,37 +147,12 @@ pub fn draw_cluster_canvas(
             p3: xform.map_point(w.p3),
             midpoint: xform.map_point(w.midpoint),
         })
-        .collect();
-
-    draw_cluster_wire_strokes(dl, &screen_wires, playhead_fraction, theme);
-    draw_cluster_wire_pills(dl, &screen_wires, &card_rects, rect, theme);
-
-    // 4. Compass sector cards (`North`, `West`, `East`, `South`) + central `Hub` card.
-    let dimmed = cluster.drawer_has_focus;
-    for card in cluster
-        .north
-        .iter()
-        .chain(cluster.west.iter())
-        .chain(cluster.east.iter())
-        .chain(cluster.south.iter())
-    {
-        draw_cluster_card(dl, xform.map_rect(card.rect), card, dimmed, theme);
-    }
-    draw_cluster_card(
-        dl,
-        xform.map_rect(cluster.hub.rect),
-        &cluster.hub,
-        dimmed,
-        theme,
-    );
-
-    dl.pop_clip();
-    xform
+        .collect()
 }
 
 fn draw_compass_backdrop(dl: &mut DisplayList, rect: Rect, xform: ClusterTransform, theme: &Theme) {
     let [hx, hy] = xform.map_point([CLUSTER_CANVAS_W * 0.5, CLUSTER_CANVAS_H * 0.5]);
-    let guide_col = theme.border.grid_step;
+    let guide_col = theme.grid_line(false);
     dl.fill(
         Rect::new(rect.x + 24.0, hy - 0.5, (rect.w - 48.0).max(0.0), 1.0),
         guide_col,
@@ -154,10 +172,16 @@ fn draw_compass_backdrop(dl: &mut DisplayList, rect: Rect, xform: ClusterTransfo
             (hx + ring_rx * a.cos(), hy + ring_ry * a.sin())
         })
         .collect();
-    dl.polyline(&pts, 1.0, theme.border.subtle.with_alpha(0.65), 0.0, None);
+    dl.polyline(
+        &pts,
+        1.0,
+        theme.dimmed(theme.border.subtle, 0.65),
+        0.0,
+        None,
+    );
 
     if rect.h >= 520.0 {
-        let lbl_col = theme.text.muted.with_alpha(0.55);
+        let lbl_col = theme.dimmed(theme.text.muted, 0.55);
         draw_mono_text(
             dl,
             Rect::new(rect.x + 18.0, rect.y + 8.0, 180.0, 16.0),

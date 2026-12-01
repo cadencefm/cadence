@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use cadence_app::view::{AudioTelemetry, WorkspaceView};
 use cadence_app::{App, AppOutcome, HostCommand};
 use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
-use canvas::cluster::{draw_cluster_canvas, ClusterTransform};
+use canvas::cluster::{draw_cluster_canvas, draw_cluster_float_layer, ClusterTransform};
 use canvas::ribbon::{draw_score_ribbon, SCORE_RIBBON_H};
 use canvas::{draw_leaf_drawer, preferred_drawer_height};
 use display::DisplayList;
@@ -116,7 +116,11 @@ pub fn populate_display_list(
         draw_bottom_hints_bar(dl, bottom_bar, view, theme);
     }
 
-    // 2. Modal / Halo overlays rendered strictly on top of base geometry, bloom, and base text.
+    // 2. Floating workspace badges & wire pills strictly above base text (`base_float`).
+    dl.begin_base_float();
+    draw_cluster_float_layer(dl, cluster_rect, &view.cluster, cluster_xform, theme);
+
+    // 3. Modal / Halo overlays rendered strictly on top of base & base_float, crisp and bloom-free.
     if view.radial.is_some() || view.sheet.is_some() {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {

@@ -874,7 +874,7 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
 
     // (a) 01_cluster_cross_port.png: Cluster centered on Cross-Port Modal Pluck with Bezier wires & Score Ribbon
     {
-        let rig = build_rich_rig();
+        let mut rig = build_rich_rig();
         assert_eq!(rig.app.nav.center_id, rig.modal_pluck);
         save_scene_png(
             &mut gpu,
@@ -886,6 +886,14 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
         assert!(
             gpu.bloom_targets_allocated(),
             "emissive wires and playhead must exercise half-res phosphor bloom"
+        );
+        rig.app.config.theme = ThemeId::StudioLight;
+        save_scene_png(
+            &mut gpu,
+            &rig.app,
+            &rig.telemetry,
+            tmp.path(),
+            "01_cluster_studio_light.png",
         );
     }
 
@@ -985,8 +993,85 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
             let themed_rgba = gpu.render_rgba8(&view, &theme).unwrap();
             assert_ne!(themed_rgba, dark_rgba);
             assert!(distinct_pixel_ratio(&themed_rgba, theme.surface.canvas) > 0.04);
+            if theme_id == ThemeId::StudioLight {
+                if let Some(artifact_dir) = std::env::var_os("CADENCE_SCREENSHOT_DIR") {
+                    let dest = PathBuf::from(artifact_dir).join("07_studio_light_jam_console.png");
+                    save_rgba8_png(&dest, gpu.width(), gpu.height(), &themed_rgba).unwrap();
+                }
+            }
         }
     }
+}
+
+#[test]
+fn headless_metal_gpu_verifies_three_layer_painters_order_and_balanced_clips() {
+    use cadence_gui::display::{DisplayList, Rect, TextAlign};
+    use cadence_gui::theme::Color;
+
+    let mut gpu = HeadlessGpu::new(320, 200).expect("HeadlessGpu 320x200 must initialize");
+    let theme = Theme::cadence_dark();
+    let mut dl = DisplayList::new(320.0, 200.0, 1.0);
+
+    // Layer 1 (`base`): blue fill + bright text across the entire band [20..300, 40..160].
+    let col_base = Color::rgb(30, 80, 200);
+    let col_float = Color::rgb(40, 190, 90);
+    let col_overlay = Color::rgb(220, 70, 50);
+
+    dl.with_clip(Rect::new(0.0, 0.0, 320.0, 200.0), |dl| {
+        dl.fill(Rect::new(20.0, 40.0, 280.0, 120.0), col_base);
+        dl.text(
+            Rect::new(24.0, 70.0, 270.0, 60.0),
+            "WWWWWWWWWWWWWWWW",
+            28.0,
+            true,
+            Color::rgb(255, 255, 255),
+            TextAlign::Left,
+        );
+    });
+    assert_eq!(dl.clip_depth(), 1);
+
+    // Layer 2 (`base_float`): green emissive pill covering [100..260, 40..160] strictly ABOVE base text.
+    dl.begin_base_float();
+    dl.with_clip(Rect::new(100.0, 40.0, 160.0, 120.0), |dl| {
+        dl.rounded_glow(Rect::new(100.0, 40.0, 160.0, 120.0), col_float, 0.0, 0.45);
+    });
+    assert_eq!(dl.clip_depth(), 1);
+
+    // Layer 3 (`overlay`): opaque red modal covering [180..260, 40..160] strictly ABOVE base_float.
+    dl.begin_overlay();
+    dl.with_clip(Rect::new(180.0, 40.0, 80.0, 120.0), |dl| {
+        dl.fill(Rect::new(180.0, 40.0, 80.0, 120.0), col_overlay);
+    });
+    assert_eq!(dl.clip_depth(), 1);
+
+    let rgba = gpu
+        .render_display_list_rgba8(&dl, &theme)
+        .expect("3-layer DisplayList must render cleanly on GPU");
+    let px = |x: u32, y: u32| -> [u8; 3] {
+        let idx = ((y * 320 + x) * 4) as usize;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+    };
+
+    // Sample interior of `base`-only region (x=50, y=50): blue dominates.
+    let p_base = px(50, 50);
+    assert!(
+        p_base[2] > p_base[0] + 60 && p_base[2] > p_base[1] + 40,
+        "expected base blue at (50, 50), got {p_base:?}"
+    );
+
+    // Sample interior of `base_float` region right over base text (x=140, y=100): green dominates cleanly!
+    let p_float = px(140, 100);
+    assert!(
+        p_float[1] > p_float[0] + 50 && p_float[1] > p_float[2] + 40,
+        "expected base_float green covering base text at (140, 100), got {p_float:?}"
+    );
+
+    // Sample interior of `overlay` region (x=220, y=100): crisp red dominates with zero green bleed.
+    let p_overlay = px(220, 100);
+    assert!(
+        p_overlay[0] > p_overlay[1] + 80 && p_overlay[0] > p_overlay[2] + 80,
+        "expected overlay red covering base_float at (220, 100), got {p_overlay:?}"
+    );
 }
 
 #[test]

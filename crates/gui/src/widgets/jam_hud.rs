@@ -37,44 +37,42 @@ pub fn draw_jam_hud(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &
     if rect.is_empty() {
         return;
     }
-    dl.push_clip(rect);
+    dl.with_clip(rect, |dl| {
+        let pad = rect.inset(8.0, 4.0);
+        draw_card_frame(
+            dl,
+            pad,
+            CardFrameSpec {
+                fill_top: theme.translucent_overlay(0.94),
+                fill_bottom: theme.dimmed(theme.surface.recessed, 0.96),
+                border: theme.accent.jam,
+                border_width: 1.5,
+                radius: theme.radii.panel,
+                emissive: theme.glow.jam_border * 0.75,
+                left_rail: Some(theme.accent.jam),
+                top_rail: None,
+            },
+            theme,
+        );
 
-    let pad = rect.inset(8.0, 4.0);
-    draw_card_frame(
-        dl,
-        pad,
-        CardFrameSpec {
-            fill_top: theme.surface.overlay.with_alpha(0.94),
-            fill_bottom: theme.surface.recessed.with_alpha(0.96),
-            border: theme.accent.jam,
-            border_width: 1.5,
-            radius: theme.radii.panel,
-            emissive: theme.glow.jam_border * 0.75,
-            left_rail: Some(theme.accent.jam),
-            top_rail: None,
-        },
-        theme,
-    );
+        let inner = pad.inset(14.0, 10.0);
+        let piano_w = (inner.w * 0.34).clamp(240.0, 400.0);
+        let right_w = (inner.w * 0.31).clamp(220.0, 380.0);
+        let mid_x = inner.x + piano_w + 18.0;
+        let mid_w = (inner.right() - right_w - 18.0 - mid_x).max(120.0);
 
-    let inner = pad.inset(14.0, 10.0);
-    let piano_w = (inner.w * 0.34).clamp(240.0, 400.0);
-    let right_w = (inner.w * 0.31).clamp(220.0, 380.0);
-    let mid_x = inner.x + piano_w + 18.0;
-    let mid_w = (inner.right() - right_w - 18.0 - mid_x).max(120.0);
+        // 1. Left: 13-key chromatic piano (`C` .. `C+1`).
+        let piano_rect = Rect::new(inner.x, inner.y, piano_w, inner.h);
+        draw_chromatic_piano(dl, piano_rect, jam, theme);
 
-    // 1. Left: 13-key chromatic piano (`C` .. `C+1`).
-    let piano_rect = Rect::new(inner.x, inner.y, piano_w, inner.h);
-    draw_chromatic_piano(dl, piano_rect, jam, theme);
+        // 2. Center: Scale header + Chord Latch + `1..8` Diatonic Scale-Degree Pads.
+        let deg_rect = Rect::new(mid_x, inner.y, mid_w, inner.h);
+        draw_scale_degrees(dl, deg_rect, jam, theme);
 
-    // 2. Center: Scale header + Chord Latch + `1..8` Diatonic Scale-Degree Pads.
-    let deg_rect = Rect::new(mid_x, inner.y, mid_w, inner.h);
-    draw_scale_degrees(dl, deg_rect, jam, theme);
-
-    // 3. Right: Target Synth Rig + Octave + Velocity + Accent + Record badges.
-    let rig_rect = Rect::new(inner.right() - right_w, inner.y, right_w, inner.h);
-    draw_jam_rig_and_modifiers(dl, rig_rect, jam, theme);
-
-    dl.pop_clip();
+        // 3. Right: Target Synth Rig + Octave + Velocity + Accent + Record badges.
+        let rig_rect = Rect::new(inner.right() - right_w, inner.y, right_w, inner.h);
+        draw_jam_rig_and_modifiers(dl, rig_rect, jam, theme);
+    });
 }
 
 fn draw_chromatic_piano(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme: &Theme) {
@@ -93,8 +91,8 @@ fn draw_chromatic_piano(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, them
 
         let (fill, border, glow) = if held {
             (
-                theme.accent.jam.mix(theme.surface.key_white, 0.25),
                 theme.accent.jam,
+                theme.focus_ring(theme.accent.jam),
                 theme.glow.active_note,
             )
         } else if is_root {
@@ -221,7 +219,7 @@ fn draw_scale_degrees(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, theme:
                 },
                 fill_bottom: theme.surface.recessed,
                 border: if is_tonic {
-                    theme.accent.jam.with_alpha(0.65)
+                    theme.subtle_border(theme.accent.jam)
                 } else {
                     theme.border.hairline
                 },

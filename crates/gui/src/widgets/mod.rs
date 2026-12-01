@@ -8,3 +8,9 @@ pub mod primitives;
 pub mod radial_halo;
 pub mod sheet;
 pub mod sheet_preview;
+pub mod studio;
+
+pub use studio::{
+    ControlRow, ControlRowKind, GrMeter, MeterOrientation, Oscilloscope, PlotHandle, ResponsePlot,
+    ResponsePlotLayout, StereoMeter,
+};
