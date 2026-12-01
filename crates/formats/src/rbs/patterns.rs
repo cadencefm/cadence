@@ -310,15 +310,15 @@ pub(super) fn normalize_transpose_amount(semitones: i16) -> f32 {
     norm_node_param(&sample, TX_TRANSPOSE_PARAM_AMOUNT, f32::from(semitones))
 }
 
-/// Handle returned when materializing a pattern chain for a device.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Handle returned when materializing a placed pattern chain for a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MaterializedChain {
     /// Root `NodeBody::Notes` generator activated via `Section.Activate -> ScoreActivate`.
     pub root_notes_id: NodeId,
-    /// Terminal `Events` emitter (`Notes`, `Swing`, or `Transpose`) wired into the device synth/kit.
-    pub terminal_events_id: NodeId,
-    /// Optional section-scoped `SectionDelta::Pin` setting `Transpose.Amount` (`0` on base, `Δ` on transposed).
-    pub transpose_pin: Option<(ParamTarget, f32)>,
+    /// Index into this device's `DevicePatternCatalog::bases`.
+    pub base_idx: usize,
+    /// Semitone transposition delta relative to `bases[base_idx]` (`0` on base, `Δ` on transposed).
+    pub transpose_delta: i16,
 }
 
 struct DeviceBaseChain {
@@ -327,6 +327,7 @@ struct DeviceBaseChain {
     length_steps: u16,
     events: Vec<NoteSpan>,
     root_notes_id: NodeId,
+    pre_transpose_id: NodeId,
     terminal_events_id: NodeId,
     transpose_node_id: Option<NodeId>,
 }
@@ -352,14 +353,29 @@ impl DevicePatternCatalog {
         }
     }
 
-    pub(super) fn take_unwired_terminals(&mut self, candidates: &[NodeId]) -> Vec<NodeId> {
+    /// Return the final downstream `terminal_events_id` for each independent base chain on this
+    /// device that has not yet been wired to its target instrument.
+    pub(super) fn take_unwired_terminals(&mut self) -> Vec<NodeId> {
         let mut out = Vec::new();
-        for &tid in candidates {
-            if self.wired_terminals.insert(tid) {
-                out.push(tid);
+        for b in &self.bases {
+            if self.wired_terminals.insert(b.terminal_events_id) {
+                out.push(b.terminal_events_id);
             }
         }
         out
+    }
+
+    /// Canonical `SectionDelta::Pin` for `chain` once all placed transpositions on this device
+    /// have been materialized (`0` semitones on base spans, `Δ` semitones on transposed spans).
+    pub(super) fn resolve_transpose_pin(
+        &self,
+        chain: &MaterializedChain,
+    ) -> Option<(ParamTarget, f32)> {
+        let tx = self.bases.get(chain.base_idx)?.transpose_node_id?;
+        Some((
+            ParamTarget::node(tx, TX_TRANSPOSE_PARAM_AMOUNT),
+            normalize_transpose_amount(chain.transpose_delta),
+        ))
     }
 
     /// Materialize a section-placed pattern chain (sharing `Notes -> [Swing] -> Transpose` via
@@ -384,17 +400,10 @@ impl DevicePatternCatalog {
         if let Some(idx) = self.bases.iter().position(|b| {
             b.need_swing == need_swing && b.length_steps == length_steps && b.events == events
         }) {
-            let b = &self.bases[idx];
-            let transpose_pin = b.transpose_node_id.map(|tx| {
-                (
-                    ParamTarget::node(tx, TX_TRANSPOSE_PARAM_AMOUNT),
-                    normalize_transpose_amount(0),
-                )
-            });
             return Ok(Some(MaterializedChain {
-                root_notes_id: b.root_notes_id,
-                terminal_events_id: b.terminal_events_id,
-                transpose_pin,
+                root_notes_id: self.bases[idx].root_notes_id,
+                base_idx: idx,
+                transpose_delta: 0,
             }));
         }
 
@@ -408,13 +417,11 @@ impl DevicePatternCatalog {
                 find_303_transposition(b.length_steps, &b.events, length_steps, &events)
                     .map(|d| (idx, d))
             }) {
-                let tx_id = if let Some(existing_tx) = self.bases[idx].transpose_node_id {
-                    existing_tx
-                } else {
+                if self.bases[idx].transpose_node_id.is_none() {
                     if graph.nodes().len() + 1 > self.node_budget {
                         return Ok(None);
                     }
-                    let prev_term = self.bases[idx].terminal_events_id;
+                    let prev_term = self.bases[idx].pre_transpose_id;
                     let tx_name =
                         alloc_unique_node_name(used_names, &format!("{pat_name} Transpose"));
                     let tx_body = NodeBody::Transform(TransformOp::Transpose {
@@ -450,16 +457,11 @@ impl DevicePatternCatalog {
                     };
                     self.bases[idx].terminal_events_id = tx;
                     self.bases[idx].transpose_node_id = Some(tx);
-                    tx
-                };
-                let pin = (
-                    ParamTarget::node(tx_id, TX_TRANSPOSE_PARAM_AMOUNT),
-                    normalize_transpose_amount(delta),
-                );
+                }
                 return Ok(Some(MaterializedChain {
                     root_notes_id: self.bases[idx].root_notes_id,
-                    terminal_events_id: self.bases[idx].terminal_events_id,
-                    transpose_pin: Some(pin),
+                    base_idx: idx,
+                    transpose_delta: delta,
                 }));
             }
         }
@@ -482,7 +484,7 @@ impl DevicePatternCatalog {
                 events: events.clone(),
             }),
         )?;
-        let terminal_events_id = if need_swing {
+        let pre_transpose_id = if need_swing {
             let sw_name = alloc_unique_node_name(used_names, pat_name);
             let sw_id = graph.insert_node(
                 sw_name,
@@ -500,19 +502,21 @@ impl DevicePatternCatalog {
             root_notes_id
         };
 
+        let base_idx = self.bases.len();
         self.bases.push(DeviceBaseChain {
             is_303,
             need_swing,
             length_steps,
             events,
             root_notes_id,
-            terminal_events_id,
+            pre_transpose_id,
+            terminal_events_id: pre_transpose_id,
             transpose_node_id: None,
         });
         Ok(Some(MaterializedChain {
             root_notes_id,
-            terminal_events_id,
-            transpose_pin: None,
+            base_idx,
+            transpose_delta: 0,
         }))
     }
 
@@ -552,9 +556,9 @@ impl DevicePatternCatalog {
                 if graph.nodes().len() + 1 > self.node_budget {
                     return Ok(None);
                 }
-                // Connect from the base chain's `Notes`/`Swing` output into an unactivated/unwired
-                // `Transform(Transpose { amount: delta })` node in the library!
-                let src = self.bases[idx].root_notes_id;
+                // Connect from the base chain's pre-transpose output (`Swing` when shuffled, else
+                // `Notes`) into an unactivated/unwired `Transform(Transpose { amount: delta })`!
+                let src = self.bases[idx].pre_transpose_id;
                 let tx_name = alloc_unique_node_name(used_names, pat_name);
                 let tx_id = graph.insert_node(
                     tx_name,
@@ -572,7 +576,8 @@ impl DevicePatternCatalog {
                 return Ok(Some(tx_id));
             }
         }
-        // Unplaced independent pattern: create `Notes` (+ `Swing`), wired to synth (silent until activated!).
+        // Unplaced independent pattern: create `Notes` (+ `Swing`), registered on `self.bases`
+        // so `take_unwired_terminals` wires it to the synth/kit (silent until activated!).
         Ok(self
             .materialize_placed(
                 graph,
@@ -583,6 +588,6 @@ impl DevicePatternCatalog {
                 events,
                 pat_shuffle,
             )?
-            .map(|c| c.terminal_events_id))
+            .map(|c| self.bases[c.base_idx].terminal_events_id))
     }
 }

@@ -141,18 +141,90 @@ fn reusable_sections_emit_volta_and_loopback_score_edges_and_share_transposed_30
         .collect();
     assert_eq!(volta_passes, vec![1, 2]);
 
-    // 303#1 pat 0 and pat 1 (+5 st) share ONE `Notes` base + inline `TransformOp::Transpose` pinned per section!
+    // 303#1 VCO `InPort::PitchCv` must have strictly ONE incoming wire (`TX1 -> Vco.PitchCv`,
+    // never `SW1` wired in parallel alongside `TX1`!).
+    let gid_303a = proj
+        .graph
+        .groups()
+        .values()
+        .find(|g| g.name == "TB-303 A")
+        .unwrap()
+        .id;
+    let vco_303a = proj
+        .graph
+        .group(gid_303a)
+        .unwrap()
+        .members
+        .iter()
+        .copied()
+        .find(|&nid| matches!(proj.graph.node(nid).unwrap().body, NodeBody::Vco(_)))
+        .unwrap();
+    let pitch_wires: Vec<_> = proj
+        .graph
+        .wires()
+        .values()
+        .filter(|w| w.to == (vco_303a, InPort::PitchCv))
+        .collect();
+    assert_eq!(
+        pitch_wires.len(),
+        1,
+        "TB-303 A Vco.PitchCv must receive strictly 1 incoming wire"
+    );
+    assert!(
+        matches!(
+            proj.graph.node(pitch_wires[0].from.0).unwrap().body,
+            NodeBody::Transform(TransformOp::Transpose { amount: 0, .. })
+        ),
+        "TB-303 A Vco.PitchCv incoming wire must come from inline Transpose(0)"
+    );
+
+    // 303#1 pat 0 and pat 1 (+5 st) share ONE `Notes` base + inline `TransformOp::Transpose` pinned per section,
+    // and unplaced bank pat 2 (+7 st) receives its input from `Swing` (`pre_transpose_id`), preserving shuffle!
     let tx_nodes: Vec<_> = proj
         .graph
         .nodes()
         .values()
         .filter(|n| matches!(n.body, NodeBody::Transform(TransformOp::Transpose { .. })))
         .collect();
-    assert!(
-        tx_nodes.len() >= 2,
-        "expected inline placed Transpose + unplaced bank Transpose"
+    assert_eq!(
+        tx_nodes.len(),
+        2,
+        "expected inline placed Transpose(0) + unplaced bank Transpose(+7)"
     );
-    // Section B must resolve a `SectionDelta::Pin` setting `Transpose.Amount` above 0.5 (+5 st)!
+    let bank_tx = tx_nodes
+        .iter()
+        .find(|n| {
+            matches!(
+                n.body,
+                NodeBody::Transform(TransformOp::Transpose { amount: 7, .. })
+            )
+        })
+        .unwrap();
+    let bank_tx_src = proj
+        .graph
+        .wires()
+        .values()
+        .find(|w| w.to == (bank_tx.id, InPort::MainIn))
+        .unwrap()
+        .from
+        .0;
+    assert!(
+        matches!(
+            proj.graph.node(bank_tx_src).unwrap().body,
+            NodeBody::Transform(TransformOp::Swing { .. })
+        ),
+        "unplaced shuffled bank Transpose must connect from Swing (pre_transpose_id)"
+    );
+
+    // Section A resolves canonical `Transpose.Amount = 0` (`norm == 0.5`), and Section B resolves `+5` (`> 0.54`)!
+    let resolved_a = resolve_section(&proj, start_id).unwrap();
+    assert!(
+        resolved_a
+            .pins
+            .values()
+            .any(|&norm| (norm - 0.5).abs() < 1e-5),
+        "Section A must canonically pin Transpose.Amount to 0 semitones"
+    );
     let sec_b = sections
         .iter()
         .find(|s| s.id != start_id && s.name.contains("Break"))

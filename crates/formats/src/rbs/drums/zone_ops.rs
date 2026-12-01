@@ -10,7 +10,7 @@ use super::super::controls::{
     NOISE_PARAM_LEVEL, SAMPLER_PARAM_COARSE, VCA_PARAM_GAIN, VCO_PARAM_TUNE,
 };
 use super::synth_pads::oneshot_env;
-use super::DrumKitRig;
+use super::KitSubgraphRig;
 use anyhow::Result;
 use cadence_core::graph::{
     GroupId, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamId, ProjectGraph, WirePayload,
@@ -361,7 +361,7 @@ fn apply_zone_noise_or_presence_static(
 
 pub(super) fn apply_drum_controls_static(
     graph: &mut ProjectGraph,
-    rig: &mut DrumKitRig,
+    rig: &mut KitSubgraphRig,
     params: &[u8],
     controls: &[DrumZoneControlSpec],
     sd_pair: DrumSdPairSpec,

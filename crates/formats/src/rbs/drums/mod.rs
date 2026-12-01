@@ -30,12 +30,12 @@ pub(super) enum Tr808SelectorMode {
 
 /// Instantiated TR-808 or TR-909 `GroupScope::Kit` sub-graph.
 #[derive(Clone, Debug)]
-pub(super) struct DrumKitRig {
+pub(super) struct KitSubgraphRig {
     pub group_id: GroupId,
     pub zones_by_midi: BTreeMap<u8, DrumZoneHandles>,
 }
 
-impl DrumKitRig {
+impl KitSubgraphRig {
     pub(super) fn entry_ports(&self) -> Vec<(NodeId, InPort)> {
         let mut ports = BTreeSet::new();
         for zone in self.zones_by_midi.values() {
@@ -72,7 +72,7 @@ impl DrumKitRig {
 pub(super) fn wire_events_to_kit(
     graph: &mut ProjectGraph,
     events_src: NodeId,
-    kit: &DrumKitRig,
+    kit: &KitSubgraphRig,
 ) -> Result<()> {
     for (nid, port) in kit.entry_ports() {
         let accept = match graph.node(nid).map(|n| &n.body) {
@@ -197,7 +197,7 @@ fn insert_or_synth_808_alt_pad(
     Ok(handles)
 }
 
-fn remove_kit_zone(graph: &mut ProjectGraph, rig: &mut DrumKitRig, midi: u8) -> Option<f32> {
+fn remove_kit_zone(graph: &mut ProjectGraph, rig: &mut KitSubgraphRig, midi: u8) -> Option<f32> {
     let removed = rig.zones_by_midi.remove(&midi)?;
     let prev_gain = graph.node(removed.out_vca_id).and_then(|n| match &n.body {
         NodeBody::Vca(v) => Some(v.gain),
@@ -214,7 +214,7 @@ fn remove_kit_zone(graph: &mut ProjectGraph, rig: &mut DrumKitRig, midi: u8) -> 
     prev_gain
 }
 
-fn pin_default_kit_macros(graph: &mut ProjectGraph, rig: &DrumKitRig) {
+fn pin_default_kit_macros(graph: &mut ProjectGraph, rig: &KitSubgraphRig) {
     if graph
         .group(rig.group_id)
         .is_some_and(|g| !g.macro_pins.is_empty())
@@ -240,7 +240,7 @@ pub(super) fn build_tr808_subgraph(
     selector_modes: [Tr808SelectorMode; 5],
     catalog: &SubgraphPresetCatalog,
     notices: &mut Vec<String>,
-) -> Result<DrumKitRig> {
+) -> Result<KitSubgraphRig> {
     let preset_opt = catalog
         .find_by_category("Kit", "tr-808")
         .or_else(|| catalog.find("tr-808").filter(|e| e.is_kit()));
@@ -248,7 +248,7 @@ pub(super) fn build_tr808_subgraph(
     let mut rig = if let Some((group_id, zones_by_midi)) =
         preset_opt.and_then(|e| try_insert_kit_preset(graph, "TR-808", &e.preset))
     {
-        DrumKitRig {
+        KitSubgraphRig {
             group_id,
             zones_by_midi,
         }
@@ -283,7 +283,7 @@ pub(super) fn build_tr808_subgraph(
         if let Some(g) = graph.group_mut(group_id) {
             g.folded = true;
         }
-        DrumKitRig {
+        KitSubgraphRig {
             group_id,
             zones_by_midi,
         }
@@ -385,7 +385,7 @@ pub(super) fn build_tr909_subgraph(
     params: &[u8; 30],
     catalog: &SubgraphPresetCatalog,
     notices: &mut Vec<String>,
-) -> Result<DrumKitRig> {
+) -> Result<KitSubgraphRig> {
     let preset_opt = catalog
         .find_by_category("Kit", "tr-909")
         .or_else(|| catalog.find("tr-909").filter(|e| e.is_kit()));
@@ -393,7 +393,7 @@ pub(super) fn build_tr909_subgraph(
     let mut rig = if let Some((group_id, zones_by_midi)) =
         preset_opt.and_then(|e| try_insert_kit_preset(graph, "TR-909", &e.preset))
     {
-        DrumKitRig {
+        KitSubgraphRig {
             group_id,
             zones_by_midi,
         }
@@ -428,7 +428,7 @@ pub(super) fn build_tr909_subgraph(
         if let Some(g) = graph.group_mut(group_id) {
             g.folded = true;
         }
-        DrumKitRig {
+        KitSubgraphRig {
             group_id,
             zones_by_midi,
         }

@@ -17,7 +17,7 @@ use super::controls::{
     DELAY_CTRL_FEEDBACK, DELAY_CTRL_MODE, DELAY_CTRL_STEPS, DELAY_PARAM_FEEDBACK, DELAY_PARAM_TIME,
     TB303_CONTROLS, TRACK_303_A, TRACK_DELAY, TRACK_MIXER,
 };
-use super::drums::DrumKitRig;
+use super::drums::KitSubgraphRig;
 use super::mixer_fx::MixerRig;
 use super::model::RbsSong;
 use super::sections::ArrangedSpan;
@@ -38,8 +38,8 @@ impl RbsSong {
         has_909: bool,
         prefixes: &[&str; 4],
         tb303_rigs: &[Tb303Rig; 2],
-        tr808_rig: &mut DrumKitRig,
-        tr909_rig: Option<&mut DrumKitRig>,
+        tr808_rig: &mut KitSubgraphRig,
+        tr909_rig: Option<&mut KitSubgraphRig>,
         mixer: &MixerRig,
         arranged: &[ArrangedSpan],
     ) -> usize {

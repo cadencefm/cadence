@@ -17,7 +17,7 @@ use super::RBS_STEPS_PER_BAR as STEPS_PER_BAR;
 use anyhow::Result;
 use cadence_core::graph::{
     InPort, NodeBody, NodeId, OutPort, ParamTarget, ProjectGraph, ScoreEdge, SectionDelta,
-    SectionSpec, TransformOp, WirePayload,
+    SectionSpec, WirePayload,
 };
 use segments::{DeviceSegmentPlan, DrumTimelineInputs, SegmentState, SpanSliceRange};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -257,7 +257,7 @@ impl RbsSong {
         flam_moves_909: bool,
         catalogs: &mut [DevicePatternCatalog],
         pcf_groove_curves: &[NodeId],
-    ) -> Result<(NodeId, Vec<ArrangedSpan>, [Vec<NodeId>; 4])> {
+    ) -> Result<(NodeId, Vec<ArrangedSpan>)> {
         let drum_inputs = DrumTimelineInputs {
             sel_modes_808,
             sel_series_808,
@@ -302,11 +302,10 @@ impl RbsSong {
         let (spans, active_mask) =
             detect_section_bounds(self, bars, dev_count, fx, &bar_states, &pat_non_empty);
 
-        let mut device_terminals: [Vec<NodeId>; 4] = std::array::from_fn(|_| Vec::new());
         let mut state_cache: [HashMap<SegmentState, Option<MaterializedChain>>; 4] =
             std::array::from_fn(|_| HashMap::new());
         let mut slot_variants: [HashMap<usize, usize>; 4] = std::array::from_fn(|_| HashMap::new());
-        let mut span_chains: Vec<Vec<MaterializedChain>> = Vec::with_capacity(spans.len());
+        let mut span_chains: Vec<Vec<(usize, MaterializedChain)>> = Vec::with_capacity(spans.len());
 
         for (span_idx, &(sb, eb)) in spans.iter().enumerate() {
             let s0 = (sb * STEPS_PER_BAR) as u32;
@@ -367,8 +366,7 @@ impl RbsSong {
                     )?
                 };
                 if let Some(ch) = chain_opt {
-                    device_terminals[dev].push(ch.terminal_events_id);
-                    active_in_span.push(ch);
+                    active_in_span.push((dev, ch));
                 }
             }
             span_chains.push(active_in_span);
@@ -401,7 +399,7 @@ impl RbsSong {
                 };
                 let name = format!("{} {}", prefixes[dev], bank_slot_label(p_idx));
                 let (len, evs, shuf) = self.build_single_pattern_spans(dev, st, song_bpm);
-                if let Some(tid) = catalogs[dev].materialize_unplaced_bank_slot(
+                let _ = catalogs[dev].materialize_unplaced_bank_slot(
                     graph,
                     used_names,
                     dev < 2,
@@ -409,15 +407,7 @@ impl RbsSong {
                     len,
                     evs,
                     shuf,
-                )? {
-                    let is_shared_tx = matches!(
-                        graph.node(tid).map(|n| &n.body),
-                        Some(NodeBody::Transform(TransformOp::Transpose { .. }))
-                    );
-                    if !is_shared_tx {
-                        device_terminals[dev].push(tid);
-                    }
-                }
+                )?;
             }
         }
 
@@ -436,13 +426,17 @@ impl RbsSong {
             let s_bars = (eb - sb) as u16;
             let mut roots: Vec<NodeId> = span_chains[span_idx]
                 .iter()
-                .map(|c| c.root_notes_id)
+                .map(|&(_, c)| c.root_notes_id)
                 .collect();
             roots.sort_unstable();
             roots.dedup();
             let mut pins: Vec<(ParamTarget, u32)> = span_chains[span_idx]
                 .iter()
-                .filter_map(|c| c.transpose_pin.map(|(t, v)| (t, v.to_bits())))
+                .filter_map(|&(dev, ref c)| {
+                    catalogs[dev]
+                        .resolve_transpose_pin(c)
+                        .map(|(t, v)| (t, v.to_bits()))
+                })
                 .collect();
             pins.sort_by_key(|&(t, _)| t);
             let masks = active_mask[sb..eb].to_vec();
@@ -623,6 +617,6 @@ impl RbsSong {
             })
             .collect();
         let start_section = arranged.first().map(|a| a.section_id).unwrap_or(sec_ids[0]);
-        Ok((start_section, arranged, device_terminals))
+        Ok((start_section, arranged))
     }
 }

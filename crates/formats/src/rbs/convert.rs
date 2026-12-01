@@ -385,7 +385,7 @@ impl RbsSong {
             DevicePatternCatalog::new(swing_amount, pattern_node_budget),
         ];
 
-        let (start_section, arranged, device_terminals) = self.build_sections_and_patterns(
+        let (start_section, arranged) = self.build_sections_and_patterns(
             &mut project.graph,
             &mut used_names,
             bars,
@@ -432,7 +432,7 @@ impl RbsSong {
         // 5. Connect all materialized device event terminals (`Notes` / `Swing` / `Transpose`)
         //    to their target `Poly` or `Kit` sub-graph entry ports!
         for idx in 0..2 {
-            for tid in catalogs[idx].take_unwired_terminals(&device_terminals[idx]) {
+            for tid in catalogs[idx].take_unwired_terminals() {
                 for dst in tb303_rigs[idx].entry_ports() {
                     project.graph.connect_wire(
                         (tid, OutPort::Out),
@@ -442,11 +442,11 @@ impl RbsSong {
                 }
             }
         }
-        for tid in catalogs[2].take_unwired_terminals(&device_terminals[2]) {
+        for tid in catalogs[2].take_unwired_terminals() {
             wire_events_to_kit(&mut project.graph, tid, &tr808_rig)?;
         }
         if let Some(rig909) = &tr909_rig {
-            for tid in catalogs[3].take_unwired_terminals(&device_terminals[3]) {
+            for tid in catalogs[3].take_unwired_terminals() {
                 wire_events_to_kit(&mut project.graph, tid, rig909)?;
             }
         }

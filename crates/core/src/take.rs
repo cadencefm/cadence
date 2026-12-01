@@ -5,7 +5,10 @@
 //! live-recorded notes, and structural graph snapshots on an off-thread JSONL writer
 //! (`cadence-take-journal`) with strict byte-cap and crash-recovery semantics.
 
-use crate::graph::{NodeBody, NodeId, NoteSpan, ParamTarget, Project, MAX_STEPS_PER_PATTERN};
+use crate::graph::{
+    NodeBody, NodeId, NoteSpan, ParamTarget, Project, MAX_RATCHET, MAX_STEPS_PER_PATTERN,
+};
+use crate::music::{MAX_GATE_STEPS, MIN_GATE_STEPS};
 use crate::store;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -134,10 +137,17 @@ impl TakeChange {
                     span.step < MAX_STEPS_PER_PATTERN
                         && (-45..=45).contains(&span.micro)
                         && span.gate.is_finite()
+                        && (MIN_GATE_STEPS..=MAX_GATE_STEPS).contains(&span.gate)
                         && span.velocity.is_finite()
                         && (0.0..=1.0).contains(&span.velocity)
                         && span.probability.is_finite()
-                        && (0.0..=1.0).contains(&span.probability),
+                        && (0.0..=1.0).contains(&span.probability)
+                        && (1..=MAX_RATCHET).contains(&span.ratchet)
+                        && span.locks.len() <= 32
+                        && span
+                            .locks
+                            .iter()
+                            .all(|&(_, x)| x.is_finite() && (0.0..=1.0).contains(&x)),
                     "RecordedNote span at step {} out of bounds",
                     span.step
                 );
@@ -242,6 +252,10 @@ impl TakeState {
                 target.solo = *solo;
             }
             TakeChange::RecordedNote { node, span } => {
+                let mut clean_span = span.clone();
+                clean_span
+                    .locks
+                    .retain(|&(t, _)| param_target_valid(&self.project, t, true));
                 let proj = Arc::make_mut(&mut self.project);
                 let target = proj
                     .graph
@@ -250,10 +264,10 @@ impl TakeState {
                 let NodeBody::Notes(notes) = &mut target.body else {
                     bail!("Take RecordedNote target {node} is not a Notes node");
                 };
-                if span.step >= notes.length_steps {
-                    notes.length_steps = (span.step + 1).min(MAX_STEPS_PER_PATTERN);
+                if clean_span.step >= notes.length_steps {
+                    notes.length_steps = (clean_span.step + 1).min(MAX_STEPS_PER_PATTERN);
                 }
-                notes.events.push(span.clone());
+                notes.events.push(clean_span);
                 target.body.validate()?;
             }
             TakeChange::ReplaceProject { project } => {
@@ -284,19 +298,21 @@ impl TakeState {
     }
 }
 
-fn param_target_exists(project: &Project, target: ParamTarget) -> bool {
-    match target {
+fn param_target_valid(project: &Project, target: ParamTarget, require_modulatable: bool) -> bool {
+    let spec = match target {
         ParamTarget::Node { node, param } => project
             .graph
             .node(node)
-            .and_then(|n| n.body.param_spec(param))
-            .is_some(),
-        ParamTarget::Wire { wire, param } => project
-            .graph
-            .wire(wire)
-            .and_then(|w| w.param_spec(param))
-            .is_some(),
-    }
+            .and_then(|n| n.body.param_spec(param)),
+        ParamTarget::Wire { wire, param } => {
+            project.graph.wire(wire).and_then(|w| w.param_spec(param))
+        }
+    };
+    spec.is_some_and(|s| !require_modulatable || s.is_modulatable())
+}
+
+fn param_target_exists(project: &Project, target: ParamTarget) -> bool {
+    param_target_valid(project, target, false)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1147,5 +1163,77 @@ mod tests {
         assert!(mem_bytes.len() as u64 <= cap_bytes);
         let parsed = Take::from_jsonl_bytes(&mem_bytes, false).unwrap();
         assert_eq!(parsed.end_step, 600);
+    }
+
+    #[test]
+    fn recorded_note_enforces_notespan_bounds_and_prunes_stale_or_structural_locks() {
+        let (project, sec_b, notes, mac, _, _) = sample_graph_project();
+        let header = TakeHeader::new(&project, 0);
+
+        // 1. Out-of-bounds `gate = 0.0` or `ratchet = 0` or `locks.len() > 32` is rejected on load/validate!
+        let mut zero_gate = NoteSpan::new(0, PitchSpec::Midi(60));
+        zero_gate.gate = 0.0;
+        let bad_ev = TakeEvent {
+            at: 0,
+            label: "bad-gate".into(),
+            change: TakeChange::RecordedNote {
+                node: notes,
+                span: zero_gate,
+            },
+        };
+        assert!(bad_ev.change.validate().is_err());
+
+        let mut raw_jsonl = Vec::new();
+        encode_jsonl_line(&mut raw_jsonl, &header).unwrap();
+        encode_jsonl_line(&mut raw_jsonl, &bad_ev).unwrap();
+        encode_jsonl_line(&mut raw_jsonl, &TakeEnd { end: 16 }).unwrap();
+        assert!(Take::from_jsonl_bytes(&raw_jsonl, false).is_err());
+
+        let mut zero_ratchet = NoteSpan::new(0, PitchSpec::Midi(60));
+        zero_ratchet.ratchet = 0;
+        assert!(TakeChange::RecordedNote {
+            node: notes,
+            span: zero_ratchet,
+        }
+        .validate()
+        .is_err());
+
+        let mut too_many_locks = NoteSpan::new(0, PitchSpec::Midi(60));
+        for i in 0..33u64 {
+            too_many_locks.locks.push((
+                ParamTarget::node(NodeId::new(100 + i).unwrap(), ParamId::new(0)),
+                0.5,
+            ));
+        }
+        assert!(TakeChange::RecordedNote {
+            node: notes,
+            span: too_many_locks,
+        }
+        .validate()
+        .is_err());
+
+        // 2. Replay prunes stale/missing lock targets AND structural (non-modulatable) lock targets
+        //    (`Section.Bars` `ParamId(0)` is `Structural`), keeping valid modulatable locks (`Macro.Value`).
+        let valid_mod_lock = (ParamTarget::node(mac, MacroSpec::PARAM_VALUE), 0.75);
+        let structural_lock = (ParamTarget::node(sec_b, ParamId::new(0)), 0.25);
+        let stale_lock = (
+            ParamTarget::node(NodeId::new(9_999).unwrap(), ParamId::new(0)),
+            0.5,
+        );
+        let mut span = NoteSpan::new(4, PitchSpec::Midi(64));
+        span.locks = vec![valid_mod_lock, structural_lock, stale_lock];
+
+        let mut state = TakeState::from_header(&header);
+        state
+            .apply(&TakeChange::RecordedNote { node: notes, span })
+            .unwrap();
+        state.project.validate().unwrap();
+        match &state.project.graph.node(notes).unwrap().body {
+            NodeBody::Notes(spec) => {
+                assert_eq!(spec.events.len(), 1);
+                assert_eq!(spec.events[0].locks, vec![valid_mod_lock]);
+            }
+            _ => panic!("expected Notes node"),
+        }
     }
 }

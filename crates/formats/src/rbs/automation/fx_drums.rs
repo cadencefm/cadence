@@ -12,7 +12,7 @@ use crate::rbs::controls::{
     SAMPLER_PARAM_COARSE, TR808_SD_PAIR, TR808_ZONE_CONTROLS, TR909_SD_PAIR, TR909_ZONE_CONTROLS,
     TRACK_808, TRACK_909, VCO_PARAM_TUNE,
 };
-use crate::rbs::drums::{ensure_zone_filter_node, resolve_drum_zone_targets, DrumKitRig};
+use crate::rbs::drums::{ensure_zone_filter_node, resolve_drum_zone_targets, KitSubgraphRig};
 use crate::rbs::mixer_fx::MixerRig;
 use crate::rbs::model::RbsSong;
 use cadence_core::graph::{NodeBody, NodeId, ParamTarget, WIRE_PARAM_AMOUNT};
@@ -36,8 +36,8 @@ impl RbsSong {
         dev_count: usize,
         has_909: bool,
         prefixes: &[&str; 4],
-        tr808_rig: &mut DrumKitRig,
-        tr909_rig: Option<&mut DrumKitRig>,
+        tr808_rig: &mut KitSubgraphRig,
+        tr909_rig: Option<&mut KitSubgraphRig>,
         mixer: &MixerRig,
     ) {
         let total_steps = fx.total_steps;
@@ -340,7 +340,7 @@ impl RbsSong {
         &self,
         em: &mut AutoEmitter<'_>,
         drum: &DrumAutoSpec<'_>,
-        rig: &mut DrumKitRig,
+        rig: &mut KitSubgraphRig,
     ) {
         let total_steps = em.total_steps;
         let filter_sample = NodeBody::Filter(FilterModule::default());
