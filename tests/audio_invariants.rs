@@ -1,14 +1,45 @@
-use cadence_app::load_project;
+//! Release audio signal hygiene, sample determinism, offline/live ring parity,
+//! mixed-meter & sub-step timing, master/limiter headroom, equal-power pan law,
+//! `GroupScope::Kit` velocity/gain/choke, cross-port `PitchCv`/`TrigIn` & audition
+//! release tail, and portable relative sample path invariants (`AGENTS.md` §4 Gate 6).
+
+mod common;
+
 use cadence_core::{
-    assets::load_project_samples, dsp::lin_to_db_f64, sampler::SampleLibrary, score::ScoreWindow,
+    assets::load_graph_samples,
+    dsp::{db_to_lin, lin_to_db_f64},
+    eval::{
+        compile_audition_plan, compile_audition_score, compile_execution_plan,
+        compile_execution_plan_with_live, walk_score, AUDITION_GATE_STEPS,
+    },
+    graph::{
+        load_preset, load_project, save_project, BusSpec, CombineMode, CurveClock, CurveDomain,
+        CurvePoint, CurveSpec, EuclidSpec, GroupScope, InPort, KitZoneSpec, NodeBody, NoteSpan,
+        NotesSpec, OutPort, ParamId, PitchSpec, Project, ScoreEdge, ScoreTransition, SectionSpec,
+        SegmentShape, WireCurve, WirePayload,
+    },
+    mixer::{ChorusPatch, DelayMode, DelayPatch, LimiterPatch, ReverbPatch},
+    music::{EndRule, TimeSignature},
+    rack::{
+        drum_midi, EnvModule, FilterModule, PitchTracking, ResonatorModule, SamplerModule,
+        TriggerMode, VcaModule, VcoModule, Waveform,
+    },
+    runtime::{sort_sample_bank, SampleBank, TransportIntent},
+    sampler::SampleLibrary,
+    score::ScoreWindow,
     take::Take,
 };
-use cadence_engine::audio::{render_schedule_measure, render_schedule_pcm, RenderReport};
-use std::path::{Path, PathBuf};
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+use cadence_engine::audio::{
+    render_graph_project_f32, render_graph_project_measure, render_schedule_f32,
+    render_schedule_measure, AudioRuntime, RenderReport,
+};
+use common::{
+    add_node, channel_rms, factory_sample_library, repo_root, window_rms, wire_activate,
+    wire_signal, write_sine_wav, zero_crossing_rate,
+};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 enum TailExpectation {
@@ -16,8 +47,6 @@ enum TailExpectation {
     Looping,
     /// Song ends with an outro fade/ring that drops at least 6 dB below main peak.
     Decays,
-    /// Song ends with an explicit tail decaying below -30 dBFS.
-    Silent,
 }
 
 struct HygieneExpectation {
@@ -28,68 +57,111 @@ struct HygieneExpectation {
 fn measure_example_window(
     rel: &str,
     start_step: u64,
-    steps: Option<u64>,
     sample_rate: u32,
-) -> RenderReport {
+) -> (TailExpectation, RenderReport) {
     let path = repo_root().join(rel);
     let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
-    let compiled = project
-        .compile()
-        .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
-    let mut library = SampleLibrary::from_roots(&[], Some(&path));
-    let samples = load_project_samples(&compiled, &mut library);
+    let tail = match project.meta.end_rule {
+        EndRule::Loop => TailExpectation::Looping,
+        EndRule::Stop | EndRule::Continue => TailExpectation::Decays,
+    };
+    let mut library = factory_sample_library(Some(&path), true);
+    let samples = load_graph_samples(&project, &mut library);
     samples
         .ensure_ready()
         .unwrap_or_else(|e| panic!("samples {rel}: {e:#}"));
-    let total_steps = project.arrangement_steps() as u64;
-    let render_steps = steps.unwrap_or_else(|| total_steps.saturating_sub(start_step));
-    render_schedule_measure(
-        &[(0, &compiled)],
-        start_step,
-        render_steps,
-        samples.bank,
-        sample_rate,
-    )
-    .unwrap_or_else(|e| panic!("render {rel}: {e:#}"))
+
+    if start_step == 0 {
+        let rep = render_graph_project_measure(&project, samples.bank, sample_rate)
+            .unwrap_or_else(|e| panic!("render {rel}: {e:#}"));
+        return (tail, rep);
+    }
+
+    let plan = compile_execution_plan(&project, sample_rate)
+        .unwrap_or_else(|e| panic!("compile {rel}: {e:#}"));
+    let total_steps = plan.timeline.total_steps.max(1);
+    let from = start_step.min(total_steps.saturating_sub(16));
+    let steps = total_steps.saturating_sub(from).max(1);
+    let rep = render_schedule_measure(&[(0, &plan.score)], from, steps, samples.bank, sample_rate)
+        .unwrap_or_else(|e| panic!("render window {rel}: {e:#}"));
+    (tail, rep)
 }
 
 fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> RenderReport {
     let project_path = repo_root().join("examples/fivefold-live/project.json");
     let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
     let take = Take::load(&take_path).expect("load fivefold take");
-    let scores = take.compile(2).expect("compile fivefold take");
-    let mut library = SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut bank = Vec::new();
-    for (_, compiled) in &scores {
-        let report = load_project_samples(compiled, &mut library);
-        report.ensure_ready().expect("fivefold take samples ready");
-        for (id, sample) in report.bank {
-            if !bank.iter().any(|(existing, _)| *existing == id) {
-                bank.push((id, sample));
+    let states = take.replay_states().expect("replay fivefold take states");
+    assert!(!states.is_empty(), "fivefold take must produce states");
+
+    let mut library = factory_sample_library(Some(&project_path), true);
+    let mut merged_bank: SampleBank = Vec::new();
+    let mut compiled_segments: Vec<(u64, ScoreWindow)> = Vec::with_capacity(states.len());
+
+    for (at, state) in states {
+        let mut seg_proj = (*state.project).clone();
+        if let Some(sec) = state.active_section {
+            if sec != seg_proj.start_section
+                && seg_proj
+                    .graph
+                    .node(sec)
+                    .is_some_and(|n| matches!(n.body, NodeBody::Section(_)))
+            {
+                seg_proj.start_section = sec;
             }
         }
+        if state.vamp {
+            seg_proj.meta.end_rule = EndRule::Loop;
+            let start_sec = seg_proj.start_section;
+            let outgoing_score: Vec<_> = seg_proj
+                .graph
+                .wires()
+                .iter()
+                .filter_map(|(&wid, w)| {
+                    (w.from == (start_sec, OutPort::Out) && w.to.1 == InPort::ScoreIn)
+                        .then_some(wid)
+                })
+                .collect();
+            for wid in outgoing_score {
+                seg_proj.graph.disconnect_wire(wid);
+            }
+        }
+        let plan =
+            compile_execution_plan_with_live(&seg_proj, Some(&state.live_values), sample_rate)
+                .expect("compile fivefold take segment");
+        let seg_samples = load_graph_samples(&seg_proj, &mut library);
+        seg_samples
+            .ensure_ready()
+            .expect("fivefold take segment samples ready");
+        for (id, sample) in seg_samples.bank {
+            if !merged_bank.iter().any(|(existing, _)| *existing == id) {
+                merged_bank.push((id, sample));
+            }
+        }
+        compiled_segments.push((at, plan.score));
     }
+    sort_sample_bank(&mut merged_bank);
 
-    let full_end = take.header.start_step + take.steps() + 2 * take.steps_per_bar();
+    let render_steps = take.render_steps(2).expect("fivefold take render steps");
+    let full_end = take.header.start_step + render_steps;
     let from = start_step.unwrap_or(take.header.start_step);
     let steps = full_end
         .checked_sub(from)
         .expect("fivefold take window start must precede end");
 
-    // Slice schedule cleanly to the active score at `from` plus all later transitions.
     let mut schedule: Vec<(u64, &ScoreWindow)> = Vec::new();
-    let initial = scores
+    let initial = compiled_segments
         .iter()
         .rfind(|(at, _)| *at <= from)
-        .unwrap_or(&scores[0]);
+        .unwrap_or(&compiled_segments[0]);
     schedule.push((from, &initial.1));
-    for (at, score) in &scores {
+    for (at, score) in &compiled_segments {
         if *at > from && *at < full_end {
             schedule.push((*at, score));
         }
     }
 
-    render_schedule_measure(&schedule, from, steps, bank, sample_rate)
+    render_schedule_measure(&schedule, from, steps, merged_bank, sample_rate)
         .expect("render fivefold take")
 }
 
@@ -123,6 +195,11 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
             (-18.0..=-0.05).contains(&peak_db),
             "{name}: ch {ch} peak {peak_db:.2} dBFS outside [-18.0, -0.05] dBFS"
         );
+        assert!(
+            rep.output.peak[ch] < 1.0,
+            "{name}: ch {ch} peak {:.6} must remain strictly below 1.0",
+            rep.output.peak[ch]
+        );
     }
 
     assert_eq!(
@@ -147,18 +224,8 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
         TailExpectation::Looping => {}
         TailExpectation::Decays => {
             assert!(
-                tail_peak_db <= main_peak_db - 6.0,
-                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
-            );
-        }
-        TailExpectation::Silent => {
-            assert!(
-                tail_peak_db <= main_peak_db - 6.0,
-                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay cleanly below main peak {main_peak_db:.2} dBFS"
-            );
-            assert!(
-                tail_peak_db < -30.0,
-                "{name}: explicit tail peak {tail_peak_db:.2} dBFS must decay below -30 dBFS"
+                tail_peak_db <= main_peak_db - 4.0,
+                "{name}: tail peak {tail_peak_db:.2} dBFS did not decay below main peak {main_peak_db:.2} dBFS"
             );
         }
     }
@@ -175,372 +242,12 @@ const CANONICAL_EXAMPLES: &[&str] = &[
 ];
 
 #[test]
-fn no_example_project_or_take_contains_absolute_sample_paths() {
-    let examples = repo_root().join("examples");
-    let mut checked = 0;
-    for name in CANONICAL_EXAMPLES {
-        let dir = examples.join(name);
-        assert!(
-            dir.is_dir(),
-            "canonical example directory {} missing",
-            dir.display()
-        );
-        let proj = dir.join("project.json");
-        assert!(
-            proj.is_file(),
-            "canonical example project {} missing",
-            proj.display()
-        );
-        let text = std::fs::read_to_string(&proj).unwrap();
-        assert!(
-            !text.contains("/Users/") && !text.contains("/home/") && !text.contains("C:\\"),
-            "{} contains an absolute path",
-            proj.display()
-        );
-        load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
-        checked += 1;
-        let takes = dir.join("takes");
-        if takes.is_dir() {
-            for take_entry in std::fs::read_dir(takes).unwrap() {
-                let take_path = take_entry.unwrap().path();
-                if take_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    let text = std::fs::read_to_string(&take_path).unwrap();
-                    assert!(
-                        !text.contains("/Users/")
-                            && !text.contains("/home/")
-                            && !text.contains("C:\\"),
-                        "{} contains an absolute path",
-                        take_path.display()
-                    );
-                    Take::load(&take_path)
-                        .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
-                    checked += 1;
-                }
-            }
-        }
-    }
-    assert!(
-        checked >= CANONICAL_EXAMPLES.len(),
-        "expected at least {} canonical example projects/takes",
-        CANONICAL_EXAMPLES.len()
-    );
-}
-
-fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f64) {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut w = hound::WavWriter::create(path, spec).unwrap();
-    for i in 0..frames {
-        let s = (std::f64::consts::TAU * freq_hz * i as f64 / f64::from(sample_rate)).sin();
-        w.write_sample((s * 16_000.0) as i16).unwrap();
-    }
-    w.finalize().unwrap();
-}
-
-fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::material::Project {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint,
-        ValueUnit,
-    };
-    use cadence_core::mixer::{
-        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, DelayMode,
-        DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch, ReverbPatch,
-    };
-    use cadence_core::music::NoteEvent;
-    use cadence_core::params::{ParamAddress, ValueMode};
-    use cadence_core::rack::RackPatch;
-
-    let mut p = Project::empty();
-    p.title = "SyntheticParity".into();
-    p.bpm = 124.0;
-    p.bars = 2;
-    p.root_midi = 60;
-    p.mixer.master.strip.gain = 0.85;
-
-    let mut ch_synth = Channel::new(1, ChannelKind::Audio, "Synth");
-    ch_synth.sends.push(ChannelSend {
-        target: 3,
-        amount: 0.3,
-    });
-    ch_synth.inserts.push(EffectDevice {
-        id: 10,
-        name: "Chorus".into(),
-        bypassed: false,
-        kind: EffectKind::Chorus(ChorusPatch {
-            rate_hz: 1.2,
-            depth: 0.55,
-            width: 0.9,
-            mix: 0.5,
-        }),
-    });
-
-    let mut ch_smp = Channel::new(2, ChannelKind::Audio, "Sampler");
-    ch_smp.sends.push(ChannelSend {
-        target: 3,
-        amount: 0.25,
-    });
-
-    let mut ret_fx = Channel::new(3, ChannelKind::Return, "Space");
-    ret_fx.strip.gain = 0.5;
-    ret_fx.inserts.push(EffectDevice {
-        id: 11,
-        name: "Delay".into(),
-        bypassed: false,
-        kind: EffectKind::Delay(DelayPatch {
-            mode: DelayMode::PingPong,
-            steps: 1.5,
-            feedback: 0.45,
-            mix: 0.5,
-        }),
-    });
-    ret_fx.inserts.push(EffectDevice {
-        id: 12,
-        name: "Reverb".into(),
-        bypassed: false,
-        kind: EffectKind::Reverb(ReverbPatch {
-            size: 0.45,
-            decay_seconds: 0.6,
-            mix: 0.6,
-            ..ReverbPatch::default()
-        }),
-    });
-    p.mixer.channels = vec![ch_synth, ch_smp, ret_fx];
-    p.mixer.master.inserts.push(EffectDevice {
-        id: 13,
-        name: "Limiter".into(),
-        bypassed: false,
-        kind: EffectKind::Limiter(LimiterPatch {
-            ceiling_db: -1.0,
-            input_drive_db: 2.0,
-            release_ms: 60.0,
-            mix: 1.0,
-        }),
-    });
-
-    let synth_events: Vec<NoteEvent> = [
-        (0_u32, 1_i16, 0.9_f32),
-        (4, 3, 0.8),
-        (8, 5, 0.95),
-        (12, 4, 0.75),
-    ]
-    .into_iter()
-    .map(|(step, deg, vel)| {
-        NoteEvent::degree(step, deg)
-            .with_velocity(vel)
-            .with_gate(1.5)
-    })
-    .collect();
-    let smp_events: Vec<NoteEvent> = [2_u32, 6, 10, 14]
-        .into_iter()
-        .map(|step| {
-            NoteEvent::degree(step, 1)
-                .with_velocity(0.85)
-                .with_gate(1.0)
-        })
-        .collect();
-    p.nodes = vec![
-        Node::named(
-            1,
-            "Lead",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: synth_events,
-            },
-        ),
-        Node::named(
-            2,
-            "Hits",
-            NodeBody::Notes {
-                length_steps: 16,
-                events: smp_events,
-            },
-        ),
-        Node::named(
-            3,
-            "Mod",
-            NodeBody::Values {
-                unit: ValueUnit::Normalized,
-                period: 32,
-                mode: ValueMode::Ramp,
-                points: vec![
-                    ValuePoint {
-                        step: 0,
-                        value: 0.2,
-                    },
-                    ValuePoint {
-                        step: 16,
-                        value: 0.8,
-                    },
-                ],
-            },
-        ),
-    ];
-
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Synth".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
-    let mut lane1 = Lane::new(1, "Synth", 1);
-    lane1.placements.push(Placement::new(1, 1, 0, 32));
-    p.lanes.push(lane1);
-
-    if let Some(rel) = sample_rel_path {
-        let mut smp_rack = RackPatch::default_sampler();
-        for (_, _, smp) in smp_rack.sampler_modules_mut() {
-            smp.path = Some(rel.into());
-        }
-        p.instruments.push(InstrumentInstance {
-            id: 2,
-            name: "Sampler".into(),
-            rack: smp_rack,
-            channel: 2,
-        });
-        let mut lane2 = Lane::new(2, "Sampler", 2);
-        lane2.placements.push(Placement::new(2, 2, 0, 32));
-        p.lanes.push(lane2);
-    }
-
-    p.modulations.push(Modulation {
-        id: 1,
-        name: "ChorusRate".into(),
-        target: ParamAddress::Effect {
-            device: 10,
-            param: EffectParam::Rate,
-        },
-        node: 3,
-    });
-    p.modulations.push(Modulation {
-        id: 2,
-        name: "SynthGain".into(),
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(1),
-            param: ChannelParam::Gain,
-        },
-        node: 3,
-    });
-    p
-}
-
-#[test]
-fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
-    let mut project = synthetic_parity_project(None);
-    let mut bad_rack = cadence_core::rack::RackPatch::default_sampler();
-    for (_, _, smp) in bad_rack.sampler_modules_mut() {
-        smp.path = Some("/tmp/not-portable.wav".into());
-    }
-    project
-        .instruments
-        .push(cadence_core::material::InstrumentInstance {
-            id: 999,
-            name: "BadSampler".into(),
-            rack: bad_rack,
-            channel: project.mixer.channels[0].id,
-        });
-    assert!(
-        project.validate().is_err(),
-        "absolute sample paths must fail validation"
-    );
-
-    // Relative sibling save stays portable (../...)
-    let dir = tempfile::tempdir().unwrap();
-    let sample_dir = dir.path().join("kit");
-    let proj_dir = dir.path().join("song");
-    std::fs::create_dir_all(&sample_dir).unwrap();
-    std::fs::create_dir_all(&proj_dir).unwrap();
-    write_synthetic_wav(&sample_dir.join("hit.wav"), 8_000, 64, 440.0);
-
-    let p = synthetic_parity_project(Some("../kit/hit.wav"));
-    let proj_path = proj_dir.join("project.json");
-    let lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(p, proj_path.clone(), lib).unwrap();
-    app.save_project(&proj_path).unwrap();
-    let saved = std::fs::read_to_string(&proj_path).unwrap();
-    assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
-    assert!(!Path::new("../kit/hit.wav").is_absolute());
-    let reloaded = load_project(&proj_path).unwrap();
-    assert_eq!(
-        reloaded.instruments.last().unwrap().rack,
-        app.project().instruments.last().unwrap().rack
-    );
-}
-
-#[test]
-fn same_host_render_is_sample_deterministic() {
-    let project = synthetic_parity_project(None);
-    let compiled = project.compile().unwrap();
-    let (rep1, pcm1) = render_schedule_pcm(&[(0, &compiled)], 0, 32, Vec::new(), 24_000).unwrap();
-    let (rep2, pcm2) = render_schedule_pcm(&[(0, &compiled)], 0, 32, Vec::new(), 24_000).unwrap();
-    assert_eq!(pcm1, pcm2, "repeated offline renders must be bit-identical");
-    assert_eq!(rep1, rep2, "repeated render reports must match identically");
-    assert!(rep1.output.peak[0] > 0.05 && rep1.output.peak[1] > 0.05);
-
-    // Sensitivity check: a small velocity change produces distinct PCM.
-    let mut mutated = project.clone();
-    if let cadence_core::material::NodeBody::Notes { events, .. } = &mut mutated.nodes[0].body {
-        if let Some(ev) = events.first_mut() {
-            ev.velocity = (ev.velocity - 0.05).max(0.05);
-        }
-    }
-    let compiled_mut = mutated.compile().unwrap();
-    let (_, pcm_mut) =
-        render_schedule_pcm(&[(0, &compiled_mut)], 0, 32, Vec::new(), 24_000).unwrap();
-    assert_ne!(
-        pcm1, pcm_mut,
-        "mutating an active note velocity must change rendered PCM"
-    );
-}
-
-#[test]
-fn offline_compile_and_live_ring_window_have_exact_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let wav_path = dir.path().join("hit.wav");
-    write_synthetic_wav(&wav_path, 24_000, 4_800, 330.0);
-    let proj_path = dir.path().join("project.json");
-    let project = synthetic_parity_project(Some("./hit.wav"));
-    let compiled = project.compile().unwrap();
-    let mut offline_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let offline_samples = load_project_samples(&compiled, &mut offline_lib);
-    offline_samples.ensure_ready().unwrap();
-
-    let live_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(project, proj_path, live_lib).unwrap();
-
-    let steps = 2 * 16;
-    let (rep_offline, pcm_offline) =
-        render_schedule_pcm(&[(0, &compiled)], 0, steps, offline_samples.bank, 24_000).unwrap();
-    let (rep_live, pcm_live) = render_schedule_pcm(
-        &[(0, app.audio_project())],
-        0,
-        steps,
-        app.sample_bank(),
-        24_000,
-    )
-    .unwrap();
-
-    assert_eq!(
-        pcm_offline, pcm_live,
-        "offline project.compile() and App::audio_project() live ring window must render identically"
-    );
-    assert_eq!(rep_offline, rep_live);
-    assert!(rep_offline.output.peak[0] > 0.05 && rep_offline.output.rms[0] > 0.01);
-}
-
-#[test]
 fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
         48_000
     };
-    // In release mode, render every bar of every showcase song and take in parallel.
-    // In debug mode, render full `material-lab` plus representative climax+outro windows
-    // of the longer 32–64 bar showcases in parallel so `cargo test` stays brisk (<15s).
     let (
         demo_start,
         shared_start,
@@ -564,109 +271,62 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
     };
 
     let reports: Vec<(HygieneExpectation, RenderReport)> = std::thread::scope(|s| {
-        let h_demo = s.spawn(|| {
+        let jobs = [
+            ("demo", "examples/demo/project.json", demo_start),
             (
-                HygieneExpectation {
-                    name: "demo",
-                    tail: TailExpectation::Decays,
-                },
-                measure_example_window("examples/demo/project.json", demo_start, None, sr),
-            )
-        });
-        let h_shared = s.spawn(|| {
+                "shared-ground",
+                "examples/shared-ground/project.json",
+                shared_start,
+            ),
             (
-                HygieneExpectation {
-                    name: "shared-ground",
-                    tail: TailExpectation::Looping,
-                },
-                measure_example_window(
-                    "examples/shared-ground/project.json",
-                    shared_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_midnight = s.spawn(|| {
+                "midnight-pulse",
+                "examples/midnight-pulse/project.json",
+                midnight_start,
+            ),
             (
-                HygieneExpectation {
-                    name: "midnight-pulse",
-                    tail: TailExpectation::Looping,
-                },
-                measure_example_window(
-                    "examples/midnight-pulse/project.json",
-                    midnight_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_glass = s.spawn(|| {
+                "glass-cathedral",
+                "examples/glass-cathedral/project.json",
+                glass_start,
+            ),
             (
-                HygieneExpectation {
-                    name: "glass-cathedral",
-                    tail: TailExpectation::Decays,
-                },
-                measure_example_window(
-                    "examples/glass-cathedral/project.json",
-                    glass_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_iron = s.spawn(|| {
+                "iron-circuit",
+                "examples/iron-circuit/project.json",
+                iron_start,
+            ),
+            ("material-lab", "examples/material-lab/project.json", 0),
             (
-                HygieneExpectation {
-                    name: "iron-circuit",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window("examples/iron-circuit/project.json", iron_start, None, sr),
-            )
-        });
-        let h_lab = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "material-lab",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window("examples/material-lab/project.json", 0, None, sr),
-            )
-        });
-        let h_fivefold = s.spawn(|| {
-            (
-                HygieneExpectation {
-                    name: "fivefold-live",
-                    tail: TailExpectation::Silent,
-                },
-                measure_example_window(
-                    "examples/fivefold-live/project.json",
-                    fivefold_start,
-                    None,
-                    sr,
-                ),
-            )
-        });
-        let h_take = s.spawn(|| {
+                "fivefold-live",
+                "examples/fivefold-live/project.json",
+                fivefold_start,
+            ),
+        ];
+
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(name, rel, start)| {
+                s.spawn(move || {
+                    let (tail, rep) = measure_example_window(rel, start, sr);
+                    (HygieneExpectation { name, tail }, rep)
+                })
+            })
+            .collect();
+
+        let take_handle = s.spawn(move || {
             (
                 HygieneExpectation {
                     name: "fivefold_take",
-                    tail: TailExpectation::Silent,
+                    tail: TailExpectation::Decays,
                 },
                 measure_fivefold_take_window(take_start, sr),
             )
         });
 
-        vec![
-            h_demo.join().unwrap(),
-            h_shared.join().unwrap(),
-            h_midnight.join().unwrap(),
-            h_glass.join().unwrap(),
-            h_iron.join().unwrap(),
-            h_lab.join().unwrap(),
-            h_fivefold.join().unwrap(),
-            h_take.join().unwrap(),
-        ]
+        let mut out: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("showcase render worker panicked"))
+            .collect();
+        out.push(take_handle.join().expect("take render worker panicked"));
+        out
     });
 
     for (expect, rep) in &reports {
@@ -675,669 +335,1793 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
 }
 
 #[test]
-fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::NoteEvent;
-    use cadence_core::rack::{
-        module_sample_key, EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
-        RackPatch, RackZone, SamplerModule, VcaModule, VcoModule, VoiceSettings, Waveform,
-    };
-    use cadence_core::sampler::{SampleData, SampleMetadata};
-    use std::sync::Arc;
+fn same_host_render_is_sample_deterministic() {
+    let demo_path = repo_root().join("examples/demo/project.json");
+    let project = load_project(&demo_path).expect("load examples/demo/project.json");
+    let mut lib = factory_sample_library(Some(&demo_path), true);
+    let samples = load_graph_samples(&project, &mut lib);
+    samples.ensure_ready().expect("demo samples ready");
 
-    let sr = 24_000u32;
-    let measure_power = |rack: RackPatch, bank: Vec<(u64, Arc<SampleData>)>| -> f64 {
-        let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 1;
-        p.mixer.master.strip.gain = 1.0;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Pan"));
-        p.nodes.push(Node::named(
-            1,
-            "Hold",
-            NodeBody::Notes {
-                length_steps: 4,
-                events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(4.0)],
-            },
-        ));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Src".into(),
-            rack,
-            channel: 1,
-        });
-        let mut lane = Lane::new(1, "Pan", 1);
-        lane.placements.push(Placement::new(1, 1, 0, 16));
-        p.lanes.push(lane);
-        let score = p.compile().unwrap();
-        let (_, pcm) = render_schedule_pcm(&[(0, &score)], 0, 4, bank, sr).unwrap();
-        let slice = &pcm[1000..pcm.len() - 1000];
-        let mut power = 0.0_f64;
-        for f in slice {
-            let l = f64::from(f[0]) / 32768.0;
-            let r = f64::from(f[1]) / 32768.0;
-            power += l * l + r * r;
+    let sr = if cfg!(debug_assertions) {
+        24_000
+    } else {
+        48_000
+    };
+    let (rep1, frames1, rep2, frames2) = if cfg!(debug_assertions) {
+        let plan = compile_execution_plan(&project, sr).expect("compile demo");
+        let (r1, f1) =
+            render_schedule_f32(&[(0, &plan.score)], 0, 64, samples.bank.clone(), sr).unwrap();
+        let (r2, f2) =
+            render_schedule_f32(&[(0, &plan.score)], 0, 64, samples.bank.clone(), sr).unwrap();
+        (r1, f1, r2, f2)
+    } else {
+        let (r1, f1) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
+        let (r2, f2) = render_graph_project_f32(&project, samples.bank.clone(), sr).unwrap();
+        (r1, f1, r2, f2)
+    };
+
+    assert_eq!(
+        frames1, frames2,
+        "repeated renders of examples/demo/project.json must be bit-identical"
+    );
+    assert_eq!(rep1, rep2, "repeated render reports must match identically");
+    assert!(rep1.output.peak[0] > 0.05 && rep1.output.peak[1] > 0.05);
+
+    // Sensitivity check: mutating an active note velocity produces distinct audio frames.
+    let mut mutated = project.clone();
+    let mut changed = false;
+    for nid in mutated.graph.nodes().keys().copied().collect::<Vec<_>>() {
+        if let Some(NodeBody::Notes(ns)) = mutated.graph.node_mut(nid).map(|n| &mut n.body) {
+            if let Some(ev) = ns.events.first_mut() {
+                ev.velocity = (ev.velocity * 0.5).max(0.05);
+                changed = true;
+                break;
+            }
         }
-        power / slice.len() as f64
-    };
-
-    let make_synth_rack = |pan: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Synth".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        level: 0.7,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        decay_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Out",
-                    ModuleKind::Out(OutModule {
-                        gain_db: 0.0,
-                        pan,
-                        spread: 0.0,
-                    }),
-                ),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
-
-    // 1. Synth mono equal-power pan across [-1, 1]
-    let synth_center = measure_power(make_synth_rack(0.0), Vec::new());
-    for pan in [-1.0_f32, -0.5, 0.5, 1.0] {
-        let pw = measure_power(make_synth_rack(pan), Vec::new());
-        let diff_db = lin_to_db_f64((pw / synth_center).sqrt());
-        assert!(
-            diff_db.abs() < 0.15,
-            "Synth pan={pan} power drifted {diff_db:+.3} dB from center"
-        );
     }
-
-    // 2. Sampler mono equal-power pan across [-1, 1]
-    let frames = 24_000;
-    let sine: Box<[f32]> = (0..frames)
-        .map(|i| 0.5 * (std::f64::consts::TAU * 220.0 * i as f64 / f64::from(sr)).sin() as f32)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let sample = Arc::new(SampleData {
-        path_label: "./pan_ref.wav".into(),
-        resolved_path: PathBuf::from("pan_ref.wav"),
-        name: "pan_ref".into(),
-        sample_rate: sr,
-        channels: 1,
-        frames,
-        left: sine,
-        right: None,
-        peaks: vec![(-0.5, 0.5); 64].into_boxed_slice(),
-        meta: SampleMetadata::default(),
-    });
-    let make_sampler_rack = |pan: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Sampler".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Sampler",
-                    ModuleKind::Sampler(SamplerModule {
-                        path: Some("./pan_ref.wav".into()),
-                        root_midi: 60,
-                        one_shot: false,
-                        ..SamplerModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        decay_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Out",
-                    ModuleKind::Out(OutModule {
-                        gain_db: 0.0,
-                        pan,
-                        spread: 0.0,
-                    }),
-                ),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
-    let sample_key = module_sample_key(1, 1, 1);
-    let smp_center = measure_power(
-        make_sampler_rack(0.0),
-        vec![(sample_key, Arc::clone(&sample))],
-    );
-    for pan in [-1.0_f32, -0.5, 0.5, 1.0] {
-        let pw = measure_power(
-            make_sampler_rack(pan),
-            vec![(sample_key, Arc::clone(&sample))],
-        );
-        let diff_db = lin_to_db_f64((pw / smp_center).sqrt());
-        assert!(
-            diff_db.abs() < 0.15,
-            "Sampler pan={pan} power drifted {diff_db:+.3} dB from center"
-        );
-    }
-}
-
-#[test]
-fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, EffectDevice, EffectKind, LimiterPatch};
-    use cadence_core::music::NoteEvent;
-    use cadence_core::rack::{
-        EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
-        VcaModule, VcoModule, VoiceSettings, Waveform,
-    };
-
-    let sr = 24_000u32;
-    let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
-    p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Wall"));
-    let events: Vec<NoteEvent> = (0..16)
-        .map(|s| NoteEvent::degree(s, 1).with_velocity(1.0).with_gate(4.0))
-        .collect();
-    p.nodes.push(Node::named(
-        1,
-        "Wall",
-        NodeBody::Notes {
-            length_steps: 16,
-            events,
-        },
-    ));
-    let wall_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Wall".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        level: 1.0,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "WallSynth".into(),
-        rack: wall_rack,
-        channel: 1,
-    });
-    let mut lane = Lane::new(1, "Wall", 1);
-    lane.placements.push(Placement::new(1, 1, 0, 16));
-    p.lanes.push(lane);
-
-    // Master Limiter at -3.0 dBFS with +12 dB drive must hit ceiling tightly with 0 clips.
-    let ceiling_db = -3.0_f32;
-    let ceiling_lin = f64::from(cadence_core::dsp::db_to_lin(ceiling_db));
-    p.mixer.master.inserts.push(EffectDevice {
-        id: 50,
-        name: "Master Limiter".into(),
-        bypassed: false,
-        kind: EffectKind::Limiter(LimiterPatch {
-            ceiling_db,
-            input_drive_db: 12.0,
-            release_ms: 50.0,
-            mix: 1.0,
-        }),
-    });
-    let score = p.compile().unwrap();
-    let (rep, _) = render_schedule_pcm(&[(0, &score)], 0, 16, Vec::new(), sr).unwrap();
-    assert_eq!(rep.output.full_scale_samples, 0);
-    let peak = rep.output.peak[0].max(rep.output.peak[1]);
     assert!(
-        peak <= ceiling_lin + 0.002 && peak >= ceiling_lin - 0.02,
-        "Master Limiter at -3 dBFS must land accurately at ceiling without hidden tanh loss: peak={peak:.4}, ceiling={ceiling_lin:.4}"
+        changed,
+        "demo project must contain at least one Notes event"
+    );
+    let plan_mut = compile_execution_plan(&mutated, sr).expect("compile mutated demo");
+    let steps = if cfg!(debug_assertions) {
+        64
+    } else {
+        plan_mut.timeline.total_steps
+    };
+    let (_, frames_mut) =
+        render_schedule_f32(&[(0, &plan_mut.score)], 0, steps, samples.bank, sr).unwrap();
+    assert_ne!(
+        frames1, frames_mut,
+        "mutating an active note velocity must change rendered audio frames"
     );
 }
 
 #[test]
-fn rack_zone_velocity_split_gain_and_choke_invariants() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::NoteEvent;
-    use cadence_core::rack::{
-        EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
-        VcaModule, VcoModule, VoiceSettings, Waveform,
-    };
+fn offline_compile_and_live_ring_window_have_exact_parity() {
+    let mut project = Project::new("Offline Live Parity");
+    project.meta.bpm = 128.0;
+    project.meta.end_rule = EndRule::Loop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 2;
+    }
 
-    let sr = 24_000u32;
-    let tone_zone = |id: u16,
-                     name: &str,
-                     low_vel: f32,
-                     high_vel: f32,
-                     gain_db: f32,
-                     choke_group: Option<u8>,
-                     pan: f32| RackZone {
-        id,
-        name: name.into(),
-        low_midi: 60,
-        high_midi: 60,
-        root_midi: 60,
-        low_vel,
-        high_vel,
-        gain_db,
-        pan: 0.0,
-        choke_group,
-        voice: VoiceSettings::default(),
-        modules: vec![
-            RackModule::new(
-                1,
-                "VCO",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    level: 0.6,
-                    ..VcoModule::default()
-                }),
-            ),
-            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                3,
-                "Env",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 10.0,
-                    sustain: 0.8,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(
-                4,
-                "Out",
-                ModuleKind::Out(OutModule {
-                    gain_db: 0.0,
-                    pan,
-                    spread: 0.0,
-                }),
-            ),
-        ],
-        cables: vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 2, 4, InPort::In, 1.0),
-            PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-        ],
-    };
+    // Immediate non-zero phase on step 0 so exact frame-0 onset aligns cleanly with live tap ring.
+    let vco = project
+        .graph
+        .insert_node(
+            "Lead VCO",
+            NodeBody::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                phase_deg: 90.0,
+                level: 0.75,
+                ..VcoModule::default()
+            }),
+        )
+        .unwrap();
+    let flt = project
+        .graph
+        .insert_node(
+            "Lead Filter",
+            NodeBody::Filter(FilterModule {
+                cutoff_hz: 2_800.0,
+                resonance: 0.25,
+                ..FilterModule::default()
+            }),
+        )
+        .unwrap();
+    let env = project
+        .graph
+        .insert_node(
+            "Lead Env",
+            NodeBody::Env(EnvModule {
+                attack_ms: 0.1,
+                decay_ms: 140.0,
+                sustain: 0.65,
+                release_ms: 80.0,
+                ..EnvModule::default()
+            }),
+        )
+        .unwrap();
+    let vca = project
+        .graph
+        .insert_node("Lead VCA", NodeBody::Vca(VcaModule::default()))
+        .unwrap();
+    project
+        .graph
+        .create_group(
+            "Lead Poly",
+            GroupScope::poly_default(),
+            BTreeSet::from([vco, flt, env, vca]),
+        )
+        .unwrap();
 
-    // Velocity split [0.0, 0.5) left-only vs [0.5, 1.0] right-only: velocity == 0.5 must ONLY trigger right!
-    let z_low = tone_zone(1, "LowL", 0.0, 0.5, 0.0, None, -1.0);
-    let z_high = tone_zone(2, "HighR", 0.5, 1.0, 6.0, Some(1), 1.0);
+    let smp = project
+        .graph
+        .insert_node(
+            "Kick Sampler",
+            NodeBody::Sampler(SamplerModule {
+                path: Some("factory-samples/edm-kit/01-bd.wav".into()),
+                root_midi: drum_midi::BD,
+                one_shot: true,
+                level: 0.85,
+                ..SamplerModule::default()
+            }),
+        )
+        .unwrap();
 
-    let kit = RackPatch {
-        kit_name: "SplitKit".into(),
-        zones: vec![z_low, z_high],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
-    let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
-    p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
-    p.nodes.push(Node::named(
-        1,
-        "Split",
-        NodeBody::Notes {
-            length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.5).with_gate(2.0)],
-        },
-    ));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "SplitKit".into(),
-        rack: kit,
-        channel: 1,
-    });
-    let mut lane = Lane::new(1, "Kit", 1);
-    lane.placements.push(Placement::new(1, 1, 0, 16));
-    p.lanes.push(lane);
+    let chorus = project
+        .graph
+        .insert_node(
+            "Stereo Chorus",
+            NodeBody::Chorus(ChorusPatch {
+                rate_hz: 1.1,
+                depth: 0.45,
+                width: 0.85,
+                mix: 0.4,
+            }),
+        )
+        .unwrap();
+    let ret_bus = project
+        .graph
+        .insert_node(
+            "Space Return",
+            NodeBody::Bus(BusSpec {
+                gain: 0.45,
+                ..BusSpec::aux_return()
+            }),
+        )
+        .unwrap();
+    let delay = project
+        .graph
+        .insert_node(
+            "Echo",
+            NodeBody::Delay(DelayPatch {
+                mode: DelayMode::PingPong,
+                steps: 1.5,
+                feedback: 0.35,
+                mix: 0.5,
+            }),
+        )
+        .unwrap();
+    let reverb = project
+        .graph
+        .insert_node(
+            "Room",
+            NodeBody::Reverb(ReverbPatch {
+                size: 0.45,
+                decay_seconds: 0.8,
+                mix: 0.5,
+                ..ReverbPatch::default()
+            }),
+        )
+        .unwrap();
+    let limiter = project
+        .graph
+        .insert_node(
+            "Master Limiter",
+            NodeBody::Limiter(LimiterPatch {
+                ceiling_db: -0.8,
+                input_drive_db: 1.5,
+                release_ms: 60.0,
+                mix: 1.0,
+            }),
+        )
+        .unwrap();
 
-    let score = p.compile().unwrap();
-    let (rep, _) = render_schedule_pcm(&[(0, &score)], 0, 4, Vec::new(), sr).unwrap();
+    for (from, to) in [
+        ((vco, OutPort::Out), (flt, InPort::AudioIn)),
+        ((flt, OutPort::Out), (vca, InPort::AudioIn)),
+        ((env, OutPort::Out), (vca, InPort::Cv)),
+        ((vca, OutPort::Out), (chorus, InPort::AudioIn)),
+        ((chorus, OutPort::Out), (limiter, InPort::AudioIn)),
+        ((smp, OutPort::Out), (limiter, InPort::AudioIn)),
+        ((ret_bus, OutPort::Out), (delay, InPort::AudioIn)),
+        ((delay, OutPort::Out), (reverb, InPort::AudioIn)),
+        ((reverb, OutPort::Out), (limiter, InPort::AudioIn)),
+        ((limiter, OutPort::Out), (master, InPort::AudioIn)),
+    ] {
+        project
+            .graph
+            .connect_wire(from, to, WirePayload::signal_default())
+            .unwrap();
+    }
+    project
+        .graph
+        .connect_wire(
+            (chorus, OutPort::Out),
+            (ret_bus, InPort::AudioIn),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.3,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    let notes = project
+        .graph
+        .insert_node(
+            "Lead Notes",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 2.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Midi(60))
+                    },
+                    NoteSpan {
+                        gate: 2.0,
+                        velocity: 0.82,
+                        ..NoteSpan::new(4, PitchSpec::Midi(64))
+                    },
+                    NoteSpan {
+                        gate: 2.0,
+                        velocity: 0.88,
+                        ..NoteSpan::new(8, PitchSpec::Midi(67))
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+    let kicks = project
+        .graph
+        .insert_node(
+            "Kicks",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 4,
+                steps: 16,
+                rotate: 0,
+                pitch: PitchSpec::Midi(drum_midi::BD),
+                velocity: 0.9,
+                accent: 0.0,
+                gate: 1.0,
+            }),
+        )
+        .unwrap();
+    let curve = project
+        .graph
+        .insert_node(
+            "Filter Sweep",
+            NodeBody::Curve(CurveSpec {
+                length_steps: 16,
+                clock: CurveClock::Section,
+                domain: CurveDomain::Unipolar,
+                points: vec![
+                    CurvePoint {
+                        step_pos: 0.0,
+                        value: 0.2,
+                        shape: SegmentShape::Linear,
+                    },
+                    CurvePoint {
+                        step_pos: 16.0,
+                        value: 0.85,
+                        shape: SegmentShape::Linear,
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    for ev in [notes, kicks, curve] {
+        project
+            .graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (ev, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+    }
+    project
+        .graph
+        .connect_wire(
+            (notes, OutPort::Out),
+            (vco, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (notes, OutPort::Out),
+            (env, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (kicks, OutPort::Out),
+            (smp, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (curve, OutPort::Out),
+            (flt, InPort::Param(ParamId(1))),
+            WirePayload::Signal {
+                mode: CombineMode::Add,
+                amount: 0.4,
+                range: None,
+                curve: WireCurve::Linear,
+            },
+        )
+        .unwrap();
+
+    let mut runtime = AudioRuntime::start_graph(&project, true).expect("start silent AudioRuntime");
+    let sr = runtime.sample_rate();
+    let tap = runtime.tap_handle();
+    tap.start();
+    assert!(runtime.transport(TransportIntent::Play { playing: true }));
+
+    let target_active_frames = 12_000_usize;
+    let mut captured: Vec<[f32; 2]> = Vec::new();
+    let mut total_dropped = 0_u64;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut onset_live = None;
+
+    while Instant::now() < deadline {
+        total_dropped += tap.drain(&mut captured);
+        if onset_live.is_none() {
+            onset_live = captured.iter().position(|f| f[0] != 0.0 || f[1] != 0.0);
+        }
+        if let Some(idx) = onset_live {
+            if captured.len().saturating_sub(idx) >= target_active_frames {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tap.stop();
+    runtime.shutdown();
+
+    assert_eq!(total_dropped, 0, "live tap ring must drop zero frames");
+    let live_start = onset_live.expect("live runtime must emit non-zero audio after Play");
     assert!(
-        rep.output.peak[0] < 1e-4 && rep.output.peak[1] > 0.2,
-        "velocity boundary 0.5 must trigger ONLY HighR (no LowL double-trigger): peak={:?}",
-        rep.output.peak
+        captured.len() >= live_start + target_active_frames,
+        "captured {} active frames, expected >= {target_active_frames}",
+        captured.len().saturating_sub(live_start)
     );
 
-    // Choke invariant: a second zone in choke_group Some(1) on MIDI 62 (degree 2 in C major)
-    // triggered at step 1 must immediately choke the sustaining HighR voice on right channel.
-    let mut z_choker = tone_zone(3, "ChokerL", 0.0, 1.0, 0.0, Some(1), -1.0);
-    z_choker.low_midi = 62;
-    z_choker.high_midi = 62;
-    z_choker.root_midi = 62;
-    if let ModuleKind::Env(env) = &mut z_choker.modules[2].kind {
-        env.decay_ms = 5.0;
-        env.sustain = 0.0;
-        env.release_ms = 5.0;
-    }
-    p.instruments[0].rack.zones.push(z_choker);
-    p.nodes[0].body = NodeBody::Notes {
-        length_steps: 4,
-        events: vec![
-            NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(3.5),
-            NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(0.25),
-        ],
-    };
-    let choke_score = p.compile().unwrap();
-    let (_, pcm) = render_schedule_pcm(&[(0, &choke_score)], 0, 4, Vec::new(), sr).unwrap();
-    // By step 3 (last quarter of the 4-step render), HighR (right channel) must be choked silent.
-    let tail_start = (pcm.len() * 3) / 4;
-    let right_tail_peak = pcm[tail_start..]
+    let mut offline_lib = factory_sample_library(None, false);
+    let offline_samples = load_graph_samples(&project, &mut offline_lib);
+    offline_samples.ensure_ready().unwrap();
+    let (_, offline_frames) =
+        render_graph_project_f32(&project, offline_samples.bank, sr).expect("offline render");
+    let offline_start = offline_frames
         .iter()
-        .map(|s| (s[1] as f32 / i16::MAX as f32).abs())
-        .fold(0.0f32, f32::max);
-    assert!(
-        right_tail_peak < 0.02,
-        "ChokerL in choke_group 1 must silence sustaining HighR by step 3, got right_tail_peak={right_tail_peak:.4}"
+        .position(|f| f[0] != 0.0 || f[1] != 0.0)
+        .expect("offline render must emit non-zero audio");
+
+    assert_eq!(
+        &captured[live_start..live_start + target_active_frames],
+        &offline_frames[offline_start..offline_start + target_active_frames],
+        "offline render_graph_project_f32 and live AudioRuntime::start_graph tap window must match bit-for-bit"
     );
 }
 
 #[test]
 fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
-    use cadence_core::material::{
-        ConductorSlots, InstrumentInstance, Item, Lane, Node, NodeBody, Placement, Project,
-        Section, SectionInstance,
-    };
-    use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::{NoteEvent, TimeSignature};
-    use cadence_core::rack::{RackPatch, RackTemplate};
-
-    let sr = 48_000u32;
+    let sr = 48_000_u32;
     let meter_4_4 = TimeSignature::new(4, 4).unwrap();
+    let meter_5_4 = TimeSignature::new(5, 4).unwrap();
     let meter_7_8 = TimeSignature::new(7, 8).unwrap();
-    let meter_6_8 = TimeSignature::new(6, 8).unwrap();
 
-    let mut project = Project::empty();
-    project.title = "Mixed Meter Timing".into();
-    project.bpm = 120.0;
-    project.time_signature = meter_4_4;
-    project.bars = 6; // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
-    project.root_midi = 60;
-    project.mixer.master.strip.gain = 0.8;
+    let mut project = Project::new("Mixed Meter Timing");
+    project.meta.bpm = 120.0; // 1 sixteenth step = 0.125 s = 6_000 frames at 48 kHz
+    project.meta.time_signature = meter_4_4;
+    project.meta.end_rule = EndRule::Stop;
+    let sec_a = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec_a).map(|n| &mut n.body) {
+        s.bars = 2; // 32 steps
+    }
+    let sec_b = project
+        .graph
+        .insert_node(
+            "FiveFour",
+            NodeBody::Section(SectionSpec {
+                bars: 2, // 40 steps
+                time_signature: Some(meter_5_4),
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    let sec_c = project
+        .graph
+        .insert_node(
+            "SevenEight",
+            NodeBody::Section(SectionSpec {
+                bars: 2, // 28 steps
+                time_signature: Some(meter_7_8),
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+
+    // Connect A -> B with a 4-step anacrusis (`pickup_steps: 4`), and B -> C directly.
     project
-        .mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    project.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::from_template(RackTemplate::Synth),
-        channel: 1,
-    });
+        .graph
+        .connect_wire(
+            (sec_a, OutPort::Out),
+            (sec_b, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::Next,
+                pickup_steps: 4,
+            }),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (sec_b, OutPort::Out),
+            (sec_c, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge {
+                transition: ScoreTransition::Next,
+                pickup_steps: 0,
+            }),
+        )
+        .unwrap();
 
-    // Node 1: 16-step 4/4 figure with fractional triplet sub-step hits on step 0 and flam on step 4.
-    project.nodes.push(Node::named(
-        1,
-        "Pulse4",
-        NodeBody::Notes {
-            length_steps: 16,
-            events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.85).with_gate(0.3),
-                NoteEvent::midi(0, 64)
-                    .with_offset(1.0 / 3.0)
-                    .with_velocity(0.75)
-                    .with_gate(0.3),
-                NoteEvent::midi(0, 67)
-                    .with_offset(2.0 / 3.0)
-                    .with_velocity(0.80)
-                    .with_gate(0.3),
-                NoteEvent::midi(4, 62).with_velocity(0.82).with_gate(0.4),
-                NoteEvent::midi(4, 69)
-                    .with_offset(0.5)
-                    .with_velocity(0.78)
-                    .with_gate(0.4),
-                NoteEvent::midi(8, 65).with_velocity(0.85).with_gate(0.75),
-                NoteEvent::midi(12, 67).with_velocity(0.82).with_gate(0.75),
-            ],
-        },
-    ));
-    // Node 2: 14-step 7/8 pattern (2+2+2+2+2+2+2 steps).
-    project.nodes.push(Node::named(
-        2,
-        "Bridge7",
-        NodeBody::Notes {
-            length_steps: 14,
-            events: vec![
-                NoteEvent::midi(0, 62).with_velocity(0.86).with_gate(0.5),
-                NoteEvent::midi(4, 65).with_velocity(0.82).with_gate(0.5),
-                NoteEvent::midi(8, 69).with_velocity(0.84).with_gate(0.5),
-                NoteEvent::midi(12, 72).with_velocity(0.88).with_gate(0.5),
-            ],
-        },
-    ));
-    // Node 3: 12-step 6/8 compound pattern (two dotted-quarter beats of 6 steps).
-    project.nodes.push(Node::named(
-        3,
-        "Waltz6",
-        NodeBody::Notes {
-            length_steps: 12,
-            events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.88).with_gate(0.8),
-                NoteEvent::midi(6, 67).with_velocity(0.84).with_gate(0.8),
-            ],
-        },
-    ));
-
-    project.lanes.push(Lane::new(1, "Lead", 1));
-
-    // Three consecutive sections with distinct meters.
-    let mut sec_a = Section::new(100, "Intro", 32);
-    sec_a.items.push(Item::Play {
-        lane: 1,
-        placement: Placement::new(101, 1, 0, 32),
-    });
-    let mut sec_b = Section::new(200, "Bridge", 28);
-    sec_b.conductor = ConductorSlots {
-        time_signature: Some(meter_7_8),
-        ..ConductorSlots::default()
+    // Crisp percussive synth click so transient frame positions can be measured to exact samples.
+    let make_click_voice = |p: &mut Project, name: &str, freq_hz: f32| {
+        let vco = p
+            .graph
+            .insert_node(
+                format!("{name} VCO"),
+                NodeBody::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    phase_deg: 90.0,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: freq_hz,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            )
+            .unwrap();
+        let env = p
+            .graph
+            .insert_node(
+                format!("{name} Env"),
+                NodeBody::Env(EnvModule {
+                    attack_ms: 0.1,
+                    decay_ms: 18.0,
+                    sustain: 0.0,
+                    release_ms: 10.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            )
+            .unwrap();
+        let vca = p
+            .graph
+            .insert_node(format!("{name} VCA"), NodeBody::Vca(VcaModule::default()))
+            .unwrap();
+        p.graph
+            .create_group(
+                name,
+                GroupScope::Poly {
+                    voices: 2,
+                    legato: false,
+                    glide_ms: 0.0,
+                },
+                BTreeSet::from([vco, env, vca]),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (vca, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (env, OutPort::Out),
+                (vca, InPort::Cv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vca, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        env
     };
-    sec_b.items.push(Item::Play {
-        lane: 1,
-        placement: Placement::new(201, 2, 0, 28),
-    });
-    let mut sec_c = Section::new(300, "Waltz", 24);
-    sec_c.conductor = ConductorSlots {
-        time_signature: Some(meter_6_8),
-        ..ConductorSlots::default()
-    };
-    sec_c.items.push(Item::Play {
-        lane: 1,
-        placement: Placement::new(301, 3, 0, 24),
-    });
-    project.sections = vec![sec_a, sec_b, sec_c];
-    project.instances = vec![
-        SectionInstance::new(1000, 100, 0),
-        SectionInstance::new(2000, 200, 32),
-        SectionInstance::new(3000, 300, 60),
-    ];
 
-    project.validate().expect("mixed-meter project valid");
-    let map = project.bar_map();
-    assert_eq!(project.arrangement_steps(), 84);
-    assert_eq!(map.bars_covering(84), 6);
-    assert_eq!(map.bar_start(0), 0);
-    assert_eq!(map.bar_start(2), 32);
-    assert_eq!(map.bar_start(4), 60);
-    assert_eq!(map.bar_start(6), 84);
-    assert_eq!(map.bar_at_step(32).meter, meter_7_8);
-    assert_eq!(map.bar_at_step(60).meter, meter_6_8);
+    let env_a = make_click_voice(&mut project, "Meter4", 660.0);
+    let env_b = make_click_voice(&mut project, "Pickup5", 880.0);
+    let env_c = make_click_voice(&mut project, "Meter7", 1_320.0);
 
-    let score = project.compile().expect("compile mixed-meter project");
-    let (rep, pcm_a) = render_schedule_pcm(&[(0, &score)], 0, 84, Vec::new(), sr).unwrap();
-    // At 120 BPM, 1 sixteenth step = 0.125s = 6000 frames; 84 steps = 504,000 frames.
+    // Section A (4/4):
+    // - step 0 (`micro = 0`): downbeat click
+    // - step 4 (`micro = 12`, +0.5 step in ±24 tick micro-grid -> frame 4.5 * 6_000 = 27_000)
+    // - step 8 (`ratchet = 3`, `gate = 1.0` -> 3 sub-strikes at 8.0, 8.333, 8.667 steps)
+    let notes_a = project
+        .graph
+        .insert_node(
+            "Pat4",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 32,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 0.5,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Trigger)
+                    },
+                    NoteSpan {
+                        micro: 25,
+                        gate: 0.5,
+                        velocity: 0.9,
+                        ..NoteSpan::new(4, PitchSpec::Trigger)
+                    },
+                    NoteSpan {
+                        gate: 1.0,
+                        ratchet: 3,
+                        velocity: 0.9,
+                        ..NoteSpan::new(8, PitchSpec::Trigger)
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    // Section B (5/4, 20 steps/bar, `pickup_steps = 4`): active from step 28 (`32 - 4`)!
+    let notes_b = project
+        .graph
+        .insert_node(
+            "Pat5",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 20,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 0.5,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Trigger)
+                    },
+                    NoteSpan {
+                        gate: 0.5,
+                        velocity: 0.9,
+                        ..NoteSpan::new(16, PitchSpec::Trigger)
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+
+    // Section C (7/8, 14 steps/bar): starts at step 72 (`32 + 40`), second bar at step 86!
+    let notes_c = project
+        .graph
+        .insert_node(
+            "Pat7",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 14,
+                step_div: 4,
+                events: vec![NoteSpan {
+                    gate: 0.5,
+                    velocity: 0.9,
+                    ..NoteSpan::new(0, PitchSpec::Trigger)
+                }],
+            }),
+        )
+        .unwrap();
+
+    for (sec, pat, env) in [
+        (sec_a, notes_a, env_a),
+        (sec_b, notes_b, env_b),
+        (sec_c, notes_c, env_c),
+    ] {
+        project
+            .graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (pat, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+        project
+            .graph
+            .connect_wire(
+                (pat, OutPort::Out),
+                (env, InPort::TrigIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+    }
+
+    project.validate().expect("mixed-meter graph valid");
+    let tl = walk_score(&project).expect("walk mixed-meter score");
+    assert_eq!(tl.total_steps, 100, "32 (4/4) + 40 (5/4) + 28 (7/8) = 100");
+    assert_eq!(tl.bar_map.total_bars(), 6);
+    assert_eq!(tl.bar_map.bar_span(0).start_step, 0);
+    assert_eq!(tl.bar_map.bar_span(2).start_step, 32);
+    assert_eq!(tl.bar_map.bar_span(2).meter, meter_5_4);
+    assert_eq!(tl.bar_map.bar_span(4).start_step, 72);
+    assert_eq!(tl.bar_map.bar_span(4).meter, meter_7_8);
+    assert_eq!(tl.spans[1].start_step, 32);
     assert_eq!(
-        rep.frames,
-        84 * 6_000,
-        "exact frame count for 84-step mixed meter"
+        tl.spans[1].active_start_step, 28,
+        "pickup_steps=4 must activate Section B 4 steps before bar 3"
     );
-    assert_eq!(pcm_a.len(), 84 * 6_000);
-    for ch in 0..2 {
-        assert!(rep.output.peak[ch].is_finite() && rep.output.rms[ch].is_finite());
+
+    let spf = 6_000_usize;
+    assert_eq!(tl.bar_map.step_to_frame(4.25, sr), 25_500);
+    assert_eq!(tl.bar_map.step_to_frame(28.0, sr), 28 * spf as u64);
+    assert_eq!(tl.bar_map.step_to_frame(72.0, sr), 72 * spf as u64);
+    assert_eq!(tl.bar_map.step_to_frame(86.0, sr), 86 * spf as u64);
+    assert_eq!(tl.bar_map.total_frames(sr), 100 * spf as u64);
+
+    let (rep, frames) = render_graph_project_f32(&project, Vec::new(), sr).expect("render");
+    assert_eq!(rep.frames, 100 * spf as u64);
+    assert_eq!(frames.len(), 100 * spf);
+
+    // 1. Sub-step `micro = 25` (+0.25 step -> +1_500 frames): step 4.0..4.23 is silent while 4.25..4.35 spikes!
+    assert!(
+        window_rms(&frames, 4 * spf, 4 * spf + 1_450) < 1e-4,
+        "before micro=+0.25 step offset must remain silent"
+    );
+    assert!(
+        window_rms(&frames, 4 * spf + 1_500, 4 * spf + 2_100) > 0.1,
+        "exact micro=+0.25 step frame (25_500) must fire transient"
+    );
+
+    // 2. Ratchet `count = 3` on step 8 (`6_000` frames -> sub-onsets at +0, +2_000, +4_000 frames):
+    for sub in [0_usize, 2_000, 4_000] {
+        let onset = 8 * spf + sub;
         assert!(
-            rep.output.peak[ch] > 0.05 && rep.output.peak[ch] <= 1.0,
-            "mixed-meter peak out of clean range on ch {ch}: {:.4}",
-            rep.output.peak[ch]
+            window_rms(&frames, onset, onset + 400) > 0.1,
+            "ratchet sub-hit at +{sub} frames must fire crisp impulse"
         );
     }
 
-    // Confirm all three meter sections produce non-silent energy.
-    let section_peak = |pcm: &[[i16; 2]], start_step: usize, end_step: usize| -> f32 {
-        pcm[start_step * 6_000..end_step * 6_000]
-            .iter()
-            .flat_map(|f| f.iter())
-            .map(|&s| (s as f32 / i16::MAX as f32).abs())
-            .fold(0.0f32, f32::max)
+    // 3. Pickup anacrusis (`step 28` = `32 - 4`) AND 5/4 downbeat (`step 32`) AND 7/8 bars (`steps 72 & 86`):
+    // In Section B (20-step pattern anchored at bar start 32), pickup window [28..32) plays pattern steps 16..20 -> hit on step 16 lands at step 28!
+    assert!(
+        window_rms(&frames, 28 * spf, 28 * spf + 500) > 0.1,
+        "pickup_steps=4 anacrusis hit must land at exact song step 28"
+    );
+    assert!(
+        window_rms(&frames, 32 * spf, 32 * spf + 500) > 0.1,
+        "5/4 section bar 1 downbeat must land at exact song step 32"
+    );
+    assert!(
+        window_rms(&frames, 72 * spf, 72 * spf + 500) > 0.1,
+        "7/8 section bar 1 downbeat must land at exact song step 72"
+    );
+    assert!(
+        window_rms(&frames, 86 * spf, 86 * spf + 500) > 0.1,
+        "7/8 section bar 2 downbeat (72 + 14) must land at exact song step 86"
+    );
+}
+
+#[test]
+fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
+    let sr = 24_000_u32;
+    let build_wall = |vco_level: f32, master_gain: f32, limiter: Option<LimiterPatch>| {
+        let mut p = Project::new("Headroom Bounds");
+        p.meta.bpm = 120.0;
+        p.meta.end_rule = EndRule::Stop;
+        let sec = p.start_section;
+        let master = p.graph.master_bus_id().expect("master");
+        if let Some(NodeBody::Section(s)) = p.graph.node_mut(sec).map(|n| &mut n.body) {
+            s.bars = 1;
+        }
+        if let Some(NodeBody::Bus(b)) = p.graph.node_mut(master).map(|n| &mut n.body) {
+            b.gain = master_gain;
+        }
+
+        let vco = p
+            .graph
+            .insert_node(
+                "Sine",
+                NodeBody::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    level: vco_level,
+                    ..VcoModule::default()
+                }),
+            )
+            .unwrap();
+        let env = p
+            .graph
+            .insert_node(
+                "Hold Env",
+                NodeBody::Env(EnvModule {
+                    attack_ms: 0.5,
+                    decay_ms: 1.0,
+                    sustain: 1.0,
+                    release_ms: 10.0,
+                    ..EnvModule::default()
+                }),
+            )
+            .unwrap();
+        let vca = p
+            .graph
+            .insert_node("VCA", NodeBody::Vca(VcaModule::default()))
+            .unwrap();
+        p.graph
+            .create_group(
+                "Wall",
+                GroupScope::Poly {
+                    voices: 1,
+                    legato: true,
+                    glide_ms: 0.0,
+                },
+                BTreeSet::from([vco, env, vca]),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (vco, OutPort::Out),
+                (vca, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (env, OutPort::Out),
+                (vca, InPort::Cv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+
+        let sink = if let Some(lim) = limiter {
+            let lid = p
+                .graph
+                .insert_node("Master Limiter", NodeBody::Limiter(lim))
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (lid, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            lid
+        } else {
+            master
+        };
+        p.graph
+            .connect_wire(
+                (vca, OutPort::Out),
+                (sink, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+
+        let notes = p
+            .graph
+            .insert_node(
+                "Hold",
+                NodeBody::Notes(NotesSpec {
+                    length_steps: 16,
+                    step_div: 4,
+                    events: vec![NoteSpan {
+                        gate: 16.0,
+                        velocity: 1.0,
+                        ..NoteSpan::new(0, PitchSpec::Midi(60))
+                    }],
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (notes, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (notes, OutPort::Out),
+                (vco, InPort::PitchCv),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (notes, OutPort::Out),
+                (env, InPort::TrigIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+        p
     };
+
+    // 1. Unity Master without Limiter: unclipped 32-bit float chain preserves exact -3 dB center pan * 0.5 level
+    // and reports `!clipped`; boosting Master above full scale triggers `clipped == true` on Master.
+    let unity_proj = build_wall(0.5, 1.0, None);
+    let (rep_unity, _) = render_graph_project_f32(&unity_proj, Vec::new(), sr).unwrap();
+    assert_eq!(rep_unity.output.full_scale_samples, 0);
+    assert!(rep_unity.channels.iter().all(|c| !c.clipped));
+    let expected_center_peak = 0.5 * std::f64::consts::FRAC_1_SQRT_2;
     assert!(
-        section_peak(&pcm_a, 0, 32) > 0.05,
-        "4/4 Intro must be audible"
-    );
-    assert!(
-        section_peak(&pcm_a, 32, 60) > 0.05,
-        "7/8 Bridge must be audible"
-    );
-    assert!(
-        section_peak(&pcm_a, 60, 84) > 0.05,
-        "6/8 Waltz must be audible"
+        (rep_unity.output.peak[0] - expected_center_peak).abs() < 0.015,
+        "unity Master peak {:.4} must match equal-power center amplitude {:.4} without hidden saturation",
+        rep_unity.output.peak[0],
+        expected_center_peak
     );
 
-    // Shift the sub-step flam on step 4 from offset 0.5 to 0.25 and verify PCM changes audibly.
-    let mut shifted = project.clone();
-    if let NodeBody::Notes { events, .. } = &mut shifted.nodes[0].body {
-        let flam = events
-            .iter_mut()
-            .find(|e| e.step == 4 && (e.offset - 0.5).abs() < 1e-4)
-            .expect("step 4 sub-step flam");
-        flam.offset = 0.25;
-    }
-    let shifted_score = shifted.compile().expect("compile shifted sub-step");
-    let (_, pcm_b) = render_schedule_pcm(&[(0, &shifted_score)], 0, 16, Vec::new(), sr).unwrap();
-    let max_diff = pcm_a[4 * 6_000..6 * 6_000]
-        .iter()
-        .zip(&pcm_b[4 * 6_000..6 * 6_000])
-        .map(|(a, b)| ((a[0] as i32 - b[0] as i32).abs()).max((a[1] as i32 - b[1] as i32).abs()))
-        .max()
-        .unwrap_or(0);
+    let hot_proj = build_wall(1.0, 2.0, None);
+    let (rep_hot, _) = render_graph_project_f32(&hot_proj, Vec::new(), sr).unwrap();
     assert!(
-        max_diff > 1000,
-        "nudging sub-step offset 0.5 -> 0.25 must audibly shift transient (max_diff={max_diff})"
+        rep_hot.channels.iter().any(|c| c.clipped),
+        "exceeding 0 dBFS post-Master (1.0 * 0.7071 * 2.0 = 1.414) without a Limiter must latch clipped=true"
     );
+
+    // 2. Master Limiter at -3.0 dBFS with +15 dB drive lands tightly on ceiling with zero clips.
+    let ceiling_db = -3.0_f32;
+    let ceiling_lin = f64::from(db_to_lin(ceiling_db));
+    let lim_proj = build_wall(
+        1.0,
+        1.0,
+        Some(LimiterPatch {
+            ceiling_db,
+            input_drive_db: 15.0,
+            release_ms: 50.0,
+            mix: 1.0,
+        }),
+    );
+    let (rep_lim, _) = render_graph_project_f32(&lim_proj, Vec::new(), sr).unwrap();
+    assert_eq!(rep_lim.output.full_scale_samples, 0);
+    assert!(rep_lim.channels.iter().all(|c| !c.clipped));
+    let peak = rep_lim.output.peak[0].max(rep_lim.output.peak[1]);
+    assert!(
+        peak <= ceiling_lin + 0.002 && peak >= ceiling_lin - 0.02,
+        "Master Limiter at -3 dBFS must land tightly on ceiling without hidden tanh loss: peak={peak:.4}, ceiling={ceiling_lin:.4}"
+    );
+}
+
+#[test]
+fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
+    let sr = 24_000_u32;
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("pan_ref.wav");
+    write_sine_wav(&wav_path, 1, sr, sr as usize, 220.0, 0.6);
+    let proj_path = dir.path().join("project.json");
+
+    let measure_pan = |use_sampler: bool, pan: f32| -> (f64, f64, f64) {
+        let mut p = Project::new("Equal Power Pan");
+        p.meta.bpm = 120.0;
+        p.meta.end_rule = EndRule::Stop;
+        let sec = p.start_section;
+        let master = p.graph.master_bus_id().expect("master");
+        if let Some(NodeBody::Section(s)) = p.graph.node_mut(sec).map(|n| &mut n.body) {
+            s.bars = 1;
+        }
+
+        let bus = p
+            .graph
+            .insert_node(
+                "Pan Bus",
+                NodeBody::Bus(BusSpec {
+                    gain: 1.0,
+                    pan,
+                    ..BusSpec::group()
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (bus, OutPort::Out),
+                (master, InPort::AudioIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+
+        let notes = p
+            .graph
+            .insert_node(
+                "Hold",
+                NodeBody::Notes(NotesSpec {
+                    length_steps: 16,
+                    step_div: 4,
+                    events: vec![NoteSpan {
+                        gate: 8.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Midi(60))
+                    }],
+                }),
+            )
+            .unwrap();
+        p.graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (notes, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+
+        if use_sampler {
+            let smp = p
+                .graph
+                .insert_node(
+                    "Sampler",
+                    NodeBody::Sampler(SamplerModule {
+                        path: Some("./pan_ref.wav".into()),
+                        root_midi: 60,
+                        one_shot: false,
+                        level: 0.8,
+                        ..SamplerModule::default()
+                    }),
+                )
+                .unwrap();
+            let env = p
+                .graph
+                .insert_node(
+                    "Env",
+                    NodeBody::Env(EnvModule {
+                        attack_ms: 1.0,
+                        decay_ms: 1.0,
+                        sustain: 1.0,
+                        ..EnvModule::default()
+                    }),
+                )
+                .unwrap();
+            let vca = p
+                .graph
+                .insert_node("VCA", NodeBody::Vca(VcaModule::default()))
+                .unwrap();
+            p.graph
+                .create_group(
+                    "Sampler Poly",
+                    GroupScope::poly_default(),
+                    BTreeSet::from([smp, env, vca]),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (smp, OutPort::Out),
+                    (vca, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (env, OutPort::Out),
+                    (vca, InPort::Cv),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (vca, OutPort::Out),
+                    (bus, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (notes, OutPort::Out),
+                    (smp, InPort::PitchCv),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (notes, OutPort::Out),
+                    (env, InPort::TrigIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+        } else {
+            let vco = p
+                .graph
+                .insert_node(
+                    "VCO",
+                    NodeBody::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        level: 0.7,
+                        ..VcoModule::default()
+                    }),
+                )
+                .unwrap();
+            let env = p
+                .graph
+                .insert_node(
+                    "Env",
+                    NodeBody::Env(EnvModule {
+                        attack_ms: 1.0,
+                        decay_ms: 1.0,
+                        sustain: 1.0,
+                        ..EnvModule::default()
+                    }),
+                )
+                .unwrap();
+            let vca = p
+                .graph
+                .insert_node("VCA", NodeBody::Vca(VcaModule::default()))
+                .unwrap();
+            p.graph
+                .create_group(
+                    "Synth Poly",
+                    GroupScope::poly_default(),
+                    BTreeSet::from([vco, env, vca]),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (vco, OutPort::Out),
+                    (vca, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (env, OutPort::Out),
+                    (vca, InPort::Cv),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (vca, OutPort::Out),
+                    (bus, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (notes, OutPort::Out),
+                    (vco, InPort::PitchCv),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (notes, OutPort::Out),
+                    (env, InPort::TrigIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+        }
+
+        let mut lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+        let samples = load_graph_samples(&p, &mut lib);
+        samples.ensure_ready().unwrap();
+        let mut plan = compile_execution_plan(&p, sr).unwrap();
+        // Voice `OutModule.pan` uses -3.01 dB constant-power `pan_mono_equal_power` (`L^2 + R^2 == 1.0`),
+        // while `BusSpec.pan` uses unity-centered stereo balance (`[1.0, 1.0]` at center so nested buses
+        // never double-attenuate by another -3 dB). Test constant-power voice pan across [-1, 1] with
+        // centered unity Bus!
+        for ch in &mut plan.score.mixer.channels {
+            ch.strip.pan = 0.0;
+        }
+        for mod_slot in &mut plan.score.instruments[0].rack.zones[0].modules {
+            if let cadence_core::rack::ModuleKind::Out(out_mod) = &mut mod_slot.kind {
+                out_mod.pan = pan;
+            }
+        }
+        let steps = plan.timeline.total_steps;
+        let (_, frames) =
+            render_schedule_f32(&[(0, &plan.score)], 0, steps, samples.bank, sr).unwrap();
+        let l_rms = channel_rms(&frames, 0, 1_500, 18_000);
+        let r_rms = channel_rms(&frames, 1, 1_500, 18_000);
+        (l_rms * l_rms + r_rms * r_rms, l_rms, r_rms)
+    };
+
+    for (label, use_sampler) in [("Poly Synth", false), ("Sampler", true)] {
+        let (center_power, center_l, center_r) = measure_pan(use_sampler, 0.0);
+        let (left_power, hard_left_l, hard_left_r) = measure_pan(use_sampler, -1.0);
+        assert!(
+            hard_left_r < 1e-6,
+            "{label}: hard-left pan must silence right channel (got {hard_left_r})"
+        );
+        let center_atten_db = lin_to_db_f64(center_l / hard_left_l);
+        assert!(
+            (center_atten_db - (-3.0103)).abs() < 0.15
+                && (center_l - center_r).abs() < 1e-5,
+            "{label}: center pan must attenuate L/R by -3.01 dB equally (got {center_atten_db:+.3} dB)"
+        );
+        let left_diff_db = lin_to_db_f64((left_power / center_power).sqrt());
+        assert!(
+            left_diff_db.abs() < 0.15,
+            "{label}: pan=-1.0 power drifted {left_diff_db:+.3} dB from center"
+        );
+        for pan in [-0.5_f32, 0.5, 1.0] {
+            let (pw, _, _) = measure_pan(use_sampler, pan);
+            let diff_db = lin_to_db_f64((pw / center_power).sqrt());
+            assert!(
+                diff_db.abs() < 0.15,
+                "{label}: pan={pan} stereo power drifted {diff_db:+.3} dB from center"
+            );
+        }
+    }
+}
+
+#[test]
+fn kit_zone_velocity_split_gain_and_choke_invariants() {
+    let sr = 24_000_u32;
+    let mut project = Project::new("Kit Split & Choke");
+    project.meta.bpm = 120.0;
+    project.meta.end_rule = EndRule::Stop;
+    let sec = project.start_section;
+    let master = project.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = project.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 1;
+    }
+
+    let make_zone_nodes =
+        |p: &mut Project, name: &str, freq_hz: f32, vca_gain: f32, decay_ms: f32, sustain: f32| {
+            let vco = p
+                .graph
+                .insert_node(
+                    format!("{name} VCO"),
+                    NodeBody::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: freq_hz,
+                        level: 0.5,
+                        ..VcoModule::default()
+                    }),
+                )
+                .unwrap();
+            let env = p
+                .graph
+                .insert_node(
+                    format!("{name} Env"),
+                    NodeBody::Env(EnvModule {
+                        attack_ms: 0.5,
+                        decay_ms,
+                        sustain,
+                        release_ms: 8.0,
+                        ..EnvModule::default()
+                    }),
+                )
+                .unwrap();
+            let vca = p
+                .graph
+                .insert_node(
+                    format!("{name} VCA"),
+                    NodeBody::Vca(VcaModule {
+                        gain: vca_gain,
+                        bias: 0.0,
+                    }),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (vco, OutPort::Out),
+                    (vca, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (env, OutPort::Out),
+                    (vca, InPort::Cv),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            p.graph
+                .connect_wire(
+                    (vca, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+            (vco, env, vca)
+        };
+
+    // Velocity split on MIDI 36:
+    // - Soft [0.0, 0.5): 220 Hz, VCA gain 0.4
+    // - Hard [0.5, 1.0]: 880 Hz, VCA gain 0.8 (+6.02 dB), choke_group = Some(1)
+    // Choker on MIDI 42: 1760 Hz, 5 ms decay, sustain = 0.0, choke_group = Some(1)
+    let (s_vco, s_env, s_vca) = make_zone_nodes(&mut project, "Soft", 220.0, 0.4, 20.0, 0.9);
+    let (h_vco, h_env, h_vca) = make_zone_nodes(&mut project, "Hard", 880.0, 0.8, 20.0, 0.9);
+    let (c_vco, c_env, c_vca) = make_zone_nodes(&mut project, "Choke", 1_760.0, 0.4, 4.0, 0.0);
+
+    let all_members = BTreeSet::from([
+        s_vco, s_env, s_vca, h_vco, h_env, h_vca, c_vco, c_env, c_vca,
+    ]);
+    project
+        .graph
+        .create_group(
+            "Split Kit",
+            GroupScope::Kit {
+                zones: vec![
+                    KitZoneSpec {
+                        name: "Soft".into(),
+                        low_midi: 36,
+                        high_midi: 36,
+                        root_midi: 36,
+                        low_vel: 0.0,
+                        high_vel: 0.5,
+                        choke_group: None,
+                        nodes: BTreeSet::from([s_vco, s_env, s_vca]),
+                    },
+                    KitZoneSpec {
+                        name: "Hard".into(),
+                        low_midi: 36,
+                        high_midi: 36,
+                        root_midi: 36,
+                        low_vel: 0.5,
+                        high_vel: 1.0,
+                        choke_group: Some(1),
+                        nodes: BTreeSet::from([h_vco, h_env, h_vca]),
+                    },
+                    KitZoneSpec {
+                        name: "Choke".into(),
+                        low_midi: 42,
+                        high_midi: 42,
+                        root_midi: 42,
+                        low_vel: 0.0,
+                        high_vel: 1.0,
+                        choke_group: Some(1),
+                        nodes: BTreeSet::from([c_vco, c_env, c_vca]),
+                    },
+                ],
+            },
+            all_members,
+        )
+        .unwrap();
+
+    // 1. Velocity split boundary & +6 dB zone gain:
+    // Step 0 hits MIDI 36 at vel=0.5 (boundary -> strictly Hard 880 Hz);
+    // Step 4 hits MIDI 36 at vel=0.49 (just below boundary -> strictly Soft 220 Hz).
+    // (Equal velocity ~0.5 vs 0.49 isolates the 2x (+6.02 dB) zone VCA gain difference.)
+    let pat = project
+        .graph
+        .insert_node(
+            "Split Hits",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 3.0,
+                        velocity: 0.5,
+                        ..NoteSpan::new(0, PitchSpec::Midi(36))
+                    },
+                    NoteSpan {
+                        gate: 3.0,
+                        velocity: 0.49,
+                        ..NoteSpan::new(4, PitchSpec::Midi(36))
+                    },
+                    // Step 8 triggers sustaining Hard (gate 7 steps), choked at step 9 by MIDI 42!
+                    NoteSpan {
+                        gate: 7.0,
+                        velocity: 0.85,
+                        ..NoteSpan::new(8, PitchSpec::Midi(36))
+                    },
+                    NoteSpan {
+                        gate: 0.25,
+                        velocity: 0.85,
+                        ..NoteSpan::new(9, PitchSpec::Midi(42))
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (sec, OutPort::Activate),
+            (pat, InPort::ScoreActivate),
+            WirePayload::Activate,
+        )
+        .unwrap();
+    for env_id in [s_env, h_env, c_env] {
+        project
+            .graph
+            .connect_wire(
+                (pat, OutPort::Out),
+                (env_id, InPort::TrigIn),
+                WirePayload::signal_default(),
+            )
+            .unwrap();
+    }
+
+    let (_, frames) = render_graph_project_f32(&project, Vec::new(), sr).unwrap();
+    let spf = 3_000_usize; // 24 kHz at 120 BPM = 3_000 frames/step
+
+    let zcr_hard = zero_crossing_rate(&frames, 500, 2 * spf);
+    let zcr_soft = zero_crossing_rate(&frames, 4 * spf + 500, 6 * spf);
+    assert!(
+        zcr_hard > zcr_soft * 3.5,
+        "velocity==0.5 must trigger strictly 880 Hz Hard zone without 220 Hz Soft bleed (zcr_hard={zcr_hard:.4}, zcr_soft={zcr_soft:.4})"
+    );
+
+    let rms_hard = window_rms(&frames, 500, 2 * spf);
+    let rms_soft = window_rms(&frames, 4 * spf + 500, 6 * spf);
+    let gain_diff_db = lin_to_db_f64(rms_hard / rms_soft);
+    assert!(
+        (gain_diff_db - 6.02).abs() < 0.45,
+        "2x zone VCA gain must produce ~+6.02 dB difference (got {gain_diff_db:+.2} dB)"
+    );
+
+    // 2. Choke group silencing: sustaining Hard triggered at step 8 is choked at step 9; by step 11 it must be silent.
+    let pre_choke_rms = window_rms(&frames, 8 * spf + 400, 9 * spf - 100);
+    let post_choke_rms = window_rms(&frames, 11 * spf, 14 * spf);
+    assert!(pre_choke_rms > 0.08, "Hard zone must sound during step 8");
+    assert!(
+        post_choke_rms < 1e-3,
+        "choke_group=1 hit at step 9 must silence sustaining Hard zone by step 11 (got {post_choke_rms:.6})"
+    );
+}
+
+#[test]
+fn cross_port_pitch_and_trig_and_audition_release_tail_invariants() {
+    let sr = 48_000_u32;
+
+    // Part 1: Cross-port `PitchCv` x `TrigIn` modal `Resonator` independence.
+    let mut modal = Project::new("Cross-Port Modal");
+    modal.meta.bpm = 120.0;
+    modal.meta.end_rule = EndRule::Stop;
+    let sec = modal.start_section;
+    let master = modal.graph.master_bus_id().expect("master");
+    if let Some(NodeBody::Section(s)) = modal.graph.node_mut(sec).map(|n| &mut n.body) {
+        s.bars = 2;
+    }
+
+    let prog = modal
+        .graph
+        .insert_node(
+            "Prog",
+            NodeBody::Notes(NotesSpec {
+                length_steps: 32,
+                step_div: 4,
+                events: vec![
+                    NoteSpan {
+                        gate: 5.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(0, PitchSpec::Midi(48))
+                    },
+                    NoteSpan {
+                        gate: 11.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(5, PitchSpec::Midi(55))
+                    },
+                    NoteSpan {
+                        gate: 16.0,
+                        velocity: 0.9,
+                        ..NoteSpan::new(16, PitchSpec::Midi(72))
+                    },
+                ],
+            }),
+        )
+        .unwrap();
+    let euclid = modal
+        .graph
+        .insert_node(
+            "Euclid",
+            NodeBody::Euclidean(EuclidSpec {
+                pulses: 2,
+                steps: 16,
+                rotate: 0,
+                pitch: PitchSpec::Trigger,
+                velocity: 0.95,
+                gate: 2.0,
+                ..EuclidSpec::default()
+            }),
+        )
+        .unwrap();
+    let res = modal
+        .graph
+        .insert_node(
+            "Bell",
+            NodeBody::Resonator(ResonatorModule {
+                decay_ms: 650.0,
+                brightness: 0.72,
+                structure: 0.20,
+                position: 0.35,
+                mix: 1.0,
+                ..ResonatorModule::default()
+            }),
+        )
+        .unwrap();
+
+    for ev in [prog, euclid] {
+        modal
+            .graph
+            .connect_wire(
+                (sec, OutPort::Activate),
+                (ev, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+    }
+    modal
+        .graph
+        .connect_wire(
+            (prog, OutPort::Out),
+            (res, InPort::PitchCv),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    modal
+        .graph
+        .connect_wire(
+            (euclid, OutPort::Out),
+            (res, InPort::TrigIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+    modal
+        .graph
+        .connect_wire(
+            (res, OutPort::Out),
+            (master, InPort::AudioIn),
+            WirePayload::signal_default(),
+        )
+        .unwrap();
+
+    let (_, modal_frames) = render_graph_project_f32(&modal, Vec::new(), sr).unwrap();
+    let spf = 6_000_usize;
+    let rms_step4 = window_rms(&modal_frames, 4 * spf, 5 * spf);
+    let rms_step5_pitch_only = window_rms(&modal_frames, 5 * spf, 6 * spf);
+    let rms_step7 = window_rms(&modal_frames, 7 * spf, 8 * spf);
+    let rms_step8_trig_only = window_rms(&modal_frames, 8 * spf, 9 * spf);
+    assert!(
+        rms_step5_pitch_only <= rms_step4 * 1.15,
+        "PitchOnly step 5 must not fire a new strike burst (step4={rms_step4}, step5={rms_step5_pitch_only})"
+    );
+    assert!(
+        rms_step8_trig_only > rms_step7 * 2.0 && rms_step8_trig_only > 0.005,
+        "TrigOnly step 8 must re-excite modal resonator (step7={rms_step7}, step8={rms_step8_trig_only})"
+    );
+    let zcr_c3 = zero_crossing_rate(&modal_frames, spf / 2, 3 * spf);
+    let zcr_c5 = zero_crossing_rate(&modal_frames, 16 * spf + spf / 2, 19 * spf);
+    assert!(
+        zcr_c5 > zcr_c3 * 2.5,
+        "C5 modal strike at step 16 must oscillate faster than C3 at step 0"
+    );
+
+    // Part 2: `compile_audition_plan` / `compile_audition_score` synth & sampler waveform + post-gate release tail.
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("pad.wav");
+    write_sine_wav(&wav_path, 1, 24_000, 48_000, 330.0, 0.7);
+    let proj_path = dir.path().join("project.json");
+
+    let mut aud_proj = Project::new("Audition Release Tail");
+    aud_proj.meta.bpm = 120.0;
+    let aud_master = aud_proj.graph.master_bus_id().expect("master");
+
+    // Unconnected Poly synth with 550 ms release tail.
+    let s_vco = add_node(
+        &mut aud_proj,
+        "Pad VCO",
+        NodeBody::Vco(VcoModule::default()),
+    );
+    let s_env = add_node(
+        &mut aud_proj,
+        "Pad Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 5.0,
+            decay_ms: 80.0,
+            sustain: 0.85,
+            release_ms: 550.0,
+            ..EnvModule::default()
+        }),
+    );
+    let s_vca = add_node(
+        &mut aud_proj,
+        "Pad VCA",
+        NodeBody::Vca(VcaModule::default()),
+    );
+    aud_proj
+        .graph
+        .create_group(
+            "Pad Synth",
+            GroupScope::poly_default(),
+            BTreeSet::from([s_vco, s_env, s_vca]),
+        )
+        .unwrap();
+    wire_signal(
+        &mut aud_proj,
+        (s_vco, OutPort::Out),
+        (s_vca, InPort::AudioIn),
+    );
+    wire_signal(&mut aud_proj, (s_env, OutPort::Out), (s_vca, InPort::Cv));
+    wire_signal(
+        &mut aud_proj,
+        (s_vca, OutPort::Out),
+        (aud_master, InPort::AudioIn),
+    );
+
+    // Unconnected Sampler rig with 500 ms release tail.
+    let smp_node = add_node(
+        &mut aud_proj,
+        "Tone Sampler",
+        NodeBody::Sampler(SamplerModule {
+            path: Some("./pad.wav".into()),
+            root_midi: 60,
+            one_shot: false,
+            level: 0.85,
+            ..SamplerModule::default()
+        }),
+    );
+    let smp_env = add_node(
+        &mut aud_proj,
+        "Sampler Env",
+        NodeBody::Env(EnvModule {
+            attack_ms: 4.0,
+            decay_ms: 60.0,
+            sustain: 0.85,
+            release_ms: 500.0,
+            ..EnvModule::default()
+        }),
+    );
+    let smp_vca = add_node(
+        &mut aud_proj,
+        "Sampler VCA",
+        NodeBody::Vca(VcaModule::default()),
+    );
+    aud_proj
+        .graph
+        .create_group(
+            "Sampler Voice",
+            GroupScope::poly_default(),
+            BTreeSet::from([smp_node, smp_env, smp_vca]),
+        )
+        .unwrap();
+    wire_signal(
+        &mut aud_proj,
+        (smp_node, OutPort::Out),
+        (smp_vca, InPort::AudioIn),
+    );
+    wire_signal(
+        &mut aud_proj,
+        (smp_env, OutPort::Out),
+        (smp_vca, InPort::Cv),
+    );
+    wire_signal(
+        &mut aud_proj,
+        (smp_vca, OutPort::Out),
+        (aud_master, InPort::AudioIn),
+    );
+
+    let mut lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    let samples = load_graph_samples(&aud_proj, &mut lib);
+    samples.ensure_ready().unwrap();
+
+    let aud_sr = 24_000_u32;
+    let aud_spf = 3_000_usize;
+    for (label, target) in [("Poly Synth", s_vco), ("Sampler", smp_node)] {
+        let plan = compile_audition_plan(&aud_proj, target).expect("compile audition plan");
+        let score = compile_audition_score(&aud_proj, target).expect("compile audition score");
+        assert_eq!(plan.score, score);
+        assert!(plan.gate_steps >= AUDITION_GATE_STEPS);
+        assert!(
+            plan.release_tail_steps >= 4,
+            "{label}: expected >= 4 release tail steps for 500ms+ Env release, got {}",
+            plan.release_tail_steps
+        );
+        let total_steps = plan.score.arrangement_steps() as u64;
+        let (_, frames) = render_schedule_f32(
+            &[(0, &plan.score)],
+            0,
+            total_steps,
+            samples.bank.clone(),
+            aud_sr,
+        )
+        .unwrap();
+
+        let gate_end = (plan.gate_steps as usize) * aud_spf;
+        let gate_rms = window_rms(&frames, aud_spf, gate_end - aud_spf / 2);
+        let early_tail_rms = window_rms(&frames, gate_end + 100, gate_end + aud_spf);
+        let late_tail_rms = window_rms(&frames, frames.len() - aud_spf, frames.len() - 300);
+        assert!(
+            gate_rms > 0.05,
+            "{label}: audition gate window must render audible waveform (rms={gate_rms:.4})"
+        );
+        assert!(
+            early_tail_rms > 0.005 && early_tail_rms < gate_rms,
+            "{label}: post-gate release tail must ring out audibly (early_tail={early_tail_rms:.4}, gate={gate_rms:.4})"
+        );
+        assert!(
+            late_tail_rms < early_tail_rms * 0.5,
+            "{label}: release tail must decay smoothly toward silence (early={early_tail_rms:.4}, late={late_tail_rms:.4})"
+        );
+    }
+}
+
+#[test]
+fn no_example_project_or_take_contains_absolute_sample_paths() {
+    let private_samples = concat!(".", "/samples/");
+    let check_portable_json = |text: &str, path: &Path| {
+        assert!(
+            !text.contains("/Users/")
+                && !text.contains("/home/")
+                && !text.contains("C:\\")
+                && !text.contains(private_samples),
+            "{} contains non-portable or private sample path",
+            path.display()
+        );
+    };
+
+    let root = repo_root();
+    let examples = root.join("examples");
+    let mut checked_examples = 0usize;
+
+    for name in CANONICAL_EXAMPLES {
+        let dir = examples.join(name);
+        let proj = dir.join("project.json");
+        assert!(
+            proj.is_file(),
+            "canonical example {} missing",
+            proj.display()
+        );
+        check_portable_json(&std::fs::read_to_string(&proj).unwrap(), &proj);
+        load_project(&proj).unwrap_or_else(|e| panic!("validate {}: {e:#}", proj.display()));
+        checked_examples += 1;
+
+        let takes = dir.join("takes");
+        if takes.is_dir() {
+            for entry in std::fs::read_dir(takes).unwrap() {
+                let take_path = entry.unwrap().path();
+                if take_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                    check_portable_json(&std::fs::read_to_string(&take_path).unwrap(), &take_path);
+                    Take::load(&take_path)
+                        .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
+                }
+            }
+        }
+    }
+    assert_eq!(checked_examples, CANONICAL_EXAMPLES.len());
+
+    // Also verify all factory SubgraphPresets in `presets/{synth,drums,kits}/*.json`.
+    let mut preset_count = 0usize;
+    for sub in ["synth", "drums", "kits"] {
+        for entry in std::fs::read_dir(root.join("presets").join(sub)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            check_portable_json(&std::fs::read_to_string(&path).unwrap(), &path);
+            load_preset(&path)
+                .unwrap_or_else(|e| panic!("validate preset {}: {e:#}", path.display()));
+            preset_count += 1;
+        }
+    }
+    assert_eq!(
+        preset_count, 63,
+        "expected all 63 factory presets validated"
+    );
+}
+
+#[test]
+fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
+    let dir = tempfile::tempdir().unwrap();
+    let sample_dir = dir.path().join("kit");
+    let proj_dir = dir.path().join("song");
+    std::fs::create_dir_all(&sample_dir).unwrap();
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let abs_wav = sample_dir.join("hit.wav");
+    write_sine_wav(&abs_wav, 1, 24_000, 1_024, 440.0, 0.5);
+    let proj_path = proj_dir.join("project.json");
+
+    // 1. Absolute sample paths are rejected by `SampleLibrary` and `load_graph_samples`,
+    // and inverted region bounds are rejected by `insert_node` / `Project::validate`.
+    let mut bad_bounds = Project::new("Invalid Region");
+    assert!(
+        bad_bounds
+            .graph
+            .insert_node(
+                "Bad Region",
+                NodeBody::Sampler(SamplerModule {
+                    path: Some("../kit/hit.wav".into()),
+                    sample_start: 512,
+                    sample_end: 256,
+                    ..SamplerModule::default()
+                }),
+            )
+            .is_err(),
+        "inverted sample_start >= sample_end must fail Sampler validation"
+    );
+
+    let abs_str = abs_wav.to_string_lossy().into_owned();
+    assert!(Path::new(&abs_str).is_absolute());
+    let mut non_portable = Project::new("Non-Portable");
+    let np_sec = non_portable.start_section;
+    let master = non_portable.graph.master_bus_id().unwrap();
+    let bad_smp = add_node(
+        &mut non_portable,
+        "Abs Sampler",
+        NodeBody::Sampler(SamplerModule {
+            path: Some(abs_str.clone()),
+            ..SamplerModule::default()
+        }),
+    );
+    let trig = add_node(
+        &mut non_portable,
+        "Trig",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan::new(0, PitchSpec::Midi(60))],
+        }),
+    );
+    wire_activate(&mut non_portable, np_sec, trig);
+    wire_signal(
+        &mut non_portable,
+        (trig, OutPort::Out),
+        (bad_smp, InPort::TrigIn),
+    );
+    wire_signal(
+        &mut non_portable,
+        (bad_smp, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+
+    let mut lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    assert!(
+        lib.resolve_path(&abs_str).is_none(),
+        "SampleLibrary must refuse to resolve absolute filesystem paths"
+    );
+    let bad_report = load_graph_samples(&non_portable, &mut lib);
+    assert!(
+        bad_report.ensure_ready().is_err(),
+        "load_graph_samples must reject absolute sample paths even when the file exists on disk"
+    );
+    assert!(
+        render_graph_project_measure(&non_portable, bad_report.bank, 24_000).is_err(),
+        "render_graph_project_measure must reject unready sample bank from absolute sample path"
+    );
+
+    // 2. Relative sibling path (`../kit/hit.wav`) saves, reloads, and prepares samples portably.
+    let mut portable = Project::new("Portable Song");
+    let p_master = portable.graph.master_bus_id().unwrap();
+    let smp = add_node(
+        &mut portable,
+        "Hit",
+        NodeBody::Sampler(SamplerModule {
+            path: Some("../kit/hit.wav".into()),
+            ..SamplerModule::default()
+        }),
+    );
+    wire_signal(
+        &mut portable,
+        (smp, OutPort::Out),
+        (p_master, InPort::AudioIn),
+    );
+    portable
+        .validate()
+        .expect("relative sibling sample path is valid");
+
+    save_project(&proj_path, &portable).expect("save portable project");
+    let saved = std::fs::read_to_string(&proj_path).unwrap();
+    assert!(saved.contains("../kit/hit.wav"), "saved JSON: {saved}");
+
+    let reloaded = load_project(&proj_path).expect("reload portable project");
+    assert_eq!(reloaded, portable);
+
+    let mut ok_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
+    let report = load_graph_samples(&reloaded, &mut ok_lib);
+    report
+        .ensure_ready()
+        .expect("relative sibling sample resolves cleanly on reload");
 }

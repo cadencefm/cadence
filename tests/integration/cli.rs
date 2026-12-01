@@ -1,1595 +1,462 @@
+//! End-to-end CLI integration tests for the `cadence` host binary:
+//! `--write-demo`, `--check`, `--render`, `--stems`, `--render-kit`, `--script`,
+//! `--key-script`, `--import-rbs`, and `.cadpkg` portable bundle round-trips.
+
 use crate::common;
-use cadence_app::{load_project, App};
-use cadence_core::material::{NodeBody, Project, TransformOp};
-use serde_json::{json, Value};
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::{Command, Output, Stdio},
+use cadence_app::{Action, App, CoreHostIo};
+use cadence_core::{
+    assets::load_graph_samples,
+    bundle::{export_bundle, load_bundle},
+    eval::compile_group_audition_score,
+    graph::{
+        load_preset, load_project, save_project, GroupScope, InPort, NodeBody, NoteSpan, NotesSpec,
+        OutPort, PitchSpec, Project, WirePayload, SUBGRAPH_PRESET_VERSION,
+    },
+    rack::{drum_midi, SamplerModule},
+    sampler::SampleLibrary,
 };
-use tempfile::tempdir;
+use cadence_engine::audio::RenderReport;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
 
-fn exported_demo() -> Project {
-    Project::demo()
-}
-fn save(project: &Project, path: &Path) {
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(path));
-    App::new_with_library(project.clone(), path.to_path_buf(), lib)
-        .unwrap()
-        .save_project(path)
-        .unwrap();
+fn cadence_bin() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
+    cmd.current_dir(common::repo_root());
+    cmd
 }
 
-fn cadence(directory: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    command.current_dir(directory).stdin(Stdio::null());
-    command
-}
-
-fn write_script(path: &Path, requests: &[Value]) {
-    let mut script = fs::File::create(path).unwrap();
-    for request in requests {
-        serde_json::to_writer(&mut script, request).unwrap();
-        writeln!(script).unwrap();
-    }
-}
-
-fn responses(output: &Output) -> Vec<Value> {
-    String::from_utf8(output.stdout.clone())
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
-
-fn assert_success(output: &Output) {
+fn assert_valid_wav(path: &Path) -> hound::WavSpec {
+    assert!(path.is_file(), "expected WAV file at {}", path.display());
+    let mut reader =
+        hound::WavReader::open(path).unwrap_or_else(|e| panic!("open WAV {}: {e}", path.display()));
+    let spec = reader.spec();
+    assert!(spec.channels >= 1 && spec.sample_rate >= 8_000);
+    let samples: Vec<i32> = reader.samples::<i32>().map(|s| s.unwrap()).collect();
     assert!(
-        output.status.success(),
-        "command failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        !samples.is_empty(),
+        "WAV {} has zero samples",
+        path.display()
     );
-}
-
-fn stdio(directory: &Path, input: Vec<u8>) -> Output {
-    let mut child = cadence(directory)
-        .args(["--stdio", "--silent"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    // Read responses while feeding large requests so neither pipe can deadlock.
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let output = child.wait_with_output().unwrap();
-    writer.join().unwrap().unwrap();
-    output
+    assert!(
+        samples.iter().any(|&s| s != 0),
+        "WAV {} rendered digital silence",
+        path.display()
+    );
+    spec
 }
 
 #[test]
-fn script_conflicts_and_invalid_edits_preserve_the_last_valid_revision() {
-    let directory = tempdir().unwrap();
-    let script = directory.path().join("requests.jsonl");
-    let saved = directory.path().join("recovered.json");
-    write_script(
-        &script,
-        &[
-            json!({"id":"tempo","expected_revision":0,"action":{"op":"edit","edit":{"op":"set_tempo","bpm":128.0}}}),
-            json!({"id":"stale","expected_revision":0,"action":{"op":"edit","edit":{"op":"set_tempo","bpm":100.0}}}),
-            json!({"id":"invalid","expected_revision":1,"action":{"op":"edit","edit":{"op":"set_bars","bars":0}}}),
-            json!({"id":"state","expected_revision":1,"action":{"op":"get_state"}}),
-            json!({"id":"save","expected_revision":1,"action":{"op":"save","path":saved}}),
-        ],
-    );
-    let output = cadence(directory.path())
-        .arg("--script")
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let lines = responses(&output);
-    assert_eq!(lines.len(), 5);
-    assert_eq!(lines[0]["revision"], 1);
-    assert_eq!(lines[1]["id"], "stale");
-    assert_eq!(lines[1]["ok"], false);
-    assert!(lines[1]["error"]
-        .as_str()
-        .unwrap()
-        .contains("Revision conflict"));
-    assert_eq!(lines[2]["id"], "invalid");
-    assert_eq!(lines[2]["ok"], false);
-    assert_eq!(lines[2]["revision"], 1);
-    assert_eq!(lines[3]["ok"], true);
-    assert_eq!(lines[3]["revision"], 1);
-    assert_eq!(lines[3]["active_bpm"], 128.0);
-    assert_eq!(lines[4]["ok"], true);
+fn write_demo_check_render_and_stems_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let demo_json = dir.path().join("demo.json");
+    let render_wav = dir.path().join("demo.wav");
+    let report_json = dir.path().join("report.json");
+    let stems_dir = dir.path().join("stems");
 
-    let mut expected = Project::demo();
-    expected.bpm = 128.0;
-    let mut saved_expected = exported_demo();
-    saved_expected.bpm = 128.0;
-    assert_eq!(load_project(&saved).unwrap(), saved_expected);
-    assert_eq!(
-        serde_json::from_value::<Project>(lines[3]["project"].clone()).unwrap(),
-        expected
-    );
-}
-
-#[test]
-fn script_save_load_and_output_round_trip_the_edited_score() {
-    let directory = tempdir().unwrap();
-    let original = directory.path().join("demo.json");
-    let checkpoint = directory.path().join("checkpoint.json");
-    let final_score = directory.path().join("final.json");
-    let script = directory.path().join("requests.jsonl");
-    let output = cadence(directory.path())
+    // 1. `--write-demo` emits a valid standalone `Project` JSON.
+    let out_demo = cadence_bin()
         .arg("--write-demo")
-        .arg(&original)
+        .arg(&demo_json)
         .output()
-        .unwrap();
-    assert_success(&output);
-    assert_eq!(load_project(&original).unwrap(), exported_demo());
-    write_script(
-        &script,
-        &[
-            json!({"action":{"op":"edit","edit":{"op":"set_tempo","bpm":132.0}}}),
-            json!({"action":{"op":"edit","edit":{"op":"rename_project","title":"Retained relationships"}}}),
-            json!({"action":{"op":"save","path":checkpoint}}),
-            json!({"action":{"op":"edit","edit":{"op":"set_tempo","bpm":99.0}}}),
-            json!({"action":{"op":"load","path":checkpoint}}),
-            json!({"expected_revision":4,"action":{"op":"get_state"}}),
-        ],
+        .expect("run --write-demo");
+    assert!(
+        out_demo.status.success(),
+        "--write-demo failed: {}",
+        String::from_utf8_lossy(&out_demo.stderr)
     );
-    let output = cadence(directory.path())
-        .arg("--project")
-        .arg(&original)
-        .arg("--script")
-        .arg(&script)
-        .arg("--output")
-        .arg(&final_score)
-        .output()
-        .unwrap();
-    assert_success(&output);
-    let lines = responses(&output);
-    assert_eq!(lines.len(), 6);
-    assert!(lines.iter().all(|line| line["ok"] == true));
-    assert_eq!(lines[5]["revision"], 4);
-    let mut expected = exported_demo();
-    expected.bpm = 132.0;
-    expected.title = "Retained relationships".into();
-    assert_eq!(load_project(&checkpoint).unwrap(), expected);
-    assert_eq!(load_project(&final_score).unwrap(), expected);
-    assert_eq!(load_project(&original).unwrap(), exported_demo());
-}
+    let project = load_project(&demo_json).expect("load written demo project");
+    project.validate().expect("written demo validates");
 
-#[test]
-fn stdio_play_and_pause_report_live_transport_without_changing_the_score() {
-    use std::{
-        io::{BufRead, BufReader},
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-    struct EngineProcess(std::process::Child);
-    impl Drop for EngineProcess {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let directory = tempdir().unwrap();
-    let mut child = EngineProcess(
-        cadence(directory.path())
-            .args(["--stdio", "--silent"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut input = child.0.stdin.take().unwrap();
-    let output = child.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(output).lines() {
-            let response: Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if tx.send(response).is_err() {
-                break;
-            }
-        }
-    });
-    let mut request = |action: Value| {
-        serde_json::to_writer(&mut input, &json!({"id":"transport-check","action":action}))
-            .unwrap();
-        writeln!(input).unwrap();
-        input.flush().unwrap();
-        let response = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("engine response deadline");
-        assert_eq!(response["id"], "transport-check");
-        assert_eq!(response["ok"], true);
-        assert_eq!(response["revision"], 0);
-        assert_eq!(
-            serde_json::from_value::<Project>(response["project"].clone()).unwrap(),
-            Project::demo()
-        );
-        response
-    };
-    for playing in [true, false] {
-        let accepted = request(json!({"op":"play","playing":playing}));
-        assert!(accepted.get("audio_error").is_none());
-        // Transport is ordered at the audio boundary. Acceptance may precede
-        // observation; wait for the actual snapshot rather than assuming an
-        // immediate write to the engine's playing flag.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            let response = request(json!({"op":"get_state"}));
-            if response["transport"]["playing"] == playing
-                && response["transport"]["pending"] == false
-            {
-                assert!(response["transport"]["absolute_step"].is_u64());
-                assert_eq!(response["transport"]["active_bpm"], Project::demo().bpm);
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "transport adoption deadline: {response}"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert_eq!(
-            request(json!({"op":"get_state"}))["transport"]["playing"],
-            playing
-        );
-    }
-    drop(input);
-    assert!(child.0.wait().unwrap().success());
-    reader.join().unwrap();
-}
-
-#[test]
-fn stdio_recovers_after_oversized_and_invalid_lines_and_accepts_eof() {
-    let directory = tempdir().unwrap();
-    let mut input =
-        serde_json::to_vec(&json!({"id":"at-limit","action":{"op":"get_state"}})).unwrap();
-    input.resize(65_536, b' ');
-    input.push(b'\n');
-    input.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
-    input.extend_from_slice(b"\n\xff\n \t\r\n");
-    input.extend_from_slice(
-        &serde_json::to_vec(&json!({"id":"after","action":{"op":"get_state"}})).unwrap(),
-    );
-    let output = stdio(directory.path(), input);
-    assert_eq!(output.status.code(), Some(1));
-    let lines = responses(&output);
-    assert_eq!(lines.len(), 4);
-    assert_eq!(lines[0]["id"], "at-limit");
-    assert_eq!(lines[0]["ok"], true);
-    assert_eq!(lines[1]["ok"], false);
-    assert_eq!(lines[1]["error"], "JSONL request exceeds 64 KiB");
-    assert_eq!(lines[2]["ok"], false);
-    assert_eq!(lines[3]["id"], "after");
-    assert_eq!(lines[3]["ok"], true);
-    assert_eq!(lines[3]["revision"], 0);
-    assert_eq!(lines[3]["transport"]["playing"], false);
-
-    // A final oversized line must still report its error without an LF terminator.
-    let output = stdio(directory.path(), vec![b' '; 65_537]);
-    assert_eq!(output.status.code(), Some(1));
-    let lines = responses(&output);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["error"], "JSONL request exceeds 64 KiB");
-}
-
-#[test]
-fn conflicting_modes_are_rejected_before_any_file_is_written() {
-    let directory = tempdir().unwrap();
-    let output = cadence(directory.path())
-        .args(["--write-demo", "ignored.json", "--check"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
-    assert!(!directory.path().join("ignored.json").exists());
-}
-
-#[test]
-fn key_scripts_build_real_material_and_reject_failed_expectations() {
-    let directory = tempdir().unwrap();
-    let script = directory.path().join("keys.jsonl");
-    let score = directory.path().join("score.json");
-    write_script(
-        &script,
-        &[
-            json!({
-                "label": "Create a 5-step motif via modal keys",
-                "keys": [{"text": "gpnnMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "instruments": 0}
-            }),
-            json!({
-                "label": "Add independent 64-step harmony and retained Follow transform",
-                "actions": [
-                    {
-                        "op": "create_node",
-                        "name": "Harmony",
-                        "body": {
-                            "type": "values",
-                            "unit": "degrees",
-                            "period": 64,
-                            "mode": "hold",
-                            "points": [
-                                {"step": 0, "value": 0.0},
-                                {"step": 24, "value": -2.0},
-                                {"step": 32, "value": 2.0},
-                                {"step": 56, "value": -1.0}
-                            ]
-                        }
-                    },
-                    {
-                        "op": "create_node",
-                        "name": "Moving",
-                        "body": {
-                            "type": "apply",
-                            "op": {"op": "follow"},
-                            "main": 1,
-                            "side": [2]
-                        }
-                    }
-                ],
-                "expect": {"nodes": 3}
-            }),
-            json!({
-                "label": "Create a synth instrument, lane, and placement on the song",
-                "actions": [
-                    {"op": "create_instrument", "name": "Lead", "sound": {"preset": "reese"}},
-                    {"op": "create_lane", "name": "Sequence", "instrument": 4},
-                    {"op": "place_node", "lane": 6, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}
-                ],
-                "expect": {"lanes": 1, "placements": 1, "ready": true}
-            }),
-        ],
-    );
-    let output = cadence(directory.path())
-        .arg("--empty")
-        .arg("--key-script")
-        .arg(&script)
-        .arg("--output")
-        .arg(&score)
-        .output()
-        .unwrap();
-    assert_success(&output);
-    let project = load_project(&score).unwrap();
-    assert_eq!(project.node_period(project.nodes[2].id).unwrap(), 320);
-    assert_eq!(project.instruments.len(), 1);
-    assert_eq!(project.lanes.len(), 1);
-    assert_eq!(project.compile().unwrap().bars() * 16, project.bars * 16);
-    write_script(
-        &script,
-        &[json!({
-            "keys": [{"text": "gpnnA"}, "Enter", "1", "Enter"],
-            "expect": {"nodes": 99}
-        })],
-    );
-    let output = cadence(directory.path())
-        .arg("--empty")
-        .arg("--key-script")
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected nodes=99"));
-}
-
-#[test]
-fn unknown_actions_and_fields_do_not_mutate_state() {
-    let directory = tempdir().unwrap();
-    let script = directory.path().join("invalid.jsonl");
-    write_script(
-        &script,
-        &[
-            json!({"action":{"op":"unknown_operation","track":0}}),
-            json!({"action":{"op":"create_lane","name":"Nope","unexpected":true}}),
-            json!({"action":{"op":"get_state"}}),
-        ],
-    );
-    let output = cadence(directory.path())
-        .arg("--empty")
-        .arg("--script")
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let lines = responses(&output);
-    assert_eq!(lines[0]["ok"], false);
-    assert_eq!(lines[1]["ok"], false);
-    assert_eq!(lines[2]["revision"], 0);
-    assert_eq!(lines[2]["project"]["lanes"], json!([]));
-}
-
-#[test]
-fn modal_journeys_replay_with_an_isolated_sample_catalog() {
-    let directory = tempdir().unwrap();
-    let catalog = directory.path().join("catalog");
-    common::write_sine_wav(&catalog.join("bass-tone.wav"), 1, 24_000, 4_800, 110.0, 0.7);
-    common::write_decay_wav(&catalog.join("pad-tone.wav"), 1, 24_000, 4_800, 330.0, 0.6);
-
-    let authoring_script = directory.path().join("authoring.keys.jsonl");
-    write_script(
-        &authoring_script,
-        &[
-            json!({
-                "label": "Configure song properties via modal overlay",
-                "keys": ["g", "P", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "j", "Enter", {"text": "136"}, "Enter", {"text": "jjjjjj"}, "Enter", "4", "Enter", "Esc"],
-                "expect": {"nodes": 0, "/title": "Modal Workshop", "/bpm": 136.0, "active_bpm": 136.0, "active_time_signature": "4/4", "/bars": 4}
-            }),
-            json!({
-                "label": "Create a 5-step Notes node and enter scale degrees",
-                "keys": [{"text": "gpnnMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "instruments": 0}
-            }),
-            json!({
-                "label": "Create a 64-step Degrees curve with breakpoints",
-                "keys": [{"text": "ndHarmony"}, "Enter", "6", "4", "Enter"],
-                "expect": {"nodes": 2, "/nodes/1/body/period": 64}
-            }),
-            json!({
-                "label": "Enter exact degree offsets across steps",
-                "keys": ["2", "4", "l", "Enter", "-", "2", "Enter", "8", "l", "Enter", "2", "Enter", "2", "4", "l", "Enter", "-", "1", "Enter"],
-                "expect": {"/nodes/1/body/points/1/step": 24, "/nodes/1/body/points/1/value": -2.0, "/nodes/1/body/points/3/step": 56}
-            }),
-            json!({
-                "label": "Point navigation does not create new breakpoints",
-                "keys": [{"text": "ggwjb"}],
-                "expect": {"nodes": 2, "/nodes/1/body/points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}
-            }),
-            json!({
-                "label": "Derive a retained Follow node reading Motif and Harmony",
-                "keys": [{"text": "dMoving"}, "Enter", "l", "Enter", "Enter"],
-                "expect": {"nodes": 3, "/nodes/2/body/type": "apply", "/nodes/2/body/op/op": "follow"}
-            }),
-            json!({
-                "label": "Create and shape a normalized Ramp Values curve",
-                "keys": [{"text": "nvSweep"}, "Enter", "1", "6", "Enter", "r", "Enter", "3", "0", "%", "Enter", "8", "l", "Enter", "8", "0", "%", "Enter"],
-                "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp", "/nodes/3/body/points/1/step": 8}
-            }),
-            json!({
-                "label": "Stage a Synth preset instrument and audition before commit",
-                "keys": [{"text": "niLead"}, "Enter", {"text": "s/pulse"}, "Tab", "A"],
-                "expect": {"instruments": 0, "draft_open": true}
-            }),
-            json!({
-                "label": "Commit Lead and its Audio channel together",
-                "keys": ["Enter", "Enter", "Enter"],
-                "expect": {"instruments": 1, "channels": 1, "draft_open": false}
-            }),
-            json!({
-                "label": "Create a lane naming Lead and place Moving across 4 bars",
-                "keys": [{"text": "nlLeadLane"}, "Enter", "Enter", "Enter", "Enter", {"text": "no/Moving"}, "Enter", "Enter", {"text": "/LeadLane"}, "Enter", "Enter", "1", "Enter", "4", "Enter", "s", "0", "Enter"],
-                "expect": {"lanes": 1, "placements": 1}
-            }),
-            json!({
-                "label": "Wrap placement in an inline Control transform driven by Sweep",
-                "action": {
-                    "op": "wrap",
-                    "site": {"placement": 8},
-                    "transform": {"op": "control", "target": "pan"},
-                    "side": [4]
-                },
-                "expect": {"nodes": 5, "ready": true, "/nodes/4/body/op/op": "control"}
-            }),
-            json!({
-                "label": "Adjust channel fader in vertical Mixer and audition playback",
-                "keys": [{"text": "gmgg"}, "e", "H", "H", "Esc", "Home", "Space"],
-                "expect": {"ready": true, "playing": true}
-            }),
-            json!({
-                "label": "Home stops playback while material remains editable",
-                "keys": ["Home"],
-                "expect": {"nodes": 5, "lanes": 1, "ready": true, "draft_open": false, "value_entry_open": false}
-            }),
-        ],
-    );
-
-    let sounds_script = directory.path().join("sounds.keys.jsonl");
-    write_script(
-        &sounds_script,
-        &[
-            json!({
-                "label": "Start a Sampler instrument draft and open Sample Browser",
-                "keys": [{"text": "niTexture"}, "Enter", "m", "b"],
-                "expect": {"instruments": 0}
-            }),
-            json!({
-                "label": "Search synthetic catalog and audition selected sample",
-                "keys": [{"text": "/bass-tone"}, "Tab", "A"],
-                "expect": {"instruments": 0}
-            }),
-            json!({
-                "label": "Commit Sampler instrument and its Audio channel",
-                "keys": ["Enter", "Enter", "Enter"],
-                "expect": {"instruments": 1, "channels": 1, "ready": true, "draft_open": false}
-            }),
-            json!({
-                "label": "Browse replacement sample and cancel without mutating instrument",
-                "keys": [{"text": "B/"}, "Ctrl+u", {"text": "pad-tone"}, "Tab", "A", "Esc", "Esc"],
-                "expect": {"instruments": 1, "ready": true}
-            }),
-            json!({
-                "label": "Create Notes, Lane, and Placement for the Sampler",
-                "keys": [{"text": "gpnnPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", {"text": "nlSequence"}, "Enter", "Enter", "Enter", "Enter", "n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"],
-                "expect": {"nodes": 1, "lanes": 1, "placements": 1, "ready": true}
-            }),
-            json!({
-                "label": "Toggle follow playback, suspend via navigation, then resume and stop",
-                "keys": [{"text": "gpggtf"}, "Space", "l", "t", "f", "Home"],
-                "expect": {"ready": true, "playing": false}
-            }),
-        ],
-    );
-
-    for (name, script) in [("authoring", &authoring_script), ("sounds", &sounds_script)] {
-        let output = directory.path().join(format!("{name}.json"));
-        let result = cadence(directory.path())
-            .args(["--empty", "--sample-roots-only", "--sample-dir"])
-            .arg(&catalog)
-            .arg("--key-script")
-            .arg(script)
-            .arg("--output")
-            .arg(&output)
-            .output()
-            .unwrap();
-        assert_success(&result);
-        let project = load_project(&output).unwrap();
-        assert_eq!(project.instruments.len(), 1);
-        assert_eq!(project.lanes.len(), 1);
-        assert_eq!(project.lanes[0].placements.len(), 1);
-        assert!(project.compile().is_ok());
-        let reopened = cadence(directory.path())
-            .arg("--project")
-            .arg(&output)
-            .args(["--sample-roots-only", "--sample-dir"])
-            .arg(&catalog)
-            .arg("--check")
-            .output()
-            .unwrap();
-        assert_success(&reopened);
-        let summary = &responses(&reopened)[0];
-        assert_eq!(summary["valid"], true);
-        assert_eq!(summary["ready"], true);
-        assert_eq!(summary["nodes"], project.nodes.len());
-        assert_eq!(summary["instruments"], 1);
-        assert_eq!(summary["lanes"], 1);
-        assert!(summary.get("patterns").is_none());
-        assert!(summary.get("parts").is_none());
-    }
-}
-
-#[test]
-fn empty_project_resolves_relative_samples_at_its_save_origin() {
-    let directory = tempdir().unwrap();
-    let samples = directory.path().join("samples");
-    common::write_decay_wav(&samples.join("local.wav"), 1, 24_000, 1_200, 880.0, 0.7);
-    let script = directory.path().join("relative.jsonl");
-    write_script(
-        &script,
-        &[json!({
-            "action": {
-                "op": "create_instrument",
-                "name": "Hat",
-                "sound": {"sampler": {"path": "./samples/local.wav"}}
-            },
-            "expect": {"ready": true}
-        })],
-    );
-    let result = cadence(directory.path())
-        .args(["--empty", "--sample-roots-only", "--key-script"])
-        .arg(&script)
+    // 2. `--check` validates graph invariants, score compilation, and sample readiness.
+    let out_check = cadence_bin()
+        .arg(&demo_json)
         .arg("--check")
         .output()
-        .unwrap();
-    assert_success(&result);
-    assert_eq!(responses(&result).last().unwrap()["ready"], true);
-}
-
-#[test]
-fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
-    let folder = tempdir().unwrap();
-    let source = folder.path().join("project.json");
-    save(&exported_demo(), &source);
-    let output = folder.path().join("inspected.json");
-
-    let perf_script = folder.path().join("performance.keys.jsonl");
-    write_script(
-        &perf_script,
-        &[
-            json!({
-                "label": "Open Arrange evaluated overview",
-                "keys": ["Home", "g", "a", "z", "o", "v", "o", "g", "g"],
-                "expect": {"nodes": 9, "lanes": 3, "placements": 4, "sections": 2, "instances": 2, "ducks": 1, "launchables": 4, "revision": 0}
-            }),
-            json!({
-                "label": "Select a scheduled note and inspect its provenance",
-                "keys": ["w", "Enter"],
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Follow the source input and return through provenance",
-                "keys": ["j", "s", "Esc", "Esc"],
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Switch to lane piano roll and open a local placement exception",
-                "keys": ["v", "r", "g", "e", "b", "Enter", "o", "e", ".", "Esc"],
-                "expect": {"revision": 1}
-            }),
-            json!({
-                "label": "Undo local exception to preserve the authored project",
-                "keys": ["u", "Esc", "Esc"],
-                "expect": {"revision": 2, "nodes": 9, "placements": 4}
-            }),
-            json!({
-                "label": "Follow playback across bars, suspend on nav, resume and stop",
-                "keys": ["t", "f", "t", "g", "4", "Enter", "Space"],
-                "expect": {"revision": 2, "playing": true}
-            }),
-            json!({
-                "label": "Suspend follow and return to Song start",
-                "keys": ["h", "t", "f", "Home"],
-                "expect": {"revision": 2, "ready": true, "playing": false}
-            }),
-        ],
+        .expect("run --check");
+    assert!(
+        out_check.status.success(),
+        "--check failed: {}",
+        String::from_utf8_lossy(&out_check.stderr)
     );
-
-    let result = cadence(folder.path())
-        .arg("--project")
-        .arg(&source)
-        .arg("--sample-roots-only")
-        .arg("--key-script")
-        .arg(&perf_script)
-        .arg("--output")
-        .arg(&output)
-        .arg("--check")
-        .output()
-        .unwrap();
-    assert_success(&result);
-    assert_eq!(
-        load_project(&source).unwrap(),
-        load_project(&output).unwrap()
-    );
-    assert_eq!(responses(&result).last().unwrap()["ready"], true);
-
-    let deck_script = folder.path().join("deck.keys.jsonl");
-    write_script(
-        &deck_script,
-        &[
-            json!({
-                "label": "Pin instrument beside node definition and play",
-                "actions": [
-                    {"op": "select_node", "node": 1},
-                    {"op": "select_instrument", "instrument": 1}
-                ],
-                "keys": ["z", "p", "g", "p", "Home", "Space"],
-                "expect": {"revision": 0, "dirty": false, "playing": true}
-            }),
-            json!({
-                "label": "Switch node while pinned instrument remains visible",
-                "action": {"op": "select_node", "node": 2},
-                "expect": {"revision": 0}
-            }),
-            json!({
-                "label": "Cursor navigation preserves node and pinned layout",
-                "action": {"op": "select_node", "node": 1},
-                "keys": [{"text": "Gggllhh"}],
-                "expect": {"revision": 0, "dirty": false}
-            }),
-            json!({
-                "label": "Close, restore, zoom, and stop cleanly",
-                "keys": ["g", "i", "z", "p", "Ctrl+w", "x", "g", "i", "z", "p", "Ctrl+w", "z", "Esc", "Home"],
-                "expect": {"revision": 0, "dirty": false, "playing": false}
-            }),
-        ],
-    );
-
-    let transport_script = folder.path().join("transport.keys.jsonl");
-    write_script(
-        &transport_script,
-        &[
-            json!({
-                "label": "Play from song bar three",
-                "keys": ["t", "g", "3", "Enter", "Space"],
-                "expect": {"revision": 0, "dirty": false, "playing": true}
-            }),
-            json!({
-                "label": "Inspect instrument and toggle output scope cleanly",
-                "action": {"op": "select_instrument", "instrument": 1},
-                "keys": ["g", "i", "g", "o", "g", "o", "Home"],
-                "expect": {"revision": 0, "dirty": false, "playing": false}
-            }),
-        ],
-    );
-
-    for script in [&deck_script, &transport_script] {
-        let replay = cadence(folder.path())
-            .arg("--project")
-            .arg(&source)
-            .arg("--sample-roots-only")
-            .arg("--key-script")
-            .arg(script)
-            .arg("--check")
-            .output()
-            .unwrap();
-        assert_success(&replay);
-        assert_eq!(responses(&replay).last().unwrap()["ready"], true);
-    }
-}
-
-#[test]
-fn stdio_idle_loop_lands_pending_launch_without_additional_stdin() {
-    use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-    struct EngineGuard(std::process::Child);
-    impl Drop for EngineGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let directory = tempdir().unwrap();
-    // Use a fast tempo (300 BPM -> 1 bar = 800 ms) so a pending bar-quantized launch
-    // lands rapidly while stdin is completely idle.
-    let mut child = EngineGuard(
-        cadence(directory.path())
-            .args(["--stdio", "--silent"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut input = child.0.stdin.take().unwrap();
-    let output = child.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(output).lines() {
-            let response: Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if tx.send(response).is_err() {
-                break;
-            }
-        }
-    });
-    let mut send = |action: Value| -> Value {
-        serde_json::to_writer(&mut input, &json!({"action": action})).unwrap();
-        writeln!(input).unwrap();
-        input.flush().unwrap();
-        let response = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("stdio response");
-        assert_eq!(response["ok"], true, "unexpected error: {response}");
-        response
-    };
-
-    send(json!({"op":"edit","edit":{"op":"set_tempo","bpm":300.0}}));
-    send(json!({"op":"play","playing":true}));
-    // Wait until playback has started (next_step > 0) so a bar-quantized launch is pending.
-    let start_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let state = send(json!({"op":"get_state"}));
-        if state["transport"]["playing"] == true
-            && state["transport"]["next_step"].as_u64().unwrap_or(0) >= 2
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < start_deadline,
-            "engine never started: {state}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let queued = send(json!({
-        "op": "launch",
-        "lane": 1,
-        "entry": {"node": 1, "phase": "song", "offset_steps": 0}
-    }));
-    assert_eq!(
-        queued["live"]["pending"].as_array().map(Vec::len),
-        Some(1),
-        "launch should be pending on the next bar: {queued}"
-    );
-
-    // Stay completely idle on stdin across the bar boundary at 300 BPM (remaining <=700 ms
-    // from step >= 2 to step 16) so the stdio idle tick loop lands the launch by itself.
-    std::thread::sleep(Duration::from_millis(850));
-
-    let after = send(json!({"op":"get_state"}));
-    assert_eq!(
-        after["live"]["pending"].as_array().map(Vec::len),
-        Some(0),
-        "idle stdio loop must have landed the pending launch: {after}"
-    );
-    assert_eq!(
-        after["live"]["active"].as_array().map(Vec::len),
-        Some(1),
-        "launched override must be active after idle wait: {after}"
-    );
-
-    drop(input);
-    assert!(child.0.wait().unwrap().success());
-    reader.join().unwrap();
-}
-
-#[cfg(feature = "rbs")]
-#[test]
-fn cli_imports_rebirth_rbs_checks_saves_and_renders_wav() {
-    let dir = tempdir().unwrap();
-    let rbs_path = dir.path().join("acid_fixture.rbs");
-    let json_path = dir.path().join("acid_fixture.json");
-    let wav_path = dir.path().join("acid_fixture.wav");
-
-    let rbs = crate::common::minimal_rbs_bytes("CLI Acid Test", 136_000);
-    fs::write(&rbs_path, &rbs).unwrap();
-
-    let output = cadence(dir.path())
-        .arg("--import-rbs")
-        .arg(&rbs_path)
-        .arg("--check")
-        .arg("--output")
-        .arg(&json_path)
-        .arg("--render")
-        .arg(&wav_path)
-        .args(["--bars", "2", "--sample-rate", "24000"])
-        .output()
-        .unwrap();
-    assert_success(&output);
-    let summary: Value = serde_json::from_str(
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
+    let summary: serde_json::Value =
+        serde_json::from_slice(&out_check.stdout).expect("parse --check JSON");
     assert_eq!(summary["valid"], true);
     assert_eq!(summary["ready"], true);
-    assert_eq!(summary["bars"], 2);
-    assert_eq!(summary["instruments"], 4);
-    assert!(summary["nodes"].as_u64().unwrap() > 0);
-    assert!(summary["lanes"].as_u64().unwrap() > 0);
-    assert!(summary.get("patterns").is_none());
-    assert!(summary.get("parts").is_none());
+    assert!(summary["nodes"].as_u64().unwrap_or(0) >= 10);
+    assert!(summary["wires"].as_u64().unwrap_or(0) >= 10);
+    assert!(summary["groups"].as_u64().unwrap_or(0) >= 2);
+    assert!(summary["bars"].as_u64().unwrap_or(0) >= 2);
 
-    // Converted JSON must reopen cleanly and rendered WAV must be non-empty audio.
-    let reopened = load_project(&json_path).unwrap();
-    assert_eq!(reopened.instruments.len(), 4);
-    let mut reader = hound::WavReader::open(&wav_path).unwrap();
-    let peak = reader
-        .samples::<i16>()
-        .map(|s| s.unwrap().unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    assert!(
-        peak > 1000,
-        "rendered RBS WAV must be clearly audible (peak={peak})"
-    );
-}
-
-#[test]
-fn cli_empty_honors_user_config_default_bpm_and_root_midi() {
-    use cadence_core::{config::UserConfig, material::Project};
-
-    let dir = tempdir().unwrap();
-    let cfg_home = dir.path().join("xdg");
-    let cfg_path = cfg_home.join("cadence").join("config.json");
-    let custom_cfg = UserConfig {
-        default_bpm: 118.0,
-        default_root_midi: 65, // F4
-        ..UserConfig::default()
-    };
-    custom_cfg.save_to(&cfg_path).unwrap();
-    let empty_proj = Project::empty_with_config(&custom_cfg);
-    assert_eq!(empty_proj.bpm, 118.0);
-    assert_eq!(empty_proj.root_midi, 65);
-
-    let out_json = dir.path().join("cli-empty.json");
-    let output = cadence(dir.path())
-        .env("XDG_CONFIG_HOME", &cfg_home)
-        .args(["--empty", "--check", "--output"])
-        .arg(&out_json)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "cadence --empty failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let loaded = load_project(&out_json).unwrap();
-    assert_eq!(loaded.bpm, 118.0);
-    assert_eq!(loaded.root_midi, 65);
-}
-
-#[test]
-fn cli_renders_take_stems_and_atomic_render_report() {
-    use cadence_core::mixer::LiveFlags;
-    use cadence_core::take::TakeJournal;
-
-    let dir = tempdir().unwrap();
-    let project = exported_demo();
-    let project_path = dir.path().join("song.json");
-    save(&project, &project_path);
-
-    // 1. `--render` + `--render-report` into a nested non-existent directory writes atomically.
-    let wav_path = dir.path().join("exports/mix.wav");
-    let report_path = dir.path().join("reports/nested/mix-report.json");
-    let render_out = cadence(dir.path())
-        .arg("--project")
-        .arg(&project_path)
+    // 3. `--render` + `--render-report` + `--bars 1` exports stereo WAV + telemetry JSON.
+    let out_render = cadence_bin()
+        .arg(&demo_json)
         .arg("--render")
-        .arg(&wav_path)
+        .arg(&render_wav)
         .arg("--render-report")
-        .arg(&report_path)
-        .args(["--bars", "1", "--sample-rate", "8000", "--check"])
+        .arg(&report_json)
+        .arg("--bars")
+        .arg("1")
+        .arg("--sample-rate")
+        .arg("24000")
         .output()
-        .unwrap();
-    assert_success(&render_out);
-    let check_summary: Value = serde_json::from_slice(&render_out.stdout).unwrap();
-    assert_eq!(check_summary["valid"], true);
-    let mut mix_wav = hound::WavReader::open(&wav_path).unwrap();
-    assert_eq!(mix_wav.spec().sample_rate, 8_000);
-    assert_eq!(mix_wav.spec().channels, 2);
-    assert_eq!(mix_wav.spec().bits_per_sample, 16);
-    assert!(mix_wav.samples::<i16>().any(|s| s.unwrap() != 0));
-    let report_raw = fs::read(&report_path).unwrap();
+        .expect("run --render");
     assert!(
-        report_raw.ends_with(b"\n"),
-        "atomic render report should end with newline"
+        out_render.status.success(),
+        "--render failed: {}",
+        String::from_utf8_lossy(&out_render.stderr)
     );
-    let report_json: Value = serde_json::from_slice(&report_raw).unwrap();
-    assert_eq!(report_json["bars"], 1);
-    assert_eq!(report_json["sample_rate"], 8_000);
-    assert!(report_json["frames"].as_u64().unwrap() > 0);
-    assert!(report_json["channels"].is_array());
+    let spec = assert_valid_wav(&render_wav);
+    assert_eq!(spec.channels, 2);
+    assert_eq!(spec.sample_rate, 24_000);
+    let report: RenderReport =
+        serde_json::from_slice(&std::fs::read(&report_json).unwrap()).expect("parse RenderReport");
+    assert_eq!(report.sample_rate, 24_000);
+    assert!(report.frames > 0 && report.channels.iter().all(|c| !c.clipped));
 
-    // 2. `--render --take` + `--render-report` renders a recorded take journal cleanly.
-    let take_path = dir.path().join("live.take.jsonl");
-    let seg = cadence_core::timeline::Segment::new(0, 0, None, project.end);
-    let mut journal = TakeJournal::open(
-        Some(take_path.clone()),
-        &project,
-        &LiveFlags::default(),
-        &[],
-        0,
-        Some(seg),
-    )
-    .unwrap();
-    journal.advance_to(16);
-    journal.record_flags(16, LiveFlags::default(), "mark");
-    journal.seal(32).unwrap().unwrap();
-
-    let take_wav = dir.path().join("exports/take.wav");
-    let take_report = dir.path().join("reports/take-report.json");
-    let take_out = cadence(dir.path())
-        .arg("--project")
-        .arg(&project_path)
-        .arg("--render")
-        .arg(&take_wav)
-        .arg("--take")
-        .arg(&take_path)
-        .args(["--take-tail-bars", "1", "--sample-rate", "8000"])
-        .arg("--render-report")
-        .arg(&take_report)
-        .output()
-        .unwrap();
-    assert_success(&take_out);
-    assert!(take_wav.is_file());
-    let take_report_json: Value = serde_json::from_slice(&fs::read(&take_report).unwrap()).unwrap();
-    assert_eq!(take_report_json["bars"], 3);
-    assert_eq!(take_report_json["sample_rate"], 8_000);
-    let mut take_reader = hound::WavReader::open(&take_wav).unwrap();
-    assert!(take_reader.samples::<i16>().any(|s| s.unwrap() != 0));
-
-    // 3. `--stems` exports `00-Master.wav` plus isolated per-channel stereo WAV stems.
-    let stems_dir = dir.path().join("stems-out");
-    let stems_out = cadence(dir.path())
-        .arg("--project")
-        .arg(&project_path)
+    // 4. `--stems` exports `00-Master.wav` plus isolated per-voice stem WAVs.
+    let out_stems = cadence_bin()
+        .arg(&demo_json)
         .arg("--stems")
         .arg(&stems_dir)
-        .args(["--bars", "1", "--sample-rate", "8000"])
+        .arg("--bars")
+        .arg("2")
+        .arg("--sample-rate")
+        .arg("24000")
         .output()
-        .unwrap();
-    assert_success(&stems_out);
-    let master_wav = stems_dir.join("00-Master.wav");
-    assert!(master_wav.is_file());
-    let wav_files: Vec<_> = fs::read_dir(&stems_dir)
+        .expect("run --stems");
+    assert!(
+        out_stems.status.success(),
+        "--stems failed: {}",
+        String::from_utf8_lossy(&out_stems.stderr)
+    );
+    assert_valid_wav(&stems_dir.join("00-Master.wav"));
+    let stem_wavs: Vec<_> = std::fs::read_dir(&stems_dir)
         .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("wav"))
         .collect();
     assert!(
-        wav_files.len() >= 2,
-        "expected Master plus at least one Audio channel stem, got {wav_files:?}"
+        stem_wavs.len() >= 3,
+        "expected Master + >= 2 voice stems, got {}",
+        stem_wavs.len()
     );
-    let mut master_reader = hound::WavReader::open(&master_wav).unwrap();
-    assert_eq!(master_reader.spec().channels, 2);
-    assert_eq!(master_reader.spec().sample_rate, 8_000);
-    assert!(master_reader.samples::<i16>().any(|s| s.unwrap() != 0));
 }
 
 #[test]
-fn cli_ctl_reports_clean_errors_for_missing_socket_and_conflicting_session_flags() {
-    let dir = tempdir().unwrap();
+fn render_kit_exports_valid_kit_subgraph_preset_and_voice_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let samples_out = dir.path().join("baked-samples");
+    let kit_preset_out = dir.path().join("presets").join("custom-kit.json");
+    let synth_preset_out = dir.path().join("presets").join("custom-kit-synth.json");
+    let voices_out = dir.path().join("voices");
+    let source_kit = common::presets_dir().join("kits/edm-kit-synth.json");
 
-    // Missing Unix socket path exits non-zero with a clean connection error.
-    let missing_sock = dir.path().join("missing.sock");
-    let missing = cadence(dir.path())
-        .args(["ctl", "--sock"])
-        .arg(&missing_sock)
-        .args(["state", "--compact"])
+    let out = cadence_bin()
+        .arg("--render-kit")
+        .arg(&source_kit)
+        .arg("--out-samples")
+        .arg(&samples_out)
+        .arg("--out-preset")
+        .arg(&kit_preset_out)
+        .arg("--out-synth-preset")
+        .arg(&synth_preset_out)
+        .arg("--out-voices-dir")
+        .arg(&voices_out)
+        .arg("--kit-name")
+        .arg("Custom Baked Kit")
+        .arg("--sample-rate")
+        .arg("24000")
         .output()
-        .unwrap();
-    assert!(!missing.status.success());
-    let stderr = String::from_utf8_lossy(&missing.stderr);
+        .expect("run --render-kit");
     assert!(
-        stderr.contains("Connecting to Cadence control socket")
-            || stderr.contains("only supported on Unix"),
-        "expected clean ctl socket error, got: {stderr}"
+        out.status.success(),
+        "--render-kit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 
-    // Combining top-level session flags with `cadence ctl` is rejected cleanly.
-    let conflict = cadence(dir.path())
-        .args(["--empty", "ctl", "--sock"])
-        .arg(&missing_sock)
-        .args(["state", "--compact"])
-        .output()
-        .unwrap();
-    assert!(!conflict.status.success());
-    let conflict_stderr = String::from_utf8_lossy(&conflict.stderr);
-    assert!(
-        conflict_stderr.contains("Top-level session flags cannot be combined"),
-        "expected conflict error, got: {conflict_stderr}"
-    );
-}
+    // Baked `GroupScope::Kit` SubgraphPreset validates, carries relative sample paths, and compiles audition!
+    let baked = load_preset(&kit_preset_out).expect("load baked kit SubgraphPreset");
+    assert_eq!(baked.version, SUBGRAPH_PRESET_VERSION);
+    assert_eq!(baked.name, "Custom Baked Kit");
+    baked.validate().expect("baked kit preset validates");
 
-#[test]
-fn cli_preserves_corrupt_user_config_and_warns_on_stderr() {
-    let dir = tempdir().unwrap();
-    let corrupt_cfg = dir.path().join("corrupt-config.json");
-    let raw_corrupt = b"{ not valid json !!! }";
-    fs::write(&corrupt_cfg, raw_corrupt).unwrap();
-
-    let out = cadence(dir.path())
-        .env("CADENCE_CONFIG_PATH", &corrupt_cfg)
-        .args(["--empty", "--check"])
-        .output()
-        .unwrap();
-    assert_success(&out);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("could not be loaded") && stderr.contains("without overwriting"),
-        "expected corrupt config warning on stderr, got: {stderr}"
-    );
-    assert_eq!(
-        fs::read(&corrupt_cfg).unwrap(),
-        raw_corrupt,
-        "corrupt config.json must remain untouched on disk"
-    );
-}
-
-#[test]
-fn script_builds_section_driven_song_with_conductor_context_and_shared_kit() {
-    let temp = tempdir().unwrap();
-    common::write_decay_wav(
-        &temp.path().join("samples/drum.wav"),
-        1,
-        24_000,
-        1_200,
-        180.0,
-        0.75,
-    );
-    let script = temp.path().join("build.jsonl");
-    let output = temp.path().join("song.json");
-    write_script(
-        &script,
-        &[
-            json!({"action": {"op": "set_title", "title": "Shared Context"}}),
-            json!({"action": {"op": "set_tempo", "bpm": 124.0}}),
-            json!({"action": {"op": "set_bars", "bars": 16}}),
-            json!({"action": {"op": "set_end_rule", "rule": "loop"}}),
-            // Node 1: Song harmony
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "SongHarmony",
-                    "body": {
-                        "type": "values",
-                        "unit": "degrees",
-                        "period": 64,
-                        "mode": "hold",
-                        "points": [
-                            {"step": 0, "value": 0.0},
-                            {"step": 32, "value": -2.0}
-                        ]
-                    }
-                }
-            }),
-            // Node 2: Chorus harmony
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "ChorusHarmony",
-                    "body": {
-                        "type": "values",
-                        "unit": "degrees",
-                        "period": 64,
-                        "mode": "hold",
-                        "points": [
-                            {"step": 0, "value": 2.0},
-                            {"step": 32, "value": 4.0}
-                        ]
-                    }
-                }
-            }),
-            json!({"action": {"op": "set_song_harmony", "node": 1}}),
-            json!({"action": {"op": "set_song_feel", "amount": 0.16}}),
-            // Node 3: Kick pattern (MIDI 36)
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "KickNotes",
-                    "body": {
-                        "type": "notes",
-                        "length_steps": 16,
-                        "events": [
-                            {"step": 0, "midi": 36, "velocity": 0.95},
-                            {"step": 8, "midi": 36, "velocity": 0.9}
-                        ]
-                    }
-                }
-            }),
-            // Node 4: Snare pattern (MIDI 38)
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "SnareNotes",
-                    "body": {
-                        "type": "notes",
-                        "length_steps": 16,
-                        "events": [
-                            {"step": 4, "midi": 38, "velocity": 0.85},
-                            {"step": 12, "midi": 38, "velocity": 0.85}
-                        ]
-                    }
-                }
-            }),
-            // Node 5: Hat pattern (MIDI 42)
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "HatNotes",
-                    "body": {
-                        "type": "notes",
-                        "length_steps": 16,
-                        "events": [
-                            {"step": 2, "midi": 42, "velocity": 0.6},
-                            {"step": 6, "midi": 42, "velocity": 0.6},
-                            {"step": 10, "midi": 42, "velocity": 0.6},
-                            {"step": 14, "midi": 42, "velocity": 0.6}
-                        ]
-                    }
-                }
-            }),
-            // Node 6: Melodic riff (scale degrees inheriting song/section harmony)
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "Riff",
-                    "body": {
-                        "type": "notes",
-                        "length_steps": 16,
-                        "events": [
-                            {"step": 0, "degree": 1, "velocity": 0.85},
-                            {"step": 6, "degree": 3, "velocity": 0.78},
-                            {"step": 10, "degree": 5, "velocity": 0.82}
-                        ]
-                    }
-                }
-            }),
-            // Shared Kit instrument (id 7, channel 8) with synthetic WAV + Synth (id 9, channel 10)
-            json!({"action": {"op": "create_instrument", "name": "Drums", "sound": {"template": "kit"}}}),
-            json!({"action": {"op": "zone_set_sample", "instrument": 7, "path": "./samples/drum.wav"}}),
-            json!({"action": {"op": "create_instrument", "name": "Synth", "sound": {"template": "synth"}}}),
-            // Three lanes sharing the Drums kit + one melodic lane (lanes 11..=14)
-            json!({"action": {"op": "create_lane", "name": "Kick", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Snare", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Hat", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Lead", "instrument": 9}}),
-            // Author bars 1..5 (Verse) and 5..9 (Chorus) on the song, then capture into Sections.
-            json!({"action": {"op": "place_node", "lane": 11, "node": 3, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 12, "node": 4, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 13, "node": 5, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 14, "node": 6, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 11, "node": 3, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 12, "node": 4, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 13, "node": 5, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 14, "node": 6, "start_step": 64, "length_steps": 64}}),
-            // Verse section (id 23, instance 24); capture allocates item IDs 25..=28.
-            json!({"action": {"op": "create_section", "name": "Verse", "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "capture_section", "section": 23, "at_step": 0}}),
-            // Chorus section (id 29, instance 30); capture allocates item IDs 31..=34.
-            json!({"action": {"op": "create_section", "name": "Chorus", "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "capture_section", "section": 29, "at_step": 64}}),
-            json!({"action": {"op": "set_section_key", "section": 29, "key": {"root_midi": 65, "scale": [0, 2, 4, 5, 7, 9, 11]}}}),
-            json!({"action": {"op": "set_section_harmony", "section": 29, "harmony": 2}}),
-            json!({"action": {"op": "set_section_tempo", "section": 29, "bpm": 132.0}}),
-            // Repeat Verse at bar 9 (step 128) and Chorus at bar 13 (step 192).
-            json!({"action": {"op": "place_section", "section": 23, "start_step": 128}}),
-            json!({"action": {"op": "place_section", "section": 29, "start_step": 192}}),
-        ],
-    );
-
-    let result = cadence(temp.path())
-        .args(["--empty", "--sample-roots-only", "--script"])
-        .arg(&script)
-        .args(["--check", "--output"])
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert_success(&result);
-    let check_summary = responses(&result).pop().unwrap();
-    assert_eq!(check_summary["valid"], true);
-    assert_eq!(check_summary["ready"], true);
-    assert_eq!(check_summary["nodes"], 6);
-    assert_eq!(check_summary["instruments"], 2);
-    assert_eq!(check_summary["lanes"], 4);
-    assert_eq!(check_summary["sections"], 2);
-    assert_eq!(check_summary["instances"], 4);
-    assert_eq!(check_summary["bars"], 16);
-    assert_eq!(check_summary["arrangement_steps"], 256);
-    assert!(check_summary.get("patterns").is_none());
-    assert!(check_summary.get("parts").is_none());
-
-    let built = load_project(&output).unwrap();
-    assert!(built.harmony.is_some() && built.feel.is_some());
-    let chorus = built.sections.iter().find(|s| s.name == "Chorus").unwrap();
-    assert!(chorus.conductor.key.is_some());
-    assert_eq!(chorus.conductor.harmony, Some(2));
-    assert_eq!(chorus.conductor.tempo, Some(132.0));
-
-    let kit = built.instruments.iter().find(|i| i.rack.is_kit()).unwrap();
-    assert_eq!(
-        built
-            .lanes
-            .iter()
-            .filter(|lane| built.lane_plays(lane, kit.id))
-            .count(),
-        3
-    );
-    assert!(built.nodes.iter().all(|n| !matches!(
-        n.body,
-        NodeBody::Apply {
-            op: TransformOp::Follow | TransformOp::Swing { .. },
-            ..
-        }
-    )));
-
-    // Verse and Chorus are each defined once and placed twice; sections own all the music.
-    assert_eq!(
-        built
-            .form()
-            .iter()
-            .map(|(instance, section)| (section.name.as_str(), instance.start_step / 16 + 1))
-            .collect::<Vec<_>>(),
-        [("Verse", 1), ("Chorus", 5), ("Verse", 9), ("Chorus", 13)]
-    );
-    assert!(built.lanes.iter().all(|lane| lane.placements.is_empty()));
-    assert!(built.sections.iter().all(|s| s.items.len() == 4));
-
-    // The second half of the song compiles note-for-note identically to the first half.
-    let score = built.compile().unwrap();
-    for step in 0..128u64 {
-        let notes = |at: u64| -> Vec<(u8, u8, u32)> {
-            score
-                .step_events(at)
-                .iter()
-                .map(|e| (e.inst_idx, e.midi, e.offset.to_bits()))
-                .collect()
-        };
-        assert_eq!(notes(step + 128), notes(step), "step {step}");
-    }
-
-    // Key-script cueing into Chorus reports Chorus's effective `active_bpm` alongside song `bpm`.
-    let tempo_script = temp.path().join("tempo-check.keys.jsonl");
-    write_script(
-        &tempo_script,
-        &[
-            json!({
-                "label": "Verse bar 1 runs at song BPM",
-                "action": {"op": "cue_bar", "bar": 1},
-                "expect": {"bpm": 124.0, "active_bpm": 124.0, "sections": 2, "instances": 4}
-            }),
-            json!({
-                "label": "Chorus bar 5 runs at section tempo override",
-                "action": {"op": "cue_bar", "bar": 5},
-                "expect": {"bpm": 124.0, "active_bpm": 132.0}
-            }),
-        ],
-    );
-    let tempo_out = cadence(temp.path())
-        .arg("--project")
-        .arg(&output)
-        .args(["--sample-roots-only", "--key-script"])
-        .arg(&tempo_script)
-        .output()
-        .unwrap();
-    assert_success(&tempo_out);
-}
-
-#[test]
-fn script_rebuilds_deterministically_and_matches_saved_document() {
-    let temp = tempdir().unwrap();
-    let script = temp.path().join("build.jsonl");
-    write_script(
-        &script,
-        &[
-            json!({"action": {"op": "set_title", "title": "Deterministic Sketch"}}),
-            json!({"action": {"op": "set_tempo", "bpm": 136.0}}),
-            json!({"action": {"op": "set_bars", "bars": 8}}),
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "Motif",
-                    "body": {
-                        "type": "notes",
-                        "length_steps": 5,
-                        "events": [
-                            {"step": 0, "degree": 1, "velocity": 0.8},
-                            {"step": 1, "degree": 3, "velocity": 0.78},
-                            {"step": 2, "degree": 5, "velocity": 0.82},
-                            {"step": 3, "degree": 8, "velocity": 0.85},
-                            {"step": 4, "degree": 7, "velocity": 0.76}
-                        ]
-                    }
-                }
-            }),
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "Contour",
-                    "body": {
-                        "type": "values",
-                        "unit": "degrees",
-                        "period": 32,
-                        "mode": "hold",
-                        "points": [
-                            {"step": 0, "value": 0.0},
-                            {"step": 16, "value": -2.0}
-                        ]
-                    }
-                }
-            }),
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "LeadLine",
-                    "body": {
-                        "type": "apply",
-                        "op": {"op": "follow"},
-                        "main": 1,
-                        "side": [2]
-                    }
-                }
-            }),
-            json!({
-                "action": {
-                    "op": "create_node",
-                    "name": "Sweep",
-                    "body": {
-                        "type": "values",
-                        "unit": "normalized",
-                        "period": 64,
-                        "mode": "ramp",
-                        "points": [
-                            {"step": 0, "value": 0.25},
-                            {"step": 32, "value": 0.85}
-                        ]
-                    }
-                }
-            }),
-            json!({"action": {"op": "create_instrument", "name": "Lead", "sound": {"template": "synth"}}}),
-            json!({"action": {"op": "create_lane", "name": "Lead", "instrument": 5}}),
-            json!({"action": {"op": "place_node", "lane": 7, "node": 3, "start_step": 0, "length_steps": 128}}),
-            json!({
-                "action": {
-                    "op": "add_modulation",
-                    "name": "Filter Sweep",
-                    "target": {"kind": "rack", "instrument": 5, "param": "cutoff"},
-                    "node": 4
-                }
-            }),
-        ],
-    );
-
-    let first = temp.path().join("first.json");
-    let second = temp.path().join("second.json");
-    for dest in [&first, &second] {
-        let result = cadence(temp.path())
-            .args(["--empty", "--sample-roots-only", "--script"])
-            .arg(&script)
-            .args(["--check", "--output"])
-            .arg(dest)
-            .output()
-            .unwrap();
-        assert_success(&result);
-    }
-
-    let rebuilt = load_project(&first).unwrap();
-    assert_eq!(rebuilt, load_project(&second).unwrap());
-
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&first));
-    let app = App::new_with_library(rebuilt.clone(), first, lib).unwrap();
-    let comparison = temp.path().join("resaved.json");
-    app.save_project(&comparison).unwrap();
-    assert_eq!(rebuilt, load_project(&comparison).unwrap());
-    assert!(!temp.path().join("samples").exists());
-}
-
-#[test]
-fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Node, Placement, ValuePoint, ValueUnit,
+    let mut proj = Project::new("Baked Kit Host");
+    let master = proj.graph.master_bus_id().unwrap();
+    let ins = proj.graph.insert_preset(&baked).unwrap();
+    let kit_gid = *ins.group_map.values().next().expect("kit group");
+    let grp = proj.graph.group(kit_gid).unwrap();
+    let GroupScope::Kit { zones } = &grp.scope else {
+        panic!("expected GroupScope::Kit on baked preset");
     };
-    use cadence_core::mixer::{Channel, ChannelKind};
-    use cadence_core::music::NoteEvent;
-    use cadence_core::params::ValueMode;
-    use cadence_core::rack::{FilterModule, ModuleKind, RackModule, RackPatch};
+    assert!(zones.len() >= 8, "expected >= 8 baked drum zones");
+    assert!(
+        zones.iter().any(
+            |z| matches!(z.low_midi, drum_midi::CH | drum_midi::OH) && z.choke_group == Some(1)
+        ),
+        "baked kit must preserve hat choke_group=Some(1)"
+    );
 
-    let dir = tempdir().unwrap();
+    for (&nid, n) in proj.graph.nodes().clone().iter() {
+        if let NodeBody::Sampler(smp) = &n.body {
+            let loc = smp.path.as_deref().expect("baked sampler path");
+            assert!(
+                !Path::new(loc).is_absolute(),
+                "baked kit sampler locator must be portable/relative: {loc}"
+            );
+        }
+        if matches!(n.body, NodeBody::Vca(_)) {
+            proj.graph
+                .connect_wire(
+                    (nid, OutPort::Out),
+                    (master, InPort::AudioIn),
+                    WirePayload::signal_default(),
+                )
+                .unwrap();
+        }
+    }
 
-    // 1. Clean demo project reports an empty `control_warnings` array and zero warnings on stderr.
-    let clean_path = dir.path().join("clean.json");
-    save(&exported_demo(), &clean_path);
-    let clean_out = cadence(dir.path())
-        .arg("--project")
-        .arg(&clean_path)
-        .args(["--sample-roots-only", "--check"])
+    let mut lib = SampleLibrary::from_roots(&[], Some(&kit_preset_out));
+    let sample_rep = load_graph_samples(&proj, &mut lib);
+    sample_rep
+        .ensure_ready()
+        .expect("baked WAV stems resolve relative to preset path");
+    assert!(compile_group_audition_score(&proj, kit_gid).is_ok());
+
+    // Live synth kit preset + per-voice modular presets also validate cleanly.
+    let synth_kit = load_preset(&synth_preset_out).expect("load synth kit preset");
+    synth_kit.validate().unwrap();
+    let voice_files: Vec<_> = std::fs::read_dir(&voices_out)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    assert!(voice_files.len() >= 8, "expected >= 8 per-voice presets");
+    for vf in &voice_files {
+        load_preset(vf).unwrap().validate().unwrap();
+    }
+}
+
+#[test]
+fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("batch.jsonl");
+    let scripted_out = dir.path().join("scripted.json");
+    let key_script_path = dir.path().join("keys.jsonl");
+    let key_out = dir.path().join("key_built.json");
+
+    // 1. `--script` applies JSONL `HostRequest` actions cleanly and saves `--output`.
+    let script_jsonl = concat!(
+        r#"{"id":1,"action":{"op":"set_title","title":"Scripted Graph"}}"#,
+        "\n",
+        r#"{"id":2,"action":{"op":"set_tempo","bpm":135.0}}"#,
+        "\n",
+        r#"{"id":3,"compact":true,"action":{"op":"get_state","compact":true}}"#,
+        "\n"
+    );
+    std::fs::write(&script_path, script_jsonl).unwrap();
+
+    let out_script = cadence_bin()
+        .arg("--empty")
+        .arg("--script")
+        .arg(&script_path)
+        .arg("--output")
+        .arg(&scripted_out)
         .output()
-        .unwrap();
-    assert_success(&clean_out);
-    let clean_summary: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
-    assert_eq!(clean_summary["valid"], true);
-    assert_eq!(clean_summary["control_warnings"], json!([]));
+        .expect("run --script");
     assert!(
-        !String::from_utf8_lossy(&clean_out.stderr).contains("cadence: warning:"),
-        "clean project should emit no stderr warnings, got: {}",
-        String::from_utf8_lossy(&clean_out.stderr)
+        out_script.status.success(),
+        "--script failed: {}",
+        String::from_utf8_lossy(&out_script.stderr)
     );
+    let scripted_proj = load_project(&scripted_out).unwrap();
+    assert_eq!(scripted_proj.meta.title, "Scripted Graph");
+    assert!((scripted_proj.meta.bpm - 135.0).abs() < 1e-6);
 
-    // 2. Project with both an unresolved and an ambiguous `TransformOp::Control` target
-    // stays `valid: true` (exit 0) while surfacing both diagnostics in JSON and stderr.
-    let mut proj = Project::empty();
-    proj.bars = 1;
-    proj.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    let mut rack = RackPatch::default_synth();
-    rack.panel_pins.clear();
-    let next_mod_id = rack.zones[0]
-        .modules
-        .iter()
-        .map(|m| m.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    rack.zones[0].modules.push(RackModule::new(
-        next_mod_id,
-        "Filter B",
-        ModuleKind::Filter(FilterModule::default()),
-    ));
-    proj.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "DualFilter".into(),
-        channel: 1,
-        rack,
-    });
-    proj.nodes.push(Node::named(
-        1,
-        "Riff",
-        NodeBody::Notes {
-            length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.85)],
-        },
-    ));
-    proj.nodes.push(Node::named(
-        2,
-        "Curve",
-        NodeBody::Values {
-            unit: ValueUnit::Normalized,
-            period: 4,
-            mode: ValueMode::Hold,
-            points: vec![ValuePoint {
-                step: 0,
-                value: 0.65,
-            }],
-        },
-    ));
-    proj.nodes.push(Node::named(
-        3,
-        "UnresolvedCtrl",
-        NodeBody::Apply {
-            op: TransformOp::Control {
-                target: "nonexistent_param".into(),
-            },
-            bypassed: false,
-            main: 1,
-            side: vec![2],
-        },
-    ));
-    proj.nodes.push(Node::named(
-        4,
-        "AmbiguousCtrl",
-        NodeBody::Apply {
-            op: TransformOp::Control {
-                target: "drive".into(),
-            },
-            bypassed: false,
-            main: 3,
-            side: vec![2],
-        },
-    ));
-    let mut lane = Lane::new(1, "LeadLane", 1);
-    lane.placements.push(Placement::new(10, 4, 0, 16));
-    proj.lanes.push(lane);
+    // 2. `--key-script` replays radial key chords + `expect` assertions.
+    // On an empty project centered on `Section 1` (Score domain), `a -> l -> n` attaches a `Notes` node East!
+    let key_jsonl = concat!(
+        r#"{"label":"Attach Notes East","keys":["a","l","n"],"expect":{"mode":"CLUSTER","dirty":true}}"#,
+        "\n",
+        r#"{"label":"Toggle Vamp via Transport radial","keys":["t","v"],"expect":{"vamp":true}}"#,
+        "\n"
+    );
+    std::fs::write(&key_script_path, key_jsonl).unwrap();
 
-    let warned_path = dir.path().join("warned.json");
-    save(&proj, &warned_path);
-    let warned_out = cadence(dir.path())
-        .arg("--project")
-        .arg(&warned_path)
-        .args(["--sample-roots-only", "--check"])
+    let out_keys = cadence_bin()
+        .arg("--empty")
+        .arg("--key-script")
+        .arg(&key_script_path)
+        .arg("--output")
+        .arg(&key_out)
         .output()
+        .expect("run --key-script");
+    assert!(
+        out_keys.status.success(),
+        "--key-script failed: {}",
+        String::from_utf8_lossy(&out_keys.stderr)
+    );
+    let key_proj = load_project(&key_out).unwrap();
+    assert!(
+        key_proj
+            .graph
+            .nodes()
+            .values()
+            .any(|n| matches!(n.body, NodeBody::Notes(_))),
+        "key-script chord `a l n` must attach a Notes node"
+    );
+
+    // 3. `.cadpkg` portable bundle round-trip (`export_bundle`, `Action::SaveBundle`, and CLI `<bundle.cadpkg> --check --render`).
+    let ext_wav_dir = dir.path().join("external_kit");
+    let src_proj_dir = dir.path().join("work");
+    std::fs::create_dir_all(&ext_wav_dir).unwrap();
+    std::fs::create_dir_all(&src_proj_dir).unwrap();
+    common::write_decay_wav(&ext_wav_dir.join("pluck.wav"), 1, 24_000, 4_800, 330.0, 0.7);
+
+    let mut bundle_src = Project::new("Portable Bundle");
+    let sec = bundle_src.start_section;
+    let master = bundle_src.graph.master_bus_id().unwrap();
+    let smp = common::add_node(
+        &mut bundle_src,
+        "Pluck",
+        NodeBody::Sampler(SamplerModule {
+            path: Some("../external_kit/pluck.wav".into()),
+            root_midi: 60,
+            one_shot: true,
+            ..SamplerModule::default()
+        }),
+    );
+    let pat = common::add_node(
+        &mut bundle_src,
+        "Hits",
+        NodeBody::Notes(NotesSpec {
+            length_steps: 16,
+            step_div: 4,
+            events: vec![NoteSpan::new(0, PitchSpec::Midi(60))],
+        }),
+    );
+    common::wire_activate(&mut bundle_src, sec, pat);
+    common::wire_signal(&mut bundle_src, (pat, OutPort::Out), (smp, InPort::TrigIn));
+    common::wire_signal(
+        &mut bundle_src,
+        (smp, OutPort::Out),
+        (master, InPort::AudioIn),
+    );
+
+    let src_proj_path = src_proj_dir.join("project.json");
+    save_project(&src_proj_path, &bundle_src).unwrap();
+
+    let lib = SampleLibrary::from_roots(&[], Some(&src_proj_path));
+    let bundle_path = dir.path().join("relocated").join("song.cadpkg");
+    let bundle_rep =
+        export_bundle(&bundle_src, &src_proj_dir, &lib, &bundle_path).expect("export_bundle");
+    assert_eq!(bundle_rep.samples_copied, 1);
+
+    // Delete original external sample directory to prove `.cadpkg` is 100% self-contained!
+    std::fs::remove_dir_all(&ext_wav_dir).unwrap();
+
+    let (loaded_bundle_proj, _) = load_bundle(&bundle_path).expect("load_bundle");
+    let bundled_smp_path = loaded_bundle_proj
+        .graph
+        .nodes()
+        .values()
+        .find_map(|n| match &n.body {
+            NodeBody::Sampler(s) => s.path.clone(),
+            _ => None,
+        })
         .unwrap();
-    assert_success(&warned_out);
-
-    let summary: Value = serde_json::from_slice(&warned_out.stdout).unwrap();
-    assert_eq!(summary["valid"], true);
-    assert_eq!(summary["ready"], true);
-    let warning_objs = summary["control_warnings"]
-        .as_array()
-        .expect("control_warnings array");
-    assert_eq!(
-        warning_objs.len(),
-        2,
-        "expected 2 warnings, got: {warning_objs:?}"
-    );
     assert!(
-        warning_objs.iter().any(|w| {
-            w["kind"] == "unresolved"
-                && w["target"] == "nonexistent_param"
-                && w["lane_id"] == 1
-                && w["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("does not match"))
-        }),
-        "expected structured unresolved control warning, got: {warning_objs:?}"
-    );
-    assert!(
-        warning_objs.iter().any(|w| {
-            w["kind"] == "ambiguous"
-                && w["target"] == "drive"
-                && w["matches"].as_array().is_some_and(|m| m.len() >= 2)
-                && w["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("ambiguous"))
-        }),
-        "expected structured ambiguous control warning, got: {warning_objs:?}"
+        bundled_smp_path
+            .trim_start_matches("./")
+            .starts_with("samples/"),
+        "expected bundle-local samples/ locator in .cadpkg, got {bundled_smp_path}"
     );
 
-    let stderr = String::from_utf8_lossy(&warned_out.stderr);
-    for w in warning_objs {
-        let msg = w["message"].as_str().expect("warning message string");
+    // Verify `Action::SaveBundle` on `App` as well, and verify CLI opens `.cadpkg` directly.
+    let mut app = App::from_project(loaded_bundle_proj, Arc::new(CoreHostIo));
+    app.doc
+        .set_project_path(Some(bundle_path.join("project.json")));
+    let second_bundle = dir.path().join("second.cadpkg");
+    app.apply(Action::SaveBundle {
+        dir: second_bundle.clone(),
+    })
+    .expect("Action::SaveBundle");
+
+    let bundle_wav = dir.path().join("bundle_render.wav");
+    let out_bundle = cadence_bin()
+        .arg(&second_bundle)
+        .arg("--check")
+        .arg("--render")
+        .arg(&bundle_wav)
+        .arg("--bars")
+        .arg("1")
+        .arg("--sample-rate")
+        .arg("24000")
+        .output()
+        .expect("CLI check + render .cadpkg");
+    assert!(
+        out_bundle.status.success(),
+        ".cadpkg CLI failed: {}",
+        String::from_utf8_lossy(&out_bundle.stderr)
+    );
+    assert_valid_wav(&bundle_wav);
+}
+
+#[test]
+fn import_rbs_cli_flag_and_positional_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let rbs_path = dir.path().join("acid_cli.rbs");
+    std::fs::write(&rbs_path, common::minimal_rbs_bytes("CLI Acid", 132_000)).unwrap();
+    let saved_json = dir.path().join("imported.json");
+    let rendered_wav = dir.path().join("imported.wav");
+
+    let out = cadence_bin()
+        .arg("--import-rbs")
+        .arg(&rbs_path)
+        .arg("--preset-dir")
+        .arg(common::presets_dir())
+        .arg("--check")
+        .arg("--output")
+        .arg(&saved_json)
+        .arg("--render")
+        .arg(&rendered_wav)
+        .arg("--bars")
+        .arg("1")
+        .arg("--sample-rate")
+        .arg("24000")
+        .output()
+        .expect("run --import-rbs");
+
+    #[cfg(feature = "rbs")]
+    {
         assert!(
-            stderr.contains(msg),
-            "expected stderr to include warning `{msg}`, got: {stderr}"
+            out.status.success(),
+            "--import-rbs failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let proj = load_project(&saved_json).expect("load --import-rbs output JSON");
+        assert_eq!(proj.meta.title, "CLI Acid");
+        assert_valid_wav(&rendered_wav);
+
+        // Positional `<song.rbs> --check` also imports seamlessly.
+        let pos_out = cadence_bin()
+            .arg(&rbs_path)
+            .arg("--check")
+            .output()
+            .expect("positional .rbs --check");
+        assert!(pos_out.status.success());
+    }
+
+    #[cfg(not(feature = "rbs"))]
+    {
+        assert!(
+            !out.status.success(),
+            "--import-rbs must fail cleanly when built without rbs feature"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("rbs"),
+            "expected actionable rbs message: {stderr}"
         );
     }
 }

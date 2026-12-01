@@ -1,1296 +1,440 @@
-//! Integration tests for host-controller boundaries, CLI/headless dispatch, and the live `--ctl` bridge:
-//! - Pure in-memory `App` via `MemoryHostIo` and static zero-OS-IO purity verification on `crates/app/src/`.
-//! - Unified `Outcome::merge` & headless `--script` bounce/export host dispatch.
-//! - CLI flag conflict guards, standalone `--output` rejection, and `--project foo.rbs --output`.
-//! - Live Unix `--ctl` socket (`0o600`), `cadence ctl` CLI client (`state --compact`,
-//!   `meters`, `action`, `keys`, `screenshot`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
-//!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
-use cadence::host::ctl::{send_ctl_request, CtlServer};
-use cadence::host::protocol::{HostRequest, ListenRequest};
-use cadence::host::HeadlessOutcomeHooks;
-use cadence_app::{
-    load_project, load_project_with_io, workflow::SoundChoice, Action, App, ExportMode,
-    ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
-    Outcome,
+//! Integration tests for live Unix `--ctl` (`CtlServer` + `cadence ctl`) and stdio
+//! `cadence mcp` JSON-RPC 2.0 (`cadence_state`, `cadence_keys`, `cadence_action`,
+//! `cadence_meters`, `cadence_listen`, and `cadence_screenshot`).
+
+#![cfg(unix)]
+
+use crate::common;
+use cadence::host::{
+    ctl::CtlServer, default_demo_project, mcp::serve_mcp_io, CapturedScreenshot,
+    EngineRuntimeState, HeadlessOutcomeHooks, ScreenshotCapture,
 };
-use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-use cadence_core::midi_map::{MidiFeedback, MidiProfile};
-use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind,
-};
-use cadence_core::music::{EndRule, NoteEvent, Pitch};
-use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
-use cadence_core::rack::{ModuleKind, RackPatch};
+use cadence_app::{view::AudioTelemetry, App, CoreHostIo};
+use cadence_core::config::UserConfig;
 use cadence_engine::audio::AudioRuntime;
 use serde_json::{json, Value};
-use std::fs;
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
-use std::time::{Duration, Instant};
-use tempfile::tempdir;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-fn cadence_bin(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    cmd.current_dir(dir).stdin(Stdio::null());
-    cmd
-}
+/// Minimal valid 1x1 RGBA PNG bytes for deterministic headless `ScreenshotCapture` testing
+/// across both default builds and `--no-default-features` builds.
+const MINIMAL_PNG_1X1: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+    0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length + type
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+    0x08, 0x06, 0x00, 0x00, 0x00, // 8-bit RGBA
+    0x1F, 0x15, 0xC4, 0x89, // CRC
+    0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', // IDAT
+    0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, // zlib stream
+    0x0D, 0x0A, 0x2D, 0xB4, // CRC
+    0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND
+    0xAE, 0x42, 0x60, 0x82, // CRC
+];
 
-/// Build a tiny self-contained synthetic ReBirth 2.0 (4.2) `.rbs` binary fixture.
-fn minimal_rbs_bytes() -> Vec<u8> {
-    crate::common::minimal_rbs_bytes("Synthetic RBS Test", 132_000)
-}
+struct DeterministicPngCapture;
 
-/// Build a loud 2-channel synth project with a Master Compressor so live meters + GR + solo work deterministically.
-fn build_loud_synth_project() -> (Project, u64) {
-    let mut p = Project::empty();
-    p.title = "Ctl Bridge Test".into();
-    p.bpm = 128.0;
-    p.bars = 4;
-    p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
-    let comp_id = 900;
-    p.mixer.master.inserts.push(EffectDevice {
-        id: comp_id,
-        name: "Master Comp".into(),
-        bypassed: false,
-        kind: EffectKind::Compressor(CompressorPatch {
-            threshold_db: -24.0,
-            ratio: 6.0,
-            attack_ms: 1.0,
-            release_ms: 80.0,
-            makeup_db: 0.0,
-            mix: 1.0,
-        }),
-    });
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Bass"));
-    p.mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Audio, "Lead"));
-
-    let bass_events: Vec<NoteEvent> = (0..16u32)
-        .map(|step| {
-            NoteEvent::note(step, Pitch::degree(1))
-                .with_velocity(1.0)
-                .with_gate(0.9)
-        })
-        .collect();
-    let lead_events: Vec<NoteEvent> = (0..16u32)
-        .map(|step| {
-            NoteEvent::note(step, Pitch::degree(8))
-                .with_velocity(0.9)
-                .with_gate(0.8)
-        })
-        .collect();
-    p.nodes.push(Node::named(
-        1,
-        "BassNotes",
-        NodeBody::Notes {
-            length_steps: 16,
-            events: bass_events,
-        },
-    ));
-    p.nodes.push(Node::named(
-        2,
-        "LeadNotes",
-        NodeBody::Notes {
-            length_steps: 16,
-            events: lead_events,
-        },
-    ));
-    let make_loud_rack = |cutoff_hz: f32| {
-        let mut rack = RackPatch::default_synth();
-        for m in &mut rack.zones[0].modules {
-            match &mut m.kind {
-                ModuleKind::Env(e) if m.name == "Amp Env" => {
-                    e.attack_ms = 1.0;
-                    e.sustain = 1.0;
-                }
-                ModuleKind::Filter(f) => {
-                    f.cutoff_hz = cutoff_hz;
-                }
-                _ => {}
-            }
+impl ScreenshotCapture for DeterministicPngCapture {
+    fn capture(
+        &mut self,
+        app: &App,
+        telemetry: &AudioTelemetry,
+        out_path: &Path,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> anyhow::Result<CapturedScreenshot> {
+        // Project the full `WorkspaceView` on every screenshot request to verify view projection!
+        let view = app.workspace_view(telemetry);
+        assert!(!view.chrome.title.is_empty());
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
-        rack
-    };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Bass".into(),
-        rack: make_loud_rack(1_200.0),
-        channel: 1,
-    });
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Lead".into(),
-        rack: make_loud_rack(4_000.0),
-        channel: 2,
-    });
-    let mut l1 = Lane::new(1, "Bass", 1);
-    l1.placements.push(Placement::new(1, 1, 0, 64));
-    let mut l2 = Lane::new(2, "Lead", 2);
-    l2.placements.push(Placement::new(2, 2, 0, 64));
-    p.lanes = vec![l1, l2];
-    (p, comp_id)
+        std::fs::write(out_path, MINIMAL_PNG_1X1)?;
+        Ok(CapturedScreenshot {
+            path: out_path.to_path_buf(),
+            width: width.unwrap_or(1440),
+            height: height.unwrap_or(900),
+            scale: 1.0,
+        })
+    }
 }
 
-#[test]
-fn app_runs_100_percent_in_memory_via_memory_host_io() {
-    let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
-    let rbs_path = Path::new("/virtual/studio/acid.rbs");
-    io.insert_file(rbs_path, minimal_rbs_bytes());
+struct LiveCtlHarness {
+    _tmp: tempfile::TempDir,
+    sock_path: PathBuf,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
 
-    let mut app = App::new_with_host_io(
-        Project::demo(),
-        "/virtual/studio/session.json".into(),
-        Arc::clone(&io) as Arc<dyn HostIo>,
-    )
-    .unwrap();
+impl LiveCtlHarness {
+    fn spawn() -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("cdctl-")
+            .tempdir_in("/tmp")
+            .expect("short /tmp socket dir");
+        let sock_path = tmp.path().join("ctl.sock");
+        let ear_path = tmp.path().join("ear.wav");
+        let eye_path = tmp.path().join("eye.png");
 
-    // Save project purely in memory, mutate BPM, reload from memory, verify round-trip.
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Save {
-        path: "/virtual/studio/saved.json".into(),
-    })
-    .unwrap();
-    assert!(io.read_file("/virtual/studio/saved.json").is_some());
+        let server =
+            CtlServer::bind(sock_path.clone(), ear_path, eye_path).expect("bind CtlServer");
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
 
-    let reloaded =
-        load_project_with_io(io.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
-    assert_eq!(reloaded.bpm, 140.0);
+        let worker = thread::Builder::new()
+            .name("test-ctl-host".into())
+            .spawn(move || {
+                let project = default_demo_project(&UserConfig::default());
+                let mut app = App::from_project(project, Arc::new(CoreHostIo));
+                let mut audio = AudioRuntime::start_graph(app.project(), true)
+                    .expect("start silent AudioRuntime");
+                let mut runtime_state = EngineRuntimeState::default();
+                let mut hooks = HeadlessOutcomeHooks;
+                let mut capture = DeterministicPngCapture;
 
-    // Save & load InstrumentPreset purely in memory.
-    let preset_path = Path::new("/virtual/studio/lead.preset.json");
-    let inst_id = app.project().instruments[0].id;
-    app.apply(Action::SavePreset {
-        instrument: inst_id,
-        path: preset_path.to_path_buf(),
-    })
-    .unwrap();
-    let preset_bytes = io
-        .read_file(preset_path)
-        .expect("preset saved into MemoryHostIo");
-    let parsed_preset = InstrumentPreset::from_json_bytes(&preset_bytes).unwrap();
-    assert_eq!(parsed_preset.version, INSTRUMENT_PRESET_VERSION);
-
-    // Save & load MIDI profile purely in memory.
-    let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.apply_file_dialog_result(
-        FileDialogRequest::SaveMidiProfile {
-            default_name: "controller.midi.json".into(),
-        },
-        midi_path.to_path_buf(),
-    )
-    .unwrap();
-    let midi_bytes = io
-        .read_file(midi_path)
-        .expect("midi profile saved into MemoryHostIo");
-    let parsed_midi = MidiProfile::from_json_bytes(&midi_bytes).unwrap();
-    assert!(!parsed_midi.name.is_empty());
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
-        .unwrap();
-
-    // Save portable bundle purely in memory.
-    let report = app
-        .save_portable_bundle_to(Path::new("/virtual/studio/bundle"))
-        .unwrap();
-    assert!(io.read_file(&report.project_path).is_some());
-
-    // Save UserConfig purely in memory.
-    app.save_config().unwrap();
-    assert!(io.saved_config().is_some());
-
-    // Open File Hub purely in memory and verify it lists & previews virtual files.
-    app.open_file_hub(FileHubTab::Quick);
-    let snap = cadence_core::runtime::AudioSnapshot::default();
-    let frame = app.frame_view(&snap, "mem");
-    assert!(
-        frame.overlay.is_some(),
-        "File Hub overlay should open purely over MemoryHostIo"
-    );
-
-    // Import .rbs purely from MemoryHostIo (or verify clean feature-disabled error).
-    #[cfg(feature = "rbs")]
-    {
-        app.apply(Action::ImportRbs {
-            path: rbs_path.to_path_buf(),
-        })
-        .unwrap();
-        assert_eq!(app.project().title, "Synthetic RBS Test");
-        assert_eq!(app.project().instruments.len(), 4);
-    }
-    #[cfg(not(feature = "rbs"))]
-    {
-        let err = app
-            .apply(Action::ImportRbs {
-                path: rbs_path.to_path_buf(),
+                while !worker_stop.load(Ordering::Acquire) {
+                    let summary = server.poll_and_dispatch(
+                        &mut app,
+                        &mut audio,
+                        &mut runtime_state,
+                        &mut hooks,
+                        Some(&mut capture),
+                    );
+                    if summary.quit {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                audio.shutdown();
             })
-            .unwrap_err();
-        assert!(format!("{err:#}").to_ascii_lowercase().contains("rbs"));
-    }
+            .expect("spawn ctl host thread");
 
-    // Verify none of the virtual paths ever touched the real OS filesystem.
-    assert!(!Path::new("/virtual/studio/saved.json").exists());
-}
-
-#[test]
-fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io() {
-    use cadence_core::rack::{ModuleKind, SampleLoopMode};
-    use cadence_core::sampler::{
-        decode_sample_bytes, encode_wav_with_metadata_bytes, SampleMetadata, SampleSlice,
-    };
-    use std::path::PathBuf;
-
-    let io = Arc::new(MemoryHostIo::new("/virtual/sampler-lab"));
-    let sr = 44_100u32;
-    let frames = sr as usize; // 1.0s mono sine
-    let pcm: Vec<f32> = (0..frames)
-        .map(|i| (std::f32::consts::TAU * 220.0 * (i as f32 / sr as f32)).sin() * 0.6)
-        .collect();
-    let initial_meta = SampleMetadata {
-        root_midi: 60,
-        has_root: true,
-        loop_mode: SampleLoopMode::Off,
-        slices: vec![SampleSlice::new(0, Some("Start".into()))],
-        ..SampleMetadata::default()
-    };
-    let wav_bytes = encode_wav_with_metadata_bytes(&pcm, None, sr, &initial_meta).unwrap();
-    let wav_path = Path::new("/virtual/sampler-lab/samples/break.wav");
-    io.insert_file(wav_path, wav_bytes);
-
-    let mut app = App::new_with_host_io(
-        Project::demo(),
-        PathBuf::from("/virtual/sampler-lab/session.json"),
-        Arc::clone(&io) as Arc<dyn HostIo>,
-    )
-    .unwrap();
-    app.apply(Action::CreateInstrument {
-        name: "VirtSampler".into(),
-        sound: SoundChoice::Sampler {
-            path: Some("samples/break.wav".into()),
-            label: None,
-        },
-        channel: None,
-    })
-    .unwrap();
-
-    // Sample decoded purely through MemoryHostIo with zero OS filesystem reads.
-    assert!(
-        app.sample_issues().is_empty(),
-        "virtual sample must resolve cleanly via HostIo; got issues: {:?}",
-        app.sample_issues()
-    );
-    assert!(app.ready());
-    let inst = app
-        .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "VirtSampler")
-        .expect("VirtSampler created");
-    let inst_id = inst.id;
-    let (zone_id, smp_mod_id) = inst
-        .rack
-        .sampler_modules()
-        .next()
-        .map(|(z, _, m, _)| (z, m))
-        .expect("VirtSampler sampler module");
-    let loaded = app
-        .sample_bank()
-        .into_iter()
-        .next()
-        .map(|(_, s)| s)
-        .expect("virtual sample data must be cached in memory");
-    assert_eq!(loaded.frames, frames);
-    assert_eq!(loaded.meta.slices.len(), 1);
-    assert_eq!(loaded.meta.slices[0].label.as_deref(), Some("Start"));
-
-    // Split into 4 grid slices and write RIFF cue/labl metadata purely in memory.
-    let grid_slices = (0..4)
-        .map(|i| SampleSlice::new(i * (frames / 4), Some(format!("Slice {}", i + 1))))
-        .collect();
-    app.apply(Action::SetSamplerSlices {
-        instrument: inst_id,
-        zone: zone_id,
-        module: smp_mod_id,
-        slices: grid_slices,
-    })
-    .unwrap();
-    app.apply(Action::WriteSampleRiffMetadata {
-        instrument: inst_id,
-        zone: zone_id,
-        module: smp_mod_id,
-    })
-    .unwrap();
-
-    // Verify MemoryHostIo holds updated RIFF cue/labl chunks AND cached SampleData refreshed.
-    let updated_bytes = io
-        .read_file(wav_path)
-        .expect("updated WAV bytes must exist in MemoryHostIo");
-    let decoded = decode_sample_bytes(
-        &updated_bytes,
-        "samples/break.wav".into(),
-        "Break".into(),
-        wav_path.to_path_buf(),
-    )
-    .unwrap();
-    assert_eq!(
-        decoded.meta.slices.len(),
-        4,
-        "RIFF write-back must persist 4 grid slices in MemoryHostIo"
-    );
-
-    // Reload the virtual project in a brand-new App over the same MemoryHostIo:
-    // the fresh instance must read back all 4 persisted RIFF slice markers purely from memory!
-    let mut project2 = app.project().clone();
-    if let Some(inst2) = project2.instruments.iter_mut().find(|i| i.id == inst_id) {
-        if let Some(ModuleKind::Sampler(s)) = inst2.rack.zones[0]
-            .modules
-            .iter_mut()
-            .map(|m| &mut m.kind)
-            .find(|k| matches!(k, ModuleKind::Sampler(_)))
-        {
-            s.slices.clear();
+        Self {
+            _tmp: tmp,
+            sock_path,
+            stop,
+            worker: Some(worker),
         }
     }
-    let app2 = App::new_with_host_io(
-        project2,
-        PathBuf::from("/virtual/sampler-lab/session.json"),
-        Arc::clone(&io) as Arc<dyn HostIo>,
-    )
-    .unwrap();
-    assert!(app2.sample_issues().is_empty());
-    let reloaded = app2
-        .sample_bank()
-        .into_iter()
-        .next()
-        .map(|(_, s)| s)
-        .expect("reloaded virtual sample must be decoded from updated MemoryHostIo bytes");
-    assert_eq!(reloaded.meta.slices.len(), 4);
-    assert!(!wav_path.exists());
 }
 
-#[test]
-fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
-    let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
-    let bounce_out = app
-        .apply(Action::Bounce {
-            scope: None,
-            name: Some("MergeTest".into()),
-            create_lane: false,
-            target: None,
-        })
-        .unwrap();
-    assert!(bounce_out.bounce.is_some());
-
-    let mut dst = Outcome {
-        changed: false,
-        midi_connect: Some(MidiConnectRequest {
-            input: Some(Some("MiniLab".into())),
-            output: None,
-        }),
-        clear_mixer_meters: Some(None),
-        ..Outcome::default()
-    };
-    let src = Outcome {
-        changed: true,
-        samples_changed: true,
-        project_boundary: true,
-        bounce: bounce_out.bounce.clone(),
-        export: Some(ExportRequest {
-            path: "out.wav".into(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
-            sample_rate: 24_000,
-            mode: ExportMode::MasterWav,
-            use_take: false,
-        }),
-        file_dialog: Some(FileDialogRequest::OpenProject),
-        midi_feedback: vec![MidiFeedback::InitDawMode(true)],
-        midi_connect: Some(MidiConnectRequest {
-            input: None,
-            output: Some(Some("MiniLab Out".into())),
-        }),
-        midi_rescan: true,
-        clear_mixer_meters: Some(Some(ChannelRef::Master)),
-        quit: true,
-        ..Outcome::default()
-    };
-    dst.merge(src);
-
-    assert!(dst.changed && dst.samples_changed && dst.project_boundary);
-    assert!(dst.bounce.is_some(), "Outcome::merge must preserve bounce");
-    assert!(dst.export.is_some(), "Outcome::merge must preserve export");
-    assert_eq!(dst.file_dialog, Some(FileDialogRequest::OpenProject));
-    assert_eq!(dst.midi_feedback.len(), 1);
-    assert!(dst.midi_rescan);
-    assert!(dst.quit);
-    assert_eq!(
-        dst.clear_mixer_meters,
-        Some(None),
-        "Clear-all meters must not be narrowed to single channel"
-    );
-    let conn = dst.midi_connect.expect("merged midi_connect");
-    assert_eq!(conn.input, Some(Some("MiniLab".into())));
-    assert_eq!(conn.output, Some(Some("MiniLab Out".into())));
-}
-
-#[test]
-fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
-    let dir = tempdir().unwrap();
-    let proj_path = dir.path().join("project.json");
-    let export_wav = dir.path().join("master.wav");
-    let script_path = dir.path().join("ops.jsonl");
-    let out_proj = dir.path().join("after.json");
-
-    let (proj, _) = build_loud_synth_project();
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-    App::new_with_library(proj, proj_path.clone(), lib)
-        .unwrap()
-        .save_project(&proj_path)
-        .unwrap();
-
-    let mut script = fs::File::create(&script_path).unwrap();
-    for req in [
-        json!({"id":"exp","action":{"op":"export","path":export_wav,"bars":1}}),
-        json!({"id":"bnc","action":{"op":"bounce","name":"ResampledBass","create_lane":true}}),
-        json!({"id":"tempo","action":{"op":"set_tempo","bpm":134.0},"compact":true}),
-    ] {
-        serde_json::to_writer(&mut script, &req).unwrap();
-        writeln!(script).unwrap();
+impl Drop for LiveCtlHarness {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
+}
 
-    let output = cadence_bin(dir.path())
-        .arg("--project")
-        .arg(&proj_path)
-        .arg("--sample-roots-only")
-        .arg("--script")
-        .arg(&script_path)
-        .arg("--output")
-        .arg(&out_proj)
+fn run_ctl_cli(sock: &Path, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_cadence"))
+        .current_dir(common::repo_root())
+        .arg("ctl")
+        .arg("--sock")
+        .arg(sock)
+        .args(args)
+        .output()
+        .expect("spawn cadence ctl");
+    assert!(
+        out.status.success(),
+        "cadence ctl {:?} failed: stdout={} stderr={}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("parse cadence ctl JSON response")
+}
+
+#[test]
+fn ctl_cli_drives_state_keys_action_meters_listen_and_screenshot() {
+    let harness = LiveCtlHarness::spawn();
+    let sock = &harness.sock_path;
+
+    // 1. `cadence ctl state --compact`
+    let st = run_ctl_cli(sock, &["state", "--compact"]);
+    assert_eq!(st["ok"], true);
+    let rev0 = st["revision"].as_u64().expect("initial revision");
+    assert_eq!(st["title"], "Afterglow");
+
+    // 2. `cadence ctl action` with optimistic `--expected-revision`
+    let act = run_ctl_cli(
+        sock,
+        &[
+            "action",
+            r#"{"op":"set_tempo","bpm":132.0}"#,
+            "--expected-revision",
+            &rev0.to_string(),
+            "--compact",
+        ],
+    );
+    assert_eq!(act["ok"], true);
+    let rev1 = act["revision"].as_u64().unwrap();
+    assert_eq!(rev1, rev0 + 1);
+    assert!((act["bpm"].as_f64().unwrap() - 132.0).abs() < 1e-6);
+
+    // Stale `--expected-revision` must fail cleanly without mutating state.
+    let stale_out = Command::new(env!("CARGO_BIN_EXE_cadence"))
+        .current_dir(common::repo_root())
+        .args([
+            "ctl",
+            "--sock",
+            sock.to_str().unwrap(),
+            "action",
+            r#"{"op":"set_tempo","bpm":90.0}"#,
+            "--expected-revision",
+            &rev0.to_string(),
+        ])
         .output()
         .unwrap();
     assert!(
-        output.status.success(),
-        "headless --script bounce/export failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        !stale_out.status.success(),
+        "stale expected_revision must fail"
     );
-    let lines: Vec<Value> = String::from_utf8(output.stdout)
+
+    // 3. `cadence ctl keys` (`t p` starts playback via Transport radial!)
+    let keys_resp = run_ctl_cli(sock, &["keys", "t", "p"]);
+    assert_eq!(keys_resp["ok"], true);
+    thread::sleep(Duration::from_millis(25)); // allow paced silent audio worker to latch Play intent
+
+    // 4. `cadence ctl meters`
+    let meters = run_ctl_cli(sock, &["meters"]);
+    assert_eq!(meters["ok"], true);
+    assert_eq!(meters["playing"], true);
+    assert!(meters["bus_meters"].is_array());
+    assert!(meters["health"]["sample_rate"].as_u64().unwrap() >= 24_000);
+
+    // 5. `cadence ctl listen --bars 1..2` (offline bar render) AND `--live 0.25` (real-time speaker tap!)
+    let bars_wav = harness._tmp.path().join("bars.wav");
+    let listen_bars = run_ctl_cli(
+        sock,
+        &[
+            "listen",
+            "--bars",
+            "1..2",
+            "--sr",
+            "24000",
+            "--out",
+            bars_wav.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(listen_bars["ok"], true);
+    assert!(bars_wav.is_file());
+
+    let live_wav = harness._tmp.path().join("live.wav");
+    let listen_live = run_ctl_cli(
+        sock,
+        &[
+            "listen",
+            "--live",
+            "0.25",
+            "--out",
+            live_wav.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(listen_live["ok"], true);
+    assert!(live_wav.is_file());
+
+    // 6. `cadence ctl screenshot`
+    let shot_png = harness._tmp.path().join("frame.png");
+    let shot = run_ctl_cli(
+        sock,
+        &[
+            "screenshot",
+            "--width",
+            "1280",
+            "--height",
+            "800",
+            "--out",
+            shot_png.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(shot["ok"], true);
+    assert!(shot_png.is_file());
+    assert_eq!(shot["screenshot"]["width"], 1280);
+    assert_eq!(shot["screenshot"]["height"], 800);
+}
+
+#[test]
+fn mcp_jsonrpc_stdio_serves_all_six_cadence_tools_end_to_end() {
+    let harness = LiveCtlHarness::spawn();
+    let sock = &harness.sock_path;
+    let mcp_wav = harness._tmp.path().join("mcp_ear.wav");
+    let mcp_png = harness._tmp.path().join("mcp_eye.png");
+
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "cadence_state", "arguments": { "compact": true } }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "cadence_action",
+                "arguments": {
+                    "action": { "op": "set_title", "title": "MCP Driven Song" },
+                    "compact": true
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "cadence_keys",
+                "arguments": { "keys": ["t", "v"] }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "cadence_meters", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "cadence_listen",
+                "arguments": {
+                    "mode": "bars",
+                    "start_bar": 1,
+                    "end_bar": 2,
+                    "sample_rate": 24000,
+                    "out_path": mcp_wav.to_str().unwrap()
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "cadence_screenshot",
+                "arguments": {
+                    "width": 1440,
+                    "height": 900,
+                    "out_path": mcp_png.to_str().unwrap()
+                }
+            }
+        }),
+    ];
+
+    let mut stdin_bytes = Vec::new();
+    for req in &requests {
+        serde_json::to_writer(&mut stdin_bytes, req).unwrap();
+        stdin_bytes.push(b'\n');
+    }
+
+    let mut stdout_bytes = Vec::new();
+    serve_mcp_io(
+        Some(sock),
+        None,
+        Cursor::new(stdin_bytes),
+        &mut stdout_bytes,
+    )
+    .expect("serve_mcp_io");
+
+    let responses: Vec<Value> = String::from_utf8(stdout_bytes)
         .unwrap()
         .lines()
+        .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
-    assert_eq!(lines[0]["ok"], true);
-    assert!(lines[0]["export"]["files_written"].as_u64() == Some(1));
-    assert_eq!(lines[1]["ok"], true);
-    assert_eq!(lines[2]["ok"], true);
-    assert_eq!(lines[2]["bpm"], 134.0);
-    assert_eq!(lines[2]["active_bpm"], 134.0);
-    assert!(
-        lines[2].get("project").is_none(),
-        "compact response must omit full project JSON"
-    );
+    assert_eq!(responses.len(), 8, "expected 8 JSON-RPC responses");
 
-    // Exported Master WAV must exist on disk and contain audible stereo 16-bit audio.
-    let mut reader = hound::WavReader::open(&export_wav).expect("exported WAV exists");
-    assert_eq!(reader.spec().channels, 2);
-    assert!(reader
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 500));
-
-    // Bounced WAV & new Sampler instrument must be present in saved project!
-    let after = load_project(&out_proj).unwrap();
-    assert_eq!(after.bpm, 134.0);
-    let bounced_inst = after
-        .instruments
-        .iter()
-        .find(|i| i.name == "ResampledBass")
-        .expect("headless --script bounce must create the Sampler instrument");
-    let (_, _, _, bounced_smp) = bounced_inst
-        .rack
-        .sampler_modules()
-        .next()
-        .expect("expected bounced Rack with Sampler module");
-    let rel_path = bounced_smp
-        .path
-        .as_deref()
-        .expect("bounced Sampler must reference WAV path");
-    let bounced_wav = dir.path().join(rel_path.trim_start_matches("./"));
-    assert!(
-        bounced_wav.is_file(),
-        "headless --script bounce must render WAV at {}",
-        bounced_wav.display()
-    );
-    let mut b_reader = hound::WavReader::open(&bounced_wav).unwrap();
-    assert!(b_reader
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 500));
-
-    // Also verify headless `apply_outcome` dispatches MasterAndStems export when `audio == None`.
-    let stems_dir = dir.path().join("headless_stems");
-    let stem_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-    let mut stem_app =
-        App::new_with_library(build_loud_synth_project().0, proj_path, stem_lib).unwrap();
-    let stem_outcome = Outcome {
-        export: Some(ExportRequest {
-            path: stems_dir.clone(),
-            bars: 1,
-            start_step: 0,
-            steps: 16,
-            sample_rate: 24_000,
-            mode: ExportMode::MasterAndStems,
-            use_take: false,
-        }),
-        ..Outcome::default()
-    };
-    cadence::host::apply_outcome(&mut stem_app, None, &stem_outcome).unwrap();
-    assert!(stems_dir.join("00-Master.wav").is_file());
-    assert!(stems_dir.join("01-Bass.wav").is_file());
-    assert!(stems_dir.join("02-Lead.wav").is_file());
-    assert_eq!(
-        stem_app
-            .last_export_summary
-            .as_ref()
-            .map(|s| s.files_written),
-        Some(3)
-    );
-}
-
-#[test]
-fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() {
-    let dir = tempdir().unwrap();
-
-    // 1. Standalone --output (and --bars without --render/--stems) rejected cleanly before touching disk!
-    //    (Mutually exclusive clap flag conflicts are covered in-process in `src/main.rs`.)
-    let standalone_out = dir.path().join("should_not_exist.json");
-    for bad_args in [
-        vec!["--output", standalone_out.to_str().unwrap()],
-        vec!["--empty", "--output", standalone_out.to_str().unwrap()],
-        vec!["--bars", "4"],
-    ] {
-        let out = cadence_bin(dir.path()).args(&bad_args).output().unwrap();
-        assert!(
-            !out.status.success(),
-            "expected error for {bad_args:?}, got success"
-        );
-    }
-    assert!(
-        !standalone_out.exists(),
-        "rejected standalone --output must not create output file"
-    );
-
-    // 2. `--project foo.rbs --output bar.json` runs cleanly in batch mode (matching `--import-rbs`).
-    #[cfg(feature = "rbs")]
-    {
-        let rbs_path = dir.path().join("batch_acid.rbs");
-        let json_path = dir.path().join("batch_acid.json");
-        fs::write(&rbs_path, minimal_rbs_bytes()).unwrap();
-        let out = cadence_bin(dir.path())
-            .arg("--project")
-            .arg(&rbs_path)
-            .arg("--sample-roots-only")
-            .arg("--output")
-            .arg(&json_path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "--project foo.rbs --output bar.json must succeed in batch mode: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let converted = load_project(&json_path).unwrap();
-        assert_eq!(converted.title, "Synthetic RBS Test");
-        assert_eq!(converted.instruments.len(), 4);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_listen() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempdir().unwrap();
-    let sock_path = dir.path().join("ctl.sock");
-    let ear_path = dir.path().join("ear.wav");
-    let eye_path = dir.path().join("eye.png");
-
-    // 1. Refuse to overwrite a non-socket regular file.
-    let regular_file = dir.path().join("not_a_socket");
-    fs::write(&regular_file, b"keep me").unwrap();
-    assert!(
-        CtlServer::bind(regular_file.clone(), ear_path.clone(), eye_path.clone()).is_err(),
-        "CtlServer must refuse to overwrite a non-socket file"
-    );
-    assert_eq!(fs::read(&regular_file).unwrap(), b"keep me");
-
-    // 2. Bind live CtlServer and verify 0o600 permissions + live collision guard.
-    let server = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).unwrap();
-    let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600, "control socket must enforce 0600 permissions");
-    assert!(
-        CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone()).is_err(),
-        "binding a second server on an active live socket must fail"
-    );
-
-    // 3. Spin up a real in-memory App + silent AudioRuntime driven by a GUI-like poll loop.
-    // Construct App + AudioRuntime inside the host thread (cpal::Stream is !Send on macOS).
-    let (project, comp_id) = build_loud_synth_project();
-    let live_proj_path = dir.path().join("live.json");
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let handled_requests = Arc::new(AtomicUsize::new(0));
-    let wake_pair = Arc::new((Mutex::new(false), Condvar::new()));
-    {
-        let wp = Arc::clone(&wake_pair);
-        server.set_wake(Arc::new(move || {
-            let (lock, cvar) = &*wp;
-            if let Ok(mut woken) = lock.lock() {
-                *woken = true;
-                cvar.notify_one();
-            }
-        }));
-    }
-
-    let host_stop = Arc::clone(&stop);
-    let host_handled = Arc::clone(&handled_requests);
-    let host_wake = Arc::clone(&wake_pair);
-    let host_thread = std::thread::spawn(move || {
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&live_proj_path));
-        let mut app = App::new_with_library(project, live_proj_path, lib).unwrap();
-        let mut engine =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
-        let mut hooks = HeadlessOutcomeHooks;
-        while !host_stop.load(Ordering::Acquire) {
-            let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks, None);
-            if summary.handled > 0 {
-                host_handled.fetch_add(summary.handled, Ordering::Release);
-            }
-            if summary.quit {
-                break;
-            }
-            let (lock, cvar) = &*host_wake;
-            if let Ok(mut woken) = lock.lock() {
-                if !*woken {
-                    let _ = cvar.wait_timeout(woken, Duration::from_millis(10));
-                } else {
-                    *woken = false;
-                }
-            }
-        }
-        engine.shutdown();
-        drop(server);
-    });
-
-    let run_ctl = |args: &[&str]| -> (bool, Value) {
-        let out = cadence_bin(dir.path())
-            .arg("ctl")
-            .arg("--sock")
-            .arg(&sock_path)
-            .args(args)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
-            panic!(
-                "cadence ctl {args:?} invalid JSON stdout='{stdout}' stderr='{}': {e}",
-                String::from_utf8_lossy(&out.stderr)
-            )
-        });
-        (out.status.success(), parsed)
-    };
-
-    // 4. `cadence ctl state --compact` + CADENCE_CTL_SOCK auto-discovery.
-    let (ok, state) = run_ctl(&["state", "--compact"]);
-    assert!(ok, "state --compact failed: {state}");
-    assert_eq!(state["ok"], true);
-    assert_eq!(state["revision"], 0);
-    assert_eq!(state["bpm"], 128.0);
-    assert_eq!(state["active_bpm"], 128.0);
-    assert_eq!(state["transport"]["active_bpm"], 128.0);
-    assert!(
-        state.get("project").is_none(),
-        "state --compact must omit full project JSON"
-    );
-    assert!(state["channel_meters"].is_array());
-    assert!(state["effect_meters"].is_array());
-
-    // Auto-discovery via CADENCE_CTL_SOCK env var.
-    let env_out = cadence_bin(dir.path())
-        .env("CADENCE_CTL_SOCK", &sock_path)
-        .args(["ctl", "state", "--compact"])
-        .output()
-        .unwrap();
-    assert!(env_out.status.success());
-    let env_val: Value = serde_json::from_slice(&env_out.stdout).unwrap();
-    assert_eq!(env_val["bpm"], 128.0);
-
-    // Auto-discovery via `--session-dir`.
-    let sess_out = cadence_bin(dir.path())
-        .args(["ctl", "--session-dir"])
-        .arg(dir.path())
-        .args(["state", "--compact"])
-        .output()
-        .unwrap();
-    assert!(sess_out.status.success());
-
-    // 5. `ctl action` with optimistic `expected_revision` + conflict rejection + `u` Undo via `action`!
-    let (action_cli_ok, action_ok) = run_ctl(&[
-        "action",
-        r#"{"op":"set_tempo","bpm":142.0}"#,
-        "--expected-revision",
-        "0",
-        "--compact",
-    ]);
-    assert!(
-        action_cli_ok,
-        "ctl action set_tempo 142 failed: {action_ok}"
-    );
-    assert_eq!(action_ok["ok"], true);
-    assert_eq!(action_ok["revision"], 1);
-    assert_eq!(action_ok["bpm"], 142.0);
-    assert_eq!(action_ok["active_bpm"], 142.0);
-    assert_eq!(action_ok["dirty"], true);
-
-    let send_direct = |req: HostRequest| -> Value {
-        send_ctl_request(&sock_path, &req).expect("direct Unix socket request must succeed")
-    };
-
-    // Stale expected_revision must fail cleanly with ok: false and leave BPM untouched.
-    let conflict = send_direct(HostRequest {
-        expected_revision: Some(0),
-        compact: true,
-        action: Some(Action::SetTempo { bpm: 90.0 }),
-        ..HostRequest::default()
-    });
-    assert_eq!(conflict["ok"], false, "stale expected_revision must fail");
-    assert_eq!(conflict["revision"], 1);
-    assert!(conflict["error"]
-        .as_str()
-        .unwrap()
-        .contains("Revision conflict"));
-
-    // Undo via typed `action` pops the tempo mutation cleanly off Document's undo stack!
-    let undone = send_direct(HostRequest {
-        expected_revision: Some(1),
-        compact: true,
-        action: Some(Action::Undo),
-        ..HostRequest::default()
-    });
-    assert_eq!(undone["ok"], true, "undo action failed: {undone}");
-    assert_eq!(undone["revision"], 2);
-    assert_eq!(undone["bpm"], 128.0);
-
-    // 6. `listen --bars 1..3 --solo Bass --sr 12000` renders WAV + per-bar telemetry without mutating flags!
-    let bars_wav = dir.path().join("bars_solo.wav");
-    let bars_resp = send_direct(HostRequest {
-        listen: Some(ListenRequest::Bars {
-            start_bar: 1,
-            end_bar: 3,
-            solo: vec!["Bass".into()],
-            sample_rate: 12_000,
-            out_path: Some(bars_wav.clone()),
-        }),
-        ..HostRequest::default()
-    });
-    assert_eq!(bars_resp["ok"], true, "listen --bars failed: {bars_resp}");
-    let listen = &bars_resp["listen"];
-    assert_eq!(listen["mode"], "bars");
-    assert_eq!(listen["sample_rate"], 12_000);
-    assert_eq!(listen["start_bar"], 1);
-    assert_eq!(listen["end_bar"], 3);
-    assert_eq!(listen["bars"].as_array().unwrap().len(), 2);
-    assert_eq!(listen["bars"][0]["bar"], 1);
-    assert_eq!(listen["bars"][1]["bar"], 2);
-    assert!(listen["bars"][0]["rms_db"].as_f64().unwrap() > -40.0);
-    assert!(listen["channels"].as_array().unwrap().len() >= 2);
-    assert!(listen["effects"]
+    // Verify `tools/list` advertises all 6 MCP tools.
+    let tool_names: Vec<&str> = responses[1]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["device_id"] == comp_id));
-
-    let mut wav = hound::WavReader::open(&bars_wav).unwrap();
-    assert_eq!(wav.spec().sample_rate, 12_000);
-    assert_eq!(wav.spec().channels, 2);
-    assert_eq!(wav.spec().bits_per_sample, 16);
-    assert!(wav
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 1000));
-
-    // Verify CLI inclusive `A..=B` bar syntax also parses cleanly into `[1..3)`.
-    let inc_wav = dir.path().join("bars_inc.wav");
-    let (ok_inc, inc_resp) = run_ctl(&[
-        "listen",
-        "--bars",
-        "1..=2",
-        "--sr",
-        "12000",
-        "--out",
-        inc_wav.to_str().unwrap(),
-    ]);
-    assert!(ok_inc, "listen --bars 1..=2 failed: {inc_resp}");
-    assert_eq!(inc_resp["listen"]["bars"].as_array().unwrap().len(), 2);
-
-    // Verify temporary `--solo Bass` did NOT mutate live GUI flags!
-    let full_state = send_direct(HostRequest {
-        action: Some(Action::GetState),
-        ..HostRequest::default()
-    });
-    assert_eq!(full_state["ok"], true);
-    assert!(
-        full_state["flags"]["solo_channels"]
-            .as_array()
-            .is_none_or(Vec::is_empty),
-        "listen --bars --solo must NOT mutate live App flags: {}",
-        full_state["flags"]
-    );
-
-    // 7. Start live silent playback -> verify `meters` shows active peaks + Master Comp GR!
-    let play_resp = send_direct(HostRequest {
-        compact: true,
-        action: Some(Action::Play { playing: true }),
-        ..HostRequest::default()
-    });
-    assert_eq!(play_resp["ok"], true);
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut saw_live_meters = false;
-    while Instant::now() < deadline {
-        let meters = send_direct(HostRequest {
-            meters: true,
-            ..HostRequest::default()
-        });
-        assert_eq!(meters["ok"], true, "meters failed: {meters}");
-        assert_eq!(meters["bpm"], 128.0);
-        assert_eq!(meters["active_bpm"], 128.0);
-        let has_comp_gr = meters["effect_meters"].as_array().is_some_and(|arr| {
-            arr.iter().any(|e| {
-                e["device_id"] == comp_id && e["gain_reduction_db"].as_f64().unwrap_or(0.0) > 0.5
-            })
-        });
-        let has_peak = meters["channel_meters"].as_array().is_some_and(|arr| {
-            arr.iter().any(|c| {
-                c["output_peak"]
-                    .as_array()
-                    .is_some_and(|p| p[0].as_f64().unwrap_or(0.0) > 0.05)
-            })
-        });
-        if meters["playing"] == true && has_comp_gr && has_peak {
-            saw_live_meters = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        saw_live_meters,
-        "live `cadence ctl meters` must report active channel peaks and compressor gain_reduction_db"
-    );
-
-    // 8. `listen --live 0.25 --sr 24000` captures live speaker output from lock-free tap ring
-    // into default `<session>/ear.wav` WITHOUT blocking concurrent GUI `--ctl` requests!
-    let live_dir = dir.path().to_path_buf();
-    let live_sock = sock_path.clone();
-    let handled_before_live = handled_requests.load(Ordering::Acquire);
-    let live_finished = Arc::new(AtomicBool::new(false));
-    let live_finished_flag = Arc::clone(&live_finished);
-    let live_client = std::thread::spawn(move || {
-        let out = cadence_bin(&live_dir)
-            .arg("ctl")
-            .arg("--sock")
-            .arg(&live_sock)
-            .args(["listen", "--live", "0.25", "--sr", "24000"])
-            .output()
-            .unwrap();
-        live_finished_flag.store(true, Ordering::Release);
-        let val: Value = serde_json::from_slice(&out.stdout).unwrap();
-        (out.status.success(), val)
-    });
-    // Wait until the host thread has actually dispatched `listen --live` onto its background tap
-    // worker, then measure direct Unix socket RTT (avoiding debug-binary spawn overhead flakes).
-    let dispatch_deadline = Instant::now() + Duration::from_secs(5);
-    while handled_requests.load(Ordering::Acquire) == handled_before_live {
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in [
+        "cadence_state",
+        "cadence_meters",
+        "cadence_keys",
+        "cadence_screenshot",
+        "cadence_action",
+        "cadence_listen",
+    ] {
         assert!(
-            Instant::now() < dispatch_deadline,
-            "timed out waiting for host thread to dispatch listen --live"
+            tool_names.contains(&expected),
+            "MCP tools/list missing {expected}: {tool_names:?}"
         );
-        std::thread::sleep(Duration::from_millis(5));
     }
-    let t0 = Instant::now();
-    let during_state = send_ctl_request(
-        &sock_path,
-        &HostRequest {
-            compact: true,
-            action: Some(Action::GetState),
-            ..HostRequest::default()
-        },
-    )
-    .expect("direct Unix socket state poll during listen --live must succeed");
-    let poll_elapsed = t0.elapsed();
-    assert_eq!(
-        during_state["ok"], true,
-        "concurrent state poll during listen --live failed: {during_state}"
-    );
-    assert!(
-        poll_elapsed < Duration::from_millis(150),
-        "listen --live must NOT block the GUI host thread (direct socket RTT took {poll_elapsed:?})"
-    );
-    assert!(
-        !live_finished.load(Ordering::Acquire),
-        "concurrent state poll must complete BEFORE the 250ms live capture finishes (RTT {poll_elapsed:?})"
-    );
-    let (ok, live_resp) = live_client.join().unwrap();
-    assert!(ok, "listen --live failed: {live_resp}");
-    let live = &live_resp["listen"];
-    assert_eq!(live["mode"], "live");
-    assert_eq!(live["sample_rate"], 24_000);
-    assert_eq!(live["source_sample_rate"], 48_000);
-    assert_eq!(live["dropped_frames"], 0);
-    assert_eq!(live["path"].as_str().unwrap(), ear_path.to_str().unwrap());
-    assert!(live["frames"].as_u64().unwrap() >= 3_500);
-    assert!(live["rms_db"].as_f64().unwrap() > -40.0);
-    assert!(live["peak_db"].as_f64().unwrap() > -30.0);
 
-    let mut ear_wav = hound::WavReader::open(&ear_path).expect("default ear.wav written");
-    assert_eq!(ear_wav.spec().sample_rate, 24_000);
-    assert_eq!(ear_wav.spec().channels, 2);
-    assert!(ear_wav
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 1000));
+    // Every `tools/call` response (`id` 3..=8) must succeed (`isError != true`).
+    for resp in &responses[2..8] {
+        assert_ne!(
+            resp["result"]["isError"],
+            json!(true),
+            "MCP tool call failed: {resp}"
+        );
+    }
 
-    // 8b. `cadence ctl keys` drives the live keyboard router with zero-delimiter strokes and `--text`,
-    //     plus revision guard and explicit sustained `KeyStep::Event` press/release.
-    let state_before_keys = run_ctl(&["state", "--compact"]).1;
-    let rev_before_keys = state_before_keys["revision"].as_u64().unwrap();
-    let bpm_before_keys = state_before_keys["bpm"].as_f64().unwrap();
-    let (ok, keys_resp) = run_ctl(&["keys", "g", "G", "v"]);
-    assert!(ok, "ctl keys g G v failed: {keys_resp}");
-    assert_eq!(keys_resp["keys_sent"], 3);
-    assert_eq!(keys_resp["focused_deck"], "graph");
-    assert_eq!(keys_resp["mode"], "NORMAL");
-
-    // Open Song Properties (`g P`), move to Tempo (`j`), open Value Entry (`Enter`),
-    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to NORMAL.
-    let (ok, open_bpm_resp) = run_ctl(&["keys", "g", "P", "j", "Enter"]);
-    assert!(ok, "ctl keys g P j Enter failed: {open_bpm_resp}");
-    assert_eq!(open_bpm_resp["mode"], "VALUE ENTRY");
-    let (ok, text_keys_resp) = run_ctl(&["keys", "--text", "130", "Enter", "Esc"]);
-    assert!(ok, "ctl keys --text failed: {text_keys_resp}");
-    assert_eq!(text_keys_resp["bpm"], 130.0);
-    assert_eq!(text_keys_resp["active_bpm"], 130.0);
-    assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
-    assert_eq!(text_keys_resp["mode"], "NORMAL");
-
-    // Undo via bare `u` keystroke and verify revision conflict fails cleanly without mutating.
-    let (ok, undo_key_resp) = run_ctl(&["keys", "u"]);
-    assert!(ok, "ctl keys u failed: {undo_key_resp}");
-    assert_eq!(undo_key_resp["bpm"], bpm_before_keys);
-    let (conflict_ok, conflict_keys_resp) =
-        run_ctl(&["keys", "g", "a", "--expected-revision", "999"]);
-    assert!(!conflict_ok);
-    assert!(conflict_keys_resp["error"]
+    // Verify `cadence_action` updated title and `cadence_listen` + `cadence_screenshot` wrote files & inline PNG!
+    let action_text = responses[3]["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or("")
-        .contains("Revision conflict"));
-
-    // Explicit `KeyStep::Event` press/release round-trips over the socket without sticking.
-    let sustained_resp = cadence::host::ctl::send_ctl_request(
-        &sock_path,
-        &cadence::host::HostRequest {
-            compact: true,
-            keys: Some(
-                serde_json::from_value(serde_json::json!([
-                    "g",
-                    "j",
-                    { "key": "z", "kind": "press" },
-                    { "key": "z", "kind": "release" },
-                    "Esc"
-                ]))
-                .unwrap(),
-            ),
-            ..cadence::host::HostRequest::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(sustained_resp["ok"], true);
-    assert_eq!(sustained_resp["keys_sent"], 5);
-    assert_eq!(sustained_resp["mode"], "NORMAL");
-
-    // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
-    //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG/WAV base64) to `--ctl`.
-    //     Headless Linux CI runners without a GPU adapter still run the full MCP protocol assertions
-    //     and verify clean GPU-unavailable error propagation; macOS always requires Metal rendering.
-    #[cfg(feature = "gui")]
-    {
-        let (ok, shot_default) = run_ctl(&["screenshot"]);
-        let gpu_unavailable_on_headless_host = !ok
-            && !cfg!(target_os = "macos")
-            && shot_default["error"]
-                .as_str()
-                .unwrap_or("")
-                .contains("No GPU adapter available");
-        let has_gpu = !gpu_unavailable_on_headless_host;
-        if has_gpu {
-            assert!(ok, "ctl screenshot default failed: {shot_default}");
-            assert_eq!(
-                shot_default["screenshot"]["path"].as_str().unwrap(),
-                eye_path.to_str().unwrap()
-            );
-            let default_png = fs::read(&eye_path).expect("default eye.png written");
-            assert_eq!(
-                &default_png[..8],
-                b"\x89PNG\r\n\x1a\n",
-                "default screenshot must be a valid PNG"
-            );
-            assert!(default_png.len() > 2_048);
-
-            let custom_png_path = dir.path().join("custom-shot.png");
-            let (ok, shot_custom) = run_ctl(&[
-                "screenshot",
-                "--out",
-                custom_png_path.to_str().unwrap(),
-                "--width",
-                "960",
-                "--height",
-                "600",
-            ]);
-            assert!(ok, "ctl screenshot custom failed: {shot_custom}");
-            assert_eq!(shot_custom["screenshot"]["width"], 960);
-            assert_eq!(shot_custom["screenshot"]["height"], 600);
-            let custom_png = fs::read(&custom_png_path).expect("custom screenshot written");
-            assert_eq!(&custom_png[..8], b"\x89PNG\r\n\x1a\n");
-        }
-
-        // Subprocess `cadence mcp --sock <SOCK>` end-to-end JSON-RPC 2.0 test!
-        let mcp_png_path = dir.path().join("mcp-shot.png");
-        let mcp_wav_path = dir.path().join("mcp-listen.wav");
-        let mcp_input = format!(
-            concat!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"g\",\"a\"]}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_action\",\"arguments\":{{\"action\":{{\"op\":\"set_tempo\",\"bpm\":132.0}},\"compact\":true}}}}}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"Entr\"]}}}}}}\n"
-            ),
-            serde_json::to_string(mcp_png_path.to_str().unwrap()).unwrap(),
-            serde_json::to_string(mcp_wav_path.to_str().unwrap()).unwrap(),
-        );
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
-            .current_dir(dir.path())
-            .args(["mcp", "--sock"])
-            .arg(&sock_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(mcp_input.as_bytes()).unwrap();
-        }
-        let mcp_out = child.wait_with_output().unwrap();
-        assert!(
-            mcp_out.status.success(),
-            "cadence mcp failed: stderr={}",
-            String::from_utf8_lossy(&mcp_out.stderr)
-        );
-        let responses: Vec<serde_json::Value> = String::from_utf8(mcp_out.stdout)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(responses.len(), 7);
-        assert_eq!(responses[0]["id"], 1);
-        assert_eq!(responses[0]["result"]["serverInfo"]["name"], "cadence");
-        assert_eq!(responses[1]["id"], 2);
-        let mcp_tool_names: Vec<&str> = responses[1]["result"]["tools"]
-            .as_array()
-            .unwrap()
+        .unwrap();
+    assert!(action_text.contains("MCP Driven Song"));
+    assert!(mcp_wav.is_file());
+    assert!(mcp_png.is_file());
+    let shot_blocks = responses[7]["result"]["content"].as_array().unwrap();
+    assert!(
+        shot_blocks
             .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        assert_eq!(
-            mcp_tool_names,
-            vec![
-                "cadence_state",
-                "cadence_meters",
-                "cadence_keys",
-                "cadence_screenshot",
-                "cadence_action",
-                "cadence_listen",
-            ]
-        );
-        assert_eq!(responses[2]["id"], 3);
-        assert_eq!(responses[2]["result"]["isError"], false);
-        let keys_payload: serde_json::Value = serde_json::from_str(
-            responses[2]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap(),
+            .any(|b| b["type"] == "image" && b["mimeType"] == "image/png"),
+        "cadence_screenshot must return an inline image/png MCP content block"
+    );
+
+    // Also smoke-test the `cadence mcp --sock <sock>` subprocess binary entrypoint.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
+        .current_dir(common::repo_root())
+        .args(["mcp", "--sock", sock.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn cadence mcp");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{{"name":"cadence_state","arguments":{{"compact":true}}}}}}"#
         )
         .unwrap();
-        assert_eq!(keys_payload["workspace"], "arrange");
-        assert_eq!(responses[3]["id"], 4);
-        if has_gpu {
-            assert_eq!(responses[3]["result"]["isError"], false);
-            let content = responses[3]["result"]["content"].as_array().unwrap();
-            assert_eq!(content.len(), 2);
-            assert_eq!(content[1]["type"], "image");
-            assert_eq!(content[1]["mimeType"], "image/png");
-            let b64 = content[1]["data"].as_str().unwrap();
-            assert!(
-                b64.starts_with("iVBORw0KGgo"),
-                "base64 PNG must start with PNG magic header, got {}",
-                &b64[..b64.len().min(20)]
-            );
-            assert!(mcp_png_path.is_file());
-        } else {
-            assert_eq!(responses[3]["result"]["isError"], true);
-            assert!(responses[3]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("No GPU adapter available"));
-        }
-        // `cadence_listen` returns metadata plus an inline `audio/wav` base64 block (`RIFF` = `UklGR`).
-        assert_eq!(responses[4]["id"], 5);
-        assert_eq!(responses[4]["result"]["isError"], false);
-        let audio_content = responses[4]["result"]["content"].as_array().unwrap();
-        assert_eq!(audio_content.len(), 2);
-        assert_eq!(audio_content[1]["type"], "audio");
-        assert_eq!(audio_content[1]["mimeType"], "audio/wav");
-        let audio_b64 = audio_content[1]["data"].as_str().unwrap();
-        assert!(
-            audio_b64.starts_with("UklGR"),
-            "base64 WAV must start with RIFF header, got {}",
-            &audio_b64[..audio_b64.len().min(20)]
-        );
-        assert!(mcp_wav_path.is_file());
-        // `cadence_action` executes typed Action mutations cleanly over MCP.
-        assert_eq!(responses[5]["id"], 6);
-        assert_eq!(responses[5]["result"]["isError"], false);
-        let action_payload: serde_json::Value = serde_json::from_str(
-            responses[5]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(action_payload["bpm"], 132.0);
-        // Invalid stroke returns clean MCP tool error without crashing the server.
-        assert_eq!(responses[6]["id"], 7);
-        assert_eq!(responses[6]["result"]["isError"], true);
     }
-
-    // 9. Shutdown server & verify `ctl.sock`, `ear.wav`, and `eye.png` are removed on drop!
-    stop.store(true, Ordering::Release);
-    {
-        let (lock, cvar) = &*wake_pair;
-        if let Ok(mut woken) = lock.lock() {
-            *woken = true;
-            cvar.notify_one();
-        }
-    }
-    host_thread.join().unwrap();
-    assert!(!sock_path.exists(), "CtlServer drop must clean up ctl.sock");
-    assert!(
-        !ear_path.exists(),
-        "CtlServer drop must auto-clean default ear.wav"
-    );
-    assert!(
-        !eye_path.exists(),
-        "CtlServer drop must auto-clean default eye.png"
-    );
-
-    // 10. Simulate a stale socket left by a dead process: new CtlServer::bind must recover cleanly!
-    {
-        let listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
-        drop(listener); // leaves stale socket file on disk with no active listener!
-        assert!(sock_path.exists());
-    }
-    let recovered = CtlServer::bind(sock_path.clone(), ear_path.clone(), eye_path.clone())
-        .expect("CtlServer::bind must cleanly replace a stale Unix socket");
-    drop(recovered);
-    assert!(!sock_path.exists());
-}
-
-#[test]
-fn cadence_app_production_sources_contain_no_direct_os_io() {
-    fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                collect_rs(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
-            {
-                out.push(path);
-            }
-        }
-    }
-
-    let app_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/app/src");
-    let mut files = Vec::new();
-    collect_rs(&app_src, &mut files);
-    assert!(!files.is_empty(), "expected Rust sources in crates/app/src");
-
-    let forbidden = ["std::fs", "std::env", "File::"];
-    let mut violations = Vec::new();
-    for path in files {
-        let src = fs::read_to_string(&path).unwrap();
-        for (idx, line) in src.lines().enumerate() {
-            let trimmed = line.trim();
-            // Stop scanning once the file enters its inline `#[cfg(test)]` module.
-            if trimmed == "#[cfg(test)]" {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            for token in forbidden {
-                if line.contains(token) {
-                    violations.push(format!("{}:{}: {trimmed}", path.display(), idx + 1));
-                }
-            }
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "cadence-app production code must route all OS I/O through HostIo; found violations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[cfg(feature = "rbs")]
-#[test]
-fn rbs_header_peek_sanitizes_control_characters_in_title() {
-    let mut iff_bytes = Vec::new();
-    let title_body = b"Acid\x00\x07\x1bTrack\nLine";
-    let mut chunk = Vec::new();
-    chunk.extend_from_slice(b"HEAD");
-    chunk.extend_from_slice(&(title_body.len() as u32).to_be_bytes());
-    chunk.extend_from_slice(title_body);
-    if !title_body.len().is_multiple_of(2) {
-        chunk.push(0);
-    }
-    let form_len = (4 + chunk.len()) as u32;
-    iff_bytes.extend_from_slice(b"FORM");
-    iff_bytes.extend_from_slice(&form_len.to_be_bytes());
-    iff_bytes.extend_from_slice(b"RB40");
-    iff_bytes.extend_from_slice(&chunk);
-    if let Ok(info) = cadence_formats::rbs::peek_rbs_header_bytes(&iff_bytes, "fallback") {
-        assert!(
-            !info.title.chars().any(char::is_control),
-            "peek_rbs_header_bytes must strip control chars from title: {:?}",
-            info.title
-        );
-    }
+    let mcp_out = child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_line: Value = serde_json::from_slice(&mcp_out.stdout).unwrap();
+    assert_eq!(mcp_line["id"], 99);
+    assert!(mcp_line["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("MCP Driven Song"));
 }

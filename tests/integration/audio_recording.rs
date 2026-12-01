@@ -1,702 +1,269 @@
-//! End-to-end integration tests for live audio input recording:
-//! input configuration, software monitoring, quantized & count-in & free-time capture,
-//! atomic 24-bit WAV writing, Sampler Rack + Arrange Placement + RackZone landing,
-//! undo/redo, Record workflow dialog (`t A`), and control protocol telemetry.
+//! Integration tests for `HostRecorder` lock-free audio input capture -> 24-bit WAV ->
+//! `Sampler` buffer processing & transient/grid slicing, plus `HostTakeRecorder`
+//! streaming `.take.jsonl` recording, session replay, and multi-segment WAV rendering.
+
+use crate::common;
 use cadence::host::{
-    apply_outcome_with_hooks, execute_host_request_bytes, HostRecorder, HostRequestContext,
-    HostRequestOutcome, OutcomeHooks,
+    default_demo_project, execute_export_wav, render_take_wav, replay_take_into_app, HostRecorder,
+    HostTakeRecorder,
 };
-use cadence_app::{Action, App, BounceTarget, Outcome, RecordingHostCommand, RecordingMode};
-use cadence_core::material::Project;
-use cadence_core::rack::ModuleKind;
-use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode};
-use cadence_engine::audio::{render_measure_report, AudioRuntime};
-use std::time::{Duration, Instant};
-
-#[derive(Default)]
-struct RecordingTestHooks {
-    recorder: HostRecorder,
-}
-
-impl OutcomeHooks for RecordingTestHooks {
-    fn handle_recording(
-        &mut self,
-        audio: &mut AudioRuntime,
-        cmd: &RecordingHostCommand,
-    ) -> anyhow::Result<()> {
-        self.recorder.handle_command(cmd, audio)
-    }
-}
-
-fn synthetic_stereo_sine(frames: usize, sample_rate: u32, freq_hz: f64, amp: f32) -> Vec<[f32; 2]> {
-    (0..frames)
-        .map(|i| {
-            let s = (std::f64::consts::TAU * freq_hz * i as f64 / f64::from(sample_rate)).sin()
-                as f32
-                * amp;
-            [s, s * 0.8]
-        })
-        .collect()
-}
-
-fn press_merged<I, S>(app: &mut App, keys: I) -> Outcome
-where
-    I: IntoIterator<Item = S>,
-    S: Into<cadence_app::KeyStep>,
-{
-    let mut merged = Outcome::default();
-    for out in app.press_keys(keys).unwrap() {
-        merged.merge(out);
-    }
-    merged
-}
-
-fn dispatch(
-    app: &mut App,
-    engine: &mut AudioRuntime,
-    hooks: &mut RecordingTestHooks,
-    out: Outcome,
-) {
-    apply_outcome_with_hooks(app, Some(engine), &out, hooks).unwrap();
-}
-
-fn poll_until_recorded(
-    app: &mut App,
-    engine: &mut AudioRuntime,
-    hooks: &mut RecordingTestHooks,
-    inject_chunk: &[[f32; 2]],
-    timeout: Duration,
-) {
-    let deadline = Instant::now() + timeout;
-    while hooks.recorder.is_active() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for HostRecorder finalization (phase={:?}, step={})",
-            engine.input_telemetry().capture_phase,
-            engine.snapshot().absolute_step
-        );
-        engine.inject_input_frames(inject_chunk, 48_000);
-        let snap = engine.snapshot();
-        app.observe_snapshot(&snap);
-        let (_, follow_up) = hooks.recorder.poll(app, engine);
-        if let Some(out) = follow_up {
-            dispatch(app, engine, hooks, out);
-        }
-        std::thread::sleep(Duration::from_millis(8));
-    }
-}
+use cadence_app::{Action, App, CoreHostIo, SampleBufferOp};
+use cadence_core::{
+    config::UserConfig,
+    graph::{
+        InPort, NodeBody, NoteSpan, NotesSpec, OutPort, ParamId, ParamTarget, PitchSpec, Project,
+        WirePayload,
+    },
+    take::Take,
+};
+use cadence_engine::audio::AudioRuntime;
+use std::sync::Arc;
 
 #[test]
-fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoes() {
+fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let project_path = dir.path().join("session.json");
-    let mut project = Project::empty();
-    project.bpm = 300.0; // Fast tempo: 1 bar (16 steps) = 0.8s wall clock.
-    project.bars = 4;
+    let proj_path = dir.path().join("live_capture.json");
 
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
-    let mut hooks = RecordingTestHooks::default();
+    let mut app = App::from_project(Project::new("Audio Capture"), Arc::new(CoreHostIo));
+    app.doc.set_project_path(Some(proj_path));
 
-    // 1. Toggling audio recording before selecting an audio input device gives actionable guidance.
-    let no_input_out = app.apply(Action::ToggleAudioRecord).unwrap();
-    assert!(no_input_out.recording_command.is_none());
-    assert!(
-        app.status.contains("Select an Audio Input") || app.status.contains("Ctrl+d"),
-        "expected actionable no-input guidance, got {:?}",
-        app.status
-    );
+    let mut audio = AudioRuntime::start_graph(app.project(), true).expect("start silent runtime");
+    let sr = audio.sample_rate();
+    let mut recorder = HostRecorder::with_session_dir(Some(dir.path().to_path_buf()));
 
-    // 2. Configure input device, channel mode, software monitor, and latency trim.
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
-            mode: None,
-            latency_ms: None,
-            monitor: None,
-        })
-        .unwrap();
-    assert!(out.audio_reconfigure.is_none());
-    assert!(out.audio_input_reconfigure.is_some());
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(
-        app.config.audio_input_device.as_deref(),
-        Some("Test Interface")
-    );
+    // 1. Arm `HostRecorder`, inject 4 percussive transient bursts into `AudioRuntime`, then stop & finalize!
+    recorder
+        .set_armed(true, &app, &mut audio)
+        .expect("arm capture");
+    assert!(recorder.is_active());
 
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
-            mode: Some(AudioInputMode::Stereo),
-            latency_ms: None,
-            monitor: None,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_mode, AudioInputMode::Stereo);
-
-    // CycleInputMonitor cycles Off -> Auto -> On -> Off without disturbing output.
-    let out = app.apply(Action::CycleInputMonitor).unwrap();
-    assert!(out.audio_reconfigure.is_none());
-    assert!(out.audio_input_reconfigure.is_some());
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(app.config.audio_input_monitor, InputMonitorMode::Auto);
-
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
-            mode: None,
-            latency_ms: Some(2.5),
-            monitor: None,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert!((app.config.audio_input_latency_ms - 2.5).abs() < 1e-4);
-
-    // Prime synthetic input stream so telemetry reports Running at 48 kHz.
-    let chunk = synthetic_stereo_sine(512, 48_000, 440.0, 0.55);
-    engine.inject_input_frames(&chunk, 48_000);
-    app.observe_snapshot(&engine.snapshot());
-    assert_eq!(engine.input_telemetry().status, AudioInputStatus::Running);
-
-    // 3. Arm quantized 1-bar recording from stopped state.
-    let arm_out = app
-        .apply(Action::StartAudioRecord {
-            mode: None,
-            target: None,
-            place_in_arrange: None,
-            bars: Some(1),
-            name: Some("LeadTake".into()),
-        })
-        .unwrap();
-    assert!(matches!(
-        arm_out.recording_command,
-        Some(RecordingHostCommand::Arm { .. })
-    ));
-    dispatch(&mut app, &mut engine, &mut hooks, arm_out);
-    assert!(hooks.recorder.is_active());
-
-    // Drive input frames across the 1-bar capture until punch-out + tail finalize cleanly.
-    poll_until_recorded(
-        &mut app,
-        &mut engine,
-        &mut hooks,
-        &chunk,
-        Duration::from_secs(6),
-    );
-    assert_eq!(app.recording.phase, CapturePhase::Idle);
-
-    // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + trigger Node + Lane Placement at step 0.
-    let rec_dir = dir.path().join("samples").join("recordings");
-    let wavs: Vec<_> = std::fs::read_dir(&rec_dir)
-        .expect("samples/recordings directory must exist")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "wav"))
-        .collect();
-    assert_eq!(wavs.len(), 1, "expected 1 recorded WAV file, got {wavs:?}");
-
-    let wav_reader = hound::WavReader::open(&wavs[0]).unwrap();
-    assert_eq!(wav_reader.spec().channels, 2);
-    assert_eq!(wav_reader.spec().sample_rate, 48_000);
-    assert_eq!(wav_reader.spec().bits_per_sample, 24);
-    assert_eq!(wav_reader.spec().sample_format, hound::SampleFormat::Int);
-
-    let inst = app
-        .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "LeadTake")
-        .expect("LeadTake Sampler instrument must be created");
-    let sampler_path = inst.rack.zones[0]
-        .modules
-        .iter()
-        .find_map(|m| match &m.kind {
-            ModuleKind::Sampler(smp) => smp.path.clone(),
-            _ => None,
-        })
-        .expect("LeadTake zone must hold Sampler module with sample path");
-    assert!(sampler_path.contains("samples/recordings/"));
-    assert!(
-        !app.sample_bank().is_empty(),
-        "recorded WAV must be loaded into live SampleBank"
-    );
-
-    // Verify arranged Placement landed on bar 1 (step 0) on LeadTake's lane.
-    let lane = app
-        .project()
-        .lanes
-        .iter()
-        .find(|l| l.instrument == inst.id)
-        .expect("lane must be created for LeadTake");
-    let placement = lane
-        .placements
-        .first()
-        .expect("arranged Placement must exist for LeadTake");
-    assert!(
-        app.project().node(placement.node).is_some(),
-        "trigger Node must exist for LeadTake placement"
-    );
-    assert_eq!(placement.start_step, 0);
-
-    // 5. Offline-render the project and confirm the recorded clip plays back audibly!
-    let compiled = app.project().compile().unwrap();
-    let report = render_measure_report(&compiled, app.sample_bank(), 1, 24_000).unwrap();
-    assert!(
-        report.output.peak[0] > 0.05 && report.output.peak[1] > 0.05,
-        "recorded 24-bit clip must play back audibly through Sampler Rack: peak={:?}",
-        report.output.peak
-    );
-
-    // 6. Verify single-transaction Undo and Redo.
-    let undo_out = app.apply(Action::Undo).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, undo_out);
-    assert!(
-        app.project()
-            .instruments
-            .iter()
-            .all(|i| i.name != "LeadTake"),
-        "Undo must cleanly remove recorded LeadTake instrument"
-    );
-    let redo_out = app.apply(Action::Redo).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, redo_out);
-    assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "LeadTake"),
-        "Redo must cleanly restore recorded LeadTake instrument"
-    );
-
-    // 7. Verify control protocol `meters` & action responses expose `audio_input` JSON.
-    let mut ctx = HostRequestContext {
-        audio: Some(&mut engine),
-        default_ear_path: dir.path().join("ear.wav"),
-        default_eye_path: dir.path().join("eye.png"),
-        live_tap_busy: None,
-        capture_screenshot: None,
-    };
-    let meters_val =
-        match execute_host_request_bytes(&mut app, br#"{"meters":true}"#, &mut ctx, &mut hooks) {
-            HostRequestOutcome::Immediate { response, .. } => response,
-            _ => panic!("expected Immediate meters response"),
+    let burst_spacing = (sr as usize) / 4; // 250 ms spacing -> 4 distinct transients in 1 second
+    let total_frames = burst_spacing * 4;
+    let mut injected = Vec::with_capacity(total_frames);
+    for i in 0..total_frames {
+        let local = i % burst_spacing;
+        let env = if local < 2_400 {
+            1.0 - (local as f32 / 2_400.0)
+        } else {
+            0.0
         };
-    assert_eq!(meters_val["ok"], true);
-    assert_eq!(meters_val["audio_input"]["status"], "running");
-    assert_eq!(meters_val["audio_input"]["sample_rate"], 48_000);
-    assert_eq!(meters_val["audio_input"]["mode"], "stereo");
-    assert_eq!(meters_val["audio_input"]["monitor_mode"], "auto");
+        let phase = std::f32::consts::TAU * 330.0 * (i as f32 / sr as f32);
+        let sample = phase.sin() * env * 0.65;
+        injected.push([sample, sample * 0.9]);
+    }
+    audio.inject_input_frames(&injected, sr);
+    assert!(recorder.poll(&mut app, &mut audio).unwrap().is_none());
+    assert!(!recorder.preview_peaks().is_empty());
 
-    let action_val = match execute_host_request_bytes(
-        &mut app,
-        br#"{"action":{"op":"configure_audio_input","monitor":"on"}}"#,
-        &mut ctx,
-        &mut hooks,
-    ) {
-        HostRequestOutcome::Immediate { response, .. } => response,
-        _ => panic!("expected Immediate action response"),
+    recorder
+        .set_armed(false, &app, &mut audio)
+        .expect("stop capture");
+    let outcome = recorder
+        .poll(&mut app, &mut audio)
+        .expect("poll finalized capture")
+        .expect("HostRecorder must attach recorded Sampler into App");
+    audio.shutdown();
+
+    let smp_nid = outcome.created_node.expect("created Sampler node id");
+    let buf = app
+        .doc
+        .sample_buffer(smp_nid)
+        .expect("recorded sample buffer hydrated in Document");
+    assert_eq!(buf.frames, total_frames);
+
+    // Verify the written file on disk is a genuine 24-bit stereo WAV under `./recordings/`.
+    let rec_rel = match &app.project().graph.node(smp_nid).unwrap().body {
+        NodeBody::Sampler(s) => s.path.clone().expect("recorded locator"),
+        other => panic!("expected Sampler, got {other:?}"),
     };
-    assert_eq!(action_val["ok"], true);
-    assert_eq!(action_val["transport"]["audio_input"]["status"], "running");
-    assert_eq!(action_val["transport"]["audio_input"]["monitor_mode"], "on");
-    assert_eq!(
-        action_val["transport"]["audio_input"]["capture_phase"],
-        "idle"
-    );
-}
-
-#[test]
-fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let project_path = dir.path().join("modes.json");
-    let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
-
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
-    let mut hooks = RecordingTestHooks::default();
-
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
-            mode: None,
-            latency_ms: Some(40.0),
-            monitor: None,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-
-    let chunk = synthetic_stereo_sine(600, 48_000, 330.0, 0.5);
-    engine.inject_input_frames(&chunk, 48_000);
-    app.observe_snapshot(&engine.snapshot());
-
-    // 1. Free-time recording does NOT start transport and preserves exact frames.
-    assert!(!app.playing());
-    let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Free),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("FreeClip".into()),
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
     assert!(
-        !app.playing(),
-        "free-time recording must not force transport play"
+        rec_rel.starts_with("./recordings/"),
+        "expected project-relative ./recordings/ locator, got {rec_rel}"
     );
-    assert_eq!(
-        engine.input_telemetry().capture_phase,
-        CapturePhase::Recording
-    );
+    let rec_disk_path = dir.path().join(rec_rel.trim_start_matches("./"));
+    let wav_spec = hound::WavReader::open(&rec_disk_path).unwrap().spec();
+    assert_eq!(wav_spec.bits_per_sample, 24);
+    assert_eq!(wav_spec.channels, 2);
 
-    // Inject 4 exact chunks (2400 frames) then toggle recording off!
-    for _ in 0..4 {
-        engine.inject_input_frames(&chunk, 48_000);
-        let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-        if let Some(o) = fu {
-            dispatch(&mut app, &mut engine, &mut hooks, o);
+    // 2. Apply destructive & analytical `SampleBufferOp`s (`Normalize`, `SliceTransients`, `SliceGrid`)
+    //    and verify Undo/Redo restores sample buffers & slice markers cleanly!
+    app.apply(Action::ProcessSample {
+        node: smp_nid,
+        operation: SampleBufferOp::Normalize { target_dbfs: -1.0 },
+    })
+    .expect("Normalize recorded sample");
+
+    app.apply(Action::ProcessSample {
+        node: smp_nid,
+        operation: SampleBufferOp::SliceTransients {
+            sensitivity: 0.6,
+            min_gap_ms: 100.0,
+            max_slices: 16,
+        },
+    })
+    .expect("SliceTransients on 4-burst recording");
+    let sampler_slices = |a: &App| -> usize {
+        match &a.project().graph.node(smp_nid).unwrap().body {
+            NodeBody::Sampler(s) => s.slices.len(),
+            other => panic!("expected Sampler, got {other:?}"),
         }
-    }
-    let stop_out = app.apply(Action::ToggleAudioRecord).unwrap();
-    assert!(matches!(
-        stop_out.recording_command,
-        Some(RecordingHostCommand::Stop)
-    ));
-    dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-
-    // Drain any Finishing tail cleanly and finalize.
-    engine.force_seal_capture();
-    let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-    if let Some(o) = fu {
-        dispatch(&mut app, &mut engine, &mut hooks, o);
-    }
-    assert!(!hooks.recorder.is_active());
-    let free_inst = app
-        .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "FreeClip")
-        .expect("FreeClip Sampler instrument must be created");
-    let free_inst_id = free_inst.id;
-    let free_smp_frames = free_inst.rack.zones[0]
-        .modules
-        .iter()
-        .find_map(|m| match &m.kind {
-            ModuleKind::Sampler(smp) => Some(smp.sample_end),
-            _ => None,
-        })
-        .expect("FreeClip sampler frames");
-    assert_eq!(
-        free_smp_frames, 2400,
-        "Free mode must preserve full captured frame count without latency trimming"
-    );
-
-    // Reset latency trim back to 0 for subsequent tests.
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
-            mode: None,
-            latency_ms: Some(0.0),
-            monitor: None,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-
-    // 2. Count-in recording: stays Armed across 1 bar, then records 1 bar.
-    let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: Some(1),
-            name: Some("CountTake".into()),
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Armed);
-    poll_until_recorded(
-        &mut app,
-        &mut engine,
-        &mut hooks,
-        &chunk,
-        Duration::from_secs(8),
-    );
+    };
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "CountTake"),
-        "CountTake must land after 1-bar count-in + 1-bar capture"
+        sampler_slices(&app) >= 3,
+        "SliceTransients must detect multiple transient slices on SamplerModule.slices"
     );
-    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
-    // 3. Target RackZone recording replaces the existing zone sample in place.
-    let inst_count_before = app.project().instruments.len();
-    let zone_out = app
-        .apply(Action::StartAudioRecord {
-            mode: None,
-            target: Some(BounceTarget::RackZone {
-                instrument: free_inst_id,
-                zone_index: Some(0),
-                midi: None,
-                zone_name: None,
+    app.apply(Action::ProcessSample {
+        node: smp_nid,
+        operation: SampleBufferOp::SliceGrid {
+            divisions: 4,
+            snap_zero: true,
+        },
+    })
+    .expect("SliceGrid(4)");
+    assert_eq!(sampler_slices(&app), 4);
+
+    // 3. Trigger the recorded `Sampler` from a `Notes` pattern and export stereo WAV via `execute_export_wav`!
+    let sec = app.project().start_section;
+    let pat = app
+        .apply(Action::CreateNode {
+            name: "Play Recording".into(),
+            body: NodeBody::Notes(NotesSpec {
+                length_steps: 16,
+                step_div: 4,
+                events: vec![
+                    NoteSpan::new(0, PitchSpec::Midi(60)),
+                    NoteSpan::new(8, PitchSpec::Midi(60)),
+                ],
             }),
-            place_in_arrange: Some(false),
-            bars: None,
-            name: None,
+            group: None,
         })
+        .unwrap()
+        .created_node
         .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, zone_out);
-    // Inject frames and stop after a few blocks.
-    for _ in 0..8 {
-        engine.inject_input_frames(&chunk, 48_000);
-        app.observe_snapshot(&engine.snapshot());
-        let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-        if let Some(o) = fu {
-            dispatch(&mut app, &mut engine, &mut hooks, o);
-        }
-        std::thread::sleep(Duration::from_millis(8));
-    }
-    let stop_out = app.apply(Action::StopAudioRecord).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-    engine.force_seal_capture();
-    let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-    if let Some(o) = fu {
-        dispatch(&mut app, &mut engine, &mut hooks, o);
-    }
-    assert!(!hooks.recorder.is_active());
-    assert_eq!(
-        app.project().instruments.len(),
-        inst_count_before,
-        "recording into an existing RackZone must update in place without spawning a new instrument"
-    );
-    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
+    app.apply(Action::ConnectWire {
+        from: (sec, OutPort::Activate),
+        to: (pat, InPort::ScoreActivate),
+        payload: WirePayload::Activate,
+    })
+    .unwrap();
+    app.apply(Action::ConnectWire {
+        from: (pat, OutPort::Out),
+        to: (smp_nid, InPort::TrigIn),
+        payload: WirePayload::signal_default(),
+    })
+    .unwrap();
 
-    // 4. `t A` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
-    let dlg_out = press_merged(&mut app, ["t", "A"]);
-    assert!(dlg_out.recording_command.is_none());
-    assert_eq!(app.mode_name(), "WORKFLOW");
-    let commit_out = press_merged(&mut app, ["Enter"]);
-    assert!(matches!(
-        commit_out.recording_command,
-        Some(RecordingHostCommand::Arm { .. })
-    ));
-    dispatch(&mut app, &mut engine, &mut hooks, commit_out);
-    assert!(hooks.recorder.is_active());
-    // Cancel via `Action::CancelAudioRecord` discards cleanly.
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    assert!(!hooks.recorder.is_active());
-    assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Idle);
+    let exported_wav = dir.path().join("bounced.wav");
+    let export_summary =
+        execute_export_wav(&app, &exported_wav, Some((1, 2)), false, 24_000).expect("export WAV");
+    assert_eq!(export_summary.files_written, 1);
+    assert_eq!(export_summary.clips, 0);
+    assert!(export_summary.peak_left_db > -24.0);
+    assert!(exported_wav.is_file());
 }
 
 #[test]
-fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and_count_in() {
+fn host_take_recorder_streams_take_jsonl_replays_into_app_and_renders_wav() {
     let dir = tempfile::tempdir().unwrap();
-    let project_path = dir.path().join("loop_rec.json");
-    let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
+    let take_path = dir.path().join("performance.take.jsonl");
+    let take_wav = dir.path().join("performance.wav");
 
-    let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
-    let mut hooks = RecordingTestHooks::default();
+    let demo = default_demo_project(&UserConfig::default());
+    let mut app = App::from_project(demo, Arc::new(CoreHostIo));
 
-    let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
-            mode: None,
-            latency_ms: None,
-            monitor: None,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    let chunk = synthetic_stereo_sine(512, 48_000, 440.0, 0.5);
-    engine.inject_input_frames(&chunk, 48_000);
-    app.observe_snapshot(&engine.snapshot());
-
-    // 1. Set and activate a 1-bar loop on bar 2 ([16, 32)) while stopped, then arm quantized recording.
-    let loop_out = app
-        .apply(Action::SetLoopRegion {
-            start_step: 16,
-            length_steps: 16,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, loop_out);
-    assert_eq!(app.playing_loop(), Some((16, 32)));
-    assert!(!app.playing());
-
-    let arm_out = app.apply(Action::ToggleAudioRecord).unwrap();
-    let req = match &arm_out.recording_command {
-        Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
-        other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
-    };
-    assert_eq!(req.punch_in_song_step, 16);
-    assert_eq!(req.punch_out_abs_step, Some(req.punch_in_abs_step + 16));
-    assert_eq!(
-        app.playing_loop(),
-        Some((16, 32)),
-        "starting quantized recording from stopped transport must preserve active loop region"
-    );
-    dispatch(&mut app, &mut engine, &mut hooks, arm_out);
-
-    poll_until_recorded(
-        &mut app,
-        &mut engine,
-        &mut hooks,
-        &chunk,
-        Duration::from_secs(8),
-    );
-    assert_eq!(
-        app.playing_loop(),
-        Some((16, 32)),
-        "active loop region must remain intact after quantized loop recording finishes"
-    );
-    let landed_placement = app
+    let sec_ids: Vec<_> = app
         .project()
-        .lanes
+        .graph
+        .nodes()
         .iter()
-        .flat_map(|l| l.placements.iter())
-        .next()
-        .expect("landed loop recording placement");
-    assert_eq!(landed_placement.start_step, 16);
-
-    // Stop transport cleanly before testing 1-bar count-in on bar 2.
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-    assert!(!app.playing());
-    assert_eq!(app.playing_loop(), Some((16, 32)));
-
-    // 2. Count-in recording on bar 2 leads in from bar 1 (step 0), preserves loop [16, 32),
-    //    and punches in right at bar 2 (step 16).
-    let ci_out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("LoopCountIn".into()),
-        })
-        .unwrap();
-    let ci_req = match &ci_out.recording_command {
-        Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
-        other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
-    };
-    assert_eq!(ci_req.punch_in_song_step, 16);
-    assert_eq!(
-        ci_req.punch_out_abs_step,
-        Some(ci_req.punch_in_abs_step + 16)
-    );
-    assert_eq!(app.playing_loop(), Some((16, 32)));
-    assert_eq!(
-        app.song_step_heard(),
-        0,
-        "count-in before bar 2 loop must cue bar 1 (step 0) as lead-in"
-    );
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-
-    // 3. Count-in recording on bar 1–2 loop ([0, 32)) cues bar 2 (step 16) so the 1-bar count-in
-    //    wraps directly onto bar 1 (step 0) while preserving loop [0, 32).
-    let loop_bar1 = app
-        .apply(Action::SetLoopRegion {
-            start_step: 0,
-            length_steps: 32,
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, loop_bar1);
-    assert_eq!(app.playing_loop(), Some((0, 32)));
-    assert!(!app.playing());
-
-    let bar1_ci = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("Bar1Loop".into()),
-        })
-        .unwrap();
-    let bar1_req = match &bar1_ci.recording_command {
-        Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
-        other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
-    };
-    assert_eq!(app.playing_loop(), Some((0, 32)));
-    assert_eq!(
-        app.song_step_heard(),
-        16,
-        "count-in into bar 1–2 loop must cue bar 2 (step 16) to wrap onto bar 1"
-    );
-    assert_eq!(bar1_req.punch_in_song_step, 0);
-    assert_eq!(
-        bar1_req.punch_out_abs_step,
-        Some(bar1_req.punch_in_abs_step + 32)
-    );
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-
-    // 4. All-zero capture surfaces an actionable OS Microphone permission warning,
-    //    and opening Sample Browser from the landed Sampler jumps straight to the file.
-    let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Free),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("SilentTake".into()),
-        })
-        .unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, out);
-    let zeros = vec![[0.0_f32, 0.0_f32]; 512];
-    for _ in 0..4 {
-        engine.inject_input_frames(&zeros, 48_000);
-        let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-        if let Some(o) = fu {
-            dispatch(&mut app, &mut engine, &mut hooks, o);
-        }
-    }
-    let stop_rec = app.apply(Action::StopAudioRecord).unwrap();
-    dispatch(&mut app, &mut engine, &mut hooks, stop_rec);
-    engine.force_seal_capture();
-    let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
-    if let Some(o) = fu {
-        dispatch(&mut app, &mut engine, &mut hooks, o);
-    }
-    assert!(
-        app.status.contains("all zeros") && app.status.contains("Microphone"),
-        "expected actionable all-zeros microphone permission warning, got {:?}",
-        app.status
-    );
-    // `B` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
-    let _ = press_merged(&mut app, ["B"]);
-    let bv = app.browser_view().expect("Sample Browser must open");
-    let selected_label = bv
-        .entries
+        .filter_map(|(&id, n)| matches!(n.body, NodeBody::Section(_)).then_some(id))
+        .collect();
+    assert!(sec_ids.len() >= 2, "demo project must have >= 2 sections");
+    let drop_sec = sec_ids[1];
+    let macro_id = app
+        .project()
+        .graph
+        .nodes()
         .iter()
-        .find(|e| e.selected)
-        .map(|e| e.label.clone())
-        .expect("recorded WAV must be highlighted in Sample Browser");
-    assert!(
-        selected_label.contains("silenttake"),
-        "expected Sample Browser cursor on silenttake WAV, got {:?}",
-        selected_label
+        .find_map(|(&id, n)| matches!(n.body, NodeBody::Macro(_)).then_some(id))
+        .expect("demo Macro node");
+    let vco_id = app
+        .project()
+        .graph
+        .nodes()
+        .iter()
+        .find_map(|(&id, n)| matches!(n.body, NodeBody::Vco(_)).then_some(id))
+        .expect("demo VCO node");
+
+    // 1. Record a multi-bar live performance journal via `HostTakeRecorder` (`Action::SetVamp`,
+    //    `Action::LiveValue`, `Action::SetNodeMute`, and `Action::CueSection`!).
+    let mut take_rec = HostTakeRecorder::new(None);
+    take_rec
+        .start_explicit_path(take_path.clone(), &app)
+        .expect("start take recording");
+    assert!(take_rec.is_recording());
+
+    app.apply(Action::SetVamp { enabled: true }).unwrap();
+    take_rec.observe(&mut app, 0);
+
+    app.apply(Action::LiveValue {
+        target: ParamTarget::node(macro_id, ParamId(0)),
+        norm: 0.82,
+    })
+    .unwrap();
+    take_rec.observe(&mut app, 8);
+
+    app.apply(Action::SetNodeMute {
+        node: vco_id,
+        muted: true,
+    })
+    .unwrap();
+    take_rec.observe(&mut app, 16);
+
+    app.apply(Action::SetNodeMute {
+        node: vco_id,
+        muted: false,
+    })
+    .unwrap();
+    app.apply(Action::CueSection {
+        section: Some(drop_sec),
+        pass: Some(1),
+    })
+    .unwrap();
+    app.apply(Action::SetVamp { enabled: false }).unwrap();
+    take_rec.observe(&mut app, 24);
+
+    let sealed = take_rec
+        .seal_all(32)
+        .expect("seal take journal")
+        .expect("explicit Take returned");
+    assert_eq!(sealed.end_step, 32);
+    assert!(sealed.events.len() >= 5);
+
+    // 2. Load `.take.jsonl` from disk, replay into a fresh `App`, and verify final state matches!
+    let loaded_take = Take::load(&take_path).expect("Take::load from disk");
+    assert_eq!(loaded_take.end_step, 32);
+
+    let replayed_app =
+        replay_take_into_app(&loaded_take, UserConfig::default(), Arc::new(CoreHostIo))
+            .expect("replay_take_into_app");
+    assert_eq!(
+        replayed_app
+            .live_values
+            .get(&ParamTarget::node(macro_id, ParamId(0)))
+            .copied(),
+        Some(0.82)
     );
+    assert!(!replayed_app.transport.vamp);
+    assert!(!replayed_app.project().graph.node(vco_id).unwrap().muted);
+
+    // 3. Render the dynamic multi-segment `.take.jsonl` to stereo WAV via `render_take_wav`!
+    let report = render_take_wav(&loaded_take, 1, &replayed_app, &take_wav, 24_000)
+        .expect("render_take_wav");
+    assert!(report.frames > 0);
+    assert_eq!(report.output.full_scale_samples, 0);
+    assert!(report.output.peak[0] > 0.02 && report.channels.iter().all(|c| !c.clipped));
+    assert!(take_wav.is_file());
+    let _ = common::repo_root();
 }
