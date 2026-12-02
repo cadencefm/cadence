@@ -38,7 +38,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-/// Project `WorkspaceView` into `DisplayList` across `base` and `overlay` layers
+/// Project `WorkspaceView` into `DisplayList` across `base`, `base_float`, and `overlay` layers
 /// with balanced scissor clips and painter's order.
 pub fn populate_display_list(
     dl: &mut DisplayList,
