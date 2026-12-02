@@ -1,6 +1,6 @@
 # Pure DSP Library, Compiled Backend IR, Studio Effects & Real-Time Audio Engine
 
-This specification defines Cadence's shared pure DSP core (`crates/core/src/dsp/`), the compiled backend IR (`crates/core/src/{rack, mixer}`) lowered from the authoring graph (`crates/core/src/graph/`), transparent multi-zone compiler auto-packing and cross-instrument choking, all 8 native studio effects, nested bus routing with Plugin Delay Compensation (PDC), the 3-tier `UpdatePolicy` dispatch pipeline, unified `AuditionSession` and post-mute Cue/Preview bus routing, and the lock-free real-time execution contract (`crates/engine/src/`).
+This specification defines Cadence's shared pure DSP core (`crates/core/src/dsp/`), the compiled backend IR (`crates/core/src/{rack, mixer}`) lowered from the authoring graph (`crates/core/src/graph/`), 1:1 open-graph voice lowering across 128 native audio channels and cross-instrument choking, all 8 native studio effects, nested bus routing with bounded single-path Plugin Delay Compensation (PDC), the 3-tier `UpdatePolicy` dispatch pipeline, unified `AuditionSession` and post-mute Cue/Preview bus routing, and the lock-free real-time execution contract (`crates/engine/src/`).
 
 > **Related specifications:** [Unified Graph Model](graph-model.md) · [Workspace & Interaction](workspace-and-interaction.md) · [Protocols & Persistence](protocols.md) · [Verification](../verification.md)
 
@@ -42,13 +42,12 @@ All synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, spatia
 - `mixer` (`Mixer`, `MixerChannel`, `BusSend`, `DuckRule`, `EffectDevice`) represents the flattened, bounded bus/insert/send/PDC execution topology lowered from `NodeBody::Bus`, studio processor nodes, and attenuated `Audio` `SmartWire`s.
 - All compilation, offline render, stem export, and recovery paths thread an explicit **`CompileContext<'a>`** (carrying resolved filter groove banks and sample library metadata) with **zero global mutable state**.
 
-### 2.2 Transparent Compiler Auto-Packing & Cross-Instrument Choke
+### 2.2 Clean 1:1 Open-Graph Voice Lowering & Cross-Instrument Choke
 
-Because `cadence-engine` enforces bounded real-time tables (`MAX_AUDIO_CHANNELS = 16`, `MAX_INSTRUMENTS = 32`, `MAX_ZONES = 32` per instrument), `cadence-core::eval` lowers `NodeBody::Split` fan-outs transparently:
+`cadence-engine` provides high-capacity native real-time tables — **`MAX_AUDIO_CHANNELS = 128`**, **`MAX_INSTRUMENTS = 128`**, **`MAX_GROUPS = 16`**, **`MAX_RETURNS = 8`** (`MAX_MIXER_CHANNELS = 152`), **`MAX_EFFECT_DEVICES = 256`**, and **`VOICES = 256`** — enabling direct **1:1 open-graph lowering** in `cadence-core::eval`:
 
-1. **Automatic Multi-Zone Packing:** Unbranched pad/zone sub-chains fanning out from a `Split` node via `WirePayload::Events(EventRoute)` whose audio outputs converge cleanly onto the same downstream `Bus` (with no independent per-pad downstream FX and no external sidechain/CV tap) **auto-pack into a single multi-zone `ScoreInstrument`** consuming exactly **1 mixer audio channel**.
-2. **Automatic Branch Splitting:** Any pad/zone sub-chain that splices independent downstream FX (for example, a dedicated reverb on snare + clap before summing) or taps another node's `SidechainTrig` or `Cv` input **auto-splits onto its own compiled instrument/channel route**, preserving exact graph audio topology with zero manual channel assignment.
-3. **Cross-Instrument Choke Scoped by `(choke_scope_id, choke_group)`:** `VoicePool` keys active choke groups by **`(choke_scope_id, choke_group)`** (`choke_scope_id` derived from the originating `Split` node ID, `choke_group` in `1..=MAX_CHOKE_GROUPS = 8`) rather than by compiled instrument slot alone. Consequently, mutually exclusive pads (such as closed hi-hat `CH` choking open hi-hat `OH` on choke group `1`) choke cleanly with a `3.5 ms` fade even when auto-splitting routes them through different FX chains or buses.
+1. **Direct 1:1 Voice Lowering:** Every independent `GroupScope::Poly` synth, `NodeBody::Split` pad/zone sub-chain, or standalone synthesis chain lowers **1:1** onto its own native 1-zone `ScoreInstrument` and dedicated `Audio` channel feeding its downstream `Bus` naturally. Every pad automatically owns an isolated dry oscilloscope, per-channel metering, independent solo/mute, and unrestricted downstream FX or sidechain routing.
+2. **Cross-Instrument Choke Scoped by `(choke_scope_id, choke_group)`:** `VoicePool` keys active choke groups by **`(choke_scope_id, choke_group)`** (`choke_scope_id` derived from the originating `Split` `NodeId`, `choke_group` in `1..=MAX_CHOKE_GROUPS = 8`) alongside explicit **`InPort::Choke`** (`PortMask::ChokeOnly`) triggers. Mutually exclusive pads (such as closed hi-hat `CH` choking open hi-hat `OH` on choke group `1`) choke cleanly with a `3.5 ms` fade across arbitrary channels, buses, and FX chains.
 
 ### 2.3 Voice Modules, Bipolar Attenuverters & `CompiledZoneGraph`
 
@@ -57,14 +56,14 @@ Every lowered voice zone contains `1..=MAX_MODULES_PER_ZONE` (`24`) modules term
 | # | Module | Accepted `InPort`s | DSP Implementation (`cadence-core::dsp`) |
 | --- | --- | --- | --- |
 | 1 | **`Vco`** | `PitchCv`, `FmIn`, `PwCv` | Bandlimited PolyBLEP/PolyBLAMP (`Sine`, `Triangle`, `Saw`, `Pulse` with DC comp), `1..=7` unison (`unison_gain_comp = 1/sqrt(N)`), 2× oversampled signed-`dt` through-zero linear FM via `FmIn` |
-| 2 | **`Sampler`** | `PitchCv`, `TrigIn` | Stereo 4-point Catmull-Rom Hermite playback (`SamplerCursor`, `sample_hermite_stereo_f64`), click-free `Forward`/`PingPong` crossfaded loops, audio-rate `PitchCv`, and external `TrigIn` retriggering |
+| 2 | **`Sampler`** | `PitchCv`, `TrigIn`, `Choke` | Stereo 4-point Catmull-Rom Hermite playback (`SamplerCursor`, `sample_hermite_stereo_f64`), click-free `Forward`/`PingPong` crossfaded loops, audio-rate `PitchCv`, external `TrigIn` retriggering, and explicit `Choke` voice cutoff |
 | 3 | **`Noise`** | *(none)* | `White`/`Pink` (Paul Kellet 7-pole), TPT `highpass_hz` + `lowpass_hz` |
-| 4 | **`Env`** | `TrigIn` | `ModularEnv` (`Adsr`/`HoldDecay`), pre-delay, `1..=8` multi-bursts, Acid accent decay snap, `3.5 ms` choke fade, and **`stopped: bool` latch** on force-release/choke preventing LFO-triggered envelopes from retriggering after stop/choke |
+| 4 | **`Env`** | `TrigIn`, `Choke` | `ModularEnv` (`Adsr`/`HoldDecay`), pre-delay, `1..=8` multi-bursts, Acid accent decay snap, `3.5 ms` choke fade (`Choke`), and **`stopped: bool` latch** on force-release/choke preventing LFO-triggered envelopes from retriggering after stop/choke |
 | 5 | **`Lfo`** | *(none)* | `Sine`/`Triangle`/`Saw`/`Square`/`SampleHold`, free `0.01..40 Hz` or tempo-synced across 12 `LFO_DIVISIONS` (`1/64..4/1`), retrigger, unipolar/bipolar |
 | 6 | **`Filter`** | `In`, `Cv` | 2-pole ZDF `Svf` (`LP`/`BP`/`HP`), 1-pole `TptOnePoleLpf` (`LowPass6`), 4-pole nonlinear ZDF `AcidLadder` (`AcidLowPass`, `ACID_LADDER_K_SCALE = 3.85`, `ACID_BASS_COMP_SCALE = 0.55`, accent above `0.85`), audio-rate octave `Cv` |
 | 7 | **`Drive`** | `In`, `Cv` | `Tape`/`HardClip`/`Fold` via `drive_shape_mode_asym_f64` with 2× elliptic polyphase allpass halfband OS (`Halfband2x` + `Halfband2xDryAlign`), `tone_lpf`, `DcBlocker`, audio-rate `Cv` |
 | 8 | **`LoFi`** | `In` | Mid-tread odd-symmetric bit quantizer (`2..24` bits, bypassed `>= 23.95`) + phase-accumulating clock decimator (`500..48k Hz`) |
-| 9 | **`Resonator`** | `In`, `PitchCv`, `Cv` | Heap-hosted stereo 32-mode `ModalResonator` (`String`/`Bar`/`Membrane`/`Plate`, up to `MAX_RESONATORS_PER_ZONE = 4` per voice), exact `-60 dB` RT60, phase-continuous `PitchCv` |
+| 9 | **`Resonator`** | `In`, `PitchCv`, `Cv`, `Choke` | Heap-hosted stereo 32-mode `ModalResonator` (`String`/`Bar`/`Membrane`/`Plate`, up to `MAX_RESONATORS_PER_ZONE = 4` per voice), exact `-60 dB` RT60, phase-continuous `PitchCv`, and explicit `Choke` damping |
 | 10 | **`Vca`** | `In`, `Cv` | `in * gain * (bias + cv_sum)` when `Cv` is patched (envelope VCA or 4-quadrant ring modulator); `in * gain` when unpatched |
 | 11 | **`Out`** | `In`, `Cv` | Terminal zone sink (`gain_db`, `pan`, M/S `spread`, `DcBlocker`, and `voice_guard_f64` transparent inside `[-4.0, 4.0]` / `+12.04 dBFS` and smoothly bounded inside `(-8.0, 8.0)`) |
 
@@ -94,7 +93,7 @@ Every parameter mutation dispatches through the exact execution tier determined 
 
 ## 4. All 8 Native Zero-Alloc Studio Effects
 
-Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` inserts, up to `MAX_EFFECT_DEVICES = 24` total across the mixer. Every effect implements `StereoEffect` (`process`, `process_block`, `process_block_with_gr`, `reset`, `is_quiet`, `advance_silent_frames`) with smoothed parameters, NaN/denormal sanitization, click-free `BypassFader`, and identical smoother/clock advancement across silent-channel sleeping and settled bypass-idle. `run_inserts_block` returns `any_non_finite: bool` unconditionally (including on muted insert chains) so non-finite signals always latch the `clipped` safety invariant.
+Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` inserts, up to `MAX_EFFECT_DEVICES = 256` total across the mixer. Every effect implements `StereoEffect` (`process`, `process_block`, `process_block_with_gr`, `reset`, `is_quiet`, `advance_silent_frames`) with smoothed parameters, NaN/denormal sanitization, click-free `BypassFader`, and identical smoother/clock advancement across silent-channel sleeping and settled bypass-idle. `run_inserts_block` returns `any_non_finite: bool` unconditionally (including on muted insert chains) so non-finite signals always latch the `clipped` safety invariant.
 
 | # | `EffectKind` | Parameters & Native Ranges | DSP Implementation (`cadence-core::dsp`) |
 | --- | --- | --- | --- |
@@ -113,13 +112,13 @@ Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` in
 
 `MixerEngine` (`crates/engine/src/mix_engine.rs`) routes audio strictly inside fixed, bounded tables:
 
-- **Channel limits:** `MAX_AUDIO_CHANNELS = 16`, `MAX_GROUPS = 4`, `MAX_RETURNS = 4` (`MAX_MIXER_CHANNELS = 24`), `MAX_SENDS = 4` per Audio/Group channel, `MAX_DUCKS = 16` (`recovery_ms: 10.0..=2000.0 ms`, quadratic recovery `1 - depth * (1 - x)^2`), `MAX_MIXER_AUTOMATIONS = 256`.
+- **Channel limits:** `MAX_AUDIO_CHANNELS = 128`, `MAX_GROUPS = 16`, `MAX_RETURNS = 8` (`MAX_MIXER_CHANNELS = 152`), `MAX_SENDS = 4` per Audio/Group channel, `MAX_DUCKS = 16` (`recovery_ms: 10.0..=2000.0 ms`, quadratic recovery `1 - depth * (1 - x)^2`), `MAX_MIXER_AUTOMATIONS = 256`.
 - **DAG routing rules (`Mixer::validate`):**
   - `Audio` outputs to `Master` or any `Group`.
   - `Group` outputs to `Master` or any other `Group`, rejecting self-loops and multi-hop cycles.
   - `Return` outputs strictly to `Master` and holds no outgoing sends.
-- **Causal execution, zero-stack swap & sleeping:** On `adopt_prepared()`, `MixerEngine` swaps channel descriptors into pre-allocated heap-boxed scratch via `std::mem::swap` (zero large RT stack copies), computes zero-allocation Kahn topological order (`group_order`), builds dense active lists, and moves evicted `Box<ActiveEffect>`s to an off-RT retirement sink. Silent and settled-muted channels sleep cleanly while preserving metering, tails, smoothers, and GR averages.
-- **Parallel-path PDC:** Sums `Limiter::latency_frames()` across Audio, Group, Return, and chained `Group -> Group` hops, applying exact differential integer `DelayLine` reads (`pdc_delay`) before summing into parent Groups or `Master`. When no non-Master Limiter is active, every `pdc_delay == 0`.
+- **Causal execution, zero-stack swap & sleeping:** On `adopt_prepared()`, `MixerEngine` preserves prior channel descriptors in heap-boxed `prev_channels` via `copy_from_slice` (zero large RT stack copies), computes zero-allocation Kahn topological order (`group_order`), tracks active instrument sets via `InstMask([u64; MAX_INSTRUMENTS.div_ceil(64)])`, builds dense active lists, and moves evicted `Box<ActiveEffect>`s to an off-RT retirement sink. Silent and settled-muted channels sleep cleanly while preserving metering, tails, smoothers, and GR averages.
+- **Bounded single-path PDC:** Sums `Limiter::latency_frames()` across Audio, Group, Return, and chained `Group -> Group` hops, applying exact differential integer `DelayLine` reads (`pdc_delay`) before summing into parent Groups or `Master`. Each PDC delay line allocates strictly for maximum single-path limiter depth (`pdc_cap = limiter_lookahead_frames(sr) * (MAX_INSERTS * 4)`), avoiding quadratic growth with `MAX_EFFECT_DEVICES`. When no non-Master Limiter is active, every `pdc_delay == 0`.
 
 ---
 
@@ -167,7 +166,7 @@ Each bus (`Audio`, `Group`, `Return`, `Master`) hosts up to `MAX_INSERTS = 4` in
 | **Zero RT heap allocations & drops** | Verified under `#[global_allocator] CheckedAllocator` tests across `ModularVoice::render_block`, `MixerEngine::{process_block, adopt_prepared}`, and `Engine::render_block` | Pre-allocated swaps via `AtomicBoxSlot<ProjectPublication>` and pre-sized `retired_effects` off-RT drop sink; `adopt_prepared` swaps pre-allocated boxed channel scratch |
 | **Event-split 64-frame sub-blocks** | Zero-latency partitioning across control ticks, step downbeats, and `PendingSubEvent.fire_frame` timestamps | `AUDIO_SUB_BLOCK_FRAMES = 64`; bit-exact parity with frame-by-frame stepping |
 | **Zero RT locks, panics & false sharing** | No `Mutex`, `RwLock`, unbounded `mpsc`, `.unwrap()`, `.expect()`, or `panic!` on audio paths; `Shared` is partitioned into 5 `#[repr(C, align(128))]` ownership sub-structs | `ControlShared`, `OutputTelemetryShared`, `InputRtShared`, `SpscCursors`, `OffRtShared` with compile-time layout assertions and `Acquire`/`Release` atomics |
-| **Debug stack safety** | Large engine structs heap-boxed; verified by `cargo test -p cadence-engine --lib` | `Box<MixerEngine>`, `Box<MixerBlockScratch>`, `Box<VoiceBlockOut>`, `Box<[Voice]>` (`VOICES = 256`, each owning `Box<ModularVoice>`), `Box<ActiveEffect>`, `Box<[Option<PendingSubEvent>]>`, `Box<[HeldNotes]>`, `Arc<Shared>` |
+| **Debug stack safety** | Large engine structs heap-boxed directly on the heap; verified under 512 KiB CoreAudio stack bounds (`RUST_MIN_STACK=524288 cargo test -p cadence-engine --lib`) | `Box<MixerEngine>` (boxed `channels`/`prev_channels`), `Box<MixerBlockScratch>` (`returns` sized to `MAX_RETURNS`), `Box<VoiceBlockOut>`, `Box<[Voice]>` (`VOICES = 256`, each owning `Box<ModularVoice>`), `Box<ActiveEffect>`, `Box<[Option<PendingSubEvent>]>`, `Box<[HeldNotes]>`, `Arc<Shared>` |
 | **Sub-step frame scheduler** | Zero-alloc pending sub-step queue firing at exact fractional sample frames | `SUB_EVENT_QUEUE = 256` slots, up to `MAX_INLINE_LOCKS = 16` inline `ParamLock`s (`MAX_VOICE_LOCKS = 32` per active `ModularVoice`) |
 | **Lock-free control mailboxes** | Bounded atomic slots bridging UI/MIDI/host to audio thread | `MAILBOXES = 64` real-time note/MIDI slots, `TRANSPORT_MAILBOXES = 16` transport intents (`TRANSPORT_STEP_MASK` = 40 bits), tear-free `pack_step_position` (`48-bit` step + `16-bit` frac) |
 | **Per-step tempo map** | `Engine` resolves `bpm_for_step(score, abs_step)` from `ScoreWindow.step_bpm`, advancing scheduler, offline render, tempo-synced `Lfo`s, `Delay`, and `RhythmicFilter` in lockstep | `ScoreWindow.step_bpm: Vec<f64>`, atomic `active_bpm_bits` (`AudioRuntime::active_bpm()`) |

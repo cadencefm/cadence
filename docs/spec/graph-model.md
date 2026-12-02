@@ -34,7 +34,7 @@ pub struct ProjectGraph {
 All graph collections enforce deterministic hard bounds at validation and deserialization boundaries:
 - `MAX_NODES = 1_024`, `MAX_WIRES = 4_096`, `MAX_GROUPS = 128`, `MAX_GROUP_MEMBERS = 256`, `MAX_MODULES_PER_ZONE = 24` (per `Poly` group or compiled voice chain), `MAX_MACRO_PINS = 16`.
 - `MAX_BARS = 2_048`, `MAX_STEPS_PER_PATTERN = 512`, `MAX_CHORD_TONES = 8`, `MAX_RATCHET = 8`, `MAX_SECTION_INHERITANCE_DEPTH = 8`.
-- `MAX_POLY_VOICES_PER_GROUP = 32` (within the engine's global `VOICES = 256` pool), `MAX_ZONES = 32` (per auto-packed multi-zone instrument), `MAX_CHOKE_GROUPS = 8`.
+- `MAX_POLY_VOICES_PER_GROUP = 32` (within the engine's global `VOICES = 256` pool), `MAX_AUDIO_CHANNELS = 128`, `MAX_INSTRUMENTS = 128`, `MAX_CHOKE_GROUPS = 8`.
 
 ---
 
@@ -248,7 +248,7 @@ pub enum ValueScale {
    - Traverses `Score` wires from `start_section`, tracking per-section pass counters for `LoopBack { repeats }` (including self-loops) and `VoltaPass { pass }`, applying `pickup_steps` anacrusis overlaps, resolving 5-dimension `Section` inheritance (`base_section`, `bpm`, `swing`, `pins`, `mute_overrides`), and building the mixed-meter `BarMap`.
    - Consumed identically by real-time transport, offline WAV/stem rendering, `--check`, and the UI `ScoreRibbon`.
 3. **`compile_execution_plan_with_live(&Project, &CompileContext, live_values, sample_rate)`:**
-   - **`GroupScope::Poly` & `Split` Voice Chains:** Lower to compiled `CompiledZoneGraph` programs executed on `cadence-engine`'s zero-allocation `f64` `ModularVoice` pool (`VOICES = 256`). Unbranched `Split` pad/zone chains converging onto the same downstream `Bus` automatically pack into one multi-zone `ScoreInstrument` (staying cleanly inside `MAX_AUDIO_CHANNELS = 16`), while pads with independent downstream FX or sidechain taps automatically split onto dedicated routes while preserving cross-instrument choke scoped by `(choke_scope_id, choke_group)`.
+   - **`GroupScope::Poly` & `Split` Voice Chains (1:1 Open-Graph Lowering):** Lower directly 1:1 onto native 1-zone `ScoreInstrument`s and dedicated `Audio` channels (`MAX_AUDIO_CHANNELS = 128`, `MAX_INSTRUMENTS = 128`, `MAX_GROUPS = 16`, `MAX_RETURNS = 8`, `MAX_EFFECT_DEVICES = 256`) executed on `cadence-engine`'s zero-allocation `f64` `ModularVoice` pool (`VOICES = 256`). Every pad/voice chain feeds its downstream `Bus` or FX branch naturally while preserving cross-instrument choke scoped by `(choke_scope_id, choke_group)` and explicit `InPort::Choke` triggers.
    - **Continuous & Cross-Port Nodes:** DSP and `Bus` nodes outside voice-cloned groups compile into a single Kahn-ordered stereo stream DAG (`z⁻¹` back-edges bounded via `voice_guard_f64`) with automatic `Limiter` lookahead Plugin Delay Compensation (`pdc_delay`) across parallel branches into `Bus` and `Master` nodes.
    - **Independent Port Triggers:** Events targeting `PitchCv` update pitch state without retriggering envelopes, while events targeting `TrigIn` fire onset gates without clobbering pitch, and `Choke` triggers clean voice choke fades.
    - **Tiered Incremental Patching:** `eval::patch_execution_plan_param` patches `UpdatePolicy::OnTrigger` parameter changes in place without re-running full graph DFS validation or rebuilding the `SampleBank`.
