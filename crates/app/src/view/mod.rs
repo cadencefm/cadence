@@ -106,6 +106,7 @@ pub struct AudioTelemetry {
     pub dynamics_meters: BTreeMap<NodeId, DynamicsMeterTelemetry>,
     pub node_activity: BTreeMap<NodeId, f32>,
     pub wire_activity: BTreeMap<WireId, f32>,
+    pub node_waveforms: BTreeMap<NodeId, Vec<f32>>,
     pub sampler_playheads: BTreeMap<NodeId, Vec<usize>>,
     pub audition_active: bool,
 }
@@ -307,9 +308,13 @@ pub struct PianoRollView {
     pub title: String,
     pub length_steps: u16,
     pub step_div: u8,
+    pub beats_per_bar: u8,
     pub cursor_step: u16,
     pub cursor_midi: u8,
     pub cursor_note_name: String,
+    pub root_pitch_class: u8,
+    pub scale_pitch_classes: [bool; 12],
+    pub scale_label: String,
     pub pitch_labels: Arc<Vec<String>>,
     pub notes: Vec<NoteCellView>,
     pub ghost_steps: Vec<(u16, NodeId)>,
@@ -323,6 +328,18 @@ impl PianoRollView {
         self.pitch_labels
             .get(usize::from(midi))
             .map_or("", String::as_str)
+    }
+
+    /// True when `midi` belongs to the active section's scale.
+    #[inline]
+    pub fn is_in_scale(&self, midi: u8) -> bool {
+        self.scale_pitch_classes[usize::from(midi % 12)]
+    }
+
+    /// True when `midi` is the tonic/root pitch class of the active section's scale.
+    #[inline]
+    pub fn is_scale_root(&self, midi: u8) -> bool {
+        (midi % 12) == (self.root_pitch_class % 12)
     }
 }
 
@@ -343,6 +360,7 @@ pub struct EnsembleStaveView {
     pub section_name: String,
     pub cursor_step: u16,
     pub cursor_lane: usize,
+    pub playhead_step: Option<f32>,
     pub lanes: Vec<StaveLaneView>,
 }
 
@@ -356,16 +374,85 @@ pub struct CurvePointView {
     pub selected: bool,
 }
 
+/// Semantic category of an analytical DSP/synth plot rendered in `dsp_plots.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DspPlotKind {
+    Eq,
+    Filter,
+    Compressor,
+    Limiter,
+    Drive,
+    LoFi,
+    Delay,
+    Reverb,
+    Chorus,
+    Vco,
+    Resonator,
+    Noise,
+    Env,
+    Lfo,
+    Generic,
+}
+
+/// Analytical handle marker (band, cutoff, knee, mode, stage) inside [`DspPlotView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DspHandleView {
+    pub x_norm: f32,
+    pub y_norm: f32,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// Live-modulated parameter row inside [`DspPlotView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DspParamRowView {
+    pub tag: String,
+    pub label: String,
+    pub value_label: String,
+    pub base_norm: f32,
+    pub effective_norm: f32,
+    pub default_norm: f32,
+    pub bipolar: bool,
+    pub modulated: bool,
+    pub selected: bool,
+}
+
+/// Rich analytical studio visualizer payload for all DSP & synth nodes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DspPlotView {
+    pub kind: DspPlotKind,
+    pub badge: &'static str,
+    pub subtitle: String,
+    pub x_axis_label: String,
+    pub y_axis_label: String,
+    pub reference_samples: Vec<[f32; 2]>,
+    pub reference_label: Option<String>,
+    pub handles: Vec<DspHandleView>,
+    pub readouts: Vec<String>,
+    pub params: Vec<DspParamRowView>,
+    pub gr_db: f32,
+    pub gr_hold_db: f32,
+    pub show_gr_meter: bool,
+    pub show_scope: bool,
+    pub scope_label: String,
+    pub level_norm: [f32; 2],
+    pub level_hold_norm: [f32; 2],
+    pub show_level_meter: bool,
+}
+
 /// Breakpoint & analytical `cadence_core::dsp::*` transfer curve drawer view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveDrawerView {
     pub node_id: NodeId,
     pub title: String,
+    pub length_steps: u16,
+    pub domain_label: String,
     pub curve_samples: Vec<[f32; 2]>,
     pub live_waveform: Vec<f32>,
     pub audition_active: bool,
     pub points: Vec<CurvePointView>,
     pub selected_point: usize,
+    pub dsp: Option<DspPlotView>,
 }
 
 /// Slice marker inside `WaveformDrawerView`.
@@ -383,10 +470,13 @@ pub struct WaveformDrawerView {
     pub node_id: NodeId,
     pub title: String,
     pub sample_label: Option<String>,
+    pub sample_rate: u32,
     pub total_frames: usize,
     pub view_start: usize,
     pub view_end: usize,
     pub peaks: Vec<(f32, f32)>,
+    pub overview_peaks: Vec<(f32, f32)>,
+    pub ruler_ticks: Vec<(f32, String)>,
     pub sample_start: usize,
     pub sample_end: usize,
     pub loop_mode: SampleLoopMode,
@@ -396,6 +486,40 @@ pub struct WaveformDrawerView {
     pub root_note_name: String,
     pub slices: Vec<SliceMarkerView>,
     pub playheads: Vec<usize>,
+    pub input_active: bool,
+    pub record_armed: bool,
+    pub input_peak_norm: [f32; 2],
+    pub input_waveform: Vec<f32>,
+}
+
+/// One outgoing `WirePayload::Events(EventRoute)` pad/zone route on a `NodeBody::Split`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitZoneView {
+    pub wire_id: WireId,
+    pub target_node: NodeId,
+    pub target_name: String,
+    pub target_kind: String,
+    pub low_midi: u8,
+    pub high_midi: u8,
+    pub key_range_label: String,
+    pub low_vel: f32,
+    pub high_vel: f32,
+    pub vel_range_label: String,
+    pub transpose: i8,
+    pub transpose_label: Option<String>,
+    pub choke_group: Option<u8>,
+    pub muted: bool,
+    pub activity: f32,
+    pub selected: bool,
+}
+
+/// Adaptive zone/pad strip dock for `NodeBody::Split` (`o` on `Split`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitStripView {
+    pub split_id: NodeId,
+    pub title: String,
+    pub zones: Vec<SplitZoneView>,
+    pub selected_zone: usize,
 }
 
 /// One console bus strip inside `ConsoleStripView`.
@@ -413,6 +537,7 @@ pub struct BusStripView {
     pub selected: bool,
     pub input_peak: [f32; 2],
     pub input_peak_norm: [f32; 2],
+    pub input_peak_hold_norm: [f32; 2],
     pub output_peak: [f32; 2],
     pub output_peak_norm: [f32; 2],
     pub peak_hold: [f32; 2],
@@ -430,6 +555,29 @@ pub struct ConsoleStripView {
     pub selected_bus: usize,
 }
 
+/// One macro performance card inside `MacroStripView`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroStripItemView {
+    pub node_id: NodeId,
+    pub name: String,
+    pub base_norm: f32,
+    pub effective_norm: f32,
+    pub default_norm: f32,
+    pub bipolar: bool,
+    pub modulated: bool,
+    pub value_label: String,
+    pub target_count: usize,
+    pub target_summaries: Vec<String>,
+    pub selected: bool,
+}
+
+/// Persistent multi-macro performance dock (`g -> m`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroStripView {
+    pub macros: Vec<MacroStripItemView>,
+    pub selected_macro: usize,
+}
+
 /// Docked in-context Leaf Drawer (`LeafDrawerView`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LeafDrawerView {
@@ -437,7 +585,9 @@ pub enum LeafDrawerView {
     EnsembleStave(EnsembleStaveView),
     Curve(CurveDrawerView),
     Waveform(WaveformDrawerView),
+    SplitStrip(SplitStripView),
     ConsoleStrip(ConsoleStripView),
+    MacroStrip(MacroStripView),
 }
 
 /// Translucent bottom Jam Performance Overlay (`JamHudView`).

@@ -482,12 +482,14 @@ pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, th
         }
     }
 
-    // Crisp thumb marker at effective value.
-    let tx = (inner.x + inner.w * eff - 1.0).clamp(inner.x, (inner.right() - 2.0).max(inner.x));
-    dl.fill(
-        Rect::new(tx, inner.y, 2.0_f32.min(inner.w), inner.h),
-        theme.dimmed(theme.text.primary, 0.92),
-    );
+    // Crisp thumb marker at effective value (omit stray tick on zero unipolar gauges).
+    if spec.bipolar || eff > 0.004 {
+        let tx = (inner.x + inner.w * eff - 1.0).clamp(inner.x, (inner.right() - 2.0).max(inner.x));
+        dl.fill(
+            Rect::new(tx, inner.y, 2.0_f32.min(inner.w), inner.h),
+            theme.dimmed(theme.text.primary, 0.92),
+        );
+    }
 }
 
 /// Parameters for [`draw_card_frame`].

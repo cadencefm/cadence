@@ -105,11 +105,18 @@ pub fn project_telemetry_from_snapshot(
     let mut dynamics_meters = BTreeMap::new();
     let mut node_activity = BTreeMap::new();
     let mut wire_activity = BTreeMap::new();
+    let mut node_waveforms = BTreeMap::new();
 
     if let Some(exec) = plan {
+        let inst_id_by_idx: BTreeMap<u8, u64> = exec
+            .voice_groups
+            .iter()
+            .map(|vg| (vg.inst_idx, vg.inst_id))
+            .collect();
+
         for op in &exec.stream_ops {
-            match *op {
-                StreamOp::BusMix {
+            match op {
+                &StreamOp::BusMix {
                     node_id, channel, ..
                 } => {
                     if let Some(cm) = snap.channel_meter(channel) {
@@ -130,7 +137,7 @@ pub fn project_telemetry_from_snapshot(
                         );
                     }
                 }
-                StreamOp::EffectInsert {
+                &StreamOp::EffectInsert {
                     node_id, device_id, ..
                 } => {
                     let gr = snap.effect_gain_reduction_db(device_id);
@@ -145,7 +152,7 @@ pub fn project_telemetry_from_snapshot(
                         );
                     }
                 }
-                StreamOp::AudioInput {
+                &StreamOp::AudioInput {
                     node_id,
                     channel_id,
                 } => {
@@ -156,7 +163,19 @@ pub fn project_telemetry_from_snapshot(
                         }
                     }
                 }
-                StreamOp::VoiceGroup { .. } | StreamOp::ParallelSend { .. } => {}
+                StreamOp::VoiceGroup {
+                    inst_idx, members, ..
+                } => {
+                    if let Some(&inst_id) = inst_id_by_idx.get(inst_idx) {
+                        let wave = snap.track_waveform(inst_id);
+                        if !wave.is_empty() {
+                            for &nid in members {
+                                node_waveforms.insert(nid, wave.to_vec());
+                            }
+                        }
+                    }
+                }
+                StreamOp::ParallelSend { .. } => {}
             }
         }
 
@@ -165,17 +184,44 @@ pub fn project_telemetry_from_snapshot(
                 .channel_meter(ChannelRef::Channel(vg.channel_id))
                 .map_or(0.0, |m| m.output_peak[0].max(m.output_peak[1]))
                 .clamp(0.0, 1.0);
+            let vg_wave = snap.track_waveform(vg.inst_id);
             for (&nid, &(zid, mid)) in &vg.node_to_module {
                 let mod_pk = snap.rack_module_peak(vg.inst_id, zid, mid);
                 let act = if mod_pk > 0.0 { mod_pk } else { ch_peak };
                 if act > 0.0 {
                     node_activity.insert(nid, act.clamp(0.0, 1.0));
                 }
+                if !vg_wave.is_empty() {
+                    node_waveforms
+                        .entry(nid)
+                        .or_insert_with(|| vg_wave.to_vec());
+                }
             }
             for (&wid, &(zid, cid, _, _)) in &vg.wire_to_cable {
                 let cab_pk = snap.rack_cable_peak(vg.inst_id, zid, cid);
                 if cab_pk > 0.0 {
                     wire_activity.insert(wid, cab_pk.clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    // During isolated node audition, map the audition score's dry instrument waveform directly
+    // onto the auditioned node (and any sibling nodes in its group).
+    if let (Some(aud_nid), Some(aud)) = (ctx.audition_node, audition_plan) {
+        if let Some(wave) = aud
+            .score
+            .instruments
+            .iter()
+            .map(|inst| snap.track_waveform(inst.id))
+            .find(|w| !w.is_empty())
+        {
+            node_waveforms.insert(aud_nid, wave.to_vec());
+            if let Some(gid) = ctx.project.graph.node(aud_nid).and_then(|n| n.group) {
+                if let Some(grp) = ctx.project.graph.group(gid) {
+                    for &member in &grp.members {
+                        node_waveforms.insert(member, wave.to_vec());
+                    }
                 }
             }
         }
@@ -215,6 +261,7 @@ pub fn project_telemetry_from_snapshot(
         dynamics_meters,
         node_activity,
         wire_activity,
+        node_waveforms,
         sampler_playheads,
         audition_active,
     }

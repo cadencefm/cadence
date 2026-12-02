@@ -188,31 +188,58 @@ fn draw_bus_strip_card(dl: &mut DisplayList, rect: Rect, strip: &BusStripView, t
         theme,
     );
 
-    // 2. Vertical Meter + Fader + GR bridge in middle, Pan/Width/dB readout at bottom.
+    // 2. Vertical Input StereoMeter + Output StereoMeter + Fader + GR bridge in middle.
     let footer_h = 38.0;
-    let bridge_y = inner.y + hdr_h + 6.0;
+    let col_lbl_h = 11.0;
+    let bridge_y = inner.y + hdr_h + 4.0 + col_lbl_h;
     let bridge_h = (inner.bottom() - footer_h - bridge_y - 4.0).max(34.0);
 
-    // Stereo L / R vertical meters + Fader track + Dynamics GR column.
-    let meter_w = 12.0;
+    let in_meter_w = 15.0; // slim pre-fader L/R StereoMeter
+    let out_meter_w = 24.0; // post-fader L/R StereoMeter with peak hold
     let fader_w = 18.0;
-    let gr_w = 9.0;
-    let cols_total = meter_w * 2.0 + fader_w + gr_w + 14.0;
+    let gr_w = 10.0;
+    let cols_total = in_meter_w + out_meter_w + fader_w + gr_w + 18.0;
     let cx = inner.x + ((inner.w - cols_total) * 0.5).max(0.0);
 
+    // Column micro-labels (`IN`, `OUT`, `FAD`, `GR`).
+    let lbl_y = inner.y + hdr_h + 2.0;
+    let in_x = cx;
+    let out_x = in_x + in_meter_w + 5.0;
+    let fx = out_x + out_meter_w + 7.0;
+    let gx = fx + fader_w + 6.0;
+    for (x, w, txt) in [
+        (in_x, in_meter_w, "IN"),
+        (out_x, out_meter_w, "OUT"),
+        (fx, fader_w, "LVL"),
+        (gx, gr_w + 4.0, "GR"),
+    ] {
+        draw_mono_text(
+            dl,
+            Rect::new(x - 2.0, lbl_y, w + 4.0, col_lbl_h),
+            txt,
+            8.5,
+            false,
+            theme.text.muted,
+            TextAlign::Center,
+            theme,
+        );
+    }
+
+    // Pre-fader Input StereoMeter.
+    StereoMeter::new(strip.input_peak_norm, strip.input_peak_hold_norm)
+        .orientation(MeterOrientation::Vertical)
+        .channel_gap(2.0)
+        .draw(dl, Rect::new(in_x, bridge_y, in_meter_w, bridge_h), theme);
+
+    // Post-fader Output StereoMeter with PeakHold, hot, and clip state.
     StereoMeter::new(strip.output_peak_norm, strip.peak_hold_norm)
         .hot(strip.hot)
         .clipped(strip.clipped)
         .orientation(MeterOrientation::Vertical)
         .channel_gap(3.0)
-        .draw(
-            dl,
-            Rect::new(cx, bridge_y, meter_w * 2.0 + 3.0, bridge_h),
-            theme,
-        );
+        .draw(dl, Rect::new(out_x, bridge_y, out_meter_w, bridge_h), theme);
 
     // Vertical Fader slot with unity `0 dB` (`0.75`) detent & fader cap.
-    let fx = cx + meter_w * 2.0 + 8.0;
     let f_rect = Rect::new(fx, bridge_y, fader_w, bridge_h);
     dl.panel(
         f_rect,
@@ -248,7 +275,6 @@ fn draw_bus_strip_card(dl: &mut DisplayList, rect: Rect, strip: &BusStripView, t
     );
 
     // Compressor / Limiter Gain-Reduction (`GR`) bar descending from top (`0..24 dB`).
-    let gx = fx + fader_w + 5.0;
     let gr_rect = Rect::new(gx, bridge_y, gr_w, bridge_h);
     GrMeter::new(strip.gr_db, strip.gr_hold_db)
         .orientation(MeterOrientation::Vertical)

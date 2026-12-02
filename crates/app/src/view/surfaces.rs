@@ -9,8 +9,10 @@ use crate::sheet::{FilterItemPayload, FormControl, SheetBody, SheetKind, SheetSe
 use crate::App;
 use cadence_core::eval::ControlEvalCtx;
 use cadence_core::graph::{
-    NodeBody, ParamTarget, PitchSpec, Project, ResolvedSection, UpdatePolicy, ValueScale,
+    CurveDomain, InPort, MacroSpec, NodeBody, ParamTarget, PitchSpec, Project, ResolvedSection,
+    UpdatePolicy, ValueScale, WirePayload,
 };
+use cadence_core::runtime::AudioInputStatus;
 
 pub(super) fn build_drawer(
     app: &App,
@@ -21,10 +23,15 @@ pub(super) fn build_drawer(
     telemetry: &AudioTelemetry,
 ) -> Option<LeafDrawerView> {
     let mode = app.leaf.active_mode(project, app.nav.center_id)?;
-    let scale = project
-        .resolve_section(app.nav.active_section)
-        .map(|r| r.scale)
-        .unwrap_or_else(|_| project.meta.scale.clone());
+    let resolved_sec = project.resolve_section(app.nav.active_section).ok();
+    let scale = resolved_sec
+        .as_ref()
+        .map(|r| r.scale.clone())
+        .unwrap_or_else(|| project.meta.scale.clone());
+    let time_sig = resolved_sec
+        .as_ref()
+        .map(|r| r.time_signature)
+        .unwrap_or(project.meta.time_signature);
 
     match mode {
         LeafMode::PianoRoll(nid) => {
@@ -73,12 +80,22 @@ pub(super) fn build_drawer(
                     let NodeBody::Euclidean(eff_eu) = eff_body else {
                         unreachable!()
                     };
+                    let eu_midi = match eff_eu.pitch {
+                        PitchSpec::Midi(m) => m,
+                        PitchSpec::Degree {
+                            degree,
+                            accidental,
+                            octave,
+                            ..
+                        } => scale.degree_to_midi(i16::from(degree), accidental, octave),
+                        PitchSpec::Trigger => 36,
+                    };
                     for st in 0..u16::from(eff_eu.steps) {
                         if eff_eu.hit(i64::from(st)) {
                             notes.push(NoteCellView {
                                 step: st,
                                 micro: 0,
-                                midi_pitch: 36,
+                                midi_pitch: eu_midi,
                                 pitch: eff_eu.pitch,
                                 gate: eff_eu.gate,
                                 velocity: eff_eu.velocity,
@@ -92,6 +109,17 @@ pub(super) fn build_drawer(
                 }
                 _ => (16, 4),
             };
+            let root_pitch_class = scale.root_midi % 12;
+            let mut scale_pitch_classes = [false; 12];
+            for &iv in &scale.intervals {
+                let pc = ((i16::from(root_pitch_class) + i16::from(iv)).rem_euclid(12)) as usize;
+                scale_pitch_classes[pc] = true;
+            }
+            let scale_label = format!(
+                "{} {}",
+                cadence_core::music::note_name(scale.root_midi),
+                scale.label()
+            );
             let ghost_steps =
                 LeafController::ghost_reference_hits(project, app.nav.active_section, nid, len);
             let playhead_step = Some(((cur_step % u64::from(len.max(1))) as f32) + step_fraction);
@@ -100,9 +128,13 @@ pub(super) fn build_drawer(
                 title: node.name.clone(),
                 length_steps: len,
                 step_div: div,
+                beats_per_bar: time_sig.numerator.max(1),
                 cursor_step: app.leaf.cursor_step.min(len.saturating_sub(1)),
                 cursor_midi: app.leaf.cursor_midi,
                 cursor_note_name: cadence_core::music::note_name(app.leaf.cursor_midi),
+                root_pitch_class,
+                scale_pitch_classes,
+                scale_label,
                 pitch_labels: shared_midi_note_labels(),
                 notes,
                 ghost_steps,
@@ -150,15 +182,22 @@ pub(super) fn build_drawer(
                 section_name: sec_name,
                 cursor_step: app.leaf.cursor_step,
                 cursor_lane: sel_lane,
+                playhead_step: Some(cur_step as f32 + step_fraction),
                 lanes,
             }))
         }
         LeafMode::Curve(nid) => {
             let node = project.graph.node(nid)?;
-            let curve_samples =
-                LeafController::compute_curve_samples_with_ctx(project, nid, 64, eval_ctx);
-            let points = match &node.body {
-                NodeBody::Curve(c) => c
+            let audition_active =
+                telemetry.audition_active || app.transport.audition_node.is_some();
+            if let NodeBody::Curve(c) = &node.body {
+                let curve_samples =
+                    LeafController::compute_curve_samples_with_ctx(project, nid, 96, eval_ctx);
+                let sel_pt = app
+                    .leaf
+                    .selected_point
+                    .min(c.points.len().saturating_sub(1));
+                let points = c
                     .points
                     .iter()
                     .enumerate()
@@ -167,35 +206,49 @@ pub(super) fn build_drawer(
                         step_pos: pt.step_pos,
                         value: pt.value,
                         shape: pt.shape,
-                        selected: idx
-                            == app
-                                .leaf
-                                .selected_point
-                                .min(c.points.len().saturating_sub(1)),
+                        selected: idx == sel_pt,
                     })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let is_audio_node =
-                crate::cluster::body_domain(&node.body) == cadence_core::graph::SignalKind::Audio;
-            let live_waveform = if is_audio_node
-                && (telemetry.audition_active
-                    || app.transport.audition_node.is_some()
-                    || telemetry.playing)
-            {
-                telemetry.master_waveform.clone()
+                    .collect();
+                let domain_label = match c.domain {
+                    CurveDomain::Unipolar => "0.0 .. +1.0".to_string(),
+                    CurveDomain::Bipolar => "-1.0 .. +1.0".to_string(),
+                    CurveDomain::Degrees => "-12 .. +12 deg".to_string(),
+                };
+                Some(LeafDrawerView::Curve(CurveDrawerView {
+                    node_id: nid,
+                    title: node.name.clone(),
+                    length_steps: c.length_steps,
+                    domain_label,
+                    curve_samples,
+                    live_waveform: Vec::new(),
+                    audition_active,
+                    points,
+                    selected_point: sel_pt,
+                    dsp: None,
+                }))
             } else {
-                Vec::new()
-            };
-            Some(LeafDrawerView::Curve(CurveDrawerView {
-                node_id: nid,
-                title: node.name.clone(),
-                curve_samples,
-                live_waveform,
-                audition_active: telemetry.audition_active || app.transport.audition_node.is_some(),
-                points,
-                selected_point: app.leaf.selected_point,
-            }))
+                let (curve_samples, live_waveform, dsp) =
+                    crate::leaf::dsp_eval::build_dsp_plot_view(
+                        project,
+                        nid,
+                        app.leaf.selected_curve_param,
+                        eval_ctx,
+                        telemetry,
+                        audition_active,
+                    )?;
+                Some(LeafDrawerView::Curve(CurveDrawerView {
+                    node_id: nid,
+                    title: node.name.clone(),
+                    length_steps: 16,
+                    domain_label: String::new(),
+                    curve_samples,
+                    live_waveform,
+                    audition_active,
+                    points: Vec::new(),
+                    selected_point: 0,
+                    dsp: Some(dsp),
+                }))
+            }
         }
         LeafMode::Waveform(nid) => {
             let node = project.graph.node(nid)?;
@@ -203,8 +256,14 @@ pub(super) fn build_drawer(
                 return None;
             };
             let sample = app.doc.sample_buffer(nid).map(|a| a.as_ref());
-            let (view_start, view_end, peaks) = app.leaf.compute_waveform_window(sample);
+            let win = app.leaf.compute_waveform_window(nid, sample);
+            let (view_start, view_end, peaks, overview_peaks) =
+                (win.view_start, win.view_end, win.peaks, win.overview_peaks);
             let total_frames = sample.map_or(sm.sample_end, |s| s.frames);
+            let sample_rate = sample
+                .map(|s| s.sample_rate.max(8_000))
+                .unwrap_or_else(|| telemetry.sample_rate.max(44_100));
+            let ruler_ticks = build_waveform_ruler_ticks(view_start, view_end, sample_rate);
             let sel_slice = app
                 .leaf
                 .selected_slice
@@ -220,14 +279,24 @@ pub(super) fn build_drawer(
                     selected: idx == sel_slice,
                 })
                 .collect();
+            let input_active = telemetry.input.status == AudioInputStatus::Running
+                || telemetry.input.peak[0].max(telemetry.input.peak[1]) > 1e-4
+                || !telemetry.input_waveform.is_empty();
+            let input_peak_norm = [
+                meter_level_to_norm(telemetry.input.peak[0]),
+                meter_level_to_norm(telemetry.input.peak[1]),
+            ];
             Some(LeafDrawerView::Waveform(WaveformDrawerView {
                 node_id: nid,
                 title: node.name.clone(),
                 sample_label: sm.path.clone(),
+                sample_rate,
                 total_frames,
                 view_start,
                 view_end,
                 peaks,
+                overview_peaks,
+                ruler_ticks,
                 sample_start: sm.sample_start,
                 sample_end: if sm.sample_end > 0 {
                     sm.sample_end
@@ -245,6 +314,80 @@ pub(super) fn build_drawer(
                     .get(&nid)
                     .cloned()
                     .unwrap_or_default(),
+                input_active,
+                record_armed: app.transport.record_armed,
+                input_peak_norm,
+                input_waveform: telemetry.input_waveform.clone(),
+            }))
+        }
+        LeafMode::SplitStrip(split_id) => {
+            let split_node = project.graph.node(split_id)?;
+            let wire_ids = LeafController::ordered_split_zones(project, split_id);
+            let sel = app
+                .leaf
+                .selected_split_zone
+                .min(wire_ids.len().saturating_sub(1));
+            let zones = wire_ids
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, wid)| {
+                    let wire = project.graph.wire(wid)?;
+                    let WirePayload::Events(route) = &wire.payload else {
+                        return None;
+                    };
+                    let target_node = wire.to.0;
+                    let (target_name, target_kind) = project
+                        .graph
+                        .node(target_node)
+                        .map(|n| (n.name.clone(), n.body.kind_label().to_string()))
+                        .unwrap_or_else(|| (format!("Node {target_node}"), "Target".into()));
+                    let key_range_label = if route.low_midi == route.high_midi {
+                        cadence_core::music::note_name(route.low_midi)
+                    } else {
+                        format!(
+                            "{}..{}",
+                            cadence_core::music::note_name(route.low_midi),
+                            cadence_core::music::note_name(route.high_midi)
+                        )
+                    };
+                    let vel_range_label = format!(
+                        "{}..{}%",
+                        (route.low_vel.clamp(0.0, 1.0) * 100.0).round() as u32,
+                        (route.high_vel.clamp(0.0, 1.0) * 100.0).round() as u32
+                    );
+                    let transpose_label =
+                        (route.transpose != 0).then(|| format!("{:+}st", route.transpose));
+                    let w_act = telemetry.wire_activity.get(&wid).copied().unwrap_or(0.0);
+                    let n_act = telemetry
+                        .node_activity
+                        .get(&target_node)
+                        .copied()
+                        .unwrap_or(0.0);
+                    Some(SplitZoneView {
+                        wire_id: wid,
+                        target_node,
+                        target_name,
+                        target_kind,
+                        low_midi: route.low_midi,
+                        high_midi: route.high_midi,
+                        key_range_label,
+                        low_vel: route.low_vel.clamp(0.0, 1.0),
+                        high_vel: route.high_vel.clamp(0.0, 1.0),
+                        vel_range_label,
+                        transpose: route.transpose,
+                        transpose_label,
+                        choke_group: route.choke_group,
+                        muted: wire.muted,
+                        activity: w_act.max(n_act).clamp(0.0, 1.0),
+                        selected: idx == sel,
+                    })
+                })
+                .collect();
+            Some(LeafDrawerView::SplitStrip(SplitStripView {
+                split_id,
+                title: split_node.name.clone(),
+                zones,
+                selected_zone: sel,
             }))
         }
         LeafMode::ConsoleStrip => {
@@ -297,6 +440,10 @@ pub(super) fn build_drawer(
                             meter_level_to_norm(meter.input_peak[0]),
                             meter_level_to_norm(meter.input_peak[1]),
                         ],
+                        input_peak_hold_norm: [
+                            meter_level_to_norm(meter.input_peak_hold[0]),
+                            meter_level_to_norm(meter.input_peak_hold[1]),
+                        ],
                         output_peak: meter.output_peak,
                         output_peak_norm: [
                             meter_level_to_norm(meter.output_peak[0]),
@@ -323,7 +470,108 @@ pub(super) fn build_drawer(
                 selected_bus: sel,
             }))
         }
+        LeafMode::MacroStrip => {
+            let macro_ids = LeafController::ordered_macros(project);
+            let sel = app
+                .leaf
+                .selected_macro
+                .min(macro_ids.len().saturating_sub(1));
+            let macros = macro_ids
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, mid)| {
+                    let n = project.graph.node(mid)?;
+                    let NodeBody::Macro(m) = &n.body else {
+                        return None;
+                    };
+                    let base_norm = m.value.clamp(0.0, 1.0);
+                    let effective_norm = resolve_live_param_norm(
+                        &project.graph,
+                        ParamTarget::node(mid, MacroSpec::PARAM_VALUE),
+                        eval_ctx,
+                    )
+                    .unwrap_or(base_norm)
+                    .clamp(0.0, 1.0);
+                    let has_mod_in = project
+                        .graph
+                        .wires()
+                        .values()
+                        .any(|w| !w.muted && w.to.0 == mid);
+                    let modulated = has_mod_in || (effective_norm - base_norm).abs() > 1e-3;
+                    let value_label =
+                        ValueScale::Percent { bipolar: m.bipolar }.format(effective_norm);
+
+                    let mut target_summaries = Vec::new();
+                    let mut target_count = 0_usize;
+                    for w in project.graph.wires().values() {
+                        if w.muted || w.from.0 != mid {
+                            continue;
+                        }
+                        target_count += 1;
+                        if target_summaries.len() < 3 {
+                            if let Some(dst) = project.graph.node(w.to.0) {
+                                let p_lbl = match w.to.1 {
+                                    InPort::Param(pid) => {
+                                        dst.body.param_spec(pid).map_or("Param", |sp| sp.name)
+                                    }
+                                    InPort::Cv => "CV",
+                                    InPort::PwCv => "PW CV",
+                                    InPort::PitchCv => "Pitch",
+                                    _ => "In",
+                                };
+                                target_summaries.push(format!("{} · {p_lbl}", dst.name));
+                            }
+                        }
+                    }
+
+                    Some(MacroStripItemView {
+                        node_id: mid,
+                        name: n.name.clone(),
+                        base_norm,
+                        effective_norm,
+                        default_norm: if m.bipolar { 0.5 } else { 0.0 },
+                        bipolar: m.bipolar,
+                        modulated,
+                        value_label,
+                        target_count,
+                        target_summaries,
+                        selected: idx == sel,
+                    })
+                })
+                .collect();
+            Some(LeafDrawerView::MacroStrip(MacroStripView {
+                macros,
+                selected_macro: sel,
+            }))
+        }
     }
+}
+
+fn build_waveform_ruler_ticks(
+    view_start: usize,
+    view_end: usize,
+    sample_rate: u32,
+) -> Vec<(f32, String)> {
+    let span = view_end.saturating_sub(view_start);
+    if span == 0 {
+        return Vec::new();
+    }
+    let sr = f64::from(sample_rate.max(8_000));
+    let total_sec = (span as f64) / sr;
+    let tick_count = 5_usize;
+    (0..tick_count)
+        .map(|i| {
+            let frac = i as f32 / (tick_count - 1) as f32;
+            let frame = view_start + ((span as f32) * frac).round() as usize;
+            let sec = (frame as f64) / sr;
+            let label = if total_sec < 1.0 {
+                format!("{:.0}ms", sec * 1000.0)
+            } else {
+                format!("{sec:.2}s")
+            };
+            (frac, label)
+        })
+        .collect()
 }
 
 pub(super) fn build_jam_hud(

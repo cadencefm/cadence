@@ -5,14 +5,17 @@ use crate::apply::{leaf_ops, live_ops};
 use crate::cluster::FocusPane;
 use crate::jam::{build_captured_note_span, JamCaptureOp};
 use crate::keys::KeyEvent;
-use crate::leaf::LeafKeyOutcome;
-use crate::radial::{leaf_menus, menus, read_sculpt_norm};
+use crate::leaf::{input::is_global_leader_passthrough, LeafKeyOutcome};
+use crate::radial::{leaf_menus, menus, read_sculpt_norm, topology_menus};
 use crate::App;
 use cadence_core::graph::{
     can_connect, InPort, NodeBody, NodeId, NotesSpec, OutPort, ValueScale, WirePayload,
 };
 
 pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
+    if !app.leaf.is_text_entry() && is_global_leader_passthrough(key) {
+        return None;
+    }
     let sample_frames = app.doc.sample_buffer(app.nav.center_id).map(|s| s.frames);
     match app
         .leaf
@@ -43,6 +46,18 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                 app.modals.open_radial(rad);
             }
             Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::OpenWireSculpt(wid) => {
+            if let Some(mut rad) =
+                topology_menus::build_wire_sculpt_radial(app.doc.project(), wid, [0.0, 0.0])
+            {
+                rad.anchor = crate::view::RadialAnchor::Drawer;
+                app.modals.open_radial(rad);
+            }
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::AuditionPad(nid) => {
+            Some(app.run_or_banner(Action::AuditionNode { node: Some(nid) }))
         }
         LeafKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
             app.modals.open_radial(leaf_menus::build_note_sculpt_radial(
@@ -127,6 +142,31 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
                     scale,
                     scale.nudge(cur, steps, coarse),
                 );
+            }
+            Some(app.empty_outcome())
+        }
+        LeafKeyOutcome::NudgeCurvePointStep {
+            node,
+            index,
+            delta_steps,
+        } => {
+            if let Some(NodeBody::Curve(c)) = app.doc.project().graph.node(node).map(|n| &n.body) {
+                let max_pos = f32::from(c.length_steps.max(1));
+                let scale = ValueScale::Linear {
+                    min: 0.0,
+                    max: max_pos,
+                    step: 0.25,
+                    unit: "st",
+                };
+                let target = crate::radial::SculptTarget::CurvePoint {
+                    node,
+                    index,
+                    field: crate::radial::CurvePointSculptField::StepPos,
+                };
+                let cur = read_sculpt_norm(app.doc.project(), target, scale).unwrap_or(0.0);
+                let cur_step = scale.denormalize(cur);
+                let next_step = (cur_step + delta_steps).clamp(0.0, max_pos);
+                let _ = live_ops::write_sculpt_norm(app, target, scale, scale.normalize(next_step));
             }
             Some(app.empty_outcome())
         }

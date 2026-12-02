@@ -729,6 +729,7 @@ fn build_rich_rig() -> RichRig {
         dynamics_meters: Default::default(),
         node_activity: Default::default(),
         wire_activity: Default::default(),
+        node_waveforms: Default::default(),
         sampler_playheads: Default::default(),
         audition_active: false,
     };

@@ -1,0 +1,1070 @@
+//! Authoritative analytical DSP & synth response evaluators composing `cadence_core::dsp::*`.
+//!
+//! All transfer curves, Bode plots, modal spectra, decay envelopes, handle coordinates,
+//! and formatted readout strings are computed here in `cadence-app` so `cadence-gui`
+//! remains a pure presentation layer with zero `cadence-core` dependency.
+
+use crate::score_walk::resolve_live_param_norm;
+use crate::view::{
+    meter_level_to_norm, AudioTelemetry, DspHandleView, DspParamRowView, DspPlotKind, DspPlotView,
+};
+use cadence_core::dsp::{
+    drive_transfer_sample, eq_response_db, eval_modular_env_curve, filter_magnitude_db,
+    filter_mix_magnitude_db, ideal_waveform, lofi_transfer_sample,
+    math::{log_to_norm, norm_to_log},
+    resonator_mode_descriptors, reverb_hf_rt60_envelope, reverb_rt60_envelope, soft_knee_gr_db,
+    COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB,
+};
+use cadence_core::eval::ControlEvalCtx;
+use cadence_core::graph::{
+    InPort, NodeBody, NodeId, ParamTarget, Project, SignalKind, UpdatePolicy, ValueScale,
+};
+use cadence_core::mixer::{DelayMode, DrivePatch};
+use cadence_core::rack::{FilterMode, LfoShape, NoiseColor};
+
+const DEFAULT_PLOT_SR: f64 = 48_000.0;
+
+#[inline]
+fn scale_is_bipolar(scale: ValueScale) -> bool {
+    match scale {
+        ValueScale::Percent { bipolar } => bipolar,
+        ValueScale::Linear { min, max, .. } => min < 0.0 && max > 0.0 && (min + max).abs() < 1e-3,
+        ValueScale::DbLinear { min_db, max_db, .. } => {
+            min_db < 0.0 && max_db > 0.0 && (min_db + max_db).abs() < 1e-3
+        }
+        ValueScale::Semitones { min, max } => min < 0 && max > 0 && min == -max,
+        _ => false,
+    }
+}
+
+/// Evaluate the live-modulated effective [`NodeBody`] for `node_id` under `eval_ctx`.
+pub fn resolve_effective_body(
+    project: &Project,
+    node_id: NodeId,
+    eval_ctx: &ControlEvalCtx<'_>,
+) -> Option<NodeBody> {
+    let node = project.graph.node(node_id)?;
+    let mut effective_body = node.body.clone();
+    for spec in effective_body.param_specs() {
+        if spec.policy != UpdatePolicy::Structural {
+            if let Some(eff) = resolve_live_param_norm(
+                &project.graph,
+                ParamTarget::node(node_id, spec.id),
+                eval_ctx,
+            ) {
+                let _ = effective_body.write_param_norm(spec.id, eff);
+            }
+        }
+    }
+    Some(effective_body)
+}
+
+/// Primary analytical curve `[x_norm, y_norm]` for any node body under `eval_ctx`.
+pub fn eval_primary_curve(
+    project: &Project,
+    node_id: NodeId,
+    bins: usize,
+    eval_ctx: &ControlEvalCtx<'_>,
+) -> Vec<[f32; 2]> {
+    let n_bins = bins.max(8);
+    let Some(effective_body) = resolve_effective_body(project, node_id, eval_ctx) else {
+        return Vec::new();
+    };
+    let sr = DEFAULT_PLOT_SR;
+    eval_body_curve(&effective_body, n_bins, sr)
+}
+
+fn eval_body_curve(body: &NodeBody, n_bins: usize, sr: f64) -> Vec<[f32; 2]> {
+    let n = n_bins.max(8);
+    match body {
+        NodeBody::Curve(spec) => {
+            let len = f32::from(spec.length_steps.max(1));
+            let (vmin, vmax) = spec.domain.value_bounds();
+            let span = (vmax - vmin).max(1e-4);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    [t, ((spec.sample(t * len) - vmin) / span).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Env(env) => eval_modular_env_curve(env.to_dsp_params(), n)
+            .into_iter()
+            .map(|(x, y)| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)])
+            .collect(),
+        NodeBody::Filter(flt) => (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                let db = filter_mix_magnitude_db(
+                    flt.mode,
+                    flt.cutoff_hz,
+                    flt.resonance,
+                    flt.mix,
+                    freq,
+                    sr,
+                ) as f32;
+                [t, ((db + 36.0) / 54.0).clamp(0.0, 1.0)]
+            })
+            .collect(),
+        NodeBody::Eq(eq) => (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                let db = eq_response_db(eq, freq, sr) as f32;
+                [t, ((db + 18.0) / 36.0).clamp(0.0, 1.0)]
+            })
+            .collect(),
+        NodeBody::Compressor(comp) => {
+            let mix = comp.mix.clamp(0.0, 1.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let in_db = -60.0 + t * 60.0;
+                    let gr =
+                        soft_knee_gr_db(in_db, comp.threshold_db, comp.ratio, COMPRESSOR_KNEE_DB);
+                    let wet_db = in_db - gr + comp.makeup_db;
+                    let out_db = in_db * (1.0 - mix) + wet_db * mix;
+                    [t, ((out_db + 60.0) / 60.0).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Limiter(lim) => {
+            let mix = lim.mix.clamp(0.0, 1.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let in_db = -48.0 + t * 60.0; // -48 dB .. +12 dB
+                    let driven = in_db + lim.input_drive_db;
+                    let gr =
+                        soft_knee_gr_db(driven, lim.ceiling_db, f32::INFINITY, LIMITER_KNEE_DB);
+                    let wet_db = driven - gr;
+                    let out_db = in_db * (1.0 - mix) + wet_db * mix;
+                    [t, ((out_db + 48.0) / 60.0).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Drive(drv) => {
+            let patch = DrivePatch {
+                mode: drv.mode,
+                drive: drv.drive,
+                asymmetry: drv.asymmetry,
+                tone_hz: drv.tone_hz,
+                output_db: drv.output_db,
+                mix: drv.mix,
+            };
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let x = t * 2.0 - 1.0;
+                    let y = drive_transfer_sample(x, &patch);
+                    [t, ((y.clamp(-1.5, 1.5) + 1.5) / 3.0).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::LoFi(lofi) => (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let x = t * 2.0 - 1.0;
+                let y = lofi_transfer_sample(x, lofi.bits, lofi.mix);
+                [t, ((y.clamp(-1.1, 1.1) + 1.1) / 2.2).clamp(0.0, 1.0)]
+            })
+            .collect(),
+        NodeBody::Delay(del) => {
+            let tap_count = 7_usize;
+            let fb = del.feedback.clamp(0.0, 0.96);
+            let mix = del.mix.clamp(0.0, 1.0);
+            let dry = 1.0 - mix * 0.5;
+            let spacing = (del.steps.clamp(0.5, 16.0) / 16.0).clamp(0.08, 0.22);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let mut amp = dry * (-((t - 0.03) / 0.018).powi(2)).exp();
+                    for k in 1..=tap_count {
+                        let center = 0.03 + (k as f32) * spacing;
+                        if center > 0.98 {
+                            break;
+                        }
+                        let tap_amp = mix * fb.powi((k - 1) as i32);
+                        let width = 0.016;
+                        amp = amp.max(tap_amp * (-((t - center) / width).powi(2)).exp());
+                    }
+                    [t, amp.clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Reverb(rev) => {
+            let horizon = (rev.decay_seconds.clamp(0.2, 12.0) * 1.15).max(1.0);
+            let pre_s = rev.predelay_ms.clamp(0.0, 200.0) / 1000.0;
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let t_sec = t * horizon;
+                    let env = if t_sec < pre_s {
+                        0.0
+                    } else {
+                        reverb_rt60_envelope(rev.decay_seconds, t_sec - pre_s)
+                    };
+                    [t, env.clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Chorus(ch) => {
+            let depth = ch.depth.clamp(0.0, 1.0);
+            let cycles = (ch.rate_hz.clamp(0.1, 6.0) * 0.85).clamp(1.0, 3.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let ph = t * cycles * std::f32::consts::TAU;
+                    let y = 0.5 + 0.42 * depth * ph.sin();
+                    [t, y.clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Vco(vco) => {
+            let phase_off = vco.phase_deg / 360.0;
+            let amp = (0.35 + 0.65 * vco.level.clamp(0.0, 1.0)).min(1.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let ph = (t * 2.0 + phase_off).rem_euclid(1.0);
+                    let s = ideal_waveform(vco.waveform, ph, vco.pulse_width) * amp;
+                    [t, (0.5 + s * 0.45).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Resonator(res) => {
+            let base_hz = f64::from(res.fixed_hz.clamp(40.0, 4_000.0));
+            let modes = resonator_mode_descriptors(
+                res.mode,
+                base_hz,
+                res.structure,
+                res.decay_ms,
+                res.brightness,
+                res.position,
+                sr,
+            );
+            let max_gain = modes
+                .iter()
+                .filter(|m| m.active)
+                .map(|m| m.gain as f32)
+                .fold(0.0_f32, f32::max)
+                .max(1e-4);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let mut peak = 0.0_f32;
+                    for m in &modes {
+                        if !m.active || m.freq_hz < 20.0 || m.freq_hz > 20_000.0 {
+                            continue;
+                        }
+                        let mx = log_to_norm(m.freq_hz as f32, 20.0, 20_000.0);
+                        let dx = (t - mx) / 0.011;
+                        let height = (m.gain as f32 / max_gain).clamp(0.0, 1.0);
+                        peak = peak.max(height * (-dx * dx).exp());
+                    }
+                    [t, peak.clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Noise(ns) => {
+            let slope_db_per_oct = match ns.color {
+                NoiseColor::White => 0.0_f64,
+                NoiseColor::Pink => -3.0_f64,
+            };
+            let lvl_db = 20.0 * f64::from(ns.level.clamp(0.02, 1.0)).log10();
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
+                    let oct_from_1k = (freq / 1000.0).log2();
+                    let color_db = slope_db_per_oct * oct_from_1k;
+                    let hp_db = if ns.highpass_hz > 22.0 {
+                        filter_magnitude_db(FilterMode::HighPass, ns.highpass_hz, 0.0, freq, sr)
+                    } else {
+                        0.0
+                    };
+                    let lp_db = if ns.lowpass_hz < 19_500.0 {
+                        filter_magnitude_db(FilterMode::LowPass, ns.lowpass_hz, 0.0, freq, sr)
+                    } else {
+                        0.0
+                    };
+                    let total_db = (color_db + hp_db + lp_db + lvl_db) as f32;
+                    [t, ((total_db + 36.0) / 48.0).clamp(0.0, 1.0)]
+                })
+                .collect()
+        }
+        NodeBody::Lfo(lfo) => (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let ph = (t * 2.0).rem_euclid(1.0);
+                let raw = eval_lfo_shape(lfo.shape, ph, i);
+                let y = if lfo.bipolar {
+                    0.5 + raw * 0.44
+                } else {
+                    0.08 + ((raw + 1.0) * 0.5) * 0.84
+                };
+                [t, y.clamp(0.0, 1.0)]
+            })
+            .collect(),
+        NodeBody::Vca(vca) => {
+            let gain = vca.gain.clamp(0.0, 2.0);
+            let bias = vca.bias.clamp(0.0, 1.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    let y = ((bias + t * (1.0 - bias)) * gain * 0.5).clamp(0.0, 1.0);
+                    [t, y]
+                })
+                .collect()
+        }
+        _ => (0..n).map(|i| [i as f32 / (n - 1) as f32, 0.5]).collect(),
+    }
+}
+
+fn eval_lfo_shape(shape: LfoShape, ph: f32, idx: usize) -> f32 {
+    match shape {
+        LfoShape::Sine => (ph * std::f32::consts::TAU).sin(),
+        LfoShape::Triangle => {
+            let s = (ph + 0.25).rem_euclid(1.0);
+            1.0 - 4.0 * (s - 0.5).abs()
+        }
+        LfoShape::Saw => 2.0 * ph - 1.0,
+        LfoShape::Square => {
+            if ph < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        LfoShape::SampleHold => {
+            const STEPS: [f32; 8] = [0.65, -0.42, 0.90, 0.12, -0.84, 0.35, -0.18, 0.72];
+            let step_idx = ((ph * 4.0).floor() as usize + (idx / 16)) % STEPS.len();
+            STEPS[step_idx]
+        }
+    }
+}
+
+/// Build the full [`DspPlotView`] + primary curve + isolated dry/bus scope waveform
+/// for any non-`Curve` node centered in the leaf drawer.
+pub fn build_dsp_plot_view(
+    project: &Project,
+    node_id: NodeId,
+    selected_param: usize,
+    eval_ctx: &ControlEvalCtx<'_>,
+    telemetry: &AudioTelemetry,
+    audition_active: bool,
+) -> Option<(Vec<[f32; 2]>, Vec<f32>, DspPlotView)> {
+    let node = project.graph.node(node_id)?;
+    let eff_body = resolve_effective_body(project, node_id, eval_ctx)?;
+    let sr = f64::from(telemetry.sample_rate.max(44_100));
+    let n_bins = 96_usize;
+    let primary = eval_body_curve(&eff_body, n_bins, sr);
+
+    // Parameter rows for right-hand studio control rack.
+    let specs = node.body.param_specs();
+    let sel_idx = selected_param.min(specs.len().saturating_sub(1));
+    let params: Vec<DspParamRowView> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let base = node
+                .body
+                .read_param_norm(spec.id)
+                .unwrap_or(spec.default_norm);
+            let eff = if spec.policy != UpdatePolicy::Structural {
+                resolve_live_param_norm(
+                    &project.graph,
+                    ParamTarget::node(node_id, spec.id),
+                    eval_ctx,
+                )
+                .unwrap_or(base)
+            } else {
+                base
+            };
+            DspParamRowView {
+                tag: spec.tag.as_upper_char().to_string(),
+                label: spec.name.to_string(),
+                value_label: spec.scale.format(eff),
+                base_norm: base,
+                effective_norm: eff,
+                default_norm: spec.default_norm,
+                bipolar: scale_is_bipolar(spec.scale),
+                modulated: (eff - base).abs() > 1e-3,
+                selected: i == sel_idx,
+            }
+        })
+        .collect();
+
+    // Dynamics GR meter telemetry (Compressor / Limiter).
+    let dyn_meter = telemetry
+        .dynamics_meters
+        .get(&node_id)
+        .copied()
+        .unwrap_or_default();
+
+    // Isolated per-voice dry waveform vs bus/FX fallback.
+    let is_voice_or_mod_node = matches!(
+        &node.body,
+        NodeBody::Vco(_)
+            | NodeBody::Resonator(_)
+            | NodeBody::Noise(_)
+            | NodeBody::Env(_)
+            | NodeBody::Lfo(_)
+            | NodeBody::Vca(_)
+            | NodeBody::Filter(_)
+            | NodeBody::Drive(_)
+            | NodeBody::LoFi(_)
+    );
+    let is_audio_in = matches!(&node.body, NodeBody::AudioIn(_));
+    let (live_waveform, scope_label) = if is_audio_in {
+        (telemetry.input_waveform.clone(), "INPUT SCOPE".to_string())
+    } else if let Some(dry) = telemetry.node_waveforms.get(&node_id) {
+        (dry.clone(), "DRY VOICE SCOPE".to_string())
+    } else if is_voice_or_mod_node {
+        // Strictly isolated per-voice scope: never leak Master mix onto an idle synth voice.
+        (Vec::new(), "DRY VOICE SCOPE".to_string())
+    } else if telemetry.playing || audition_active {
+        (telemetry.master_waveform.clone(), "BUS SCOPE".to_string())
+    } else {
+        (Vec::new(), "BUS SCOPE".to_string())
+    };
+
+    let node_act = telemetry
+        .node_activity
+        .get(&node_id)
+        .copied()
+        .unwrap_or(0.0)
+        .abs();
+    let act_norm = meter_level_to_norm(node_act);
+    let (level_norm, level_hold_norm, show_level_meter) = if is_audio_in {
+        (
+            [
+                meter_level_to_norm(telemetry.input.peak[0]),
+                meter_level_to_norm(telemetry.input.peak[1]),
+            ],
+            [
+                meter_level_to_norm(telemetry.input.peak_hold[0]),
+                meter_level_to_norm(telemetry.input.peak_hold[1]),
+            ],
+            true,
+        )
+    } else if matches!(crate::cluster::body_domain(&node.body), SignalKind::Audio) {
+        ([act_norm, act_norm], [act_norm, act_norm], true)
+    } else {
+        ([0.0, 0.0], [0.0, 0.0], false)
+    };
+
+    let (
+        kind,
+        badge,
+        subtitle,
+        x_axis_label,
+        y_axis_label,
+        reference_samples,
+        reference_label,
+        handles,
+        readouts,
+        show_gr_meter,
+        show_scope,
+    ) = match &eff_body {
+        NodeBody::Eq(eq) => {
+            let flat = vec![[0.0, 0.5], [1.0, 0.5]];
+            let y_for_db = |db: f32| ((db + 18.0) / 36.0).clamp(0.0, 1.0);
+            let hpf_x = log_to_norm(eq.hpf_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let low_x = log_to_norm(120.0, 20.0, 20_000.0);
+            let mid_x = log_to_norm(eq.mid_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let hi_x = log_to_norm(8_000.0, 20.0, 20_000.0);
+            let handles = vec![
+                DspHandleView {
+                    x_norm: hpf_x,
+                    y_norm: y_for_db(eq_response_db(eq, f64::from(eq.hpf_hz), sr) as f32),
+                    label: format!("HPF {:.0}Hz", eq.hpf_hz),
+                    selected: sel_idx == 0,
+                },
+                DspHandleView {
+                    x_norm: low_x,
+                    y_norm: y_for_db(eq_response_db(eq, 120.0, sr) as f32),
+                    label: format!("LOW {:+.1}dB", eq.low_db),
+                    selected: sel_idx == 1,
+                },
+                DspHandleView {
+                    x_norm: mid_x,
+                    y_norm: y_for_db(eq_response_db(eq, f64::from(eq.mid_hz), sr) as f32),
+                    label: format!("MID {:+.1}dB @ {:.0}Hz", eq.mid_db, eq.mid_hz),
+                    selected: sel_idx == 2 || sel_idx == 3 || sel_idx == 4,
+                },
+                DspHandleView {
+                    x_norm: hi_x,
+                    y_norm: y_for_db(eq_response_db(eq, 8_000.0, sr) as f32),
+                    label: format!("HIGH {:+.1}dB", eq.high_db),
+                    selected: sel_idx == 5,
+                },
+            ];
+            let readouts = vec![
+                format!("HPF {:.0}Hz", eq.hpf_hz),
+                format!("Low {:+.1}dB", eq.low_db),
+                format!("Mid {:+.1}dB (Q {:.2})", eq.mid_db, eq.mid_q),
+                format!("High {:+.1}dB", eq.high_db),
+            ];
+            (
+                DspPlotKind::Eq,
+                "3-BAND EQ",
+                "Bode Magnitude Response".to_string(),
+                "20 Hz · 100 Hz · 1 kHz · 10 kHz · 20 kHz".to_string(),
+                "+18 dB / 0 dB / -18 dB".to_string(),
+                flat,
+                Some("0 dB".to_string()),
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Filter(flt) => {
+            let cutoff_x = log_to_norm(flt.cutoff_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let cutoff_db = filter_mix_magnitude_db(
+                flt.mode,
+                flt.cutoff_hz,
+                flt.resonance,
+                flt.mix,
+                f64::from(flt.cutoff_hz),
+                sr,
+            ) as f32;
+            let cutoff_y = ((cutoff_db + 36.0) / 54.0).clamp(0.0, 1.0);
+
+            // Overlay base or envelope-modulated cutoff response when cutoff is modulated.
+            let base_flt = match &node.body {
+                NodeBody::Filter(bf) => *bf,
+                _ => *flt,
+            };
+            let has_mod_wire = project.graph.wires().values().any(|w| {
+                !w.muted && w.to.0 == node_id && matches!(w.to.1, InPort::Cv | InPort::Param(_))
+            });
+            let (ref_curve, ref_lbl) = if (base_flt.cutoff_hz - flt.cutoff_hz).abs() > 1.0 {
+                (
+                    eval_body_curve(&NodeBody::Filter(base_flt), n_bins, sr),
+                    Some(format!("Base {:.0}Hz", base_flt.cutoff_hz)),
+                )
+            } else if has_mod_wire {
+                let mut env_flt = *flt;
+                env_flt.cutoff_hz = (flt.cutoff_hz * 2.2).clamp(20.0, 18_500.0);
+                (
+                    eval_body_curve(&NodeBody::Filter(env_flt), n_bins, sr),
+                    Some("Env Mod Peak".to_string()),
+                )
+            } else {
+                (Vec::new(), None)
+            };
+
+            let handles = vec![DspHandleView {
+                x_norm: cutoff_x,
+                y_norm: cutoff_y,
+                label: format!("{:.0}Hz · Q {:.0}%", flt.cutoff_hz, flt.resonance * 100.0),
+                selected: true,
+            }];
+            let readouts = vec![
+                format!("{:?}", flt.mode),
+                format!("Cut {:.0}Hz", flt.cutoff_hz),
+                format!("Res {:.0}%", flt.resonance * 100.0),
+                format!("Mix {:.0}%", flt.mix * 100.0),
+            ];
+            (
+                DspPlotKind::Filter,
+                "ZDF FILTER",
+                "Magnitude Response".to_string(),
+                "20 Hz · 100 Hz · 1 kHz · 10 kHz · 20 kHz".to_string(),
+                "+18 dB / 0 dB / -36 dB".to_string(),
+                ref_curve,
+                ref_lbl,
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Compressor(comp) => {
+            let unity = vec![[0.0, 0.0], [1.0, 1.0]];
+            let thr_x = ((comp.threshold_db + 60.0) / 60.0).clamp(0.0, 1.0);
+            let gr_at_thr = soft_knee_gr_db(
+                comp.threshold_db,
+                comp.threshold_db,
+                comp.ratio,
+                COMPRESSOR_KNEE_DB,
+            );
+            let out_at_thr = comp.threshold_db - gr_at_thr * comp.mix + comp.makeup_db * comp.mix;
+            let thr_y = ((out_at_thr + 60.0) / 60.0).clamp(0.0, 1.0);
+            let handles = vec![DspHandleView {
+                x_norm: thr_x,
+                y_norm: thr_y,
+                label: format!("Thr {:.1}dB · {:.1}:1", comp.threshold_db, comp.ratio),
+                selected: true,
+            }];
+            let readouts = vec![
+                format!("Thr {:.1}dB", comp.threshold_db),
+                format!("Ratio {:.1}:1", comp.ratio),
+                format!("Knee {:.0}dB", COMPRESSOR_KNEE_DB),
+                format!("GR -{:.1}dB", dyn_meter.gain_reduction_db),
+            ];
+            (
+                DspPlotKind::Compressor,
+                "COMPRESSOR",
+                "Soft-Knee Gain Transfer".to_string(),
+                "Input -60 dB ──────────── 0 dB".to_string(),
+                "Out 0 dB / -60 dB".to_string(),
+                unity,
+                Some("1:1".to_string()),
+                handles,
+                readouts,
+                true,
+                false,
+            )
+        }
+        NodeBody::Limiter(lim) => {
+            let unity = vec![[0.0, 0.0], [1.0, 1.0]];
+            let ceil_x = ((lim.ceiling_db - lim.input_drive_db + 48.0) / 60.0).clamp(0.0, 1.0);
+            let ceil_y = ((lim.ceiling_db + 48.0) / 60.0).clamp(0.0, 1.0);
+            let handles = vec![DspHandleView {
+                x_norm: ceil_x,
+                y_norm: ceil_y,
+                label: format!("Ceil {:.1}dB", lim.ceiling_db),
+                selected: true,
+            }];
+            let readouts = vec![
+                format!("Ceil {:.1}dB", lim.ceiling_db),
+                format!("Drive {:+.1}dB", lim.input_drive_db),
+                format!("Rel {:.0}ms", lim.release_ms),
+                format!("GR -{:.1}dB", dyn_meter.gain_reduction_db),
+            ];
+            (
+                DspPlotKind::Limiter,
+                "LIMITER",
+                "Brickwall Gain Transfer".to_string(),
+                "Input -48 dB ────────── +12 dB".to_string(),
+                "Out +12 dB / -48 dB".to_string(),
+                unity,
+                Some("1:1".to_string()),
+                handles,
+                readouts,
+                true,
+                false,
+            )
+        }
+        NodeBody::Drive(drv) => {
+            let dry_diag = vec![[0.0, (0.5 / 3.0)], [1.0, (2.5 / 3.0)]];
+            let readouts = vec![
+                format!("{:?}", drv.mode),
+                format!("Drive {:.0}%", drv.drive * 100.0),
+                format!("Asym {:+.0}%", drv.asymmetry * 100.0),
+                format!(
+                    "Wet {:.0}% / Dry {:.0}%",
+                    drv.mix * 100.0,
+                    (1.0 - drv.mix) * 100.0
+                ),
+            ];
+            (
+                DspPlotKind::Drive,
+                "WAVESHAPER",
+                "Transfer Curve".to_string(),
+                "Input -1.0 ────── 0.0 ────── +1.0".to_string(),
+                "Out +1.5 / 0 / -1.5".to_string(),
+                dry_diag,
+                Some("Dry 1:1".to_string()),
+                Vec::new(),
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::LoFi(lofi) => {
+            let dry_diag = vec![[0.0, 0.1 / 2.2], [1.0, 2.1 / 2.2]];
+            let readouts = vec![
+                format!("{:.1} bit", lofi.bits),
+                format!("{:.1} kHz", lofi.rate_hz / 1000.0),
+                format!(
+                    "Wet {:.0}% / Dry {:.0}%",
+                    lofi.mix * 100.0,
+                    (1.0 - lofi.mix) * 100.0
+                ),
+            ];
+            (
+                DspPlotKind::LoFi,
+                "LO-FI",
+                "Quantizer Staircase Transfer".to_string(),
+                "Input -1.0 ────── 0.0 ────── +1.0".to_string(),
+                "Out +1.0 / 0 / -1.0".to_string(),
+                dry_diag,
+                Some("Dry 1:1".to_string()),
+                Vec::new(),
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Delay(del) => {
+            let spacing = (del.steps.clamp(0.5, 16.0) / 16.0).clamp(0.08, 0.22);
+            let fb = del.feedback.clamp(0.0, 0.96);
+            let mix = del.mix.clamp(0.0, 1.0);
+            let mut handles = Vec::new();
+            for k in 1..=5_usize {
+                let x = 0.03 + (k as f32) * spacing;
+                if x > 0.96 {
+                    break;
+                }
+                let y = (mix * fb.powi((k - 1) as i32)).clamp(0.0, 1.0);
+                let side = match del.mode {
+                    DelayMode::PingPong => {
+                        if k % 2 == 1 {
+                            "L"
+                        } else {
+                            "R"
+                        }
+                    }
+                    DelayMode::Stereo => "LR",
+                };
+                handles.push(DspHandleView {
+                    x_norm: x,
+                    y_norm: y,
+                    label: format!("T{k} {side}"),
+                    selected: k == 1,
+                });
+            }
+            let readouts = vec![
+                format!("{:?}", del.mode),
+                format!("{:.1} steps", del.steps),
+                format!("FB {:.0}%", del.feedback * 100.0),
+                format!("Mix {:.0}%", del.mix * 100.0),
+            ];
+            (
+                DspPlotKind::Delay,
+                "DELAY",
+                "Tap & Feedback Decay".to_string(),
+                "Dry ────── Echo Taps ────── Tail".to_string(),
+                "Level 100% / 0%".to_string(),
+                Vec::new(),
+                None,
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Reverb(rev) => {
+            let horizon = (rev.decay_seconds.clamp(0.2, 12.0) * 1.15).max(1.0);
+            let pre_s = rev.predelay_ms.clamp(0.0, 200.0) / 1000.0;
+            let hf_curve: Vec<[f32; 2]> = (0..n_bins)
+                .map(|i| {
+                    let t = i as f32 / (n_bins - 1) as f32;
+                    let t_sec = t * horizon;
+                    let env = if t_sec < pre_s {
+                        0.0
+                    } else {
+                        reverb_hf_rt60_envelope(rev.decay_seconds, rev.damping_hz, t_sec - pre_s)
+                    };
+                    [t, env.clamp(0.0, 1.0)]
+                })
+                .collect();
+            let pre_x = (pre_s / horizon).clamp(0.0, 0.95);
+            let handles = vec![DspHandleView {
+                x_norm: pre_x,
+                y_norm: 0.98,
+                label: format!("Pre {:.0}ms", rev.predelay_ms),
+                selected: true,
+            }];
+            let readouts = vec![
+                format!("RT60 {:.2}s", rev.decay_seconds),
+                format!("Damp {:.1}kHz", rev.damping_hz / 1000.0),
+                format!("Size {:.0}%", rev.size * 100.0),
+                format!("Mix {:.0}%", rev.mix * 100.0),
+            ];
+            (
+                DspPlotKind::Reverb,
+                "REVERB",
+                "RT60 & HF Damping Envelope".to_string(),
+                format!("0.0s ────────── {:.1}s", horizon),
+                "0 dB / -60 dB".to_string(),
+                hf_curve,
+                Some("HF Damped".to_string()),
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Chorus(ch) => {
+            let depth = ch.depth.clamp(0.0, 1.0);
+            let width = ch.width.clamp(0.0, 1.0);
+            let cycles = (ch.rate_hz.clamp(0.1, 6.0) * 0.85).clamp(1.0, 3.0);
+            let phase_shift = width * std::f32::consts::FRAC_PI_2;
+            let right_lfo: Vec<[f32; 2]> = (0..n_bins)
+                .map(|i| {
+                    let t = i as f32 / (n_bins - 1) as f32;
+                    let ph = t * cycles * std::f32::consts::TAU + phase_shift;
+                    [t, (0.5 + 0.42 * depth * ph.sin()).clamp(0.0, 1.0)]
+                })
+                .collect();
+            let readouts = vec![
+                format!("Rate {:.2}Hz", ch.rate_hz),
+                format!("Depth {:.0}%", ch.depth * 100.0),
+                format!("Width {:.0}%", ch.width * 100.0),
+                format!("Mix {:.0}%", ch.mix * 100.0),
+            ];
+            (
+                DspPlotKind::Chorus,
+                "CHORUS",
+                "Quadrature LFO Phase / Depth".to_string(),
+                "LFO Cycle (L primary · R phase-shifted)".to_string(),
+                "+Depth / 0 / -Depth".to_string(),
+                right_lfo,
+                Some("R Phase".to_string()),
+                Vec::new(),
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Vco(vco) => {
+            let ref_wave = if vco.unison_voices > 1 {
+                let phase_off = (vco.phase_deg / 360.0) + 0.08;
+                let amp = (0.35 + 0.65 * vco.level.clamp(0.0, 1.0)).min(1.0);
+                (0..n_bins)
+                    .map(|i| {
+                        let t = i as f32 / (n_bins - 1) as f32;
+                        let ph = (t * 2.04 + phase_off).rem_euclid(1.0);
+                        let s = ideal_waveform(vco.waveform, ph, vco.pulse_width) * amp;
+                        [t, (0.5 + s * 0.45).clamp(0.0, 1.0)]
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let readouts = vec![
+                format!("{:?}", vco.waveform),
+                format!("PW {:.0}%", vco.pulse_width * 100.0),
+                format!("Uni {}×", vco.unison_voices.max(1)),
+                format!("Lvl {:.0}%", vco.level * 100.0),
+            ];
+            (
+                DspPlotKind::Vco,
+                "VCO",
+                "Oscillator Cycle & Dry Scope".to_string(),
+                "0° ────── 360° ────── 720°".to_string(),
+                "+1.0 / 0.0 / -1.0".to_string(),
+                ref_wave,
+                (vco.unison_voices > 1).then(|| format!("Unison {}×", vco.unison_voices)),
+                Vec::new(),
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Resonator(res) => {
+            let base_hz = f64::from(res.fixed_hz.clamp(40.0, 4_000.0));
+            let modes = resonator_mode_descriptors(
+                res.mode,
+                base_hz,
+                res.structure,
+                res.decay_ms,
+                res.brightness,
+                res.position,
+                sr,
+            );
+            let max_gain = modes
+                .iter()
+                .filter(|m| m.active)
+                .map(|m| m.gain as f32)
+                .fold(0.0_f32, f32::max)
+                .max(1e-4);
+            let mut active_modes: Vec<(usize, f32, f32)> = modes
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.active && m.freq_hz >= 20.0 && m.freq_hz <= 20_000.0)
+                .map(|(idx, m)| {
+                    (
+                        idx + 1,
+                        log_to_norm(m.freq_hz as f32, 20.0, 20_000.0),
+                        (m.gain as f32 / max_gain).clamp(0.0, 1.0),
+                    )
+                })
+                .collect();
+            active_modes.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let handles = active_modes
+                .into_iter()
+                .take(4)
+                .enumerate()
+                .map(|(rank, (mode_num, xn, yn))| DspHandleView {
+                    x_norm: xn,
+                    y_norm: yn,
+                    label: format!("M{mode_num}"),
+                    selected: rank == 0,
+                })
+                .collect();
+            let readouts = vec![
+                format!("{:?}", res.mode),
+                format!("Decay {:.0}ms", res.decay_ms),
+                format!("Struc {:.0}%", res.structure * 100.0),
+                format!("Bright {:.0}%", res.brightness * 100.0),
+            ];
+            (
+                DspPlotKind::Resonator,
+                "RESONATOR",
+                "32-Mode Physical Spectrum".to_string(),
+                "20 Hz · 100 Hz · 1 kHz · 10 kHz · 20 kHz".to_string(),
+                "Modal Energy".to_string(),
+                Vec::new(),
+                None,
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Noise(ns) => {
+            let hp_x = log_to_norm(ns.highpass_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let lp_x = log_to_norm(ns.lowpass_hz.clamp(20.0, 20_000.0), 20.0, 20_000.0);
+            let handles = vec![
+                DspHandleView {
+                    x_norm: hp_x,
+                    y_norm: 0.65,
+                    label: format!("HP {:.0}Hz", ns.highpass_hz),
+                    selected: sel_idx == 1,
+                },
+                DspHandleView {
+                    x_norm: lp_x,
+                    y_norm: 0.65,
+                    label: format!("LP {:.0}Hz", ns.lowpass_hz),
+                    selected: sel_idx == 2,
+                },
+            ];
+            let readouts = vec![
+                format!("{:?}", ns.color),
+                format!("HP {:.0}Hz", ns.highpass_hz),
+                format!("LP {:.0}Hz", ns.lowpass_hz),
+                format!("Lvl {:.0}%", ns.level * 100.0),
+            ];
+            (
+                DspPlotKind::Noise,
+                "NOISE",
+                "Filtered Spectral Contour".to_string(),
+                "20 Hz · 100 Hz · 1 kHz · 10 kHz · 20 kHz".to_string(),
+                "Spectral dB".to_string(),
+                Vec::new(),
+                None,
+                handles,
+                readouts,
+                false,
+                true,
+            )
+        }
+        NodeBody::Env(env) => {
+            let total_ms =
+                (env.delay_ms + env.attack_ms + env.hold_ms + env.decay_ms + env.release_ms)
+                    .max(1.0);
+            let atk_x = ((env.delay_ms + env.attack_ms) / total_ms).clamp(0.02, 0.92);
+            let dec_x = ((env.delay_ms + env.attack_ms + env.hold_ms + env.decay_ms) / total_ms)
+                .clamp(atk_x, 0.96);
+            let handles = vec![
+                DspHandleView {
+                    x_norm: atk_x,
+                    y_norm: 1.0,
+                    label: format!("A {:.0}ms", env.attack_ms),
+                    selected: sel_idx == 1,
+                },
+                DspHandleView {
+                    x_norm: dec_x,
+                    y_norm: env.sustain.clamp(0.0, 1.0),
+                    label: format!("S {:.0}%", env.sustain * 100.0),
+                    selected: sel_idx == 3 || sel_idx == 4,
+                },
+            ];
+            let readouts = vec![
+                format!("{:?}", env.mode),
+                format!("A {:.0}ms", env.attack_ms),
+                format!("D {:.0}ms", env.decay_ms),
+                format!("S {:.0}% · R {:.0}ms", env.sustain * 100.0, env.release_ms),
+            ];
+            (
+                DspPlotKind::Env,
+                "ENVELOPE",
+                "Modular ADSR Contour".to_string(),
+                format!("0 ms ────────── {:.0} ms", total_ms),
+                "100% / 50% / 0%".to_string(),
+                Vec::new(),
+                None,
+                handles,
+                readouts,
+                false,
+                !live_waveform.is_empty(),
+            )
+        }
+        NodeBody::Lfo(lfo) => {
+            let rate_txt = if lfo.sync {
+                format!("Sync 1/{:.0}", lfo.division_steps)
+            } else {
+                format!("{:.2} Hz", lfo.rate_hz)
+            };
+            let readouts = vec![
+                format!("{:?}", lfo.shape),
+                rate_txt,
+                if lfo.bipolar { "Bipolar" } else { "Unipolar" }.to_string(),
+                if lfo.retrigger { "Retrig" } else { "Free" }.to_string(),
+            ];
+            (
+                DspPlotKind::Lfo,
+                "LFO",
+                "Modulation Cycle".to_string(),
+                "0° ────── 360° ────── 720°".to_string(),
+                if lfo.bipolar {
+                    "+1.0 / 0.0 / -1.0"
+                } else {
+                    "1.0 / 0.5 / 0.0"
+                }
+                .to_string(),
+                Vec::new(),
+                None,
+                Vec::new(),
+                readouts,
+                false,
+                !live_waveform.is_empty(),
+            )
+        }
+        _ => (
+            DspPlotKind::Generic,
+            "DSP / MODULE",
+            format!("{} Transfer", node.body.kind_label()),
+            "Normalized Domain".to_string(),
+            "Output".to_string(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            vec![node.body.kind_label().to_string()],
+            false,
+            true,
+        ),
+    };
+
+    Some((
+        primary,
+        live_waveform,
+        DspPlotView {
+            kind,
+            badge,
+            subtitle,
+            x_axis_label,
+            y_axis_label,
+            reference_samples,
+            reference_label,
+            handles,
+            readouts,
+            params,
+            gr_db: dyn_meter.gain_reduction_db,
+            gr_hold_db: dyn_meter.gr_hold_db,
+            show_gr_meter,
+            show_scope,
+            scope_label,
+            level_norm,
+            level_hold_norm,
+            show_level_meter,
+        },
+    ))
+}

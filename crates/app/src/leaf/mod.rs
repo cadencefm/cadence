@@ -1,44 +1,86 @@
 //! Adaptive In-Context Leaf Drawers (`LeafController` + `cadence_core::dsp::*` curve & peak evaluators).
 
+pub mod dsp_eval;
 pub mod input;
 
 pub use input::LeafKeyOutcome;
 
 use crate::keys::KeyEvent;
-use crate::score_walk::{collect_section_bound_nodes, resolve_live_param_norm};
-use cadence_core::dsp::{
-    compute_waveform_peaks_window, drive_shape_mode_asym, eq_response_db, eval_modular_env_curve,
-    filter_mix_magnitude_db,
-    math::{db_to_lin, norm_to_log},
-};
+use crate::score_walk::collect_section_bound_nodes;
+use cadence_core::dsp::compute_waveform_peaks_window;
 use cadence_core::eval::ControlEvalCtx;
-use cadence_core::graph::{BusRole, NodeBody, NodeId, ParamTarget, Project, UpdatePolicy};
+use cadence_core::graph::{BusRole, NodeBody, NodeId, ParamTarget, Project, WireId, WirePayload};
 use cadence_core::sampler::{SampleData, PEAK_BINS};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-/// Active adaptive drawer mode resolved from `center_id` (or pinned via `g -> b`).
+/// Active adaptive drawer mode resolved from `center_id` (or pinned via `g -> b` / `g -> m`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeafMode {
     PianoRoll(NodeId),
     EnsembleStave(NodeId),
     Curve(NodeId),
     Waveform(NodeId),
+    SplitStrip(NodeId),
     ConsoleStrip,
+    MacroStrip,
 }
 
-/// Persistent adaptive Leaf Drawer state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PinnedDock {
+    #[default]
+    None,
+    ConsoleStrip,
+    MacroStrip,
+}
+
+/// Cached zoomed waveform window and full-sample overview peaks returned by
+/// [`LeafController::compute_waveform_window`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaveformWindow {
+    pub view_start: usize,
+    pub view_end: usize,
+    pub peaks: Vec<(f32, f32)>,
+    pub overview_peaks: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Debug)]
+struct WaveformPeaksCache {
+    node_id: NodeId,
+    sample_ptr: usize,
+    sample_frames: usize,
+    view_start: usize,
+    view_end: usize,
+    peaks: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Debug)]
+struct OverviewPeaksCache {
+    node_id: NodeId,
+    sample_ptr: usize,
+    sample_frames: usize,
+    peaks: Vec<(f32, f32)>,
+}
+
+/// Persistent adaptive Leaf Drawer state with 60 Hz waveform peak caching.
 #[derive(Clone, Debug)]
 pub struct LeafController {
     pub open: bool,
-    pub console_pinned: bool,
+    pinned_dock: PinnedDock,
     pub cursor_step: u16,
     pub cursor_midi: u8,
     pub cursor_lane: usize,
     pub selected_point: usize,
     pub selected_slice: usize,
     pub selected_bus: usize,
+    pub selected_macro: usize,
+    pub selected_split_zone: usize,
     pub selected_curve_param: usize,
     pub zoom_power: u8,
+    pub waveform_pan: f32,
+    peaks_cache: RefCell<Option<WaveformPeaksCache>>,
+    overview_cache: RefCell<Option<OverviewPeaksCache>>,
+    waveform_cache_recomputes: Cell<u64>,
 }
 
 impl Default for LeafController {
@@ -51,15 +93,21 @@ impl LeafController {
     pub const fn new() -> Self {
         Self {
             open: false,
-            console_pinned: false,
+            pinned_dock: PinnedDock::None,
             cursor_step: 0,
             cursor_midi: 60,
             cursor_lane: 0,
             selected_point: 0,
             selected_slice: 0,
             selected_bus: 0,
+            selected_macro: 0,
+            selected_split_zone: 0,
             selected_curve_param: 0,
             zoom_power: 0,
+            waveform_pan: 0.0,
+            peaks_cache: RefCell::new(None),
+            overview_cache: RefCell::new(None),
+            waveform_cache_recomputes: Cell::new(0),
         }
     }
 
@@ -68,34 +116,55 @@ impl LeafController {
         self.open
     }
 
+    /// True when the active leaf dock is capturing inline text input (never true for control docks).
+    #[inline]
+    pub const fn is_text_entry(&self) -> bool {
+        false
+    }
+
+    /// Number of full-window PCM peak recomputations performed (for cache verification).
+    #[inline]
+    pub fn waveform_cache_recomputes(&self) -> u64 {
+        self.waveform_cache_recomputes.get()
+    }
+
     pub fn open_for_hub(&mut self) {
         self.open = true;
-        self.console_pinned = false;
+        self.pinned_dock = PinnedDock::None;
     }
 
     pub fn open_console_strip(&mut self) {
         self.open = true;
-        self.console_pinned = true;
+        self.pinned_dock = PinnedDock::ConsoleStrip;
+    }
+
+    pub fn open_macro_strip(&mut self) {
+        self.open = true;
+        self.pinned_dock = PinnedDock::MacroStrip;
     }
 
     pub fn close(&mut self) {
         self.open = false;
-        self.console_pinned = false;
+        self.pinned_dock = PinnedDock::None;
     }
 
     pub fn active_mode(&self, project: &Project, center_id: NodeId) -> Option<LeafMode> {
         if !self.open {
             return None;
         }
-        if self.console_pinned {
-            return Some(LeafMode::ConsoleStrip);
+        match self.pinned_dock {
+            PinnedDock::ConsoleStrip => return Some(LeafMode::ConsoleStrip),
+            PinnedDock::MacroStrip => return Some(LeafMode::MacroStrip),
+            PinnedDock::None => {}
         }
         let node = project.graph.node(center_id)?;
         let mode = match &node.body {
             NodeBody::Notes(_) | NodeBody::Euclidean(_) => LeafMode::PianoRoll(center_id),
             NodeBody::Section(_) => LeafMode::EnsembleStave(center_id),
             NodeBody::Sampler(_) => LeafMode::Waveform(center_id),
+            NodeBody::Split(_) => LeafMode::SplitStrip(center_id),
             NodeBody::Bus(_) => LeafMode::ConsoleStrip,
+            NodeBody::Macro(_) => LeafMode::MacroStrip,
             _ => LeafMode::Curve(center_id),
         };
         Some(mode)
@@ -120,6 +189,36 @@ impl LeafController {
             .collect();
         buses.sort_by_key(|&(rank, nid)| (rank, nid));
         buses.into_iter().map(|(_, nid)| nid).collect()
+    }
+
+    pub fn ordered_macros(project: &Project) -> Vec<NodeId> {
+        let mut macros: Vec<NodeId> = project
+            .graph
+            .nodes()
+            .iter()
+            .filter_map(|(&nid, n)| matches!(n.body, NodeBody::Macro(_)).then_some(nid))
+            .collect();
+        macros.sort_unstable();
+        macros
+    }
+
+    pub fn ordered_split_zones(project: &Project, split_id: NodeId) -> Vec<WireId> {
+        let mut zones: Vec<(u8, u8, WireId)> = project
+            .graph
+            .wires()
+            .iter()
+            .filter_map(|(&wid, w)| {
+                if w.from.0 != split_id {
+                    return None;
+                }
+                let WirePayload::Events(route) = &w.payload else {
+                    return None;
+                };
+                Some((route.low_midi, route.high_midi, wid))
+            })
+            .collect();
+        zones.sort_by_key(|&(lo, hi, wid)| (lo, hi, wid));
+        zones.into_iter().map(|(_, _, wid)| wid).collect()
     }
 
     pub fn section_stave_generators(project: &Project, section_id: NodeId) -> Vec<NodeId> {
@@ -198,92 +297,126 @@ impl LeafController {
         bins: usize,
         eval_ctx: &ControlEvalCtx<'_>,
     ) -> Vec<[f32; 2]> {
-        let n_bins = bins.max(8);
-        let Some(node) = project.graph.node(node_id) else {
-            return Vec::new();
-        };
-        let mut effective_body = node.body.clone();
-        for spec in effective_body.param_specs() {
-            if spec.policy != UpdatePolicy::Structural {
-                if let Some(eff) = resolve_live_param_norm(
-                    &project.graph,
-                    ParamTarget::node(node_id, spec.id),
-                    eval_ctx,
-                ) {
-                    let _ = effective_body.write_param_norm(spec.id, eff);
-                }
-            }
-        }
-        match &effective_body {
-            NodeBody::Curve(spec) => {
-                let len = f32::from(spec.length_steps.max(1));
-                let (vmin, vmax) = spec.domain.value_bounds();
-                let span = (vmax - vmin).max(1e-4);
-                (0..n_bins)
-                    .map(|i| {
-                        let t = i as f32 / (n_bins - 1) as f32;
-                        [t, ((spec.sample(t * len) - vmin) / span).clamp(0.0, 1.0)]
-                    })
-                    .collect()
-            }
-            NodeBody::Env(env) => eval_modular_env_curve(env.to_dsp_params(), n_bins)
-                .into_iter()
-                .map(|(x, y)| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)])
-                .collect(),
-            NodeBody::Filter(flt) => (0..n_bins)
-                .map(|i| {
-                    let t = i as f32 / (n_bins - 1) as f32;
-                    let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
-                    let db = filter_mix_magnitude_db(
-                        flt.mode,
-                        flt.cutoff_hz,
-                        flt.resonance,
-                        flt.mix,
-                        freq,
-                        48_000.0,
-                    ) as f32;
-                    [t, ((db + 36.0) / 54.0).clamp(0.0, 1.0)]
-                })
-                .collect(),
-            NodeBody::Eq(eq) => (0..n_bins)
-                .map(|i| {
-                    let t = i as f32 / (n_bins - 1) as f32;
-                    let freq = f64::from(norm_to_log(t, 20.0, 20_000.0));
-                    let db = eq_response_db(eq, freq, 48_000.0) as f32;
-                    [t, ((db + 18.0) / 36.0).clamp(0.0, 1.0)]
-                })
-                .collect(),
-            NodeBody::Drive(drv) => {
-                let out_gain = db_to_lin(drv.output_db);
-                (0..n_bins)
-                    .map(|i| {
-                        let t = i as f32 / (n_bins - 1) as f32;
-                        let x = t * 2.0 - 1.0;
-                        let wet =
-                            drive_shape_mode_asym(x, drv.drive, drv.asymmetry, drv.mode) * out_gain;
-                        let mixed = x * (1.0 - drv.mix) + wet * drv.mix;
-                        [t, ((mixed.clamp(-1.5, 1.5) + 1.5) / 3.0).clamp(0.0, 1.0)]
-                    })
-                    .collect()
-            }
-            _ => (0..n_bins)
-                .map(|i| [i as f32 / (n_bins - 1) as f32, 0.5])
-                .collect(),
+        dsp_eval::eval_primary_curve(project, node_id, bins, eval_ctx)
+    }
+
+    /// Pan the zoomed waveform view horizontally by `delta` (`-1.0..=1.0`).
+    pub fn pan_waveform(&mut self, delta: f32) {
+        if delta.is_finite() {
+            self.waveform_pan = (self.waveform_pan + delta).clamp(0.0, 1.0);
         }
     }
 
+    /// Adjust `waveform_pan` so `frame` stays inside the visible zoomed window.
+    pub fn ensure_frame_visible(&mut self, frame: usize, total_frames: usize) {
+        if total_frames == 0 || self.zoom_power == 0 {
+            self.waveform_pan = 0.0;
+            return;
+        }
+        let div = 1_usize << self.zoom_power.min(6);
+        let span = (total_frames / div).max(16).min(total_frames);
+        let max_start = total_frames.saturating_sub(span);
+        if max_start == 0 {
+            self.waveform_pan = 0.0;
+            return;
+        }
+        let cur_start = ((max_start as f32) * self.waveform_pan.clamp(0.0, 1.0)).round() as usize;
+        let cur_end = cur_start.saturating_add(span);
+        if frame < cur_start || frame > cur_end {
+            let desired_start = frame.saturating_sub(span / 2).min(max_start);
+            self.waveform_pan = (desired_start as f32 / max_start as f32).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Compute zoomed waveform window `(view_start, view_end, peaks, overview_peaks)`
+    /// using an interior cache keyed by `(node_id, sample_ptr, sample_frames, view_start, view_end)`
+    /// so steady-state 60 Hz redraws perform zero full-PCM recomputation.
     pub fn compute_waveform_window(
         &self,
+        node_id: NodeId,
         sample: Option<&SampleData>,
-    ) -> (usize, usize, Vec<(f32, f32)>) {
+    ) -> WaveformWindow {
         let Some(data) = sample.filter(|d| d.frames > 0) else {
-            return (0, 0, Vec::new());
+            return WaveformWindow::default();
         };
+        let sample_ptr = std::ptr::from_ref(data) as usize;
         let div = 1_usize << self.zoom_power.min(6);
         let span = (data.frames / div).max(16).min(data.frames);
-        let peaks =
-            compute_waveform_peaks_window(&data.left, data.right.as_deref(), 0, span, PEAK_BINS);
-        (0, span, peaks)
+        let max_start = data.frames.saturating_sub(span);
+        let view_start = ((max_start as f32) * self.waveform_pan.clamp(0.0, 1.0)).round() as usize;
+        let view_end = view_start.saturating_add(span).min(data.frames);
+
+        let overview_peaks = {
+            let mut ov = self.overview_cache.borrow_mut();
+            if let Some(hit) = ov.as_ref().filter(|c| {
+                c.node_id == node_id && c.sample_ptr == sample_ptr && c.sample_frames == data.frames
+            }) {
+                hit.peaks.clone()
+            } else {
+                let peaks = if !data.peaks.is_empty() {
+                    data.peaks.to_vec()
+                } else {
+                    compute_waveform_peaks_window(
+                        &data.left,
+                        data.right.as_deref(),
+                        0,
+                        data.frames,
+                        PEAK_BINS,
+                    )
+                };
+                *ov = Some(OverviewPeaksCache {
+                    node_id,
+                    sample_ptr,
+                    sample_frames: data.frames,
+                    peaks: peaks.clone(),
+                });
+                peaks
+            }
+        };
+
+        let window_peaks = {
+            let mut cache = self.peaks_cache.borrow_mut();
+            if let Some(hit) = cache.as_ref().filter(|c| {
+                c.node_id == node_id
+                    && c.sample_ptr == sample_ptr
+                    && c.sample_frames == data.frames
+                    && c.view_start == view_start
+                    && c.view_end == view_end
+            }) {
+                hit.peaks.clone()
+            } else {
+                self.waveform_cache_recomputes
+                    .set(self.waveform_cache_recomputes.get().saturating_add(1));
+                let peaks =
+                    if view_start == 0 && view_end == data.frames && !overview_peaks.is_empty() {
+                        overview_peaks.clone()
+                    } else {
+                        compute_waveform_peaks_window(
+                            &data.left,
+                            data.right.as_deref(),
+                            view_start,
+                            view_end,
+                            PEAK_BINS,
+                        )
+                    };
+                *cache = Some(WaveformPeaksCache {
+                    node_id,
+                    sample_ptr,
+                    sample_frames: data.frames,
+                    view_start,
+                    view_end,
+                    peaks: peaks.clone(),
+                });
+                peaks
+            }
+        };
+
+        WaveformWindow {
+            view_start,
+            view_end,
+            peaks: window_peaks,
+            overview_peaks,
+        }
     }
 
     #[inline]

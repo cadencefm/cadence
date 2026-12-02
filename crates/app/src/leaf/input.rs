@@ -1,13 +1,15 @@
 //! Per-mode keyboard handlers for docked Leaf Drawers (`PianoRoll`, `EnsembleStave`,
-//! `Curve`, `Waveform`, and `ConsoleStrip`).
+//! `Curve`, `Waveform`, `SplitStrip`, `ConsoleStrip`, and `MacroStrip`).
 
 use super::{LeafController, LeafMode};
 use crate::action::{Action, SampleBufferOp};
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS;
 use cadence_core::graph::{
-    CurvePoint, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec, Project, SegmentShape,
+    CurvePoint, MacroSpec, NodeBody, NodeId, NoteSpan, ParamId, ParamTarget, PitchSpec, Project,
+    SegmentShape, WireId,
 };
+use cadence_core::midi_map::MidiTarget;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LeafKeyOutcome {
@@ -17,6 +19,8 @@ pub enum LeafKeyOutcome {
     FocusCluster,
     CommitCenter(NodeId),
     OpenNodeSculpt(NodeId),
+    OpenWireSculpt(WireId),
+    AuditionPad(NodeId),
     OpenNoteSculpt {
         node: NodeId,
         step: u16,
@@ -43,6 +47,24 @@ pub enum LeafKeyOutcome {
         steps: i32,
         coarse: bool,
     },
+    NudgeCurvePointStep {
+        node: NodeId,
+        index: usize,
+        delta_steps: f32,
+    },
+}
+
+/// True when `key` is a global leader or transport/overlay shortcut that non-text
+/// Studio Docks must always pass through to the workspace router.
+#[inline]
+pub fn is_global_leader_passthrough(key: KeyEvent) -> bool {
+    key.is_space()
+        || key.is_ctrl_shift_p()
+        || key.is_ctrl_shift_j()
+        || matches!(
+            key.plain_char(),
+            Some('g' | 't' | 'c' | ';' | ':' | '?' | 'u' | 'U')
+        )
 }
 
 pub fn handle_leaf_key(
@@ -58,10 +80,7 @@ pub fn handle_leaf_key(
     if key.code == KeyCode::Esc || key.plain_char() == Some('o') {
         return LeafKeyOutcome::CloseDrawer;
     }
-    if matches!(
-        key.plain_char(),
-        Some(';' | 'g' | 'c' | 't' | 'u' | 'U' | ':' | '?')
-    ) {
+    if !leaf.is_text_entry() && is_global_leader_passthrough(key) {
         return LeafKeyOutcome::Passthrough;
     }
 
@@ -75,7 +94,9 @@ pub fn handle_leaf_key(
         LeafMode::Waveform(nid) => {
             handle_waveform(leaf, key, project, nid, sample_frames.unwrap_or(48_000))
         }
+        LeafMode::SplitStrip(nid) => handle_split_strip(leaf, key, project, nid),
         LeafMode::ConsoleStrip => handle_console(leaf, key, project),
+        LeafMode::MacroStrip => handle_macro_strip(leaf, key, project),
     }
 }
 
@@ -231,6 +252,20 @@ fn handle_curve(
                 }
                 LeafKeyOutcome::Consumed
             }
+            (KeyCode::Char('H'), _) | (KeyCode::Left, true) if count > 0 => {
+                LeafKeyOutcome::NudgeCurvePointStep {
+                    node: node_id,
+                    index: leaf.selected_point,
+                    delta_steps: -0.5,
+                }
+            }
+            (KeyCode::Char('L'), _) | (KeyCode::Right, true) if count > 0 => {
+                LeafKeyOutcome::NudgeCurvePointStep {
+                    node: node_id,
+                    index: leaf.selected_point,
+                    delta_steps: 0.5,
+                }
+            }
             (KeyCode::Char('k'), _) | (KeyCode::Up, false) if count > 0 => {
                 LeafKeyOutcome::NudgeCurvePoint {
                     node: node_id,
@@ -262,6 +297,19 @@ fn handle_curve(
                     steps: -1,
                     coarse: true,
                 }
+            }
+            (KeyCode::Char('s'), _) if count > 0 => {
+                let mut pt = curve.points[leaf.selected_point];
+                pt.shape = match pt.shape {
+                    SegmentShape::Hold => SegmentShape::Linear,
+                    SegmentShape::Linear => SegmentShape::Smooth,
+                    SegmentShape::Smooth => SegmentShape::Exp(2.5),
+                    SegmentShape::Exp(_) => SegmentShape::Hold,
+                };
+                LeafKeyOutcome::DispatchAction(Action::SetCurvePoint {
+                    node: node_id,
+                    point: pt,
+                })
             }
             (KeyCode::Enter, _) => {
                 let next_pos = curve.points.last().map_or(0.0, |p| {
@@ -331,6 +379,9 @@ fn handle_curve(
             steps: -1,
             coarse: true,
         },
+        (KeyCode::Backspace, _) => LeafKeyOutcome::DispatchAction(Action::ResetParam {
+            target: ParamTarget::node(node_id, pid),
+        }),
         (KeyCode::Char('e'), _) => LeafKeyOutcome::OpenNodeSculpt(node_id),
         _ => LeafKeyOutcome::Consumed,
     }
@@ -356,28 +407,46 @@ fn handle_waveform(
         total_frames
     };
     let fade_len = ((end.saturating_sub(sm.sample_start)) / 8).max(16);
-    match key.code {
-        KeyCode::Char('h') | KeyCode::Left => {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match (key.code, shift) {
+        (KeyCode::Char('h'), _) | (KeyCode::Left, false) => {
             if slice_len > 0 {
                 leaf.selected_slice = (leaf.selected_slice + slice_len - 1) % slice_len;
+                leaf.ensure_frame_visible(sm.slices[leaf.selected_slice].frame, total_frames);
+            } else if leaf.zoom_power > 0 {
+                leaf.pan_waveform(-0.12);
             }
             LeafKeyOutcome::Consumed
         }
-        KeyCode::Char('l') | KeyCode::Right => {
+        (KeyCode::Char('l'), _) | (KeyCode::Right, false) => {
             if slice_len > 0 {
                 leaf.selected_slice = (leaf.selected_slice + 1) % slice_len;
+                leaf.ensure_frame_visible(sm.slices[leaf.selected_slice].frame, total_frames);
+            } else if leaf.zoom_power > 0 {
+                leaf.pan_waveform(0.12);
             }
             LeafKeyOutcome::Consumed
         }
-        KeyCode::Char('k') | KeyCode::Up => {
+        (KeyCode::Char('H'), _) | (KeyCode::Left, true) | (KeyCode::Char(','), _) => {
+            leaf.pan_waveform(-0.12);
+            LeafKeyOutcome::Consumed
+        }
+        (KeyCode::Char('L'), _) | (KeyCode::Right, true) | (KeyCode::Char('.'), _) => {
+            leaf.pan_waveform(0.12);
+            LeafKeyOutcome::Consumed
+        }
+        (KeyCode::Char('k'), _) | (KeyCode::Up, _) => {
             leaf.zoom_power = (leaf.zoom_power + 1).min(6);
             LeafKeyOutcome::Consumed
         }
-        KeyCode::Char('j') | KeyCode::Down => {
+        (KeyCode::Char('j'), _) | (KeyCode::Down, _) => {
             leaf.zoom_power = leaf.zoom_power.saturating_sub(1);
+            if leaf.zoom_power == 0 {
+                leaf.waveform_pan = 0.0;
+            }
             LeafKeyOutcome::Consumed
         }
-        KeyCode::Char('s') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('s'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::SliceTransients {
                 sensitivity: 0.55,
@@ -385,31 +454,31 @@ fn handle_waveform(
                 max_slices: 16,
             },
         }),
-        KeyCode::Char('S') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('S'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::SliceGrid {
                 divisions: 8,
                 snap_zero: true,
             },
         }),
-        KeyCode::Char('T') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('T'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::Trim {
                 start_frame: sm.sample_start,
                 end_frame: end.max(sm.sample_start + 1),
             },
         }),
-        KeyCode::Char('N') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('N'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::Normalize {
                 target_dbfs: DEFAULT_NORMALIZE_TARGET_DBFS,
             },
         }),
-        KeyCode::Char('R') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('R'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::Reverse,
         }),
-        KeyCode::Char('[') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char('['), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::FadeIn {
                 start_frame: sm.sample_start,
@@ -417,7 +486,7 @@ fn handle_waveform(
                 fade_frames: fade_len,
             },
         }),
-        KeyCode::Char(']') => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
+        (KeyCode::Char(']'), _) => LeafKeyOutcome::DispatchAction(Action::ProcessSample {
             node: node_id,
             operation: SampleBufferOp::FadeOut {
                 start_frame: sm.sample_start,
@@ -425,11 +494,48 @@ fn handle_waveform(
                 fade_frames: fade_len,
             },
         }),
-        KeyCode::Char('e') => LeafKeyOutcome::OpenSliceSculpt {
+        (KeyCode::Char('e'), _) => LeafKeyOutcome::OpenSliceSculpt {
             node: node_id,
             slice_index: (slice_len > 0).then_some(leaf.selected_slice),
             total_frames,
         },
+        _ => LeafKeyOutcome::Consumed,
+    }
+}
+
+fn handle_split_strip(
+    leaf: &mut LeafController,
+    key: KeyEvent,
+    project: &Project,
+    split_id: NodeId,
+) -> LeafKeyOutcome {
+    let zones = LeafController::ordered_split_zones(project, split_id);
+    if zones.is_empty() {
+        return LeafKeyOutcome::Consumed;
+    }
+    leaf.selected_split_zone = leaf.selected_split_zone.min(zones.len() - 1);
+    let wid = zones[leaf.selected_split_zone];
+    let Some(wire) = project.graph.wire(wid) else {
+        return LeafKeyOutcome::Consumed;
+    };
+    let target_node = wire.to.0;
+    match key.code {
+        KeyCode::Char('h') | KeyCode::Left => {
+            leaf.selected_split_zone = (leaf.selected_split_zone + zones.len() - 1) % zones.len();
+            LeafKeyOutcome::Consumed
+        }
+        KeyCode::Char('l') | KeyCode::Right => {
+            leaf.selected_split_zone = (leaf.selected_split_zone + 1) % zones.len();
+            LeafKeyOutcome::Consumed
+        }
+        KeyCode::Char('m') => LeafKeyOutcome::DispatchAction(Action::UpdateWire {
+            wire: wid,
+            payload: wire.payload,
+            muted: Some(!wire.muted),
+        }),
+        KeyCode::Enter => LeafKeyOutcome::CommitCenter(target_node),
+        KeyCode::Char('e') | KeyCode::Char('w') => LeafKeyOutcome::OpenWireSculpt(wid),
+        KeyCode::Char('p') | KeyCode::Char('v') => LeafKeyOutcome::AuditionPad(target_node),
         _ => LeafKeyOutcome::Consumed,
     }
 }
@@ -487,6 +593,69 @@ fn handle_console(leaf: &mut LeafController, key: KeyEvent, project: &Project) -
         }
         (KeyCode::Enter, _) => LeafKeyOutcome::CommitCenter(bus_id),
         (KeyCode::Char('e'), _) => LeafKeyOutcome::OpenNodeSculpt(bus_id),
+        _ => LeafKeyOutcome::Consumed,
+    }
+}
+
+fn handle_macro_strip(
+    leaf: &mut LeafController,
+    key: KeyEvent,
+    project: &Project,
+) -> LeafKeyOutcome {
+    let macros = LeafController::ordered_macros(project);
+    if key.code == KeyCode::Char('n') {
+        let next_idx = macros.len() + 1;
+        return LeafKeyOutcome::DispatchAction(Action::CreateNode {
+            name: format!("Macro {next_idx}"),
+            body: NodeBody::Macro(MacroSpec::default()),
+            group: None,
+        });
+    }
+    if macros.is_empty() {
+        return LeafKeyOutcome::Consumed;
+    }
+    leaf.selected_macro = leaf.selected_macro.min(macros.len() - 1);
+    let macro_id = macros[leaf.selected_macro];
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match (key.code, shift) {
+        (KeyCode::Char('h'), _) | (KeyCode::Left, false) => {
+            leaf.selected_macro = (leaf.selected_macro + macros.len() - 1) % macros.len();
+            LeafKeyOutcome::Consumed
+        }
+        (KeyCode::Char('l'), _) | (KeyCode::Right, false) => {
+            leaf.selected_macro = (leaf.selected_macro + 1) % macros.len();
+            LeafKeyOutcome::Consumed
+        }
+        (KeyCode::Char('k'), _) | (KeyCode::Up, false) => LeafKeyOutcome::NudgeParam {
+            target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+            steps: 1,
+            coarse: false,
+        },
+        (KeyCode::Char('j'), _) | (KeyCode::Down, false) => LeafKeyOutcome::NudgeParam {
+            target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+            steps: -1,
+            coarse: false,
+        },
+        (KeyCode::Char('K'), _) | (KeyCode::Up, true) => LeafKeyOutcome::NudgeParam {
+            target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+            steps: 1,
+            coarse: true,
+        },
+        (KeyCode::Char('J'), _) | (KeyCode::Down, true) => LeafKeyOutcome::NudgeParam {
+            target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+            steps: -1,
+            coarse: true,
+        },
+        (KeyCode::Backspace, _) => LeafKeyOutcome::DispatchAction(Action::ResetParam {
+            target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+        }),
+        (KeyCode::Char('i'), _) => LeafKeyOutcome::DispatchAction(Action::ArmMidiLearn {
+            target: Some(MidiTarget::Param {
+                target: ParamTarget::node(macro_id, MacroSpec::PARAM_VALUE),
+            }),
+        }),
+        (KeyCode::Enter, _) => LeafKeyOutcome::CommitCenter(macro_id),
+        (KeyCode::Char('e'), _) => LeafKeyOutcome::OpenNodeSculpt(macro_id),
         _ => LeafKeyOutcome::Consumed,
     }
 }
