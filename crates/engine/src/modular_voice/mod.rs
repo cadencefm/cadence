@@ -17,14 +17,15 @@ use cadence_core::rack::{
     cable_signal_level, denormalize_cable_amount, module_sample_key, CompiledCable, CompiledOp,
     CompiledZoneGraph, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
     LoFiModule, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule, OutPort,
-    PitchTracking, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy, VcaModule,
-    VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    PitchTracking, RackParam, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy,
+    VcaModule, VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
     MAX_RESONATORS_PER_ZONE,
 };
 #[cfg(test)]
 use cadence_core::rack::{LfoShape, ResonatorMode, SamplerModule};
 use cadence_core::runtime::{RackActivityTelemetry, SampleBank};
 use cadence_core::sampler::SampleData;
+use cadence_core::score::TEMPO_BPM;
 use nodes::{
     smooth_f32_settled, smooth_f64_settled, BlockInputs, BlockProcessCtx, ModuleNode, NodeInputs,
     ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
@@ -33,6 +34,22 @@ use std::sync::Arc;
 
 static ZERO_STEREO_BLOCK: [[f64; 2]; AUDIO_SUB_BLOCK_FRAMES] = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
 static ZERO_MONO_BLOCK: [f64; AUDIO_SUB_BLOCK_FRAMES] = [0.0; AUDIO_SUB_BLOCK_FRAMES];
+
+#[inline]
+fn sanitize_bpm(bpm: f64) -> f64 {
+    bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
+}
+
+#[inline]
+fn sanitize_zone_pan(zone_pan: f32) -> f32 {
+    sanitize_sample(zone_pan).clamp(RackZone::MIN_PAN, RackZone::MAX_PAN)
+}
+
+#[inline]
+fn sanitize_rack_tune(rack_tune: f32) -> f64 {
+    let (lo, hi) = RackParam::Tune.range();
+    f64::from(sanitize_sample(rack_tune).clamp(lo, hi))
+}
 
 /// Pre-allocated heap scratch for acyclic 64-frame sub-block DAG execution (zero RT allocs,
 /// zero debug-stack growth).
@@ -595,7 +612,7 @@ impl ModularVoice {
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = if bpm.is_finite() {
-            bpm.clamp(20.0, 300.0)
+            sanitize_bpm(bpm)
         } else {
             120.0
         };
@@ -603,8 +620,8 @@ impl ModularVoice {
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
         self.zone_root_midi = zone.root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
         self.mark_params_dirty();
         self.clear_locks();
 
@@ -738,8 +755,8 @@ impl ModularVoice {
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
         self.zone_root_midi = zone_root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
         self.mark_params_dirty();
     }
 
@@ -950,8 +967,8 @@ impl ModularVoice {
         self.voice_settings = voice_settings;
         self.sync_glide_coeff();
         self.zone_root_midi = zone_root_midi.min(127);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
 
         let sr = self.sample_rate;
         for s in 0..self.op_count {
@@ -1012,7 +1029,7 @@ impl ModularVoice {
     #[inline]
     pub fn set_bpm(&mut self, bpm: f64) {
         if bpm.is_finite() {
-            self.bpm = bpm.clamp(20.0, 300.0);
+            self.bpm = sanitize_bpm(bpm);
         }
     }
 
@@ -1026,8 +1043,8 @@ impl ModularVoice {
         bpm: f64,
     ) {
         self.set_bpm(bpm);
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        self.target_zone_pan = sanitize_zone_pan(zone_pan);
+        self.target_rack_tune = sanitize_rack_tune(rack_tune);
 
         for m in &zone.modules {
             let Some(slot) = self.slot_for_module(m.id) else {
@@ -1058,8 +1075,8 @@ impl ModularVoice {
     /// without rescanning unchanged module/cable topology.
     #[inline]
     pub fn set_continuous_zone_pan_and_tune(&mut self, zone_pan: f32, rack_tune: f32) {
-        let new_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        let new_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+        let new_pan = sanitize_zone_pan(zone_pan);
+        let new_tune = sanitize_rack_tune(rack_tune);
         if new_pan.to_bits() != self.target_zone_pan.to_bits()
             || new_tune.to_bits() != self.target_rack_tune.to_bits()
         {

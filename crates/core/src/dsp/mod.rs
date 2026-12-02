@@ -70,8 +70,8 @@ pub use math::{
     SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use noise::{
-    mix_seed, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_REF_SAMPLE_RATE,
-    SECONDARY_WEYL_SALT_32,
+    mix_seed, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
+    NOISE_LPF_BYPASS_HZ, NOISE_REF_SAMPLE_RATE, SECONDARY_WEYL_SALT_32,
 };
 pub use osc::{
     fm_depth_from_amount, ideal_waveform, ideal_waveform_f64, oscillator_sample, phase_wrap,
@@ -80,9 +80,10 @@ pub use osc::{
 };
 pub use resample::resample_stereo;
 pub use resonator::{
-    resonator_mode_descriptors, ModalResonator, ResonatorModeDescriptor, RESONATOR_AUDIBLE_MAX_HZ,
-    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
-    RESONATOR_MODES, RESONATOR_REF_SAMPLE_RATE,
+    resonator_mode_descriptors, ModalResonator, ResonatorModeDescriptor,
+    RESONATOR_ABS_UPDATE_FLOOR, RESONATOR_AUDIBLE_MAX_HZ, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, RESONATOR_MODES, RESONATOR_PARAM_UPDATE_EPS,
+    RESONATOR_REF_SAMPLE_RATE, RESONATOR_REL_UPDATE_EPS,
 };
 pub use reverb::{reverb_hf_rt60_envelope, reverb_rt60_envelope, Reverb};
 pub use sampler_voice::{sample_hermite_stereo_f64, SamplerCursor, SamplerRegion};

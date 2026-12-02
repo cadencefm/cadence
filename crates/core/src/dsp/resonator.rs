@@ -44,6 +44,14 @@ pub const RESONATOR_REF_SAMPLE_RATE: f64 = 44_100.0;
 /// Audible upper mode frequency ceiling (Hz), matching `0.455 * 44_100 Hz` so high sample
 /// rates (`48/96/192 kHz`) activate the exact same audible mode set without ultrasonic bloat.
 pub const RESONATOR_AUDIBLE_MAX_HZ: f64 = 20_065.5;
+/// Relative change tolerance (`0.01%`, ~0.17 cents) below which modulated resonator
+/// frequency/decay updates skip redundant bank coefficient recomputation.
+pub const RESONATOR_REL_UPDATE_EPS: f64 = 1e-4;
+/// Absolute floor (Hz / ms) pairing with [`RESONATOR_REL_UPDATE_EPS`] for low-valued targets.
+pub const RESONATOR_ABS_UPDATE_FLOOR: f64 = 0.01;
+/// Normalized parameter delta (`structure`, `brightness`, `position`) below which modulated
+/// resonator timbre updates skip redundant bank coefficient recomputation.
+pub const RESONATOR_PARAM_UPDATE_EPS: f32 = 1e-4;
 const RESONATOR_NYQUIST_RATIO: f64 = 0.455;
 const RESONATOR_DEFAULT_HZ: f64 = 440.0;
 const RESONATOR_DEFAULT_STRUCTURE: f64 = 0.5;

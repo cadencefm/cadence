@@ -17,6 +17,14 @@ pub const SECONDARY_WEYL_SALT_32: u32 = 0x517c_c1b7;
 /// Reference sample rate (Hz) at which constant-PSD noise equals unscaled `[-1, 1]` PRNG output.
 pub const NOISE_REF_SAMPLE_RATE: f64 = 44_100.0;
 
+/// Highpass cutoff (Hz) at or below which wideband noise HPF shaping is bypassed
+/// (`ModuleParam::HighpassHz` floor `20.0 Hz` + `0.5 Hz` endpoint guard).
+pub const NOISE_HPF_BYPASS_HZ: f32 = 20.5;
+
+/// Lowpass cutoff (Hz) at or above which wideband noise LPF shaping is bypassed
+/// (`ModuleParam::LowpassHz` ceiling `20_000.0 Hz` - `100.0 Hz` endpoint guard).
+pub const NOISE_LPF_BYPASS_HZ: f32 = 19_900.0;
+
 /// Audible ultrasonic ceiling (Hz) applied via a 4th-order Butterworth SVF when
 /// `sample_rate > NOISE_REF_SAMPLE_RATE`, matching the `44.1 kHz` Nyquist ceiling so
 /// wideband RMS and downstream nonlinear drive stay consistent from `44.1 kHz` through `192 kHz+`.

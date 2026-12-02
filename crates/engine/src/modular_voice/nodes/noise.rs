@@ -7,11 +7,9 @@ use super::{
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     flush_denormal_f64, mix_seed, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
+    NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
-
-const NOISE_HPF_BYPASS_HZ: f32 = 20.5;
-const NOISE_LPF_BYPASS_HZ: f32 = 19_900.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct NoiseNode {

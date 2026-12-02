@@ -8,8 +8,9 @@ use super::{
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     decay_coeff_60db_ms, flush_denormal_f64, mix_seed, sanitize_clamp_f32, stereo_mid_f64,
-    LogSmoother, ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_MAX_DECAY_MS,
-    RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, TAIL_SILENCE_FLOOR_F64,
+    LogSmoother, ModalResonator, NoiseGen, NYQUIST_SAFE_RATIO, RESONATOR_ABS_UPDATE_FLOOR,
+    RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ, RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
+    RESONATOR_PARAM_UPDATE_EPS, RESONATOR_REL_UPDATE_EPS, TAIL_SILENCE_FLOOR_F64,
 };
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, ResonatorMode, ResonatorModule,
@@ -18,9 +19,6 @@ use cadence_core::rack::{
 
 const INTERNAL_STRIKE_DECAY_MS: f64 = 12.0;
 const INTERNAL_STRIKE_GAIN: f64 = 1.5;
-const RES_REL_UPDATE_EPS: f64 = 1e-4;
-const RES_HZ_DECAY_UPDATE_FLOOR: f64 = 0.01;
-const RES_PARAM_UPDATE_EPS: f32 = 1e-4;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct ResonatorNode {
@@ -128,13 +126,13 @@ impl ResonatorNode {
         let needs_update = !self.initialized
             || self.applied_mode != res.mode
             || (base_hz - self.applied_f0_hz).abs()
-                > (self.applied_f0_hz * RES_REL_UPDATE_EPS).max(RES_HZ_DECAY_UPDATE_FLOOR)
-            || (res.structure - self.applied_structure).abs() > RES_PARAM_UPDATE_EPS
+                > (self.applied_f0_hz * RESONATOR_REL_UPDATE_EPS).max(RESONATOR_ABS_UPDATE_FLOOR)
+            || (res.structure - self.applied_structure).abs() > RESONATOR_PARAM_UPDATE_EPS
             || f64::from((decay_ms - self.applied_decay_ms).abs())
-                > (f64::from(self.applied_decay_ms) * RES_REL_UPDATE_EPS)
-                    .max(RES_HZ_DECAY_UPDATE_FLOOR)
-            || (eff_bright - self.applied_brightness).abs() > RES_PARAM_UPDATE_EPS
-            || (res.position - self.applied_position).abs() > RES_PARAM_UPDATE_EPS;
+                > (f64::from(self.applied_decay_ms) * RESONATOR_REL_UPDATE_EPS)
+                    .max(RESONATOR_ABS_UPDATE_FLOOR)
+            || (eff_bright - self.applied_brightness).abs() > RESONATOR_PARAM_UPDATE_EPS
+            || (res.position - self.applied_position).abs() > RESONATOR_PARAM_UPDATE_EPS;
         if needs_update {
             bank.set_parameters(
                 res.mode,
