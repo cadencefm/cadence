@@ -845,11 +845,14 @@ struct TempPngDir(PathBuf);
 
 impl TempPngDir {
     fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!(
-            "cadence-gui-gpu-test-{}-{nanos}",
+            "cadence-gui-gpu-test-{}-{seq}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -910,6 +913,14 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
             &rig.telemetry,
             tmp.path(),
             "02_radial_sculpt_halo.png",
+        );
+        rig.app.config_mut().theme = ThemeId::StudioLight;
+        save_scene_png(
+            &mut gpu,
+            &rig.app,
+            &rig.telemetry,
+            tmp.path(),
+            "02_radial_sculpt_halo_light.png",
         );
     }
 
@@ -1138,4 +1149,271 @@ fn headless_metal_gpu_covers_remaining_drawers_sheet_previews_and_resize() {
         .render_rgba8(&compact_view, &Theme::studio_light())
         .unwrap();
     assert_eq!(compact_rgba.len(), 800 * 520 * 4);
+}
+
+#[test]
+fn headless_metal_gpu_verifies_dense_8_east_3_south_windowing_and_inline_flash() {
+    use cadence_gui::canvas::cluster::ClusterViewportLayout;
+    use cadence_gui::display::Rect;
+
+    let mut gpu = HeadlessGpu::new(WIN_W, WIN_H).expect("HeadlessGpu 1440x900 must initialize");
+    let tmp = TempPngDir::new();
+    let io = Arc::new(MemoryHostIo::new("/virtual/dense"));
+
+    let mut project = Project::new("Dense Spatial Rig");
+    project.meta.bpm = 128.0;
+    let base_sec = project.start_section;
+    if let Some(n) = project.graph.node_mut(base_sec) {
+        n.name = "Drop 1".into();
+    }
+    let build_sec = project
+        .graph
+        .insert_node(
+            "Build",
+            NodeBody::Section(SectionSpec {
+                bars: 8,
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+    let climax_sec = project
+        .graph
+        .insert_node(
+            "Drop 2 Climax",
+            NodeBody::Section(SectionSpec {
+                bars: 16,
+                base_section: Some(base_sec),
+                ..SectionSpec::default()
+            }),
+        )
+        .unwrap();
+
+    // Score timeline chain: Drop 1 -> Build -> Drop 2 Climax
+    project
+        .graph
+        .connect_wire(
+            (base_sec, OutPort::Out),
+            (build_sec, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::default()),
+        )
+        .unwrap();
+    project
+        .graph
+        .connect_wire(
+            (build_sec, OutPort::Out),
+            (climax_sec, InPort::ScoreIn),
+            WirePayload::Score(ScoreEdge::default()),
+        )
+        .unwrap();
+
+    // 3 South outgoing transitions from climax_sec
+    for (i, name) in ["Breakdown", "Bridge", "Outro"].iter().enumerate() {
+        let next_sec = project
+            .graph
+            .insert_node(
+                *name,
+                NodeBody::Section(SectionSpec {
+                    bars: 8,
+                    ..SectionSpec::default()
+                }),
+            )
+            .unwrap();
+        let trans = if i == 0 {
+            ScoreTransition::Next
+        } else {
+            ScoreTransition::VoltaPass {
+                pass: (i + 1) as u8,
+            }
+        };
+        project
+            .graph
+            .connect_wire(
+                (climax_sec, OutPort::Out),
+                (next_sec, InPort::ScoreIn),
+                WirePayload::Score(ScoreEdge {
+                    transition: trans,
+                    pickup_steps: 0,
+                }),
+            )
+            .unwrap();
+    }
+
+    // 8 East active generators connected to climax_sec (dense stress case!)
+    let mut east_nodes = Vec::new();
+    for (idx, name) in [
+        "Kick 4x4",
+        "Euclid Hats",
+        "909 Backbeat",
+        "Sub Offbeat",
+        "Chord Cell",
+        "Sparkle Arp",
+        "Anthem Hook",
+        "Riser Lead",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let body = if idx % 2 == 0 {
+            NodeBody::Notes(NotesSpec::default())
+        } else {
+            NodeBody::Euclidean(EuclidSpec::default())
+        };
+        let nid = project.graph.insert_node(*name, body).unwrap();
+        project
+            .graph
+            .connect_wire(
+                (climax_sec, OutPort::Activate),
+                (nid, InPort::ScoreActivate),
+                WirePayload::Activate,
+            )
+            .unwrap();
+        east_nodes.push(nid);
+    }
+
+    let mut app = App::from_project(project, io);
+    app.commit_center(climax_sec);
+    let tel = AudioTelemetry::default();
+    let view = app.workspace_view(&tel);
+
+    assert_eq!(view.cluster.east.len(), 8);
+    assert_eq!(view.cluster.south.len(), 3);
+    assert!(
+        view.cluster.ghosts.is_empty(),
+        "resting cluster must not render ghost slots until `a` is armed"
+    );
+    assert!(
+        !view.cluster.transport_active,
+        "stopped transport must report transport_active == false (zero frozen wire orbs)"
+    );
+
+    // Verify mathematical zero-overlap & corner-collision immunity at full height AND drawer+jam height!
+    for cluster_rect in [
+        Rect::new(0.0, 82.0, 1440.0, 790.0),
+        Rect::new(0.0, 82.0, 1440.0, 400.0),
+        Rect::new(0.0, 82.0, 800.0, 390.0),
+    ] {
+        let layout = ClusterViewportLayout::compute(cluster_rect, &view.cluster);
+        assert!(
+            layout
+                .overflow_pills
+                .iter()
+                .any(|p| p.sector == cadence_app::CompassDir::East && p.label.starts_with("▼ +")),
+            "8 East cards must emit a clean `▼ +N` overflow pill for rect {cluster_rect:?}"
+        );
+        // Zero pairwise card bounding-box overlap across every placed card!
+        for i in 0..layout.placed_cards.len() {
+            for j in (i + 1)..layout.placed_cards.len() {
+                let a = layout.placed_cards[i].rect;
+                let b = layout.placed_cards[j].rect;
+                assert!(
+                    a.intersect(b).is_empty(),
+                    "Card overlap detected in {cluster_rect:?}: {:?} vs {:?}",
+                    layout.placed_cards[i],
+                    layout.placed_cards[j]
+                );
+            }
+        }
+        // North and South cards must stay strictly inside `[west_col_right + 24, east_col_left - 24]`!
+        let ns_min = layout.west_col_right + 24.0 - 0.1;
+        let ns_max = layout.east_col_left - 24.0 + 0.1;
+        for card in &layout.placed_cards {
+            if matches!(
+                card.sector,
+                Some(cadence_app::CompassDir::North | cadence_app::CompassDir::South)
+            ) {
+                assert!(
+                    card.rect.x >= ns_min && card.rect.right() <= ns_max,
+                    "North/South card {:?} violated corner clearance [{ns_min}, {ns_max}] in {cluster_rect:?}",
+                    card.rect
+                );
+            }
+        }
+    }
+
+    // Roam down to the 8th East card and verify focus-windowing brings it cleanly on screen with `▲ +N`!
+    app.handle_key_sequence(
+        &KeySequence::from_steps(["l", "j", "j", "j", "j", "j", "j", "j"]).unwrap(),
+    );
+    let scrolled_view = app.workspace_view(&tel);
+    let scrolled_layout =
+        ClusterViewportLayout::compute(Rect::new(0.0, 82.0, 1440.0, 790.0), &scrolled_view.cluster);
+    assert!(
+        scrolled_layout
+            .rect_for(cadence_app::view::prelude::ClusterEndpoint::Node(
+                east_nodes[7]
+            ))
+            .is_some(),
+        "8th East card must be windowed into view when focused"
+    );
+    assert!(
+        scrolled_layout
+            .overflow_pills
+            .iter()
+            .any(|p| p.sector == cadence_app::CompassDir::East && p.label.starts_with("▲ +")),
+        "Scrolling down into East must emit `▲ +N` upper overflow pill"
+    );
+
+    // Render dense 8-East + 3-South scene in both CadenceDark and StudioLight!
+    save_scene_png(
+        &mut gpu,
+        &app,
+        &tel,
+        tmp.path(),
+        "08_dense_windowed_cluster_dark.png",
+    );
+    app.config_mut().theme = ThemeId::StudioLight;
+    save_scene_png(
+        &mut gpu,
+        &app,
+        &tel,
+        tmp.path(),
+        "08_dense_windowed_cluster_light.png",
+    );
+
+    // Inline Flash (`f`) scene: zero Hub occlusion (`view.radial.is_none()`), tags stamped on BaseFloat!
+    app.config_mut().theme = ThemeId::CadenceDark;
+    app.handle_key_sequence(&KeySequence::from_steps(["f"]).unwrap());
+    let flash_view = app.workspace_view(&tel);
+    assert!(
+        flash_view.radial.is_none(),
+        "Inline Flash must NOT emit a center RadialHalo covering the Hub"
+    );
+    assert!(flash_view.cluster.flash_active);
+    assert!(
+        flash_view
+            .cluster
+            .east
+            .iter()
+            .any(|c| c.flash_tag.is_some()),
+        "Visible cluster cards must carry inline Flash SafeTags"
+    );
+    save_scene_png(
+        &mut gpu,
+        &app,
+        &tel,
+        tmp.path(),
+        "09_flash_inline_zero_occlusion_dark.png",
+    );
+    app.config_mut().theme = ThemeId::StudioLight;
+    save_scene_png(
+        &mut gpu,
+        &app,
+        &tel,
+        tmp.path(),
+        "09_flash_inline_zero_occlusion_light.png",
+    );
+
+    // On-demand `a` Attach armed ghost slots!
+    app.config_mut().theme = ThemeId::CadenceDark;
+    app.handle_key_sequence(&KeySequence::from_steps(["Esc", "a"]).unwrap());
+    let attach_view = app.workspace_view(&tel);
+    assert_eq!(attach_view.cluster.ghosts.len(), 4);
+    assert!(attach_view.cluster.ghosts.iter().all(|g| g.armed));
+    save_scene_png(
+        &mut gpu,
+        &app,
+        &tel,
+        tmp.path(),
+        "10_attach_armed_ghosts_dark.png",
+    );
 }

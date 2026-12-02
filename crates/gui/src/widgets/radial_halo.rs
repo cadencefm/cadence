@@ -1,5 +1,9 @@
-//! Universal `{h, j, k, l}`-free Focal Radial Halo (`RadialHaloView`) rendered on the
-//! overlay layer above whichever surface (`Cluster` or `LeafDrawer`) owns the anchor.
+//! Universal `{h, j, k, l}`-free Translucent Non-Occluding Focal Radial Halo
+//! (`RadialHaloView`) rendered on the overlay layer above whichever surface
+//! (`Cluster` or `LeafDrawer`) owns the anchor.
+//!
+//! Uses a soft workspace scrim (`theme.scrim(0.45)`) paired with an open framed
+//! center aperture so the Hub or focused card's title and readout stay visible.
 
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
@@ -7,38 +11,51 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
     mono_text_width, CardFrameSpec, NormGaugeSpec, PillStyle,
 };
-use cadence_app::view::{RadialHaloView, RadialPetalView};
+use cadence_app::view::{RadialHaloView, RadialPetalMeta, RadialPetalView};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Render the focal Radial Halo around `screen_anchor` (clamped safely inside `safe_bounds`).
+/// Render the translucent non-occluding Radial Halo around `screen_anchor`
+/// (clamped safely inside `safe_bounds`), smoothly scaled by `bloom_progress` (`0.0..=1.0`).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_radial_halo(
     dl: &mut DisplayList,
     halo: &RadialHaloView,
+    petal_meta: &[RadialPetalMeta],
     screen_anchor: [f32; 2],
     safe_bounds: Rect,
+    bloom_progress: f32,
     theme: &Theme,
 ) {
     if safe_bounds.is_empty() {
         return;
     }
     dl.with_clip(safe_bounds, |dl| {
+        // 1. Soft workspace scrim (`0.45`) keeping spatial graph context legible underneath.
+        dl.fill(safe_bounds, theme.scrim(0.45));
+
         let n = halo.petals.len();
         let any_sculpt = halo.petals.iter().any(|p| p.is_sculpt);
 
-        let (pw, ph, rx, ry): (f32, f32, f32, f32) = match (any_sculpt, n) {
-            (true, 0..=8) => (192.0, 44.0, 224.0, 138.0),
-            (true, 9..=12) => (168.0, 40.0, 250.0, 168.0),
-            (true, _) => (144.0, 36.0, 276.0, 194.0),
-            (false, 0..=8) => (164.0, 30.0, 204.0, 136.0),
-            (false, 9..=14) => (148.0, 28.0, 242.0, 166.0),
-            (false, _) => (130.0, 26.0, 272.0, 196.0),
+        let (pw, ph, base_rx, base_ry): (f32, f32, f32, f32) = match (any_sculpt, n) {
+            (true, 0..=8) => (192.0, 44.0, 232.0, 146.0),
+            (true, 9..=12) => (168.0, 40.0, 258.0, 174.0),
+            (true, _) => (146.0, 36.0, 280.0, 198.0),
+            (false, 0..=8) => (164.0, 30.0, 212.0, 140.0),
+            (false, 9..=14) => (148.0, 28.0, 246.0, 170.0),
+            (false, _) => (130.0, 26.0, 274.0, 198.0),
         };
 
-        let rx = rx.min((safe_bounds.w * 0.5 - pw * 0.5 - 14.0).max(96.0));
-        let ry = ry.min((safe_bounds.h * 0.5 - ph * 0.5 - 14.0).max(74.0));
+        let ease = 1.0 - (1.0 - bloom_progress.clamp(0.0, 1.0)).powi(3);
+        let bloom_scale = 0.65 + 0.35 * ease;
 
+        let max_rx = (safe_bounds.w * 0.5 - pw * 0.5 - 14.0).max(96.0);
+        let max_ry = (safe_bounds.h * 0.5 - ph * 0.5 - 32.0).max(78.0);
+        let rx = (base_rx.min(max_rx)) * bloom_scale;
+        let ry = (base_ry.min(max_ry)) * bloom_scale;
+
+        let crown_h = 26.0;
         let margin_x = rx + pw * 0.5 + 10.0;
-        let margin_y = ry + ph * 0.5 + 10.0;
+        let margin_y = ry + ph * 0.5 + crown_h + 12.0;
         let cx = if safe_bounds.w > margin_x * 2.0 {
             screen_anchor[0].clamp(safe_bounds.x + margin_x, safe_bounds.right() - margin_x)
         } else {
@@ -50,49 +67,74 @@ pub fn draw_radial_halo(
             safe_bounds.y + safe_bounds.h * 0.5
         };
 
-        // 1. Soft dimmed backdrop stadium/ellipse + crisp orbital guide ring.
-        let back_w = (rx * 2.0 + pw + 40.0).min(safe_bounds.w - 8.0);
-        let back_h = (ry * 2.0 + ph + 36.0).min(safe_bounds.h - 8.0);
-        let back_rect = Rect::new(cx - back_w * 0.5, cy - back_h * 0.5, back_w, back_h);
-        dl.panel(
-            back_rect,
-            theme.dimmed(theme.surface.canvas, 0.975),
-            theme.dimmed(theme.border.hairline, 0.85),
-            back_h.min(back_w) * 0.48,
-            1.0,
-            0.0,
-        );
-
+        // 2. Open framed center aperture + subtle outer orbital ring (ZERO opaque center box over Hub!).
         let ring_steps = 48usize;
-        let ring_pts: Vec<(f32, f32)> = (0..=ring_steps)
+        let outer_pts: Vec<(f32, f32)> = (0..=ring_steps)
             .map(|i| {
                 let a = (i as f32 / ring_steps as f32) * TAU;
                 (cx + rx * a.cos(), cy + ry * a.sin())
             })
             .collect();
         dl.polyline(
-            &ring_pts,
+            &outer_pts,
             1.25,
-            theme.dimmed(theme.border.hairline, 0.65),
+            theme.dimmed(theme.border.hairline, 0.72),
             0.0,
             None,
         );
 
-        // 2. Center hub title pill (+ inline `=` exact value string input when active).
-        let center_text = if let Some(inp) = &halo.value_input {
+        let ap_rx = (rx * 0.48).clamp(64.0, 128.0);
+        let ap_ry = (ry * 0.34).clamp(32.0, 52.0);
+        let inner_pts: Vec<(f32, f32)> = (0..=ring_steps)
+            .map(|i| {
+                let a = (i as f32 / ring_steps as f32) * TAU;
+                (cx + ap_rx * a.cos(), cy + ap_ry * a.sin())
+            })
+            .collect();
+        dl.polyline(
+            &inner_pts,
+            1.6,
+            theme.dimmed(theme.focus_ring(theme.accent.edit), 0.75),
+            0.0,
+            None,
+        );
+
+        // 3. Crown title pill (and `=` exact value input) positioned cleanly ABOVE the ring
+        //    so it never occludes the Hub card's title or parameter readout at `(cx, cy)`.
+        let crown_text = if let Some(inp) = &halo.value_input {
             format!("{} · = {}▌", halo.title, inp)
         } else {
             halo.title.clone()
         };
-        let mut center_style = PillStyle::active_tab(theme.accent.edit, theme);
-        center_style.fill = theme.surface.overlay;
-        center_style.emissive = theme.glow.edit_border * 0.65;
-        let center_w = measure_pill_width(&center_text, center_style, theme).clamp(112.0, 250.0);
-        let center_h = 30.0;
-        let center_rect = Rect::new(cx - center_w * 0.5, cy - center_h * 0.5, center_w, center_h);
+        let mut crown_style = PillStyle::active_tab(theme.accent.edit, theme);
+        crown_style.fill = theme.translucent_overlay(0.96);
+        crown_style.font_size = theme.font.small;
+        crown_style.emissive = 0.0;
+        let crown_w = measure_pill_width(&crown_text, crown_style, theme).clamp(112.0, 290.0);
+        let crown_y = (cy - ry - ph * 0.5 - crown_h - 8.0).clamp(
+            safe_bounds.y + 6.0,
+            (safe_bounds.bottom() - crown_h - 6.0).max(safe_bounds.y + 6.0),
+        );
+        let crown_rect = Rect::new(
+            (cx - crown_w * 0.5).clamp(
+                safe_bounds.x + 8.0,
+                (safe_bounds.right() - crown_w - 8.0).max(safe_bounds.x + 8.0),
+            ),
+            crown_y,
+            crown_w,
+            crown_h,
+        );
 
-        // 3. Place petals clockwise starting at 12 o'clock (-PI/2), then run deterministic
-        //    AABB separation so adjacent petals and `center_rect` never overlap for any N.
+        // Open center exclusion box protecting the Hub/focus card title & readout from petal overlap.
+        let center_exclusion = Rect::new(
+            cx - ap_rx * 0.92,
+            cy - ap_ry * 0.92,
+            ap_rx * 1.84,
+            ap_ry * 1.84,
+        );
+
+        // 4. Place petals clockwise starting at 12 o'clock (-PI/2), then run deterministic
+        //    AABB separation against center aperture, crown pill, and sibling petals.
         let mut petal_rects: Vec<Rect> = (0..n)
             .map(|i| {
                 let theta = -FRAC_PI_2 + (i as f32 / n.max(1) as f32) * TAU;
@@ -102,21 +144,38 @@ pub fn draw_radial_halo(
             })
             .collect();
 
-        resolve_petal_collisions(&mut petal_rects, center_rect, safe_bounds.inset(6.0, 6.0));
+        resolve_petal_collisions(
+            &mut petal_rects,
+            &[center_exclusion, crown_rect],
+            safe_bounds.inset(6.0, 6.0),
+        );
 
-        // 4. Spoke lines from `(cx, cy)` to each resolved petal center (drawn behind pill & petals).
+        // 5. Spoke lines radiating cleanly from the outer rim of the open center aperture to each petal.
         for (idx, pr) in petal_rects.iter().enumerate() {
             let is_sel = halo.petals[idx].is_selected || idx == halo.selected;
             let [px, py] = pr.center();
-            let (col, w, glow) = if is_sel {
-                (theme.accent.edit, 2.2, theme.glow.edit_border * 0.85)
+            let dx = px - cx;
+            let dy = py - cy;
+            let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+            let ux = dx / dist;
+            let uy = dy / dist;
+            // Point where ray `(ux, uy)` exits the inner aperture ellipse `(ap_rx, ap_ry)`.
+            let inv_r = ((ux / ap_rx).powi(2) + (uy / ap_ry).powi(2))
+                .sqrt()
+                .max(1e-4);
+            let rim_d = (1.0 / inv_r).min(dist * 0.85);
+            let rim_x = cx + ux * rim_d;
+            let rim_y = cy + uy * rim_d;
+
+            let (col, w) = if is_sel {
+                (theme.focus_ring(theme.accent.edit), 2.0)
             } else {
-                (theme.dimmed(theme.border.hairline, 0.85), 1.25, 0.0)
+                (theme.dimmed(theme.border.hairline, 0.75), 1.15)
             };
-            dl.polyline(&[(cx, cy), (px, py)], w, col, glow, None);
+            dl.polyline(&[(rim_x, rim_y), (px, py)], w, col, 0.0, None);
         }
 
-        // If `screen_anchor` was clamped substantially away from `center_rect`, draw a subtle tether.
+        // If `screen_anchor` was clamped substantially away from `(cx, cy)`, draw a subtle tether.
         let adx = screen_anchor[0] - cx;
         let ady = screen_anchor[1] - cy;
         if adx * adx + ady * ady > 2500.0 {
@@ -127,21 +186,20 @@ pub fn draw_radial_halo(
                 0.0,
                 None,
             );
-            dl.rounded_glow(
+            dl.rounded(
                 Rect::new(screen_anchor[0] - 3.5, screen_anchor[1] - 3.5, 7.0, 7.0),
                 theme.accent.edit,
                 3.5,
-                theme.glow.edit_border * 0.5,
             );
         }
 
-        // 5. Center title pill on top of spoke origins.
-        draw_pill(dl, center_rect, &center_text, center_style, theme);
+        // 6. Crown title pill & collision-free SafeTag petal cards.
+        draw_pill(dl, crown_rect, &crown_text, crown_style, theme);
 
-        // 6. Radial petal cards on top of spoke endpoints.
         for (idx, (petal, pr)) in halo.petals.iter().zip(petal_rects.iter()).enumerate() {
             let selected = petal.is_selected || idx == halo.selected;
-            draw_petal_card(dl, *pr, petal, selected, theme);
+            let meta = petal_meta.get(idx).copied().unwrap_or_default();
+            draw_petal_card(dl, *pr, petal, meta, selected, theme);
         }
     });
 }
@@ -150,6 +208,7 @@ fn draw_petal_card(
     dl: &mut DisplayList,
     rect: Rect,
     petal: &RadialPetalView,
+    meta: RadialPetalMeta,
     selected: bool,
     theme: &Theme,
 ) {
@@ -160,22 +219,15 @@ fn draw_petal_card(
     } else {
         theme.accent.routing
     };
-    let (fill_top, fill_bot, border, bw, glow) = if selected {
+    let (fill_top, fill_bot, border, bw) = if selected {
         let (sel_bg, sel_border, _) = theme.row_colors(true, true);
-        (
-            sel_bg,
-            theme.surface.overlay,
-            sel_border,
-            1.8,
-            theme.glow.edit_border * 0.75,
-        )
+        (sel_bg, theme.surface.overlay, sel_border, 1.8)
     } else {
         (
-            theme.surface.overlay,
+            theme.translucent_overlay(0.94),
             theme.surface.elevated,
             theme.border.hairline,
             1.0,
-            0.0,
         )
     };
 
@@ -188,7 +240,7 @@ fn draw_petal_card(
             border,
             border_width: bw,
             radius: theme.radii.pill,
-            emissive: glow,
+            emissive: 0.0,
             left_rail: selected.then_some(theme.accent.edit),
             top_rail: None,
         },
@@ -253,19 +305,31 @@ fn draw_petal_card(
             (rect.w - pad_x * 2.0).max(8.0),
             5.5,
         );
-        draw_norm_gauge(
-            dl,
-            gauge_rect,
-            NormGaugeSpec {
-                base_norm: base,
-                effective_norm: eff,
-                default_norm: None,
-                bipolar: false,
-                accent,
-                emissive: if selected { glow * 0.35 } else { 0.0 },
-            },
-            theme,
-        );
+        let is_unipolar_zero = !meta.bipolar && base <= 0.004 && eff <= 0.004;
+        if is_unipolar_zero {
+            dl.panel(
+                gauge_rect,
+                theme.meter.track_bg,
+                theme.border.subtle,
+                2.0,
+                1.0,
+                0.0,
+            );
+        } else {
+            draw_norm_gauge(
+                dl,
+                gauge_rect,
+                NormGaugeSpec {
+                    base_norm: base,
+                    effective_norm: eff,
+                    default_norm: meta.default_norm,
+                    bipolar: meta.bipolar,
+                    accent,
+                    emissive: 0.0,
+                },
+                theme,
+            );
+        }
     } else {
         let tag_h = (rect.h - 8.0).clamp(16.0, 20.0);
         let tag_y = rect.y + (rect.h - tag_h) * 0.5;
@@ -294,19 +358,21 @@ fn draw_petal_card(
     }
 }
 
-fn resolve_petal_collisions(petals: &mut [Rect], center: Rect, bounds: Rect) {
+fn resolve_petal_collisions(petals: &mut [Rect], obstacles: &[Rect], bounds: Rect) {
     let gap = 5.0;
-    for _ in 0..8 {
+    for _ in 0..10 {
         let mut moved = false;
-        // Push petals clear of center pill.
-        for p in petals.iter_mut() {
-            if let Some((dx, dy)) = aabb_push_apart(*p, center, gap + 2.0) {
-                p.x += dx;
-                p.y += dy;
-                moved = true;
+        // Push petals clear of open center aperture & crown title pill.
+        for obs in obstacles {
+            for p in petals.iter_mut() {
+                if let Some((dx, dy)) = aabb_push_apart(*p, *obs, gap + 2.0) {
+                    p.x += dx;
+                    p.y += dy;
+                    moved = true;
+                }
             }
         }
-        // Pairwise separation across petals.
+        // Pairwise separation across sibling petals.
         let len = petals.len();
         for i in 0..len {
             for j in (i + 1)..len {

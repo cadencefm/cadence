@@ -14,13 +14,16 @@ pub mod theme;
 pub mod widgets;
 
 use anyhow::{Context, Result};
+use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::view::prelude::{
     AudioInputStatus, CapturePhase, MidiMessage, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use cadence_app::view::{AudioTelemetry, WorkspaceView};
 use cadence_app::{App, AppOutcome, HostCommand};
-use canvas::cluster::{draw_cluster_canvas, draw_cluster_float_layer, ClusterTransform};
+use canvas::cluster::{
+    draw_cluster_canvas, draw_cluster_float_layer, ClusterAnimState, ClusterTransform,
+};
 use canvas::ribbon::{draw_score_ribbon, SCORE_RIBBON_H};
 use canvas::{draw_leaf_drawer, preferred_drawer_height};
 use display::DisplayList;
@@ -42,7 +45,7 @@ use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, PhysicalKey}
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
 /// Project `WorkspaceView` into `DisplayList` across `base`, `base_float`, and `overlay` layers
-/// with balanced scissor clips and painter's order.
+/// with balanced scissor clips and painter's order (settled static layout for headless & snapshots).
 pub fn populate_display_list(
     dl: &mut DisplayList,
     view: &WorkspaceView,
@@ -50,6 +53,20 @@ pub fn populate_display_list(
     logical_height: f32,
     scale: f32,
     theme: &Theme,
+) {
+    populate_display_list_animated(dl, view, logical_width, logical_height, scale, theme, None);
+}
+
+/// Project `WorkspaceView` into `DisplayList` with optional live `0.24` spring recentering
+/// and radial bloom easing.
+pub fn populate_display_list_animated(
+    dl: &mut DisplayList,
+    view: &WorkspaceView,
+    logical_width: f32,
+    logical_height: f32,
+    scale: f32,
+    theme: &Theme,
+    mut anim: Option<&mut ClusterAnimState>,
 ) {
     let w = logical_width.max(1.0);
     let h = logical_height.max(1.0);
@@ -96,7 +113,8 @@ pub fn populate_display_list(
         dl,
         cluster_rect,
         &view.cluster,
-        view.ribbon.playhead_fraction,
+        anim.as_deref_mut(),
+        view.radial.is_some(),
         theme,
     );
 
@@ -119,9 +137,9 @@ pub fn populate_display_list(
         draw_bottom_hints_bar(dl, bottom_bar, view, theme);
     }
 
-    // 2. Floating workspace badges & wire pills strictly above base text (`base_float`).
+    // 2. Floating workspace badges, overflow pills, Flash tags & wire pills strictly above base text (`base_float`).
     dl.begin_base_float();
-    draw_cluster_float_layer(dl, cluster_rect, &view.cluster, cluster_xform, theme);
+    draw_cluster_float_layer(dl, cluster_rect, &view.cluster, &cluster_xform, theme);
 
     // 3. Modal / Halo overlays rendered strictly on top of base & base_float, crisp and bloom-free.
     if view.radial.is_some() || view.sheet.is_some() || view.confirm.is_some() {
@@ -133,7 +151,16 @@ pub fn populate_display_list(
                     drawer_anchor.unwrap_or_else(|| workspace_area.center())
                 }
             };
-            draw_radial_halo(dl, halo, screen_anchor, workspace_area, theme);
+            let bloom = anim.as_deref().map_or(1.0, ClusterAnimState::radial_bloom);
+            draw_radial_halo(
+                dl,
+                halo,
+                &view.radial_petal_meta,
+                screen_anchor,
+                workspace_area,
+                bloom,
+                theme,
+            );
         }
         if let Some(sheet) = &view.sheet {
             draw_sheet_modal(dl, viewport, sheet, theme);
@@ -237,6 +264,8 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         telemetry_for_redraw: false,
         telemetry_from_redraw: false,
         was_active_audio: false,
+        anim: ClusterAnimState::default(),
+        repeat_coalescer: RepeatCoalescer::default(),
         error: None,
     };
     event_loop
@@ -427,6 +456,100 @@ impl FrameCapture for WindowGpu {
 
 const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Per-frame `KeyEventKind::Repeat` coalescer with gentle `1× -> 2× -> 4×` hold
+/// acceleration on sustained vertical sculpt/scroll (`j`/`k`/`Up`/`Down`) repeats.
+///
+/// Prevents rapid OS repeat bursts from starving VSync redraws while keeping `Press`
+/// and `Release` strictly immediate (preserving undo coalescing breaks and polyphonic Jam gates).
+#[derive(Clone, Debug, Default)]
+struct RepeatCoalescer {
+    pending: Option<(KeyEvent, u32)>,
+    held_key: Option<(KeyCode, KeyModifiers)>,
+    hold_streak: u32,
+}
+
+impl RepeatCoalescer {
+    #[inline]
+    fn is_acceleratable_key(code: KeyCode) -> bool {
+        matches!(
+            code,
+            KeyCode::Char('j' | 'k' | 'J' | 'K') | KeyCode::Up | KeyCode::Down
+        )
+    }
+
+    #[inline]
+    fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Record a `KeyEventKind::Repeat` for per-frame coalescing; returns any previously
+    /// queued repeat for a different key that must be flushed immediately.
+    fn queue_repeat(&mut self, key: KeyEvent) -> Option<(KeyEvent, u32)> {
+        let sig = (key.code, key.modifiers);
+        if let Some((prev_key, count)) = &mut self.pending {
+            if (prev_key.code, prev_key.modifiers) == sig {
+                *count = count.saturating_add(1);
+                return None;
+            }
+            let flushed = self.flush();
+            self.pending = Some((key, 1));
+            return flushed;
+        }
+        self.pending = Some((key, 1));
+        None
+    }
+
+    /// Reset hold acceleration on a fresh `Press` and return any pending repeat to flush first.
+    fn on_press(&mut self, key: KeyEvent) -> Option<(KeyEvent, u32)> {
+        let flushed = self.flush();
+        self.held_key = Some((key.code, key.modifiers));
+        self.hold_streak = 0;
+        flushed
+    }
+
+    /// Clear any matching queued repeat and hold streak on `Release`.
+    fn on_release(&mut self, key: KeyEvent) {
+        let sig = (key.code, key.modifiers);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(k, _)| (k.code, k.modifiers) == sig)
+        {
+            self.pending = None;
+        }
+        if self.held_key == Some(sig) {
+            self.held_key = None;
+            self.hold_streak = 0;
+        }
+    }
+
+    /// Drain the coalesced repeat burst for the current frame, returning `(key, dispatch_steps)`
+    /// with gentle `1× -> 2× -> 4×` acceleration on sustained `j`/`k`/`Up`/`Down` holds.
+    fn flush(&mut self) -> Option<(KeyEvent, u32)> {
+        let (key, queued) = self.pending.take()?;
+        let sig = (key.code, key.modifiers);
+        if self.held_key == Some(sig) {
+            self.hold_streak = self.hold_streak.saturating_add(1);
+        } else {
+            self.held_key = Some(sig);
+            self.hold_streak = 1;
+        }
+        let accel = if Self::is_acceleratable_key(key.code) {
+            if self.hold_streak >= 14 {
+                4
+            } else if self.hold_streak >= 6 {
+                2
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+        let steps = (queued.min(2).saturating_mul(accel)).clamp(1, 4);
+        Some((key, steps))
+    }
+}
+
 struct GuiApp<'a> {
     app: &'a mut App,
     host: &'a mut dyn HostBridge,
@@ -444,6 +567,8 @@ struct GuiApp<'a> {
     telemetry_for_redraw: bool,
     telemetry_from_redraw: bool,
     was_active_audio: bool,
+    anim: ClusterAnimState,
+    repeat_coalescer: RepeatCoalescer,
     error: Option<anyhow::Error>,
 }
 
@@ -624,18 +749,43 @@ impl GuiApp<'_> {
             || active_buses
     }
 
+    fn dispatch_key_repeated(&mut self, key: KeyEvent, count: u32) -> bool {
+        for _ in 0..count.max(1) {
+            let out = self.app.handle_key(key);
+            if let Err(err) = self.host.apply_outcome(self.app, &out) {
+                self.app.set_status(format!("Audio: {err:#}"));
+            }
+            if out.quit {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn flush_pending_repeat(&mut self) -> bool {
+        if let Some((key, steps)) = self.repeat_coalescer.flush() {
+            self.redraw_needed = true;
+            self.telemetry_for_redraw = false;
+            return self.dispatch_key_repeated(key, steps);
+        }
+        false
+    }
+
     /// Compute `(should_request_redraw, wait_deadline)` for visible unoccluded `about_to_wait`,
-    /// emitting one final settling redraw when transitioning from `active_audio -> idle`.
+    /// staying at 60 Hz while audio, spring animation, or coalesced repeats are active and
+    /// emitting one final settling redraw when transitioning back to zero-CPU idle.
     fn decide_wait_pacing(&mut self, now: Instant, telemetry: AudioTelemetry) -> (bool, Instant) {
         let active_audio = self.is_audio_active(&telemetry);
-        if self.redraw_needed {
-            self.was_active_audio = active_audio;
+        let active_animation = self.anim.is_active();
+        let active_now = active_audio || active_animation;
+        if self.redraw_needed || self.repeat_coalescer.has_pending() {
+            self.was_active_audio = active_now;
             let next = now + ACTIVE_FRAME_INTERVAL;
             self.next_frame_at = Some(next);
             self.cached_telemetry = Some(telemetry);
             self.telemetry_for_redraw = true;
             (true, next)
-        } else if active_audio {
+        } else if active_now {
             self.was_active_audio = true;
             let target = self.next_frame_at.unwrap_or(now);
             if now >= target {
@@ -817,11 +967,27 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     event_loop.exit();
                     return;
                 }
-                let out = self.app.handle_key(key);
-                if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                    self.app.set_status(format!("Audio: {err:#}"));
+                let mut should_quit = false;
+                match key.kind {
+                    KeyEventKind::Repeat => {
+                        if let Some((prev_key, steps)) = self.repeat_coalescer.queue_repeat(key) {
+                            should_quit |= self.dispatch_key_repeated(prev_key, steps);
+                        }
+                    }
+                    KeyEventKind::Press => {
+                        if let Some((prev_key, steps)) = self.repeat_coalescer.on_press(key) {
+                            should_quit |= self.dispatch_key_repeated(prev_key, steps);
+                        }
+                        if !should_quit {
+                            should_quit |= self.dispatch_key_repeated(key, 1);
+                        }
+                    }
+                    KeyEventKind::Release => {
+                        self.repeat_coalescer.on_release(key);
+                        should_quit |= self.dispatch_key_repeated(key, 1);
+                    }
                 }
-                if out.quit {
+                if should_quit {
                     self.shutdown();
                     event_loop.exit();
                     return;
@@ -840,6 +1006,11 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     event_loop.exit();
                     return;
                 }
+                if self.flush_pending_repeat() {
+                    self.shutdown();
+                    event_loop.exit();
+                    return;
+                }
                 let telemetry = self.take_or_fetch_redraw_telemetry();
                 if self.is_hidden() {
                     self.cached_telemetry = Some(telemetry);
@@ -854,13 +1025,14 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     let logical_w = gpu.surface_config.width as f32 / scale;
                     let logical_h = gpu.surface_config.height as f32 / scale;
                     let active_theme = Theme::from_id(view.theme);
-                    populate_display_list(
+                    populate_display_list_animated(
                         &mut gpu.display_list,
                         &view,
                         logical_w,
                         logical_h,
                         scale,
                         &active_theme,
+                        Some(&mut self.anim),
                     );
 
                     match gpu.surface.get_current_texture() {
@@ -1024,6 +1196,8 @@ mod tests {
             telemetry_for_redraw: false,
             telemetry_from_redraw: false,
             was_active_audio: false,
+            anim: ClusterAnimState::default(),
+            repeat_coalescer: RepeatCoalescer::default(),
             error: None,
         };
 
@@ -1083,6 +1257,8 @@ mod tests {
             telemetry_for_redraw: false,
             telemetry_from_redraw: false,
             was_active_audio: false,
+            anim: ClusterAnimState::default(),
+            repeat_coalescer: RepeatCoalescer::default(),
             error: None,
         };
 
@@ -1150,5 +1326,47 @@ mod tests {
         let (req_idle, wake_idle) = runner.decide_wait_pacing(t2, AudioTelemetry::default());
         assert!(!req_idle);
         assert_eq!(wake_idle, t2 + Duration::from_millis(120));
+    }
+
+    #[test]
+    fn repeat_coalescer_batches_bursts_and_accelerates_sustained_jk_holds() {
+        let mut rc = RepeatCoalescer::default();
+        let press_k =
+            KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Press);
+        let rep_k =
+            KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        let rel_k = KeyEvent::new_with_kind(
+            KeyCode::Char('k'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+
+        assert!(rc.on_press(press_k).is_none());
+
+        // Single repeats on frames 1..5 yield 1x stepping.
+        for _ in 0..5 {
+            assert!(rc.queue_repeat(rep_k).is_none());
+            let (_, steps) = rc.flush().expect("flushed repeat");
+            assert_eq!(steps, 1);
+        }
+        // Frames 6..13 ramp to 2x hold acceleration.
+        for _ in 0..8 {
+            assert!(rc.queue_repeat(rep_k).is_none());
+            let (_, steps) = rc.flush().expect("flushed repeat");
+            assert_eq!(steps, 2);
+        }
+        // Frame 14+ ramps cleanly to 4x (and coalescing 5 queued repeats in one frame stays capped at 4).
+        for _ in 0..5 {
+            assert!(rc.queue_repeat(rep_k).is_none());
+        }
+        let (_, steps) = rc.flush().expect("flushed coalesced burst");
+        assert_eq!(steps, 4);
+
+        // Release resets acceleration cleanly back to 1x on the next press/repeat.
+        rc.on_release(rel_k);
+        assert!(rc.on_press(press_k).is_none());
+        assert!(rc.queue_repeat(rep_k).is_none());
+        let (_, steps_after_reset) = rc.flush().expect("flushed after reset");
+        assert_eq!(steps_after_reset, 1);
     }
 }

@@ -2,19 +2,31 @@
 
 pub mod solver;
 
-pub use solver::{body_domain, body_kind_rank, endpoint_domain, ClusterSolver};
+pub use solver::{
+    body_domain, body_kind_rank, endpoint_domain, staggered_port_fraction, ClusterSolver,
+};
 
 use crate::keys::CompassDir;
+use crate::score_walk::{collect_section_bound_nodes, walk_score_with_live, ScoreTimeline};
 use cadence_core::graph::{
-    ClusterEndpoint, NodeBody, NodeId, ParamId, PortCoercion, Project, SignalKind, WireId,
+    ClusterEndpoint, NodeBody, NodeId, ParamId, ParamTarget, PortCoercion, Project, SignalKind,
+    WireId,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
 
 pub const CLUSTER_CANVAS_W: f32 = 1280.0;
 pub const CLUSTER_CANVAS_H: f32 = 720.0;
-pub const CARD_W: f32 = 220.0;
-pub const CARD_H: f32 = 84.0;
-pub const CARD_GAP: f32 = 20.0;
+/// Hero Hub card dimensions in logical pixels.
+pub const HUB_CARD_W: f32 = 260.0;
+pub const HUB_CARD_H: f32 = 92.0;
+/// Compact satellite card dimensions and spacing in logical pixels.
+pub const SAT_CARD_W: f32 = 204.0;
+pub const SAT_CARD_H: f32 = 52.0;
+pub const SAT_CARD_GAP: f32 = 12.0;
 
 /// Active keyboard focus pane when a Leaf Drawer is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +48,16 @@ pub struct LayoutRect {
 
 impl LayoutRect {
     #[inline]
+    pub const fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    #[inline]
+    pub const fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    #[inline]
     pub const fn center(self) -> [f32; 2] {
         [self.x + self.w * 0.5, self.y + self.h * 0.5]
     }
@@ -47,6 +69,17 @@ impl LayoutRect {
             CompassDir::South => [self.x + self.w * 0.5, self.y + self.h],
             CompassDir::West => [self.x, self.y + self.h * 0.5],
             CompassDir::East => [self.x + self.w, self.y + self.h * 0.5],
+        }
+    }
+
+    #[inline]
+    pub fn port_anchor_at(self, side: CompassDir, t: f32) -> [f32; 2] {
+        let f = t.clamp(0.0, 1.0);
+        match side {
+            CompassDir::North => [self.x + self.w * f, self.y],
+            CompassDir::South => [self.x + self.w * f, self.y + self.h],
+            CompassDir::West => [self.x, self.y + self.h * f],
+            CompassDir::East => [self.x + self.w, self.y + self.h * f],
         }
     }
 }
@@ -79,6 +112,9 @@ pub struct SolvedWire {
     pub corridor_px: f32,
     pub summary: Option<String>,
     pub muted: bool,
+    /// True for synthetic dashed North context/inheritance cords (`Group`, `Δ base`, inherited ctx)
+    /// that do not correspond to an editable graph `SmartWire`.
+    pub is_context_cord: bool,
 }
 
 /// Ghost attachment slot rendered around the Hub in each compass sector (`a` + `h/j/k/l`).
@@ -144,7 +180,139 @@ impl SolvedCluster {
     pub fn wire_for_neighbor(&self, neighbor: ClusterEndpoint) -> Option<&SolvedWire> {
         self.wires
             .iter()
-            .find(|w| w.from == neighbor || w.to == neighbor)
+            .find(|w| !w.is_context_cord && (w.from == neighbor || w.to == neighbor))
+    }
+}
+
+#[derive(Default)]
+struct ClusterViewCacheInner {
+    timeline: Option<((u64, u64), Arc<ScoreTimeline>)>,
+    cluster: Option<((u64, NodeId, NodeId), Arc<SolvedCluster>)>,
+    bound_nodes: Option<(u64, Arc<BTreeSet<NodeId>>)>,
+}
+
+/// Lightweight 60 Hz view-projection cache stored inside [`NavState`] so steady-state frames
+/// avoid redundant full-graph score walks, section-binding scans, and cluster solves.
+#[derive(Default)]
+pub(crate) struct ClusterViewCache {
+    inner: RefCell<ClusterViewCacheInner>,
+}
+
+impl Clone for ClusterViewCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl fmt::Debug for ClusterViewCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClusterViewCache").finish_non_exhaustive()
+    }
+}
+
+fn project_fingerprint(project: &Project, revision: u64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |acc: &mut u64, v: u64| {
+        *acc ^= v;
+        *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, revision);
+    mix(&mut h, project.meta.bpm.to_bits());
+    mix(&mut h, u64::from(project.meta.swing.to_bits()));
+    mix(&mut h, project.start_section.get());
+    mix(&mut h, project.graph.nodes().len() as u64);
+    mix(&mut h, project.graph.wires().len() as u64);
+    mix(&mut h, project.graph.groups().len() as u64);
+    h
+}
+
+fn live_values_fingerprint(live_values: &BTreeMap<ParamTarget, f32>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |acc: &mut u64, v: u64| {
+        *acc ^= v;
+        *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, live_values.len() as u64);
+    for (target, &val) in live_values {
+        match *target {
+            ParamTarget::Node { node, param } => {
+                mix(&mut h, 1);
+                mix(&mut h, node.get());
+                mix(&mut h, u64::from(param.0));
+            }
+            ParamTarget::Wire { wire, param } => {
+                mix(&mut h, 2);
+                mix(&mut h, wire.get());
+                mix(&mut h, u64::from(param.0));
+            }
+        }
+        mix(&mut h, u64::from(val.to_bits()));
+    }
+    h
+}
+
+impl ClusterViewCache {
+    pub(crate) fn timeline(
+        &self,
+        project: &Project,
+        revision: u64,
+        live_values: &BTreeMap<ParamTarget, f32>,
+    ) -> Arc<ScoreTimeline> {
+        let key = (
+            project_fingerprint(project, revision),
+            live_values_fingerprint(live_values),
+        );
+        let mut guard = self.inner.borrow_mut();
+        if let Some((k, cached)) = &guard.timeline {
+            if *k == key {
+                return Arc::clone(cached);
+            }
+        }
+        let tl = Arc::new(walk_score_with_live(project, Some(live_values)));
+        guard.timeline = Some((key, Arc::clone(&tl)));
+        tl
+    }
+
+    pub(crate) fn solved_cluster(
+        &self,
+        project: &Project,
+        revision: u64,
+        center_id: NodeId,
+        active_section: NodeId,
+        timeline: &ScoreTimeline,
+    ) -> Arc<SolvedCluster> {
+        let key = (
+            project_fingerprint(project, revision),
+            center_id,
+            active_section,
+        );
+        let mut guard = self.inner.borrow_mut();
+        if let Some((k, cached)) = &guard.cluster {
+            if *k == key {
+                return Arc::clone(cached);
+            }
+        }
+        let solved = Arc::new(ClusterSolver::solve_with_timeline(
+            project,
+            center_id,
+            active_section,
+            timeline,
+        ));
+        guard.cluster = Some((key, Arc::clone(&solved)));
+        solved
+    }
+
+    pub(crate) fn bound_nodes(&self, project: &Project, revision: u64) -> Arc<BTreeSet<NodeId>> {
+        let key = project_fingerprint(project, revision);
+        let mut guard = self.inner.borrow_mut();
+        if let Some((k, cached)) = &guard.bound_nodes {
+            if *k == key {
+                return Arc::clone(cached);
+            }
+        }
+        let bound = Arc::new(collect_section_bound_nodes(&project.graph));
+        guard.bound_nodes = Some((key, Arc::clone(&bound)));
+        bound
     }
 }
 
@@ -158,6 +326,7 @@ pub struct NavState {
     pub focus_pane: FocusPane,
     pub pending_attach: bool,
     pub last_sculpted_param: Option<(NodeId, ParamId)>,
+    pub(crate) view_cache: ClusterViewCache,
 }
 
 impl NavState {
@@ -170,6 +339,7 @@ impl NavState {
             focus_pane: FocusPane::Cluster,
             pending_attach: false,
             last_sculpted_param: None,
+            view_cache: ClusterViewCache::default(),
         }
     }
 

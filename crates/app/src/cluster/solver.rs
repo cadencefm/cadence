@@ -1,12 +1,14 @@
 //! Stateless Compass Cluster solver (`ClusterSolver`) enforcing canonical sector
-//! ordering, `effective_cluster_node` fold proxying, and `>= 100 px` Bezier wire corridors.
+//! ordering, Hero Hub (`260×92`) vs Compact Satellite (`204×52`) hierarchy,
+//! `effective_cluster_node` fold proxying, staggered Hub anchor ports, subtle
+//! dashed North context cords, and `>= 100 px` Bezier wire corridors.
 
 use super::{
-    LayoutRect, SolvedCard, SolvedCluster, SolvedGhostSlot, SolvedWire, CARD_GAP, CARD_H, CARD_W,
-    CLUSTER_CANVAS_H, CLUSTER_CANVAS_W,
+    LayoutRect, SolvedCard, SolvedCluster, SolvedGhostSlot, SolvedWire, CLUSTER_CANVAS_H,
+    CLUSTER_CANVAS_W, HUB_CARD_H, HUB_CARD_W, SAT_CARD_GAP, SAT_CARD_H, SAT_CARD_W,
 };
 use crate::keys::CompassDir;
-use crate::score_walk::walk_score;
+use crate::score_walk::{walk_score, ScoreTimeline};
 use cadence_core::graph::{
     coerce_port, effective_cluster_node, out_port_signal, BusRole, ClusterEndpoint, GroupId,
     GroupScope, InPort, NodeBody, NodeId, Project, ProjectGraph, ScoreTransition, SignalKind,
@@ -14,23 +16,36 @@ use cadence_core::graph::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+const WEST_COL_X: f32 = 64.0;
+const EAST_COL_X: f32 = CLUSTER_CANVAS_W - WEST_COL_X - SAT_CARD_W;
+const HORIZ_CORNER_CLEARANCE: f32 = 24.0;
+
 /// Pure, stateless Compass Cluster layout solver.
 pub struct ClusterSolver;
 
 impl ClusterSolver {
     pub fn solve(project: &Project, center_id: NodeId, active_section: NodeId) -> SolvedCluster {
-        let graph = &project.graph;
         let timeline = walk_score(project);
+        Self::solve_with_timeline(project, center_id, active_section, &timeline)
+    }
+
+    pub fn solve_with_timeline(
+        project: &Project,
+        center_id: NodeId,
+        active_section: NodeId,
+        timeline: &ScoreTimeline,
+    ) -> SolvedCluster {
+        let graph = &project.graph;
         let mut score_order: BTreeMap<NodeId, u32> = BTreeMap::new();
         for sp in &timeline.spans {
             score_order.entry(sp.section_id).or_insert(sp.index as u32);
         }
 
         let hub_rect = LayoutRect {
-            x: (CLUSTER_CANVAS_W - CARD_W) * 0.5,
-            y: (CLUSTER_CANVAS_H - CARD_H) * 0.5,
-            w: CARD_W,
-            h: CARD_H,
+            x: (CLUSTER_CANVAS_W - HUB_CARD_W) * 0.5,
+            y: (CLUSTER_CANVAS_H - HUB_CARD_H) * 0.5,
+            w: HUB_CARD_W,
+            h: HUB_CARD_H,
         };
         let hub_ep = ClusterEndpoint::Node(center_id);
         let hub = SolvedCard {
@@ -43,6 +58,8 @@ impl ClusterSolver {
 
         let mut sector_map: BTreeMap<ClusterEndpoint, CompassDir> = BTreeMap::new();
         let mut edge_bundles: BTreeMap<ClusterEndpoint, (Vec<SmartWire>, bool)> = BTreeMap::new();
+        let mut context_cords: BTreeMap<ClusterEndpoint, (&'static str, SignalKind)> =
+            BTreeMap::new();
 
         let mut assign = |ep: ClusterEndpoint, dir: CompassDir| {
             if ep == hub_ep {
@@ -61,15 +78,16 @@ impl ClusterSolver {
         if let Some(center_node) = graph.node(center_id) {
             if let Some(gid) = center_node.group {
                 if graph.group(gid).is_some_and(|g| !g.folded) {
-                    assign(ClusterEndpoint::FoldedGroup(gid), CompassDir::North);
+                    let grp_ep = ClusterEndpoint::FoldedGroup(gid);
+                    assign(grp_ep, CompassDir::North);
+                    context_cords.insert(grp_ep, ("Group", endpoint_domain(graph, grp_ep)));
                 }
             }
             if let NodeBody::Section(sec) = &center_node.body {
                 if let Some(base) = sec.base_section {
-                    assign(
-                        effective_cluster_node(graph, base, Some(center_id)),
-                        CompassDir::North,
-                    );
+                    let base_ep = effective_cluster_node(graph, base, Some(center_id));
+                    assign(base_ep, CompassDir::North);
+                    context_cords.insert(base_ep, ("Δ base", SignalKind::Score));
                 }
                 if let Ok(res) = project.resolve_section(center_id) {
                     for active_nid in res.active_nodes {
@@ -86,7 +104,11 @@ impl ClusterSolver {
             if sid != center_id && matches!(snode.body, NodeBody::Section(_)) {
                 if let Ok(res) = project.resolve_section(sid) {
                     if res.active_nodes.contains(&center_id) {
-                        assign(ClusterEndpoint::Node(sid), CompassDir::North);
+                        let sec_ep = ClusterEndpoint::Node(sid);
+                        assign(sec_ep, CompassDir::North);
+                        context_cords
+                            .entry(sec_ep)
+                            .or_insert(("Δ ctx", SignalKind::Score));
                     }
                 }
             }
@@ -126,78 +148,116 @@ impl ClusterSolver {
             eps.sort_by_key(|&ep| canonical_sort_key(graph, ep, &score_order));
         }
 
-        let north = layout_horizontal_row(graph, &n_eps, CompassDir::North, 64.0, active_section);
+        let ns_min_x = WEST_COL_X + SAT_CARD_W + HORIZ_CORNER_CLEARANCE;
+        let ns_max_x = EAST_COL_X - HORIZ_CORNER_CLEARANCE;
+
+        let north = layout_horizontal_row(
+            graph,
+            &n_eps,
+            CompassDir::North,
+            64.0,
+            ns_min_x,
+            ns_max_x,
+            active_section,
+        );
         let south = layout_horizontal_row(
             graph,
             &s_eps,
             CompassDir::South,
-            CLUSTER_CANVAS_H - 64.0 - CARD_H,
+            CLUSTER_CANVAS_H - 64.0 - SAT_CARD_H,
+            ns_min_x,
+            ns_max_x,
             active_section,
         );
-        let west = layout_vertical_col(graph, &w_eps, CompassDir::West, 120.0, active_section);
-        let east = layout_vertical_col(
-            graph,
-            &e_eps,
-            CompassDir::East,
-            CLUSTER_CANVAS_W - 120.0 - CARD_W,
-            active_section,
-        );
-
-        let mut card_rects: BTreeMap<ClusterEndpoint, (CompassDir, LayoutRect)> = BTreeMap::new();
-        for card in north.iter().chain(&west).chain(&east).chain(&south) {
-            if let Some(sec) = card.sector {
-                card_rects.insert(card.endpoint, (sec, card.rect));
-            }
-        }
+        let west = layout_vertical_col(graph, &w_eps, CompassDir::West, WEST_COL_X, active_section);
+        let east = layout_vertical_col(graph, &e_eps, CompassDir::East, EAST_COL_X, active_section);
 
         let mut wires = Vec::new();
-        for (&ep, &(sector, neighbor_rect)) in &card_rects {
-            let Some((bundle, hub_is_source)) = edge_bundles.get(&ep) else {
-                continue;
-            };
-            if bundle.is_empty() {
-                continue;
-            }
-            let primary = bundle[0];
-            let wire_ids: Vec<WireId> = bundle.iter().map(|w| w.id).collect();
-            let from_body = graph.node(primary.from.0).map(|n| &n.body);
-            let to_body = graph.node(primary.to.0).map(|n| &n.body);
-            let domain = from_body
-                .and_then(|b| out_port_signal(b, primary.from.1))
-                .unwrap_or(SignalKind::Audio);
-            let coercion = from_body
-                .zip(to_body)
-                .and_then(|(fb, tb)| coerce_port(fb, primary.from.1, tb, primary.to.1));
+        for (sector, cards) in [
+            (CompassDir::North, &north),
+            (CompassDir::West, &west),
+            (CompassDir::East, &east),
+            (CompassDir::South, &south),
+        ] {
+            let wired_cards: Vec<&SolvedCard> = cards
+                .iter()
+                .filter(|c| {
+                    edge_bundles
+                        .get(&c.endpoint)
+                        .is_some_and(|(b, _)| !b.is_empty())
+                        || context_cords.contains_key(&c.endpoint)
+                })
+                .collect();
+            let count = wired_cards.len();
+            for (slot_idx, card) in wired_cards.into_iter().enumerate() {
+                let ep = card.endpoint;
+                let neighbor_rect = card.rect;
+                let hub_t = staggered_port_fraction(slot_idx, count);
+                let (hub_anchor, neighbor_anchor, corridor_px) =
+                    compute_corridor_anchors(hub_rect, neighbor_rect, sector, hub_t);
 
-            let (hub_anchor, neighbor_anchor, corridor_px) =
-                compute_corridor_anchors(hub_rect, neighbor_rect, sector);
-            let (p0, p3) = if *hub_is_source {
-                (hub_anchor, neighbor_anchor)
-            } else {
-                (neighbor_anchor, hub_anchor)
-            };
-            let (ctrl1, ctrl2) = compute_bezier_controls(p0, p3, sector);
-            let midpoint = [
-                0.125 * p0[0] + 0.375 * ctrl1[0] + 0.375 * ctrl2[0] + 0.125 * p3[0],
-                0.125 * p0[1] + 0.375 * ctrl1[1] + 0.375 * ctrl2[1] + 0.125 * p3[1],
-            ];
-            wires.push(SolvedWire {
-                wire_ids,
-                primary_wire: primary.id,
-                from: if *hub_is_source { hub_ep } else { ep },
-                to: if *hub_is_source { ep } else { hub_ep },
-                sector,
-                domain,
-                coercion,
-                p0,
-                ctrl1,
-                ctrl2,
-                p3,
-                midpoint,
-                corridor_px,
-                summary: format_wire_summary(&primary, bundle.len()),
-                muted: bundle.iter().all(|w| w.muted),
-            });
+                if let Some((bundle, hub_is_source)) =
+                    edge_bundles.get(&ep).filter(|(b, _)| !b.is_empty())
+                {
+                    let primary = bundle[0];
+                    let wire_ids: Vec<WireId> = bundle.iter().map(|w| w.id).collect();
+                    let from_body = graph.node(primary.from.0).map(|n| &n.body);
+                    let to_body = graph.node(primary.to.0).map(|n| &n.body);
+                    let domain = from_body
+                        .and_then(|b| out_port_signal(b, primary.from.1))
+                        .unwrap_or(SignalKind::Audio);
+                    let coercion = from_body
+                        .zip(to_body)
+                        .and_then(|(fb, tb)| coerce_port(fb, primary.from.1, tb, primary.to.1));
+                    let (p0, p3) = if *hub_is_source {
+                        (hub_anchor, neighbor_anchor)
+                    } else {
+                        (neighbor_anchor, hub_anchor)
+                    };
+                    let (ctrl1, ctrl2) = compute_bezier_controls(p0, p3, sector);
+                    let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
+                    wires.push(SolvedWire {
+                        wire_ids,
+                        primary_wire: primary.id,
+                        from: if *hub_is_source { hub_ep } else { ep },
+                        to: if *hub_is_source { ep } else { hub_ep },
+                        sector,
+                        domain,
+                        coercion,
+                        p0,
+                        ctrl1,
+                        ctrl2,
+                        p3,
+                        midpoint,
+                        corridor_px,
+                        summary: format_wire_summary(&primary, bundle.len()),
+                        muted: bundle.iter().all(|w| w.muted),
+                        is_context_cord: false,
+                    });
+                } else if let Some(&(ctx_label, ctx_domain)) = context_cords.get(&ep) {
+                    let (p0, p3) = (neighbor_anchor, hub_anchor);
+                    let (ctrl1, ctrl2) = compute_bezier_controls(p0, p3, sector);
+                    let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
+                    wires.push(SolvedWire {
+                        wire_ids: Vec::new(),
+                        primary_wire: WireId::from(std::num::NonZeroU64::MAX),
+                        from: ep,
+                        to: hub_ep,
+                        sector,
+                        domain: ctx_domain,
+                        coercion: None,
+                        p0,
+                        ctrl1,
+                        ctrl2,
+                        p3,
+                        midpoint,
+                        corridor_px,
+                        summary: Some(ctx_label.to_string()),
+                        muted: false,
+                        is_context_cord: true,
+                    });
+                }
+            }
         }
 
         let ghosts = [
@@ -206,7 +266,7 @@ impl ClusterSolver {
                 rect: LayoutRect {
                     x: hub_rect.x + 30.0,
                     y: 12.0,
-                    w: CARD_W - 60.0,
+                    w: HUB_CARD_W - 60.0,
                     h: 34.0,
                 },
                 label: "+ Context (ak)",
@@ -215,8 +275,8 @@ impl ClusterSolver {
                 dir: CompassDir::West,
                 rect: LayoutRect {
                     x: 16.0,
-                    y: hub_rect.y + 25.0,
-                    w: 88.0,
+                    y: hub_rect.y + 29.0,
+                    w: 112.0,
                     h: 34.0,
                 },
                 label: "+ Input (ah)",
@@ -224,9 +284,9 @@ impl ClusterSolver {
             SolvedGhostSlot {
                 dir: CompassDir::East,
                 rect: LayoutRect {
-                    x: CLUSTER_CANVAS_W - 104.0,
-                    y: hub_rect.y + 25.0,
-                    w: 88.0,
+                    x: CLUSTER_CANVAS_W - 128.0,
+                    y: hub_rect.y + 29.0,
+                    w: 112.0,
                     h: 34.0,
                 },
                 label: "+ Out (al)",
@@ -236,7 +296,7 @@ impl ClusterSolver {
                 rect: LayoutRect {
                     x: hub_rect.x + 30.0,
                     y: CLUSTER_CANVAS_H - 46.0,
-                    w: CARD_W - 60.0,
+                    w: HUB_CARD_W - 60.0,
                     h: 34.0,
                 },
                 label: "+ Mod (aj)",
@@ -469,24 +529,31 @@ fn layout_horizontal_row(
     eps: &[ClusterEndpoint],
     sector: CompassDir,
     y: f32,
+    min_x: f32,
+    max_x: f32,
     active_section: NodeId,
 ) -> Vec<SolvedCard> {
     if eps.is_empty() {
         return Vec::new();
     }
     let count = eps.len() as f32;
-    let start_x =
-        ((CLUSTER_CANVAS_W - (count * CARD_W + (count - 1.0) * CARD_GAP)) * 0.5).max(24.0);
+    let total_w = count * SAT_CARD_W + (count - 1.0) * SAT_CARD_GAP;
+    let avail_w = (max_x - min_x).max(SAT_CARD_W);
+    let start_x = if total_w <= avail_w {
+        min_x + (avail_w - total_w) * 0.5
+    } else {
+        min_x
+    };
     eps.iter()
         .enumerate()
         .map(|(i, &ep)| SolvedCard {
             endpoint: ep,
             sector: Some(sector),
             rect: LayoutRect {
-                x: start_x + (i as f32) * (CARD_W + CARD_GAP),
+                x: start_x + (i as f32) * (SAT_CARD_W + SAT_CARD_GAP),
                 y,
-                w: CARD_W,
-                h: CARD_H,
+                w: SAT_CARD_W,
+                h: SAT_CARD_H,
             },
             domain: endpoint_domain(graph, ep),
             is_active_context: ep == ClusterEndpoint::Node(active_section),
@@ -505,8 +572,8 @@ fn layout_vertical_col(
         return Vec::new();
     }
     let count = eps.len() as f32;
-    let start_y =
-        ((CLUSTER_CANVAS_H - (count * CARD_H + (count - 1.0) * CARD_GAP)) * 0.5).max(64.0);
+    let total_h = count * SAT_CARD_H + (count - 1.0) * SAT_CARD_GAP;
+    let start_y = ((CLUSTER_CANVAS_H - total_h) * 0.5).max(52.0);
     eps.iter()
         .enumerate()
         .map(|(i, &ep)| SolvedCard {
@@ -514,9 +581,9 @@ fn layout_vertical_col(
             sector: Some(sector),
             rect: LayoutRect {
                 x,
-                y: start_y + (i as f32) * (CARD_H + CARD_GAP),
-                w: CARD_W,
-                h: CARD_H,
+                y: start_y + (i as f32) * (SAT_CARD_H + SAT_CARD_GAP),
+                w: SAT_CARD_W,
+                h: SAT_CARD_H,
             },
             domain: endpoint_domain(graph, ep),
             is_active_context: ep == ClusterEndpoint::Node(active_section),
@@ -524,36 +591,56 @@ fn layout_vertical_col(
         .collect()
 }
 
+/// Evenly stagger Hub edge port anchors across `[0.18, 0.82]` so multi-wire sectors
+/// never pile onto a single pixel.
+#[inline]
+pub fn staggered_port_fraction(slot_idx: usize, total: usize) -> f32 {
+    if total <= 1 {
+        0.5
+    } else {
+        0.18 + 0.64 * (slot_idx as f32 / (total - 1) as f32)
+    }
+}
+
+#[inline]
+fn cubic_midpoint(p0: [f32; 2], ctrl1: [f32; 2], ctrl2: [f32; 2], p3: [f32; 2]) -> [f32; 2] {
+    [
+        0.125 * p0[0] + 0.375 * ctrl1[0] + 0.375 * ctrl2[0] + 0.125 * p3[0],
+        0.125 * p0[1] + 0.375 * ctrl1[1] + 0.375 * ctrl2[1] + 0.125 * p3[1],
+    ]
+}
+
 fn compute_corridor_anchors(
     hub: LayoutRect,
     neighbor: LayoutRect,
     sector: CompassDir,
+    hub_t: f32,
 ) -> ([f32; 2], [f32; 2], f32) {
     match sector {
         CompassDir::North => {
             let (h, n) = (
-                hub.port_anchor(CompassDir::North),
+                hub.port_anchor_at(CompassDir::North, hub_t),
                 neighbor.port_anchor(CompassDir::South),
             );
             (h, n, (h[1] - n[1]).abs())
         }
         CompassDir::South => {
             let (h, n) = (
-                hub.port_anchor(CompassDir::South),
+                hub.port_anchor_at(CompassDir::South, hub_t),
                 neighbor.port_anchor(CompassDir::North),
             );
             (h, n, (n[1] - h[1]).abs())
         }
         CompassDir::West => {
             let (h, n) = (
-                hub.port_anchor(CompassDir::West),
+                hub.port_anchor_at(CompassDir::West, hub_t),
                 neighbor.port_anchor(CompassDir::East),
             );
             (h, n, (h[0] - n[0]).abs())
         }
         CompassDir::East => {
             let (h, n) = (
-                hub.port_anchor(CompassDir::East),
+                hub.port_anchor_at(CompassDir::East, hub_t),
                 neighbor.port_anchor(CompassDir::West),
             );
             (h, n, (n[0] - h[0]).abs())
@@ -591,14 +678,29 @@ fn format_wire_summary(wire: &SmartWire, bundle_len: usize) -> Option<String> {
             format!("{mode:?} {pct:+}%{curve_lbl}")
         }
         WirePayload::Events(route) => {
-            let key = if route.low_midi == route.high_midi {
-                format!("M{}", route.low_midi)
+            let is_pass_through = route.low_midi == 0
+                && route.high_midi == 127
+                && route.low_vel <= 0.0
+                && route.high_vel >= 1.0
+                && route.choke_group.is_none()
+                && route.transpose == 0
+                && route.root_override.is_none();
+            if is_pass_through {
+                "Events".into()
             } else {
-                format!("M{}-{}", route.low_midi, route.high_midi)
-            };
-            match route.choke_group {
-                Some(cg) => format!("{key} · C{cg}"),
-                None => key,
+                let key = if route.low_midi == route.high_midi {
+                    cadence_core::music::note_name(route.low_midi)
+                } else {
+                    format!(
+                        "{}..{}",
+                        cadence_core::music::note_name(route.low_midi),
+                        cadence_core::music::note_name(route.high_midi)
+                    )
+                };
+                match route.choke_group {
+                    Some(cg) => format!("{key} · C{cg}"),
+                    None => key,
+                }
             }
         }
         WirePayload::Score(edge) => match edge.transition {

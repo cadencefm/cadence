@@ -2,20 +2,25 @@
 
 use super::surfaces::{build_drawer, build_jam_hud, build_radial, build_sheet};
 use super::*;
-use crate::cluster::{ClusterSolver, FocusPane, SolvedCard};
+use crate::cluster::{FocusPane, SolvedCard};
 use crate::radial::{PetalRole, PetalTag, RadialEffect, RadialKind};
-use crate::score_walk::{
-    collect_section_bound_nodes, resolve_live_param_norm, walk_score_with_live,
-};
+use crate::score_walk::resolve_live_param_norm;
 use crate::App;
 use cadence_core::config::TopBarMeterMode;
 use cadence_core::eval::ControlEvalCtx;
-use cadence_core::graph::{ClusterEndpoint, GroupScope, ParamTarget, Project, ResolvedSection};
-use std::collections::BTreeMap;
+use cadence_core::graph::{
+    ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, Project,
+    ResolvedSection, TransformOp, TransposeMode, ValueScale, WirePayload,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView {
     let project = app.doc.project();
-    let timeline = walk_score_with_live(project, Some(&app.live_values));
+    let revision = app.doc.revision();
+    let timeline = app
+        .nav
+        .view_cache
+        .timeline(project, revision, &app.live_values);
     let playing = app.transport.playing || telemetry.playing;
     let cur_step = if telemetry.playing {
         telemetry.absolute_step
@@ -37,7 +42,7 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         .or_else(|| project.resolve_section(project.start_section).ok());
     let section_pins = resolved_sec.as_ref().map(|r| &r.pins);
     let active_nodes = resolved_sec.as_ref().map(|r| &r.active_nodes);
-    let bound_nodes = collect_section_bound_nodes(&project.graph);
+    let bound_nodes = app.nav.view_cache.bound_nodes(project, revision);
 
     let song_step = (cur_step as f64) + f64::from(step_frac);
     let section_step = active_span.map_or(song_step, |sp| {
@@ -52,25 +57,54 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
     let eval_ctx = ControlEvalCtx::at_song_step(song_step, eff_bpm)
         .with_section(section_step, section_pins)
         .with_live(Some(&app.live_values))
-        .with_activation(active_nodes, Some(&bound_nodes));
+        .with_activation(active_nodes, Some(bound_nodes.as_ref()));
 
-    let solved = ClusterSolver::solve(project, app.nav.center_id, app.nav.active_section);
-    let flash_tags = extract_flash_tags(app);
+    let solved = app.nav.view_cache.solved_cluster(
+        project,
+        revision,
+        app.nav.center_id,
+        app.nav.active_section,
+        timeline.as_ref(),
+    );
+    let (flash_tags, flash_active, flash_two_hop) = extract_flash_tags(app);
+    let transport_active =
+        playing || telemetry.audition_active || app.transport.audition_node.is_some();
+    let beat_phase = (((cur_step % 4) as f32 + step_frac) * 0.25).fract();
 
     let chrome = build_chrome(
         app,
         project,
-        &timeline,
+        timeline.as_ref(),
         resolved_sec.as_ref(),
         playing,
         cur_step,
         telemetry,
     );
-    let ribbon = build_ribbon(app, &timeline, cur_step, step_frac);
-    let cluster = build_cluster(app, project, &solved, &flash_tags, &eval_ctx, telemetry);
+    let ribbon = build_ribbon(app, timeline.as_ref(), playing, cur_step, step_frac);
+    let cluster = build_cluster(
+        app,
+        project,
+        solved.as_ref(),
+        &flash_tags,
+        flash_active,
+        flash_two_hop,
+        transport_active,
+        beat_phase,
+        &eval_ctx,
+        telemetry,
+    );
     let drawer = build_drawer(app, project, &eval_ctx, cur_step, step_frac, telemetry);
     let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
-    let radial = build_radial(app, project, &eval_ctx);
+    // Inline `f`/`ff` Flash stamps SafeTag pills onto cluster cards in `BaseFloat`
+    // with zero center RadialHalo occlusion over the Hub.
+    let (radial, radial_petal_meta) = if flash_active {
+        (None, Vec::new())
+    } else {
+        (
+            build_radial(app, project, &eval_ctx),
+            extract_radial_meta(app),
+        )
+    };
     let sheet = app.modals.sheet().map(|s| build_sheet(app, s, telemetry));
     let confirm = app.modals.confirm().map(|c| ConfirmView {
         title: c.title.clone(),
@@ -92,9 +126,43 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         drawer,
         jam_hud,
         radial,
+        radial_petal_meta,
         sheet,
         confirm,
     }
+}
+
+#[inline]
+fn scale_is_bipolar(scale: ValueScale) -> bool {
+    match scale {
+        ValueScale::Percent { bipolar } => bipolar,
+        ValueScale::Linear { min, max, .. } => min < 0.0 && max > 0.0 && (min + max).abs() < 1e-3,
+        ValueScale::DbLinear { min_db, max_db, .. } => {
+            min_db < 0.0 && max_db > 0.0 && (min_db + max_db).abs() < 1e-3
+        }
+        ValueScale::Semitones { min, max } => min < 0 && max > 0 && min == -max,
+        _ => false,
+    }
+}
+
+fn extract_radial_meta(app: &App) -> Vec<RadialPetalMeta> {
+    let Some(rad) = app.modals.radial() else {
+        return Vec::new();
+    };
+    rad.petals
+        .iter()
+        .map(|p| match p.role {
+            PetalRole::Sculpt {
+                scale,
+                default_norm,
+                ..
+            } => RadialPetalMeta {
+                bipolar: scale_is_bipolar(scale),
+                default_norm: Some(default_norm),
+            },
+            PetalRole::Action(_) => RadialPetalMeta::default(),
+        })
+        .collect()
 }
 
 fn build_chrome(
@@ -179,19 +247,32 @@ fn build_chrome(
 fn build_ribbon(
     app: &App,
     timeline: &crate::score_walk::ScoreTimeline,
+    playing: bool,
     cur_step: u64,
     step_fraction: f32,
 ) -> ScoreRibbonView {
     let total_bars = timeline.total_bars.max(1) as f32;
+    let wrapped_step = if timeline.total_steps > 0 {
+        (cur_step % timeline.total_steps) as f32 + step_fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let active_idx = timeline.span_at_step(cur_step).map(|s| s.index);
     let spans = timeline
         .spans
         .iter()
         .map(|sp| {
             let is_active = active_idx == Some(sp.index);
+            let is_focused_context = sp.section_id == app.nav.active_section;
             let is_cued = app.transport.cued_section.is_some_and(|(sid, pass)| {
                 sid == sp.section_id && pass.is_none_or(|p| p == sp.pass)
             });
+            let playhead_local_fraction = if is_active && sp.steps > 0 {
+                let local = (wrapped_step - sp.start_step as f32) / sp.steps as f32;
+                Some(local.clamp(0.0, 1.0))
+            } else {
+                None
+            };
             RibbonSpanView {
                 section_id: sp.section_id,
                 name: sp.name.clone(),
@@ -203,15 +284,16 @@ fn build_ribbon(
                 pickup_steps: sp.pickup_steps,
                 has_loop_back: sp.has_loop_back,
                 is_active,
+                is_focused_context,
                 is_cued,
                 is_vamped: is_active && app.transport.vamp,
+                playhead_local_fraction,
             }
         })
         .collect();
 
     let playhead_fraction = if timeline.total_steps > 0 {
-        let wrapped = (cur_step % timeline.total_steps) as f32 + step_fraction.clamp(0.0, 1.0);
-        (wrapped / timeline.total_steps as f32).clamp(0.0, 1.0)
+        (wrapped_step / timeline.total_steps as f32).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -221,19 +303,20 @@ fn build_ribbon(
         total_bars: timeline.total_bars,
         total_steps: timeline.total_steps,
         playhead_fraction,
+        playing,
         cued_section: app.transport.cued_section,
         vamp_enabled: app.transport.vamp,
     }
 }
 
-fn extract_flash_tags(app: &App) -> BTreeMap<ClusterEndpoint, SafeTag> {
+fn extract_flash_tags(app: &App) -> (BTreeMap<ClusterEndpoint, SafeTag>, bool, bool) {
     let mut map = BTreeMap::new();
     let Some(rad) = app.modals.radial() else {
-        return map;
+        return (map, false, false);
     };
-    if !matches!(rad.kind, RadialKind::Flash { .. }) {
-        return map;
-    }
+    let RadialKind::Flash { two_hop } = rad.kind else {
+        return (map, false, false);
+    };
     for petal in &rad.petals {
         if let (PetalTag::Safe(tag), PetalRole::Action(RadialEffect::CommitEndpoint(ep))) =
             (petal.tag, &petal.role)
@@ -241,17 +324,155 @@ fn extract_flash_tags(app: &App) -> BTreeMap<ClusterEndpoint, SafeTag> {
             map.insert(*ep, tag);
         }
     }
-    map
+    (map, true, two_hop)
 }
 
+fn format_transform_op(op: &TransformOp) -> String {
+    match op {
+        TransformOp::Transpose { amount, mode } => match mode {
+            TransposeMode::Semitones => format!("{amount:+}st"),
+            TransposeMode::Degrees => format!("{amount:+}deg"),
+        },
+        TransformOp::Fold {
+            low_midi,
+            high_midi,
+        } => format!(
+            "fold({}..{})",
+            cadence_core::music::note_name(*low_midi),
+            cadence_core::music::note_name(*high_midi)
+        ),
+        TransformOp::Arp {
+            rate_div, octaves, ..
+        } => {
+            if *octaves > 1 {
+                format!("arp(×{rate_div} · {octaves}oct)")
+            } else {
+                format!("arp(×{rate_div})")
+            }
+        }
+        TransformOp::Follow { voice_lead } => {
+            if *voice_lead {
+                "follow(vl)".into()
+            } else {
+                "follow".into()
+            }
+        }
+        TransformOp::Velocity { scale } => format!("vel {}%", (scale * 100.0).round() as i32),
+        TransformOp::TimeScale { num, den } => format!("time({num}/{den})"),
+        TransformOp::Swing { amount } => format!("swing {}%", (amount * 100.0).round() as i32),
+        TransformOp::Rotate { steps } => format!("rot({steps:+})"),
+        TransformOp::Reverse => "rev".into(),
+        TransformOp::Ratchet { count, .. } => format!("ratchet(×{count})"),
+        TransformOp::Degrade { prob, .. } => format!("prob {}%", (prob * 100.0).round() as i32),
+        TransformOp::Every { period, op, .. } => {
+            format!("every {period}: {}", format_transform_op(op))
+        }
+        TransformOp::Mask => "mask".into(),
+        TransformOp::Shape => "shape".into(),
+        TransformOp::Concat => "concat".into(),
+        TransformOp::Stack => "stack".into(),
+    }
+}
+
+fn format_node_summary(
+    project: &Project,
+    nid: NodeId,
+    kind_label: &str,
+    params: &[ParamChipView],
+) -> String {
+    let Some(node) = project.graph.node(nid) else {
+        return kind_label.to_string();
+    };
+    match &node.body {
+        NodeBody::Section(sec) => {
+            let resolved = project.resolve_section(nid).ok();
+            let bars = resolved.as_ref().map_or(sec.bars, |r| r.bars);
+            let bpm = resolved.as_ref().map_or(project.meta.bpm, |r| r.bpm);
+            if let Some(base_id) = sec.base_section {
+                let base_name = project
+                    .graph
+                    .node(base_id)
+                    .map_or("Base", |n| n.name.as_str());
+                format!("Δ {base_name} · {bars}b · {bpm:.0} BPM")
+            } else {
+                let scale_str = resolved.as_ref().map_or_else(
+                    || {
+                        format!(
+                            "{} {}",
+                            cadence_core::music::note_name(project.meta.scale.root_midi),
+                            project.meta.scale.label()
+                        )
+                    },
+                    |r| {
+                        format!(
+                            "{} {}",
+                            cadence_core::music::note_name(r.scale.root_midi),
+                            r.scale.label()
+                        )
+                    },
+                );
+                format!("{bars}b · {bpm:.0} BPM · {scale_str}")
+            }
+        }
+        NodeBody::Transform(op) => {
+            let op_expr = format_transform_op(op);
+            let src_name = project
+                .graph
+                .wires()
+                .values()
+                .find(|w| {
+                    !w.muted && w.to.0 == nid && matches!(w.to.1, InPort::MainIn | InPort::Events)
+                })
+                .and_then(|w| project.graph.node(w.from.0))
+                .map(|n| n.name.as_str());
+            match src_name {
+                Some(src) => format!("▸ {src} |> {op_expr}"),
+                None => format!("▸ {op_expr}"),
+            }
+        }
+        NodeBody::Notes(ns) => format!("Notes · {} hits · {}st", ns.events.len(), ns.length_steps),
+        NodeBody::Euclidean(eu) => {
+            format!("Euclid · {}/{} · rot {}", eu.pulses, eu.steps, eu.rotate)
+        }
+        NodeBody::Split(_) => {
+            let zones = project
+                .graph
+                .wires()
+                .values()
+                .filter(|w| {
+                    !w.muted
+                        && w.from == (nid, OutPort::Out)
+                        && matches!(w.payload, WirePayload::Events(_))
+                })
+                .count();
+            format!("Split · {zones} zones")
+        }
+        _ => {
+            if let Some(first) = params.first() {
+                format!("{kind_label} · {} {}", first.label, first.value_text)
+            } else {
+                kind_label.to_string()
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_cluster(
     app: &App,
     project: &Project,
     solved: &crate::cluster::SolvedCluster,
     flash_tags: &BTreeMap<ClusterEndpoint, SafeTag>,
+    flash_active: bool,
+    flash_two_hop: bool,
+    transport_active: bool,
+    beat_phase: f32,
     eval_ctx: &ControlEvalCtx<'_>,
     telemetry: &AudioTelemetry,
 ) -> ClusterGraphView {
+    let cord_nid = app.authoring.cord_source.map(|(nid, _)| nid);
+    let yank_name = app.authoring.blueprint.as_ref().map(|p| p.name.as_str());
+
     let mk_card = |sc: &SolvedCard| -> ClusterCardView {
         match sc.endpoint {
             ClusterEndpoint::Node(nid) => {
@@ -266,31 +487,57 @@ fn build_cluster(
                     .map(|g| format!("⊞ {}", g.name));
                 let mut params = Vec::new();
                 if let Some(n) = node {
+                    let resolved_section = if matches!(n.body, NodeBody::Section(_)) {
+                        project.resolve_section(nid).ok()
+                    } else {
+                        None
+                    };
                     for spec in n.body.param_specs().iter().take(3) {
-                        let base_norm =
-                            n.body.read_param_norm(spec.id).unwrap_or(spec.default_norm);
-                        let eff_norm = resolve_live_param_norm(
-                            &project.graph,
-                            ParamTarget::node(nid, spec.id),
-                            eval_ctx,
-                        )
-                        .unwrap_or(base_norm);
+                        let (base_norm, inherited_section_param) =
+                            match (&n.body, spec.id.0, &resolved_section) {
+                                (NodeBody::Section(sec), 1, Some(res)) if sec.bpm.is_none() => {
+                                    (spec.scale.normalize(res.bpm as f32), true)
+                                }
+                                (NodeBody::Section(sec), 2, Some(res)) if sec.swing.is_none() => {
+                                    (spec.scale.normalize(res.swing), true)
+                                }
+                                _ => (
+                                    n.body.read_param_norm(spec.id).unwrap_or(spec.default_norm),
+                                    false,
+                                ),
+                            };
+                        let eff_norm = if inherited_section_param {
+                            base_norm
+                        } else {
+                            resolve_live_param_norm(
+                                &project.graph,
+                                ParamTarget::node(nid, spec.id),
+                                eval_ctx,
+                            )
+                            .unwrap_or(base_norm)
+                        };
                         params.push(ParamChipView {
                             param_id: spec.id,
                             label: spec.name.to_string(),
                             value_text: spec.format(eff_norm),
                             base_norm,
                             effective_norm: eff_norm,
+                            default_norm: spec.default_norm,
+                            bipolar: scale_is_bipolar(spec.scale),
                             modulated: (eff_norm - base_norm).abs() > 1e-4,
                         });
                     }
                 }
+                let summary_line = format_node_summary(project, nid, &kind_label, &params);
                 ClusterCardView {
                     endpoint: sc.endpoint,
                     sector: sc.sector,
                     rect: sc.rect,
+                    is_cord_source: cord_nid == Some(nid),
+                    is_yank_source: yank_name == Some(title.as_str()),
                     title,
                     kind_label,
+                    summary_line,
                     domain: sc.domain,
                     muted,
                     solo,
@@ -306,10 +553,12 @@ fn build_cluster(
             ClusterEndpoint::FoldedGroup(gid) => {
                 let group = project.graph.group(gid);
                 let title = group.map_or_else(|| format!("Group {gid}"), |g| g.name.clone());
+                let member_count = group.map_or(0, |g| g.members.len());
                 let kind_label = match group.map(|g| &g.scope) {
                     Some(GroupScope::Poly { voices, .. }) => format!("Poly({voices}) Group"),
                     Some(GroupScope::Visual) | None => "Visual Group".into(),
                 };
+                let summary_line = format!("{kind_label} · {member_count} nodes");
                 let muted = group.is_some_and(|g| {
                     !g.members.is_empty()
                         && g.members
@@ -346,6 +595,8 @@ fn build_cluster(
                                 value_text: spec.format(eff),
                                 base_norm: base,
                                 effective_norm: eff,
+                                default_norm: spec.default_norm,
+                                bipolar: scale_is_bipolar(spec.scale),
                                 modulated: (eff - base).abs() > 1e-4,
                             });
                         }
@@ -355,8 +606,11 @@ fn build_cluster(
                     endpoint: sc.endpoint,
                     sector: sc.sector,
                     rect: sc.rect,
+                    is_cord_source: false,
+                    is_yank_source: yank_name == Some(title.as_str()),
                     title,
                     kind_label,
+                    summary_line,
                     domain: sc.domain,
                     muted,
                     solo,
@@ -376,11 +630,14 @@ fn build_cluster(
         .wires
         .iter()
         .map(|sw| {
-            let pulse = sw
-                .wire_ids
-                .iter()
-                .filter_map(|wid| telemetry.wire_activity.get(wid).copied())
-                .fold(0.0_f32, f32::max);
+            let pulse = if transport_active && !sw.is_context_cord {
+                sw.wire_ids
+                    .iter()
+                    .filter_map(|wid| telemetry.wire_activity.get(wid).copied())
+                    .fold(0.0_f32, f32::max)
+            } else {
+                0.0
+            };
             SmartWireView {
                 wire_ids: sw.wire_ids.clone(),
                 primary_wire: sw.primary_wire,
@@ -399,24 +656,65 @@ fn build_cluster(
                 muted: sw.muted,
                 is_focused: app.nav.focus != solved.hub.endpoint
                     && (sw.from == app.nav.focus || sw.to == app.nav.focus),
+                is_context_cord: sw.is_context_cord,
                 pulse,
             }
         })
         .collect();
 
-    let ghosts = solved
-        .ghosts
-        .iter()
-        .map(|g| GhostSlotView {
-            dir: g.dir,
-            rect: g.rect,
-            label: g.label.to_string(),
-            armed: app.nav.pending_attach,
-        })
-        .collect();
+    // On-demand `a` ghosts: emit strictly while `a` Attach mode is armed.
+    let ghosts = if app.nav.pending_attach {
+        solved
+            .ghosts
+            .iter()
+            .map(|g| GhostSlotView {
+                dir: g.dir,
+                rect: g.rect,
+                label: g.label.to_string(),
+                armed: true,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let visible_eps: BTreeSet<ClusterEndpoint> =
+        solved.all_cards().into_iter().map(|c| c.endpoint).collect();
+    let mut flash_outer = Vec::new();
+    if flash_active && flash_two_hop {
+        if let Some(rad) = app.modals.radial() {
+            for petal in &rad.petals {
+                if let (PetalTag::Safe(tag), PetalRole::Action(RadialEffect::CommitEndpoint(ep))) =
+                    (petal.tag, &petal.role)
+                {
+                    if !visible_eps.contains(ep) {
+                        flash_outer.push((tag, petal.label.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    let hub = mk_card(&solved.hub);
+    let breadcrumb_ctx = project
+        .graph
+        .node(app.nav.active_section)
+        .map_or_else(|| "Section".into(), |n| n.name.clone());
+    let breadcrumb_hub = hub.title.clone();
+    let hub_kind_badge = hub.kind_label.to_ascii_uppercase();
+    let breadcrumb_cursor = (app.nav.focus != solved.hub.endpoint).then(|| match app.nav.focus {
+        ClusterEndpoint::Node(nid) => project
+            .graph
+            .node(nid)
+            .map_or_else(|| format!("Node {nid}"), |n| n.name.clone()),
+        ClusterEndpoint::FoldedGroup(gid) => project
+            .graph
+            .group(gid)
+            .map_or_else(|| format!("Group {gid}"), |g| format!("⊞ {}", g.name)),
+    });
 
     ClusterGraphView {
-        hub: mk_card(&solved.hub),
+        hub,
         north: solved.north.iter().map(mk_card).collect(),
         west: solved.west.iter().map(mk_card).collect(),
         east: solved.east.iter().map(mk_card).collect(),
@@ -424,5 +722,14 @@ fn build_cluster(
         wires,
         ghosts,
         drawer_has_focus: app.leaf.is_open() && app.nav.focus_pane == FocusPane::Drawer,
+        breadcrumb_ctx,
+        breadcrumb_hub,
+        breadcrumb_cursor,
+        hub_kind_badge,
+        flash_active,
+        flash_two_hop,
+        flash_outer,
+        transport_active,
+        beat_phase,
     }
 }
