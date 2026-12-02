@@ -50,6 +50,8 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::DisconnectWire { .. }
         | Action::WrapGroup { .. }
         | Action::UnwrapGroup { .. }
+        | Action::RenameGroup { .. }
+        | Action::SetGroupScope { .. }
         | Action::SetGroupMembers { .. }
         | Action::ToggleGroupFold { .. }
         | Action::PinGroupMacro { .. } => apply_topology(app, action)?,
@@ -424,6 +426,22 @@ fn apply_topology(app: &mut App, action: Action) -> Result<AppOutcome> {
                     p.graph.unwrap_group(group).is_some(),
                     "Group {group} does not exist"
                 );
+                Ok(())
+            })?;
+        }
+        Action::RenameGroup { group, name } => {
+            app.doc.commit("Rename Group", None, |p, _| {
+                let g = p.graph.group_mut(group).context("Group does not exist")?;
+                g.name = name;
+                Ok(())
+            })?;
+        }
+        Action::SetGroupScope { group, scope } => {
+            app.doc.commit("Set Group Scope", None, |p, _| {
+                scope.validate()?;
+                let g = p.graph.group_mut(group).context("Group does not exist")?;
+                scope.validate_members(&g.members)?;
+                g.scope = scope;
                 Ok(())
             })?;
         }

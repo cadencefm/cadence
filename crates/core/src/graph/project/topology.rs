@@ -319,6 +319,7 @@ impl ProjectGraph {
             active_nodes: BTreeSet::new(),
             harmony_source: None,
             pins: BTreeMap::new(),
+            mute_overrides: BTreeMap::new(),
         };
         for &(sid, spec) in chain.iter().rev() {
             if let Some(b) = spec.bpm {
@@ -361,6 +362,9 @@ impl ProjectGraph {
                     }
                     SectionDelta::Pin { target, norm } => {
                         res.pins.insert(target, norm.clamp(0.0, 1.0));
+                    }
+                    SectionDelta::MuteOverride { node, muted } => {
+                        res.mute_overrides.insert(node, muted);
                     }
                 }
             }

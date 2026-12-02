@@ -186,6 +186,7 @@ fn project_span(
         active_nodes: sp.active_nodes,
         harmony_source: sp.harmony_source,
         pins: sp.pins,
+        mute_overrides: sp.mute_overrides,
     };
     ScoreSectionSpan {
         index,
@@ -228,7 +229,7 @@ pub fn collect_section_bound_nodes(graph: &ProjectGraph) -> BTreeSet<NodeId> {
                         bound.insert(inherited);
                         bound.insert(replacement);
                     }
-                    SectionDelta::Pin { .. } => {}
+                    SectionDelta::Pin { .. } | SectionDelta::MuteOverride { .. } => {}
                 }
             }
         }

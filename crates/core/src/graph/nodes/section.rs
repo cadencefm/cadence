@@ -2,7 +2,7 @@
 //! and musical key/scale specification (`ScaleSpec`).
 
 use super::{lin, param_table, NodeSpec};
-use crate::graph::ids::{NodeId, ParamTarget};
+use crate::graph::ids::{NodeId, ParamId, ParamTarget};
 use crate::graph::params::ParamSpec;
 use crate::music::{named_scale, pitch_midi, scale_label, scale_name, TimeSignature, NAMED_SCALES};
 use anyhow::{ensure, Result};
@@ -108,6 +108,10 @@ pub enum SectionDelta {
         target: ParamTarget,
         norm: f32,
     },
+    MuteOverride {
+        node: NodeId,
+        muted: bool,
+    },
 }
 
 impl SectionDelta {
@@ -132,6 +136,11 @@ impl SectionDelta {
     #[inline]
     pub const fn pin(target: ParamTarget, norm: f32) -> Self {
         Self::Pin { target, norm }
+    }
+
+    #[inline]
+    pub const fn mute_override(node: NodeId, muted: bool) -> Self {
+        Self::MuteOverride { node, muted }
     }
 }
 
@@ -168,8 +177,8 @@ impl Default for SectionSpec {
     }
 }
 
-/// Effective conductor state, active root generators, harmony source, and pinned parameter
-/// overrides resolved across a section's `base_section` `Δ` inheritance chain.
+/// Effective conductor state, active root generators, harmony source, pinned parameter
+/// overrides, and per-node mute overrides resolved across a section's `base_section` `Δ` chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSection {
     pub section_id: NodeId,
@@ -181,6 +190,38 @@ pub struct ResolvedSection {
     pub active_nodes: BTreeSet<NodeId>,
     pub harmony_source: Option<NodeId>,
     pub pins: BTreeMap<ParamTarget, f32>,
+    pub mute_overrides: BTreeMap<NodeId, bool>,
+}
+
+impl SectionSpec {
+    pub const PARAM_BARS: ParamId = ParamId(0);
+    pub const PARAM_BPM: ParamId = ParamId(1);
+    pub const PARAM_SWING: ParamId = ParamId(2);
+
+    /// Read a `Section` parameter normalized in `[0.0, 1.0]`, resolving inherited `bpm` / `swing`
+    /// from `resolved` whenever the local optional override is `None`.
+    pub fn read_resolved_param_norm(&self, id: ParamId, resolved: &ResolvedSection) -> Option<f32> {
+        let spec = SECTION_SPECS
+            .get(usize::from(id.0))
+            .filter(|s| s.id == id)?;
+        let native = match id.0 {
+            0 => f32::from(self.bars),
+            1 => self.bpm.unwrap_or(resolved.bpm) as f32,
+            2 => self.swing.unwrap_or(resolved.swing),
+            _ => return None,
+        };
+        Some(spec.normalize(native))
+    }
+
+    /// Clear an optional local conductor override (`BPM` or `Swing`) back to `None` (`inherit`).
+    /// Returns `true` when an override was present and cleared.
+    pub fn clear_param_override(&mut self, id: ParamId) -> bool {
+        match id.0 {
+            1 => self.bpm.take().is_some(),
+            2 => self.swing.take().is_some(),
+            _ => false,
+        }
+    }
 }
 
 param_table!(

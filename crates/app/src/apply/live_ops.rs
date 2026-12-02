@@ -8,7 +8,10 @@ use crate::radial::{CurvePointSculptField, NoteSculptField, SculptTarget, SliceS
 use crate::score_walk::walk_score;
 use crate::App;
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::graph::{ChordVoicing, NodeBody, PitchSpec, SegmentShape, ValueScale};
+use cadence_core::graph::{
+    ChordVoicing, GroupScope, NodeBody, PitchSpec, ScaleSpec, SectionDelta, SegmentShape,
+    ValueScale,
+};
 use cadence_core::runtime::{AudioInputRequest, AudioStreamRequest, TransportIntent};
 use cadence_core::sampler::SampleLoopMode;
 
@@ -54,7 +57,8 @@ pub fn apply_live_and_transport(app: &mut App, action: Action) -> Result<AppOutc
         }
         Action::AuditionNode { node } => {
             if let Some(nid) = node {
-                cadence_core::eval::compile_audition_plan(app.doc.project(), nid)?;
+                let compile_ctx = cadence_core::eval::CompileContext::empty();
+                cadence_core::eval::compile_audition_plan_in(app.doc.project(), nid, &compile_ctx)?;
                 out.merge(app.start_audition(AuditionCommand::Node(nid)));
             } else {
                 out.merge(app.stop_audition());
@@ -252,6 +256,38 @@ pub fn write_sculpt_norm(
                                 },
                             };
                         }
+                        NoteSculptField::PitchMode => {
+                            let idx = v.round().max(0.0) as usize;
+                            span.pitch = match idx {
+                                0 => PitchSpec::Trigger,
+                                1 => match span.pitch {
+                                    PitchSpec::Midi(m) => PitchSpec::Midi(m),
+                                    _ => PitchSpec::Midi(60),
+                                },
+                                _ => match span.pitch {
+                                    d @ PitchSpec::Degree { .. } => d,
+                                    _ => PitchSpec::degree(1),
+                                },
+                            };
+                        }
+                        NoteSculptField::Degree => {
+                            let raw = v.round().clamp(-14.0, 14.0) as i8;
+                            let deg = if raw == 0 { 1 } else { raw };
+                            span.pitch = match span.pitch {
+                                PitchSpec::Degree {
+                                    accidental,
+                                    octave,
+                                    chord,
+                                    ..
+                                } => PitchSpec::Degree {
+                                    degree: deg,
+                                    accidental,
+                                    octave,
+                                    chord,
+                                },
+                                _ => PitchSpec::degree(deg),
+                            };
+                        }
                     }
                     Ok(span.pitch)
                 },
@@ -265,6 +301,145 @@ pub fn write_sculpt_norm(
                 }
             }
             Ok(app.empty_outcome())
+        }
+        SculptTarget::NoteLock {
+            node,
+            step,
+            pitch,
+            target: lock_target,
+        } => super::execute_action(
+            app,
+            Action::SetNoteParamLock {
+                node,
+                step,
+                pitch: Some(pitch),
+                target: lock_target,
+                norm: Some(clamped),
+            },
+        ),
+        SculptTarget::SectionLoop(section) => {
+            let idx = scale.denormalize(clamped).round().max(0.0) as usize;
+            let passes = if idx == 0 { 0 } else { (idx + 1).min(16) as u8 };
+            super::execute_action(app, Action::SetSectionLoop { section, passes })
+        }
+        SculptTarget::SectionKeyRoot(section) => {
+            let pc = scale.denormalize(clamped).round().clamp(0.0, 11.0) as u8;
+            let resolved = app
+                .doc
+                .project()
+                .resolve_section(section)
+                .map(|r| r.scale)
+                .unwrap_or_else(|_| app.doc.project().meta.scale.clone());
+            let next = ScaleSpec {
+                root_midi: 60 + pc,
+                intervals: resolved.intervals,
+            };
+            super::execute_action(
+                app,
+                Action::SetSectionKey {
+                    section,
+                    scale: Some(next),
+                },
+            )
+        }
+        SculptTarget::SectionScale(section) => {
+            let idx = (scale.denormalize(clamped).round().max(0.0) as usize)
+                .min(cadence_core::music::NAMED_SCALES.len().saturating_sub(1));
+            let resolved = app
+                .doc
+                .project()
+                .resolve_section(section)
+                .map(|r| r.scale)
+                .unwrap_or_else(|_| app.doc.project().meta.scale.clone());
+            let next = ScaleSpec {
+                root_midi: resolved.root_midi,
+                intervals: cadence_core::music::NAMED_SCALES[idx].intervals.to_vec(),
+            };
+            super::execute_action(
+                app,
+                Action::SetSectionKey {
+                    section,
+                    scale: Some(next),
+                },
+            )
+        }
+        SculptTarget::SectionMeter(section) => {
+            let idx = (scale.denormalize(clamped).round().max(0.0) as usize)
+                .min(crate::radial::menus::METER_PRESETS.len().saturating_sub(1));
+            let ts = crate::radial::menus::METER_PRESETS[idx];
+            super::execute_action(
+                app,
+                Action::SetSectionMeter {
+                    section,
+                    time_signature: Some(ts),
+                },
+            )
+        }
+        SculptTarget::SectionPin {
+            section,
+            target: pin_target,
+        } => super::execute_action(
+            app,
+            Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::Pin {
+                    target: pin_target,
+                    norm: clamped,
+                },
+                remove: false,
+            },
+        ),
+        SculptTarget::PolyVoices(gid) => {
+            let voices = scale.denormalize(clamped).round().clamp(1.0, 16.0) as u8;
+            let scope = match app.doc.project().graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly {
+                    legato, glide_ms, ..
+                }) => GroupScope::Poly {
+                    voices,
+                    legato: *legato,
+                    glide_ms: *glide_ms,
+                },
+                _ => GroupScope::Poly {
+                    voices,
+                    legato: false,
+                    glide_ms: 0.0,
+                },
+            };
+            super::execute_action(app, Action::SetGroupScope { group: gid, scope })
+        }
+        SculptTarget::PolyLegato(gid) => {
+            let legato = scale.denormalize(clamped).round() >= 1.0;
+            let scope = match app.doc.project().graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly {
+                    voices, glide_ms, ..
+                }) => GroupScope::Poly {
+                    voices: *voices,
+                    legato,
+                    glide_ms: *glide_ms,
+                },
+                _ => GroupScope::Poly {
+                    voices: 8,
+                    legato,
+                    glide_ms: 0.0,
+                },
+            };
+            super::execute_action(app, Action::SetGroupScope { group: gid, scope })
+        }
+        SculptTarget::PolyGlide(gid) => {
+            let glide_ms = scale.denormalize(clamped).clamp(0.0, 2_000.0);
+            let scope = match app.doc.project().graph.group(gid).map(|g| &g.scope) {
+                Some(GroupScope::Poly { voices, legato, .. }) => GroupScope::Poly {
+                    voices: *voices,
+                    legato: *legato,
+                    glide_ms,
+                },
+                _ => GroupScope::Poly {
+                    voices: 8,
+                    legato: false,
+                    glide_ms,
+                },
+            };
+            super::execute_action(app, Action::SetGroupScope { group: gid, scope })
         }
         SculptTarget::CurvePoint { node, index, field } => {
             let v = scale.denormalize(clamped);
@@ -355,5 +530,68 @@ pub fn write_sculpt_norm(
             )?;
             Ok(app.empty_outcome())
         }
+    }
+}
+
+/// Reset a [`SculptTarget`] via `Backspace`: clears optional `Section` overrides (`BPM`, `Swing`,
+/// `Key`, `Scale`, `Meter`, `Loop`, `Pin`) and per-hit `NoteLock`s cleanly back to inherit/none,
+/// and delegates standard parameters to `Action::ResetParam`.
+pub fn reset_sculpt_target(
+    app: &mut App,
+    target: SculptTarget,
+    scale: ValueScale,
+    default_norm: f32,
+) -> Result<AppOutcome> {
+    match target {
+        SculptTarget::Param(pt) => super::execute_action(app, Action::ResetParam { target: pt }),
+        SculptTarget::SectionLoop(section) => {
+            super::execute_action(app, Action::SetSectionLoop { section, passes: 0 })
+        }
+        SculptTarget::SectionKeyRoot(section) | SculptTarget::SectionScale(section) => {
+            super::execute_action(
+                app,
+                Action::SetSectionKey {
+                    section,
+                    scale: None,
+                },
+            )
+        }
+        SculptTarget::SectionMeter(section) => super::execute_action(
+            app,
+            Action::SetSectionMeter {
+                section,
+                time_signature: None,
+            },
+        ),
+        SculptTarget::SectionPin {
+            section,
+            target: pin_target,
+        } => super::execute_action(
+            app,
+            Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::Pin {
+                    target: pin_target,
+                    norm: 0.0,
+                },
+                remove: true,
+            },
+        ),
+        SculptTarget::NoteLock {
+            node,
+            step,
+            pitch,
+            target: lock_target,
+        } => super::execute_action(
+            app,
+            Action::SetNoteParamLock {
+                node,
+                step,
+                pitch: Some(pitch),
+                target: lock_target,
+                norm: None,
+            },
+        ),
+        other => write_sculpt_norm(app, other, scale, default_norm),
     }
 }

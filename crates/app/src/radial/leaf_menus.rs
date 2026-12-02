@@ -22,6 +22,7 @@ const CHORD_VOICING_LABELS: &[&str] = &[
 ];
 const SEGMENT_SHAPE_LABELS: &[&str] = &["Hold", "Linear", "Smooth", "Exp"];
 const LOOP_MODE_LABELS: &[&str] = &["One-Shot / Off", "Forward Loop", "Ping-Pong"];
+const PITCH_MODE_LABELS: &[&str] = &["Trigger", "MIDI", "Degree"];
 
 /// Build `e` Note Radial inside `PianoRollCanvas`.
 pub fn build_note_sculpt_radial(
@@ -124,6 +125,30 @@ pub fn build_note_sculpt_radial(
             ValueScale::Choice(CHORD_VOICING_LABELS),
             0.0,
         ),
+        mk(
+            SafeTag::T,
+            "Pitch Mode",
+            NoteSculptField::PitchMode,
+            ValueScale::Choice(PITCH_MODE_LABELS),
+            0.5,
+        ),
+        mk(
+            SafeTag::D,
+            "Scale Degree",
+            NoteSculptField::Degree,
+            ValueScale::Linear {
+                min: -14.0,
+                max: 14.0,
+                step: 1.0,
+                unit: "deg",
+            },
+            15.0 / 28.0,
+        ),
+        RadialPetal {
+            tag: PetalTag::Safe(SafeTag::A),
+            label: "Param Locks".into(),
+            role: PetalRole::Action(RadialEffect::OpenNoteLocks { node, step, pitch }),
+        },
     ];
     RadialSession::new(
         RadialKind::Sculpt(SculptSubject::Note { node, step, pitch }),
@@ -363,6 +388,15 @@ pub(super) fn read_note_sculpt_norm(
                 .position(|&c| c == chord)
                 .unwrap_or(0) as f32,
             _ => 0.0,
+        },
+        NoteSculptField::PitchMode => match span.pitch {
+            PitchSpec::Trigger => 0.0,
+            PitchSpec::Midi(_) => 1.0,
+            PitchSpec::Degree { .. } => 2.0,
+        },
+        NoteSculptField::Degree => match span.pitch {
+            PitchSpec::Degree { degree, .. } => f32::from(degree),
+            _ => 1.0,
         },
     };
     scale.normalize(native)

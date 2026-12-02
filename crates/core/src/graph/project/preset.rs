@@ -254,6 +254,9 @@ impl ProjectGraph {
                             SectionDelta::Pin { target, norm } => {
                                 SectionDelta::pin(remap_target(target), norm)
                             }
+                            SectionDelta::MuteOverride { node: n, muted } => {
+                                SectionDelta::mute_override(node_map[&n], muted)
+                            }
                         };
                     }
                 }

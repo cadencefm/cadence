@@ -28,7 +28,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full 6-crate map. Changes must re
 - **`crates/gui` (`cadence-gui`):** Pure `wgpu`/`winit`/`glyphon` renderer consuming `FrameView`.
   - **Zero hardcoded RGBA outside `crates/gui/src/theme.rs`:** Every visual element queries semantic `&Theme` tokens.
   - Emit quads and curves in painter's order into `DisplayList` (`crates/gui/src/display.rs`) with balanced `push_clip`/`pop_clip`.
-- **`src/` (`cadence` host binary):** CLI, unified `Outcome` dispatcher (`src/host/mod.rs`), native file dialogs, CPAL input/output + midir host threads, `--render-kit`, `--import-rbs`, and `--ctl` remote-control Unix socket.
+- **`src/` (`cadence` host binary):** CLI, unified `Outcome` dispatcher (`src/host/mod.rs`), native file dialogs, CPAL input/output + midir host threads, `--render-kit`, `--import`, and `--ctl` remote-control Unix socket.
 
 ## Verification Gates
 

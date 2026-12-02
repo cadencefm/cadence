@@ -10,8 +10,8 @@ use crate::radial::{menus, read_sculpt_norm, PetalRole, RadialEffect, RadialStep
 use crate::score_walk::resolve_endpoint_audition_target;
 use crate::App;
 use cadence_core::graph::{
-    ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, ValueScale,
-    WirePayload, MAX_MODULES_PER_ZONE,
+    ClusterEndpoint, GroupScope, InPort, NodeBody, NodeId, OutPort, ParamTarget, SectionDelta,
+    ValueScale, WirePayload, MAX_MODULES_PER_ZONE,
 };
 use std::collections::BTreeSet;
 
@@ -81,16 +81,72 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                     _ => None,
                 })
                 .unwrap_or(ValueScale::Bool);
-            app.modals.open_radial(rad);
             if is_press {
                 app.doc.break_coalesce();
             }
-            match live_ops::write_sculpt_norm(app, target, scale, default_norm) {
+            let out = match live_ops::reset_sculpt_target(app, target, scale, default_norm) {
                 Ok(out) => out,
                 Err(e) => {
                     app.status = Some(format!("{e:#}"));
                     app.empty_outcome()
                 }
+            };
+            // Rebuild SectionPins / NoteLocks radials when Backspace clears a pin/lock so the cleared petal vanishes cleanly.
+            match target {
+                crate::radial::SculptTarget::SectionPin { section, .. } => {
+                    if let Some(rebuilt) = menus::build_section_pins_radial(
+                        app.doc.project(),
+                        section,
+                        app.nav.last_sculpted_param,
+                        anchor,
+                    ) {
+                        app.modals.open_radial(rebuilt);
+                    }
+                }
+                crate::radial::SculptTarget::NoteLock {
+                    node, step, pitch, ..
+                } => {
+                    if let Some(rebuilt) = menus::build_note_locks_radial(
+                        app.doc.project(),
+                        node,
+                        step,
+                        pitch,
+                        app.nav.last_sculpted_param,
+                        anchor,
+                    ) {
+                        app.modals.open_radial(rebuilt);
+                    }
+                }
+                _ => app.modals.open_radial(rad),
+            }
+            out
+        }
+        RadialStepOutcome::SubmitRenameNode { node, name } => {
+            if is_press {
+                app.doc.break_coalesce();
+            }
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                app.empty_outcome()
+            } else {
+                app.run_or_banner(Action::RenameNode {
+                    node,
+                    name: trimmed.to_string(),
+                })
+            }
+        }
+        RadialStepOutcome::SubmitRenameGroup { group, name } => {
+            if is_press {
+                app.doc.break_coalesce();
+            }
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                app.empty_outcome()
+            } else {
+                app.run_or_banner(Action::RenameGroup {
+                    group,
+                    name: trimmed.to_string(),
+                })
             }
         }
         RadialStepOutcome::ParseSculpt {
@@ -262,8 +318,247 @@ fn execute_radial_effect(
                 app.empty_outcome()
             }
         },
+        RadialEffect::ConnectHubTarget { hub, target } => match plan_cord_plug(
+            app.doc.project(),
+            (hub, OutPort::Out),
+            ClusterEndpoint::Node(target),
+            app.nav.last_sculpted_param,
+        ) {
+            Ok(actions) => app.run_or_banner(Action::Transaction { actions }),
+            Err(e) => {
+                app.status = Some(format!("{e:#}"));
+                app.empty_outcome()
+            }
+        },
         RadialEffect::DisconnectWire(wid) => {
             app.run_or_banner(Action::DisconnectWire { wire: wid })
+        }
+        RadialEffect::DeleteNode(nid) => app.run_or_banner(Action::DeleteNode { node: nid }),
+        RadialEffect::BeginRenameNode(nid) => {
+            if let Some(rad) = menus::build_rename_node_radial(app.doc.project(), nid, anchor) {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::BeginRenameGroup(gid) => {
+            if let Some(rad) = menus::build_rename_group_radial(app.doc.project(), gid, anchor) {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::OpenSectionBasePicker(section) => {
+            if let Some(rad) =
+                menus::build_section_base_picker_radial(app.doc.project(), section, anchor)
+            {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::SetSectionBase {
+            section,
+            base_section,
+        } => app.run_or_banner(Action::SetSectionBase {
+            section,
+            base_section,
+        }),
+        RadialEffect::OpenSectionPins(section) => {
+            if let Some(rad) = menus::build_section_pins_radial(
+                app.doc.project(),
+                section,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::AddSectionPin { section, target } => {
+            let cur = app.read_param_norm(target).unwrap_or(0.5);
+            let out = app.run_or_banner(Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::Pin { target, norm: cur },
+                remove: false,
+            });
+            if let Some(rad) = menus::build_section_pins_radial(
+                app.doc.project(),
+                section,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            out
+        }
+        RadialEffect::ClearSectionPin { section, target } => {
+            let out = app.run_or_banner(Action::SetSectionDelta {
+                section,
+                delta: SectionDelta::Pin { target, norm: 0.0 },
+                remove: true,
+            });
+            if let Some(rad) = menus::build_section_pins_radial(
+                app.doc.project(),
+                section,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            out
+        }
+        RadialEffect::OpenSectionMutes(section) => {
+            if let Some(rad) = menus::build_section_mutes_radial(app.doc.project(), section, anchor)
+            {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::CycleSectionMuteOverride { section, node } => {
+            let current = app
+                .doc
+                .project()
+                .graph
+                .node(section)
+                .and_then(|n| match &n.body {
+                    NodeBody::Section(sec) => sec.deltas.iter().rev().find_map(|d| match *d {
+                        SectionDelta::MuteOverride { node: n, muted } if n == node => Some(muted),
+                        _ => None,
+                    }),
+                    _ => None,
+                });
+            let action = match current {
+                None => Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::mute_override(node, true),
+                    remove: false,
+                },
+                Some(true) => Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::mute_override(node, false),
+                    remove: false,
+                },
+                Some(false) => Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::mute_override(node, false),
+                    remove: true,
+                },
+            };
+            let out = app.run_or_banner(action);
+            if let Some(rad) = menus::build_section_mutes_radial(app.doc.project(), section, anchor)
+            {
+                app.modals.open_radial(rad);
+            }
+            out
+        }
+        RadialEffect::ClearSectionMutes(section) => {
+            let to_clear: Vec<NodeId> = app
+                .doc
+                .project()
+                .graph
+                .node(section)
+                .map(|n| match &n.body {
+                    NodeBody::Section(sec) => sec
+                        .deltas
+                        .iter()
+                        .filter_map(|d| match *d {
+                            SectionDelta::MuteOverride { node, .. } => Some(node),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let actions = to_clear
+                .into_iter()
+                .map(|node| Action::SetSectionDelta {
+                    section,
+                    delta: SectionDelta::mute_override(node, false),
+                    remove: true,
+                })
+                .collect();
+            let out = app.run_or_banner(Action::Transaction { actions });
+            if let Some(rad) = menus::build_section_mutes_radial(app.doc.project(), section, anchor)
+            {
+                app.modals.open_radial(rad);
+            }
+            out
+        }
+        RadialEffect::OpenNoteLocks { node, step, pitch } => {
+            if let Some(rad) = menus::build_note_locks_radial(
+                app.doc.project(),
+                node,
+                step,
+                pitch,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            app.empty_outcome()
+        }
+        RadialEffect::AddNoteLock {
+            node,
+            step,
+            pitch,
+            target,
+        } => {
+            let cur = app.read_param_norm(target).unwrap_or(0.5);
+            let out = app.run_or_banner(Action::SetNoteParamLock {
+                node,
+                step,
+                pitch: Some(pitch),
+                target,
+                norm: Some(cur),
+            });
+            if let Some(rad) = menus::build_note_locks_radial(
+                app.doc.project(),
+                node,
+                step,
+                pitch,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            out
+        }
+        RadialEffect::ClearNoteLocks { node, step, pitch } => {
+            let targets: Vec<ParamTarget> = app
+                .doc
+                .project()
+                .graph
+                .node(node)
+                .and_then(|n| match &n.body {
+                    NodeBody::Notes(ns) => ns
+                        .events
+                        .iter()
+                        .find(|ev| ev.step == step && ev.pitch == pitch)
+                        .or_else(|| ns.events.iter().find(|ev| ev.step == step))
+                        .map(|ev| ev.locks.iter().map(|&(t, _)| t).collect()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let actions = targets
+                .into_iter()
+                .map(|target| Action::SetNoteParamLock {
+                    node,
+                    step,
+                    pitch: Some(pitch),
+                    target,
+                    norm: None,
+                })
+                .collect();
+            let out = app.run_or_banner(Action::Transaction { actions });
+            if let Some(rad) = menus::build_note_locks_radial(
+                app.doc.project(),
+                node,
+                step,
+                pitch,
+                app.nav.last_sculpted_param,
+                anchor,
+            ) {
+                app.modals.open_radial(rad);
+            }
+            out
         }
         RadialEffect::GroupToggleFold(gid) => {
             let was_folded = app.doc.project().graph.group(gid).is_some_and(|g| g.folded);

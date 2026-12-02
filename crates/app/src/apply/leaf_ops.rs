@@ -12,7 +12,7 @@ use cadence_core::dsp::slice::{
 };
 use cadence_core::graph::{
     CombineMode, InPort, MacroSpec, NodeBody, NodeId, OutPort, ParamSpec, ParamTarget, Project,
-    WireCurve, WirePayload,
+    ScoreEdge, ScoreTransition, SectionDelta, WireCurve, WireId, WirePayload,
 };
 use cadence_core::sampler::{normalize_slices, SampleData, SampleSlice, PEAK_BINS};
 use std::sync::Arc;
@@ -25,9 +25,15 @@ pub fn apply_leaf_or_live(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::AttachModulator { .. }
         | Action::SetNote { .. }
         | Action::DeleteNote { .. }
+        | Action::SetNotePitch { .. }
+        | Action::SetNoteParamLock { .. }
+        | Action::SetEuclidPitch { .. }
         | Action::SetCurvePoint { .. }
         | Action::DeleteCurvePoint { .. }
         | Action::SetSectionBase { .. }
+        | Action::SetSectionKey { .. }
+        | Action::SetSectionMeter { .. }
+        | Action::SetSectionLoop { .. }
         | Action::SetSectionDelta { .. }
         | Action::LoadSample { .. }
         | Action::SetSamplerRegion { .. }
@@ -54,7 +60,15 @@ pub fn resolve_param_spec(project: &Project, target: ParamTarget) -> Result<&'st
 
 pub(crate) fn read_target_norm_in_project(p: &Project, target: ParamTarget) -> Option<f32> {
     match target {
-        ParamTarget::Node { node, param } => p.graph.node(node)?.body.read_param_norm(param),
+        ParamTarget::Node { node, param } => {
+            let n = p.graph.node(node)?;
+            if let NodeBody::Section(sec) = &n.body {
+                if let Ok(resolved) = p.resolve_section(node) {
+                    return sec.read_resolved_param_norm(param, &resolved);
+                }
+            }
+            n.body.read_param_norm(param)
+        }
         ParamTarget::Wire { wire, param } => p.graph.wire(wire)?.read_param_norm(param),
     }
 }
@@ -130,9 +144,30 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
         }
         Action::ResetParam { target } => {
             let spec = resolve_param_spec(app.doc.project(), target)?;
-            let changed = app.doc.commit_param_fast("Reset Parameter", None, |p| {
-                write_target_if_changed(p, target, spec.default_norm)
-            })?;
+            let is_section_opt = matches!(
+                target,
+                ParamTarget::Node { node, param }
+                    if matches!(app.doc.project().graph.node(node).map(|n| &n.body), Some(NodeBody::Section(_)))
+                        && matches!(param.0, 1 | 2)
+            );
+            let changed = if is_section_opt {
+                let ParamTarget::Node { node, param } = target else {
+                    unreachable!()
+                };
+                app.doc
+                    .commit_param_fast("Inherit Section Parameter", None, |p| {
+                        let Some(NodeBody::Section(sec)) =
+                            p.graph.node_mut(node).map(|n| &mut n.body)
+                        else {
+                            bail!("Node {node} is not a Section");
+                        };
+                        Ok(sec.clear_param_override(param))
+                    })?
+            } else {
+                app.doc.commit_param_fast("Reset Parameter", None, |p| {
+                    write_target_if_changed(p, target, spec.default_norm)
+                })?
+            };
             if changed {
                 let effective = read_target_norm_in_project(app.doc.project(), target)
                     .unwrap_or(spec.default_norm);
@@ -249,6 +284,75 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 Ok(())
             })?;
         }
+        Action::SetNotePitch {
+            node,
+            step,
+            old_pitch,
+            pitch,
+        } => {
+            pitch.validate()?;
+            app.doc.commit("Set Note Pitch", None, |p, _| {
+                let Some(NodeBody::Notes(ns)) = p.graph.node_mut(node).map(|n| &mut n.body) else {
+                    bail!("Node {node} is not a Notes generator");
+                };
+                let ev = ns
+                    .events
+                    .iter_mut()
+                    .find(|ev| ev.step == step && old_pitch.is_none_or(|op| ev.pitch == op))
+                    .with_context(|| format!("No matching note at step {step}"))?;
+                ev.pitch = pitch;
+                Ok(())
+            })?;
+        }
+        Action::SetNoteParamLock {
+            node,
+            step,
+            pitch,
+            target,
+            norm,
+        } => {
+            if let Some(n) = norm {
+                ensure!(
+                    n.is_finite() && (0.0..=1.0).contains(&n),
+                    "ParamLock norm must be within 0.0..=1.0"
+                );
+                let spec = resolve_param_spec(app.doc.project(), target)?;
+                ensure!(
+                    spec.is_modulatable(),
+                    "Parameter '{}' is Structural and cannot be locked per note",
+                    spec.name
+                );
+            }
+            let coalesce = CoalesceKey::Note { node, step };
+            app.doc
+                .commit("Set Note Param Lock", Some(coalesce), |p, _| {
+                    let Some(NodeBody::Notes(ns)) = p.graph.node_mut(node).map(|n| &mut n.body)
+                    else {
+                        bail!("Node {node} is not a Notes generator");
+                    };
+                    let ev = ns
+                        .events
+                        .iter_mut()
+                        .find(|ev| ev.step == step && pitch.is_none_or(|pt| ev.pitch == pt))
+                        .with_context(|| format!("No matching note at step {step}"))?;
+                    ev.locks.retain(|&(t, _)| t != target);
+                    if let Some(n) = norm {
+                        ev.locks.push((target, n.clamp(0.0, 1.0)));
+                    }
+                    Ok(())
+                })?;
+        }
+        Action::SetEuclidPitch { node, pitch } => {
+            pitch.validate()?;
+            app.doc.commit("Set Euclidean Pitch", None, |p, _| {
+                let Some(NodeBody::Euclidean(eu)) = p.graph.node_mut(node).map(|n| &mut n.body)
+                else {
+                    bail!("Node {node} is not a Euclidean generator");
+                };
+                eu.pitch = pitch;
+                Ok(())
+            })?;
+        }
         Action::SetCurvePoint { node, point } => {
             app.doc.commit("Set Curve Point", None, |p, _| {
                 let Some(NodeBody::Curve(c)) = p.graph.node_mut(node).map(|n| &mut n.body) else {
@@ -290,6 +394,95 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 Ok(())
             })?;
         }
+        Action::SetSectionKey { section, scale } => {
+            if let Some(sc) = &scale {
+                sc.validate()?;
+            }
+            app.doc.commit("Set Section Key", None, |p, _| {
+                let Some(NodeBody::Section(sec)) = p.graph.node_mut(section).map(|n| &mut n.body)
+                else {
+                    bail!("Node {section} is not a Section");
+                };
+                sec.scale = scale;
+                Ok(())
+            })?;
+        }
+        Action::SetSectionMeter {
+            section,
+            time_signature,
+        } => {
+            if let Some(ts) = time_signature {
+                ts.validate()?;
+            }
+            app.doc.commit("Set Section Meter", None, |p, _| {
+                let Some(NodeBody::Section(sec)) = p.graph.node_mut(section).map(|n| &mut n.body)
+                else {
+                    bail!("Node {section} is not a Section");
+                };
+                sec.time_signature = time_signature;
+                Ok(())
+            })?;
+        }
+        Action::SetSectionLoop { section, passes } => {
+            let created = app.doc.commit("Set Section Loop", None, |p, _| {
+                ensure!(
+                    matches!(
+                        p.graph.node(section).map(|n| &n.body),
+                        Some(NodeBody::Section(_))
+                    ),
+                    "Node {section} is not a Section"
+                );
+                let existing: Vec<WireId> = p
+                    .graph
+                    .wires()
+                    .iter()
+                    .filter_map(|(&wid, w)| {
+                        (w.from == (section, OutPort::Out)
+                            && w.to == (section, InPort::ScoreIn)
+                            && matches!(
+                                w.payload,
+                                WirePayload::Score(ScoreEdge {
+                                    transition: ScoreTransition::LoopBack { .. },
+                                    ..
+                                })
+                            ))
+                        .then_some(wid)
+                    })
+                    .collect();
+                if passes <= 1 {
+                    for wid in existing {
+                        p.graph.disconnect_wire(wid);
+                    }
+                    Ok(None)
+                } else {
+                    let repeats = passes.saturating_sub(1).clamp(1, 64);
+                    if let Some(&first_wid) = existing.first() {
+                        if let Some(w) = p.graph.wire_mut(first_wid) {
+                            let pickup = match w.payload {
+                                WirePayload::Score(e) => e.pickup_steps,
+                                _ => 0,
+                            };
+                            w.payload = WirePayload::Score(
+                                ScoreEdge::loop_back(repeats).with_pickup(pickup),
+                            );
+                            w.muted = false;
+                        }
+                        for &extra in existing.iter().skip(1) {
+                            p.graph.disconnect_wire(extra);
+                        }
+                        Ok(None)
+                    } else {
+                        let wid = p.graph.connect_wire(
+                            (section, OutPort::Out),
+                            (section, InPort::ScoreIn),
+                            WirePayload::Score(ScoreEdge::loop_back(repeats)),
+                        )?;
+                        Ok(Some(wid))
+                    }
+                }
+            })?;
+            out.created_wire = created;
+        }
         Action::SetSectionDelta {
             section,
             delta,
@@ -300,10 +493,33 @@ fn apply_param_and_leaf(app: &mut App, action: Action) -> Result<AppOutcome> {
                 else {
                     bail!("Node {section} is not a Section");
                 };
-                if remove {
-                    sec.deltas.retain(|d| *d != delta);
-                } else if !sec.deltas.contains(&delta) {
-                    sec.deltas.push(delta);
+                match delta {
+                    SectionDelta::Pin { target, norm } => {
+                        sec.deltas.retain(
+                            |d| !matches!(*d, SectionDelta::Pin { target: t, .. } if t == target),
+                        );
+                        if !remove {
+                            sec.deltas.push(SectionDelta::Pin {
+                                target,
+                                norm: norm.clamp(0.0, 1.0),
+                            });
+                        }
+                    }
+                    SectionDelta::MuteOverride { node, muted } => {
+                        sec.deltas.retain(|d| {
+                            !matches!(*d, SectionDelta::MuteOverride { node: n, .. } if n == node)
+                        });
+                        if !remove {
+                            sec.deltas.push(SectionDelta::MuteOverride { node, muted });
+                        }
+                    }
+                    other => {
+                        if remove {
+                            sec.deltas.retain(|d| *d != other);
+                        } else if !sec.deltas.contains(&other) {
+                            sec.deltas.push(other);
+                        }
+                    }
                 }
                 Ok(())
             })?;

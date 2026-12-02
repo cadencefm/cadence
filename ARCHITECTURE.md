@@ -51,7 +51,7 @@ Pure native GPU renderer (`winit` + `wgpu` + `glyphon` + WGSL SDF/scope/bloom sh
 - Shares `decks/cable_graph.rs` across the Signal Graph and Rack Patchbay, renders into one painter-ordered `DisplayList` with balanced clip stacks and zero hardcoded RGBA outside `theme.rs`, and provides `HeadlessGpu` (`headless.rs`) for automated Metal/Vulkan GPU regression tests.
 
 ### `src/` (`cadence`)
-Thin host binary owning CLI & `cadence ctl` parsing (`main.rs`), one authoritative `Outcome` dispatcher (`src/host/mod.rs`) shared across GUI, `--script`, `--stdio`, and `--ctl`, native OS dialogs, CPAL/midir host threads (`src/host/gui.rs`), `--render-kit`, `--import-rbs`, script runners, and the `--ctl` remote-control Unix socket (`src/host/ctl.rs`).
+Thin host binary owning CLI & `cadence ctl` parsing (`main.rs`), one authoritative `Outcome` dispatcher (`src/host/mod.rs`) shared across GUI, `--script`, `--stdio`, and `--ctl`, native OS dialogs, CPAL/midir host threads (`src/host/gui.rs`), `--render-kit`, `--import`, script runners, and the `--ctl` remote-control Unix socket (`src/host/ctl.rs`).
 
 ---
 

@@ -42,14 +42,134 @@ pub fn eval_cubic_bezier(
 }
 
 /// Sample a cubic Bezier curve into `BEZIER_STEPS + 1` `(x, y)` polyline vertices.
-fn sample_bezier_pts(w: &ScreenWire<'_>) -> Vec<(f32, f32)> {
+fn sample_bezier_pts(
+    p0: [f32; 2],
+    ctrl1: [f32; 2],
+    ctrl2: [f32; 2],
+    p3: [f32; 2],
+) -> Vec<(f32, f32)> {
     (0..=BEZIER_STEPS)
         .map(|i| {
             let t = i as f32 / BEZIER_STEPS as f32;
-            let [x, y] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, t);
+            let [x, y] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, t);
             (x, y)
         })
         .collect()
+}
+
+/// Resolved screen-space cubic Bezier curve endpoints, control points, and midpoint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedWireGeometry {
+    pub p0: [f32; 2],
+    pub ctrl1: [f32; 2],
+    pub ctrl2: [f32; 2],
+    pub p3: [f32; 2],
+    pub midpoint: [f32; 2],
+}
+
+/// Resolve screen-space Bezier geometry for wire `idx`:
+/// - Self-loops (`wire.from == wire.to`) render as a crisp corner arc off the top-right corner
+///   of the Hub card (avoiding crossing through the Hub card interior).
+/// - Bidirectional pairs (`A -> B` and `B -> A`, e.g. forward `Next` + backward `LoopBack`)
+///   and parallel same-endpoint Score arcs bow cleanly along opposite normals so they never collide.
+pub fn resolve_screen_wire_geometry(wires: &[ScreenWire<'_>], idx: usize) -> ResolvedWireGeometry {
+    let w = &wires[idx];
+    let v = w.view;
+    if v.from == v.to {
+        let dx = w.p3[0] - w.p0[0];
+        let dy = w.p3[1] - w.p0[1];
+        let span = (dx * dx + dy * dy).sqrt();
+        if span < 56.0 {
+            return ResolvedWireGeometry {
+                p0: w.p0,
+                ctrl1: w.ctrl1,
+                ctrl2: w.ctrl2,
+                p3: w.p3,
+                midpoint: w.midpoint,
+            };
+        }
+        let self_idx = wires[..idx]
+            .iter()
+            .filter(|prev| prev.view.from == prev.view.to && prev.view.from == v.from)
+            .count();
+        let spread = (self_idx as f32) * 10.0;
+        let hub_top = w.p0[1].min(w.p3[1]);
+        let hub_bot = w.p0[1].max(w.p3[1]);
+        let hub_h = (hub_bot - hub_top).max(48.0);
+        let hub_w = hub_h * (260.0 / 92.0);
+        let hub_cx = w.p3[0];
+        let hub_right = hub_cx + hub_w * 0.5;
+        let p0 = [hub_right - 22.0 - spread * 0.4, hub_top];
+        let p3 = [hub_right, hub_top + 22.0 + spread * 0.4];
+        let ctrl1 = [hub_right + 18.0 + spread, hub_top - 44.0 - spread];
+        let ctrl2 = [hub_right + 56.0 + spread, hub_top + 6.0 + spread];
+        let midpoint = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, 0.5);
+        return ResolvedWireGeometry {
+            p0,
+            ctrl1,
+            ctrl2,
+            p3,
+            midpoint,
+        };
+    }
+
+    let has_reverse = wires
+        .iter()
+        .enumerate()
+        .any(|(j, other)| j != idx && other.view.from == v.to && other.view.to == v.from);
+    let same_pair_total = wires
+        .iter()
+        .filter(|other| other.view.from == v.from && other.view.to == v.to)
+        .count();
+    let same_pair_rank = wires[..idx]
+        .iter()
+        .filter(|other| other.view.from == v.from && other.view.to == v.to)
+        .count();
+
+    let bow_px = if has_reverse {
+        let base = 28.0_f32;
+        base + (same_pair_rank as f32) * 18.0
+    } else if same_pair_total > 1 {
+        ((same_pair_rank as f32) - ((same_pair_total - 1) as f32) * 0.5) * 28.0
+    } else if is_score_loop_wire(v) {
+        22.0
+    } else {
+        0.0
+    };
+
+    if bow_px.abs() <= 1e-3 {
+        return ResolvedWireGeometry {
+            p0: w.p0,
+            ctrl1: w.ctrl1,
+            ctrl2: w.ctrl2,
+            p3: w.p3,
+            midpoint: w.midpoint,
+        };
+    }
+    let dx = w.p3[0] - w.p0[0];
+    let dy = w.p3[1] - w.p0[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1.0 {
+        return ResolvedWireGeometry {
+            p0: w.p0,
+            ctrl1: w.ctrl1,
+            ctrl2: w.ctrl2,
+            p3: w.p3,
+            midpoint: w.midpoint,
+        };
+    }
+    let nx = -dy / len;
+    let ny = dx / len;
+    let ctrl1 = [w.ctrl1[0] + nx * bow_px, w.ctrl1[1] + ny * bow_px];
+    let ctrl2 = [w.ctrl2[0] + nx * bow_px, w.ctrl2[1] + ny * bow_px];
+    let midpoint = eval_cubic_bezier(w.p0, ctrl1, ctrl2, w.p3, 0.5);
+    ResolvedWireGeometry {
+        p0: w.p0,
+        ctrl1,
+        ctrl2,
+        p3: w.p3,
+        midpoint,
+    }
 }
 
 /// Emit equal arc-length dashes along `pts` into `dl.polyline`.
@@ -131,12 +251,22 @@ fn is_dashed_wire(v: &SmartWireView) -> bool {
             )
         )
         || is_feedback_wire(v)
+        || is_score_loop_wire(v)
+}
+
+fn is_score_loop_wire(v: &SmartWireView) -> bool {
+    v.domain == SignalKind::Score
+        && (v.from == v.to
+            || v.modifier_pill
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Loop") || s.starts_with('×')))
 }
 
 fn is_feedback_wire(v: &SmartWireView) -> bool {
-    v.modifier_pill
-        .as_deref()
-        .is_some_and(|s| s.starts_with("Loop") || s.contains("z-1"))
+    v.domain != SignalKind::Score
+        && v.modifier_pill
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Loop") || s.contains("z-1"))
 }
 
 fn is_default_neutral_summary(summary: &str) -> bool {
@@ -209,7 +339,9 @@ pub fn draw_cluster_wire_strokes(
             theme.glow.scope * 0.14
         };
 
-        let pts = sample_bezier_pts(w);
+        let geom = resolve_screen_wire_geometry(wires, idx);
+        let (p0, ctrl1, ctrl2, p3) = (geom.p0, geom.ctrl1, geom.ctrl2, geom.p3);
+        let pts = sample_bezier_pts(p0, ctrl1, ctrl2, p3);
         if is_dashed_wire(v) {
             let (dash, gap) = if v.is_context_cord {
                 (5.5, 5.5)
@@ -226,8 +358,8 @@ pub fn draw_cluster_wire_strokes(
 
         // Directional chevron at t = 0.76 pointing from `p0` -> `p3` (skip heavy chevron on quiet context cords).
         if !v.is_context_cord || v.is_focused {
-            let [cx, cy] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.76);
-            let [px, py] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, 0.71);
+            let [cx, cy] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, 0.76);
+            let [px, py] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, 0.71);
             let dx = cx - px;
             let dy = cy - py;
             let dlen = (dx * dx + dy * dy).sqrt();
@@ -249,7 +381,7 @@ pub fn draw_cluster_wire_strokes(
 
         // Source & destination port terminal dots.
         let dot_r = if v.is_context_cord { 2.5 } else { 3.5 };
-        for &[tx, ty] in &[w.p0, w.p3] {
+        for &[tx, ty] in &[p0, p3] {
             dl.rounded_glow(
                 Rect::new(tx - dot_r, ty - dot_r, dot_r * 2.0, dot_r * 2.0),
                 col,
@@ -262,7 +394,7 @@ pub fn draw_cluster_wire_strokes(
         if transport_active && !v.muted && !v.is_context_cord && (v.pulse > 0.02 || v.is_focused) {
             let phase_seed = (idx as f32 * 0.23).fract();
             let t_pulse = (beat_phase + phase_seed).fract();
-            let [ox, oy] = eval_cubic_bezier(w.p0, w.ctrl1, w.ctrl2, w.p3, t_pulse);
+            let [ox, oy] = eval_cubic_bezier(p0, ctrl1, ctrl2, p3, t_pulse);
             let r = if v.is_focused { 4.5 } else { 3.8 };
             dl.rounded_glow(
                 Rect::new(ox - r, oy - r, r * 2.0, r * 2.0),
@@ -285,8 +417,9 @@ pub fn draw_cluster_wire_pills(
     let pill_h = 20.0;
     let mut placed: Vec<Rect> = Vec::with_capacity(wires.len());
 
-    for w in wires {
+    for (idx, w) in wires.iter().enumerate() {
         let v = w.view;
+        let resolved_mid = resolve_screen_wire_geometry(wires, idx).midpoint;
         let mut parts: Vec<String> = Vec::new();
         if let Some(ctag) = coercion_tag(v.coercion) {
             parts.push(ctag.to_string());
@@ -339,11 +472,11 @@ pub fn draw_cluster_wire_pills(
         }
 
         let pw = measure_pill_width(&label, style, theme).min(196.0);
-        let base_x = (w.midpoint[0] - pw * 0.5).clamp(
+        let base_x = (resolved_mid[0] - pw * 0.5).clamp(
             bounds.x + 6.0,
             (bounds.right() - pw - 6.0).max(bounds.x + 6.0),
         );
-        let base_y = (w.midpoint[1] - pill_h * 0.5).clamp(
+        let base_y = (resolved_mid[1] - pill_h * 0.5).clamp(
             bounds.y + 6.0,
             (bounds.bottom() - pill_h - 6.0).max(bounds.y + 6.0),
         );
@@ -386,5 +519,96 @@ pub fn draw_cluster_wire_pills(
         }
         placed.push(chosen);
         draw_pill(dl, chosen, &label, style, theme);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_app::view::AudioTelemetry;
+    use cadence_app::{App, KeySequence, KeyStep, MemoryHostIo};
+    use std::sync::Arc;
+
+    #[test]
+    fn self_loop_and_bidirectional_score_wires_separate_cleanly() {
+        let mut app = App::with_host_io(Arc::new(MemoryHostIo::new("/virtual")));
+        // Enable ×4 self-loop on start section via `e -> o -> k k k -> Esc`.
+        let seq = KeySequence::from_steps(
+            ["e", "o", "k", "k", "k", "Esc"]
+                .into_iter()
+                .map(KeyStep::stroke),
+        )
+        .unwrap();
+        app.handle_key_sequence(&seq);
+
+        let view = app.workspace_view(&AudioTelemetry::default());
+        let self_v = view
+            .cluster
+            .wires
+            .iter()
+            .find(|w| w.from == w.to)
+            .expect("self-loop SmartWireView present");
+        assert_eq!(self_v.modifier_pill.as_deref(), Some("×4"));
+
+        // Simulate build_screen_wires opposite-edge anchors (`p0` on hub bottom, `p3` on hub top).
+        let sw = ScreenWire {
+            view: self_v,
+            p0: [640.0, 406.0],
+            ctrl1: [640.0, 360.0],
+            ctrl2: [640.0, 360.0],
+            p3: [640.0, 314.0],
+            midpoint: [640.0, 360.0],
+        };
+        let geom = resolve_screen_wire_geometry(&[sw], 0);
+        assert!(
+            geom.midpoint[0] > 760.0 && geom.midpoint[1] < 320.0,
+            "self-loop corner arc must bow cleanly off top-right of Hub, got {geom:?}"
+        );
+
+        // Bidirectional pair (`A -> B` and `B -> A`) must bow to opposite sides of the corridor.
+        let mut fwd = self_v.clone();
+        let mut back = self_v.clone();
+        // Create a distinct second endpoint via `a -> l -> s` (Next Section).
+        let seq2 =
+            KeySequence::from_steps(["a", "l", "s"].into_iter().map(KeyStep::stroke)).unwrap();
+        app.handle_key_sequence(&seq2);
+        let view2 = app.workspace_view(&AudioTelemetry::default());
+        let next_v = view2
+            .cluster
+            .wires
+            .iter()
+            .find(|w| w.from != w.to)
+            .expect("Next Section wire present");
+        fwd.from = next_v.from;
+        fwd.to = next_v.to;
+        fwd.modifier_pill = Some("Next".into());
+        back.from = next_v.to;
+        back.to = next_v.from;
+        back.modifier_pill = Some("Loop ×2".into());
+
+        let pair = [
+            ScreenWire {
+                view: &fwd,
+                p0: [640.0, 406.0],
+                ctrl1: [640.0, 500.0],
+                ctrl2: [640.0, 500.0],
+                p3: [640.0, 594.0],
+                midpoint: [640.0, 500.0],
+            },
+            ScreenWire {
+                view: &back,
+                p0: [640.0, 594.0],
+                ctrl1: [640.0, 500.0],
+                ctrl2: [640.0, 500.0],
+                p3: [640.0, 406.0],
+                midpoint: [640.0, 500.0],
+            },
+        ];
+        let m0 = resolve_screen_wire_geometry(&pair, 0).midpoint;
+        let m1 = resolve_screen_wire_geometry(&pair, 1).midpoint;
+        assert!(
+            (m0[0] - m1[0]).abs() > 35.0,
+            "forward Next and backward LoopBack must separate cleanly, got m0={m0:?} m1={m1:?}"
+        );
     }
 }

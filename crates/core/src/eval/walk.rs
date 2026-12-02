@@ -53,6 +53,8 @@ pub struct SectionSpan {
     pub harmony_source: Option<NodeId>,
     /// Resolved section-scoped parameter `Pin`s (`base_section` `Δ` inheritance applied).
     pub pins: BTreeMap<ParamTarget, f32>,
+    /// Resolved section-scoped per-node mute overrides (`base_section` `Δ` inheritance applied).
+    pub mute_overrides: BTreeMap<NodeId, bool>,
     /// Incoming `Score` wire that transitioned into this span (`None` on initial entry).
     pub incoming_wire: Option<WireId>,
     /// Incoming transition rule (`None` on initial entry).
@@ -215,10 +217,21 @@ pub fn walk_score_with_live(
             bar_specs.push((resolved.time_signature, eff_bpm));
         }
 
-        let active_nodes = if sec_node.muted {
+        let active_nodes = if resolved
+            .mute_overrides
+            .get(&current_id)
+            .copied()
+            .unwrap_or(sec_node.muted)
+        {
             BTreeSet::new()
         } else {
-            resolved.active_nodes
+            let mut active = resolved.active_nodes;
+            for (&nid, &muted) in &resolved.mute_overrides {
+                if muted {
+                    active.remove(&nid);
+                }
+            }
+            active
         };
 
         spans.push(SectionSpan {
@@ -239,6 +252,7 @@ pub fn walk_score_with_live(
             active_nodes,
             harmony_source: resolved.harmony_source,
             pins: resolved.pins,
+            mute_overrides: resolved.mute_overrides,
             incoming_wire,
             transition_in: incoming_edge.map(|e| e.transition),
         });

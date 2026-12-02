@@ -133,6 +133,8 @@ pub struct EventEvalEnv<'a> {
     pub section_bound_nodes: Option<&'a BTreeSet<NodeId>>,
     /// Soloed `Events` nodes (`None` when no `Events` node has `solo == true`).
     pub solo_nodes: Option<&'a BTreeSet<NodeId>>,
+    /// Section-scoped per-node mute overrides (`SectionDelta::MuteOverride`).
+    pub mute_overrides: Option<&'a BTreeMap<NodeId, bool>>,
     /// Optional node whose `muted` flag is ignored (used when auditioning a muted generator directly).
     pub unmute_node: Option<NodeId>,
     /// Internal traversal flag tracking whether an enclosing `Transform` was explicitly activated.
@@ -165,7 +167,12 @@ impl<'a> EventEvalEnv<'a> {
 
     #[inline]
     pub fn is_node_muted(&self, node_id: NodeId, muted: bool) -> bool {
-        muted && self.unmute_node != Some(node_id)
+        if self.unmute_node == Some(node_id) {
+            return false;
+        }
+        self.mute_overrides
+            .and_then(|m| m.get(&node_id).copied())
+            .unwrap_or(muted)
     }
 }
 
@@ -738,10 +745,11 @@ fn eval_euclid_spec(
         } else {
             base_vel
         };
+        let pitch_spec = resolve_euclid_pitch(graph, node_id, spec, &cctx);
         out.push(EvalEvent {
             step_pos: pos,
             gate,
-            pitch: EvalPitch::from_spec(spec.pitch),
+            pitch: EvalPitch::from_spec(pitch_spec),
             velocity: vel,
             slide: false,
             locks: Vec::new(),
@@ -749,4 +757,44 @@ fn eval_euclid_spec(
         });
     }
     out
+}
+
+fn resolve_euclid_pitch(
+    graph: &ProjectGraph,
+    node_id: NodeId,
+    spec: &EuclidSpec,
+    cctx: &ControlEvalCtx<'_>,
+) -> PitchSpec {
+    use crate::graph::nodes::NodeSpec;
+    let mode_t = ParamTarget::node(node_id, EuclidSpec::PARAM_PITCH_MODE);
+    let val_t = ParamTarget::node(node_id, EuclidSpec::PARAM_PITCH_VALUE);
+    let has_override = |t: ParamTarget, pid: ParamId| -> bool {
+        cctx.pins.is_some_and(|m| m.contains_key(&t))
+            || cctx.live.is_some_and(|m| m.contains_key(&t))
+            || graph
+                .wires()
+                .values()
+                .any(|w| !w.muted && w.to == (node_id, InPort::Param(pid)))
+    };
+    let mode_mod = has_override(mode_t, EuclidSpec::PARAM_PITCH_MODE);
+    let val_mod = has_override(val_t, EuclidSpec::PARAM_PITCH_VALUE);
+    if !mode_mod && !val_mod {
+        return spec.pitch;
+    }
+    let mut temp = *spec;
+    if mode_mod {
+        if let Some(v) =
+            resolve_node_param_denorm(graph, node_id, EuclidSpec::PARAM_PITCH_MODE, cctx)
+        {
+            temp.write_denorm_param(EuclidSpec::PARAM_PITCH_MODE.0, v);
+        }
+    }
+    if val_mod {
+        if let Some(v) =
+            resolve_node_param_denorm(graph, node_id, EuclidSpec::PARAM_PITCH_VALUE, cctx)
+        {
+            temp.write_denorm_param(EuclidSpec::PARAM_PITCH_VALUE.0, v);
+        }
+    }
+    temp.pitch
 }

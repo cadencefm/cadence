@@ -420,11 +420,32 @@ fn resolve_target_norm_depth(
     if depth > MAX_CONTROL_DEPTH {
         return None;
     }
+    let pin = ctx.pins.and_then(|m| m.get(&target).copied());
+    let lv = ctx.live.and_then(|m| m.get(&target).copied());
     let (base, dest) = match target {
-        ParamTarget::Node { node, param } => (
-            graph.node(node)?.body.read_param_norm(param)?,
-            (node, InPort::Param(param)),
-        ),
+        ParamTarget::Node { node, param } => {
+            let n = graph.node(node)?;
+            let dest = (node, InPort::Param(param));
+            if let NodeBody::Section(sec) = &n.body {
+                if (param.0 == 1 && sec.bpm.is_none()) || (param.0 == 2 && sec.swing.is_none()) {
+                    let has_wire = graph.wires().values().any(|w| !w.muted && w.to == dest);
+                    if pin.is_none() && lv.is_none() && !has_wire {
+                        return None;
+                    }
+                    let spec = n.body.param_spec(param)?;
+                    let inherited_base = if param.0 == 1 {
+                        spec.normalize(ctx.bpm as f32)
+                    } else {
+                        spec.normalize(0.0)
+                    };
+                    (inherited_base, dest)
+                } else {
+                    (n.body.read_param_norm(param)?, dest)
+                }
+            } else {
+                (n.body.read_param_norm(param)?, dest)
+            }
+        }
         ParamTarget::Wire { wire, param } => {
             let w = graph.wire(wire)?;
             (
@@ -433,8 +454,6 @@ fn resolve_target_norm_depth(
             )
         }
     };
-    let pin = ctx.pins.and_then(|m| m.get(&target).copied());
-    let lv = ctx.live.and_then(|m| m.get(&target).copied());
 
     let mut incoming = Vec::new();
     for (&wid, wire) in graph.wires() {

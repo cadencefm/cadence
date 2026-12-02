@@ -57,7 +57,8 @@ impl ClusterSolver {
         };
 
         let mut sector_map: BTreeMap<ClusterEndpoint, CompassDir> = BTreeMap::new();
-        let mut edge_bundles: BTreeMap<ClusterEndpoint, (Vec<SmartWire>, bool)> = BTreeMap::new();
+        let mut edge_bundles: BTreeMap<(ClusterEndpoint, bool), Vec<SmartWire>> = BTreeMap::new();
+        let mut self_loops: Vec<SmartWire> = Vec::new();
         let mut context_cords: BTreeMap<ClusterEndpoint, (&'static str, SignalKind)> =
             BTreeMap::new();
 
@@ -115,21 +116,18 @@ impl ClusterSolver {
         }
 
         for wire in graph.wires().values() {
-            if wire.from.0 == center_id && wire.to.0 != center_id {
+            if wire.from.0 == center_id && wire.to.0 == center_id {
+                self_loops.push(*wire);
+            } else if wire.from.0 == center_id && wire.to.0 != center_id {
                 let ep = effective_cluster_node(graph, wire.to.0, Some(center_id));
                 let dir = classify_outgoing_wire(graph, center_id, wire);
                 assign(ep, dir);
-                let bundle = edge_bundles.entry(ep).or_insert_with(|| (Vec::new(), true));
-                bundle.0.push(*wire);
-                bundle.1 = true;
+                edge_bundles.entry((ep, true)).or_default().push(*wire);
             } else if wire.to.0 == center_id && wire.from.0 != center_id {
                 let ep = effective_cluster_node(graph, wire.from.0, Some(center_id));
                 let dir = classify_incoming_wire(graph, wire);
                 assign(ep, dir);
-                let bundle = edge_bundles
-                    .entry(ep)
-                    .or_insert_with(|| (Vec::new(), false));
-                bundle.0.push(*wire);
+                edge_bundles.entry((ep, false)).or_default().push(*wire);
             }
         }
 
@@ -173,6 +171,37 @@ impl ClusterSolver {
         let east = layout_vertical_col(graph, &e_eps, CompassDir::East, EAST_COL_X, active_section);
 
         let mut wires = Vec::new();
+        for (loop_idx, self_wire) in self_loops.iter().enumerate() {
+            let from_body = graph.node(self_wire.from.0).map(|n| &n.body);
+            let domain = from_body
+                .and_then(|b| out_port_signal(b, self_wire.from.1))
+                .unwrap_or(SignalKind::Score);
+            let spread = (loop_idx as f32) * 10.0;
+            let p0 = [hub_rect.right() - 22.0 - spread * 0.4, hub_rect.y];
+            let p3 = [hub_rect.right(), hub_rect.y + 22.0 + spread * 0.4];
+            let ctrl1 = [hub_rect.right() + 18.0 + spread, hub_rect.y - 44.0 - spread];
+            let ctrl2 = [hub_rect.right() + 56.0 + spread, hub_rect.y + 6.0 + spread];
+            let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
+            wires.push(SolvedWire {
+                wire_ids: vec![self_wire.id],
+                primary_wire: self_wire.id,
+                from: hub_ep,
+                to: hub_ep,
+                sector: CompassDir::South,
+                domain,
+                coercion: None,
+                p0,
+                ctrl1,
+                ctrl2,
+                p3,
+                midpoint,
+                corridor_px: 48.0,
+                summary: format_wire_summary(self_wire, 1),
+                muted: self_wire.muted,
+                is_context_cord: false,
+            });
+        }
+
         for (sector, cards) in [
             (CompassDir::North, &north),
             (CompassDir::West, &west),
@@ -183,8 +212,11 @@ impl ClusterSolver {
                 .iter()
                 .filter(|c| {
                     edge_bundles
-                        .get(&c.endpoint)
-                        .is_some_and(|(b, _)| !b.is_empty())
+                        .get(&(c.endpoint, true))
+                        .is_some_and(|b| !b.is_empty())
+                        || edge_bundles
+                            .get(&(c.endpoint, false))
+                            .is_some_and(|b| !b.is_empty())
                         || context_cords.contains_key(&c.endpoint)
                 })
                 .collect();
@@ -193,48 +225,85 @@ impl ClusterSolver {
                 let ep = card.endpoint;
                 let neighbor_rect = card.rect;
                 let hub_t = staggered_port_fraction(slot_idx, count);
-                let (hub_anchor, neighbor_anchor, corridor_px) =
-                    compute_corridor_anchors(hub_rect, neighbor_rect, sector, hub_t);
+                let out_bundle = edge_bundles.get(&(ep, true)).filter(|b| !b.is_empty());
+                let in_bundle = edge_bundles.get(&(ep, false)).filter(|b| !b.is_empty());
 
-                if let Some((bundle, hub_is_source)) =
-                    edge_bundles.get(&ep).filter(|(b, _)| !b.is_empty())
-                {
-                    let primary = bundle[0];
-                    let wire_ids: Vec<WireId> = bundle.iter().map(|w| w.id).collect();
-                    let from_body = graph.node(primary.from.0).map(|n| &n.body);
-                    let to_body = graph.node(primary.to.0).map(|n| &n.body);
-                    let domain = from_body
-                        .and_then(|b| out_port_signal(b, primary.from.1))
-                        .unwrap_or(SignalKind::Audio);
-                    let coercion = from_body
-                        .zip(to_body)
-                        .and_then(|(fb, tb)| coerce_port(fb, primary.from.1, tb, primary.to.1));
-                    let (p0, p3) = if *hub_is_source {
-                        (hub_anchor, neighbor_anchor)
-                    } else {
-                        (neighbor_anchor, hub_anchor)
-                    };
-                    let (ctrl1, ctrl2) = compute_bezier_controls(p0, p3, sector);
-                    let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
-                    wires.push(SolvedWire {
-                        wire_ids,
-                        primary_wire: primary.id,
-                        from: if *hub_is_source { hub_ep } else { ep },
-                        to: if *hub_is_source { ep } else { hub_ep },
-                        sector,
-                        domain,
-                        coercion,
-                        p0,
-                        ctrl1,
-                        ctrl2,
-                        p3,
-                        midpoint,
-                        corridor_px,
-                        summary: format_wire_summary(&primary, bundle.len()),
-                        muted: bundle.iter().all(|w| w.muted),
-                        is_context_cord: false,
-                    });
+                if out_bundle.is_some() || in_bundle.is_some() {
+                    let has_both = out_bundle.is_some() && in_bundle.is_some();
+                    for (hub_is_source, bundle_opt) in [(true, out_bundle), (false, in_bundle)] {
+                        let Some(bundle) = bundle_opt else {
+                            continue;
+                        };
+                        // Never bury a Score LoopBack wire under a forward Next wire in the same direction.
+                        let split_groups: Vec<Vec<SmartWire>> = if bundle
+                            .iter()
+                            .any(|w| matches!(w.payload, WirePayload::Score(_)))
+                            && bundle.len() > 1
+                        {
+                            bundle.iter().copied().map(|w| vec![w]).collect()
+                        } else {
+                            vec![bundle.clone()]
+                        };
+                        let sub_total = split_groups.len();
+                        for (sub_i, sub_bundle) in split_groups.into_iter().enumerate() {
+                            let primary = sub_bundle[0];
+                            let wire_ids: Vec<WireId> = sub_bundle.iter().map(|w| w.id).collect();
+                            let from_body = graph.node(primary.from.0).map(|n| &n.body);
+                            let to_body = graph.node(primary.to.0).map(|n| &n.body);
+                            let domain = from_body
+                                .and_then(|b| out_port_signal(b, primary.from.1))
+                                .unwrap_or(SignalKind::Audio);
+                            let coercion = from_body.zip(to_body).and_then(|(fb, tb)| {
+                                coerce_port(fb, primary.from.1, tb, primary.to.1)
+                            });
+                            let local_t = if has_both {
+                                let shift = if hub_is_source { -0.09 } else { 0.09 };
+                                (hub_t + shift).clamp(0.12, 0.88)
+                            } else if sub_total > 1 {
+                                let frac = (sub_i as f32 / (sub_total - 1) as f32) - 0.5;
+                                (hub_t + frac * 0.16).clamp(0.12, 0.88)
+                            } else {
+                                hub_t
+                            };
+                            let (hub_anchor, neighbor_anchor, corridor_px) =
+                                compute_corridor_anchors(hub_rect, neighbor_rect, sector, local_t);
+                            let (p0, p3) = if hub_is_source {
+                                (hub_anchor, neighbor_anchor)
+                            } else {
+                                (neighbor_anchor, hub_anchor)
+                            };
+                            let bow = if has_both {
+                                28.0
+                            } else if sub_total > 1 {
+                                ((sub_i as f32) - ((sub_total - 1) as f32) * 0.5) * 28.0
+                            } else {
+                                0.0
+                            };
+                            let (ctrl1, ctrl2) = compute_bezier_controls_bowed(p0, p3, sector, bow);
+                            let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
+                            wires.push(SolvedWire {
+                                wire_ids,
+                                primary_wire: primary.id,
+                                from: if hub_is_source { hub_ep } else { ep },
+                                to: if hub_is_source { ep } else { hub_ep },
+                                sector,
+                                domain,
+                                coercion,
+                                p0,
+                                ctrl1,
+                                ctrl2,
+                                p3,
+                                midpoint,
+                                corridor_px,
+                                summary: format_wire_summary(&primary, sub_bundle.len()),
+                                muted: sub_bundle.iter().all(|w| w.muted),
+                                is_context_cord: false,
+                            });
+                        }
+                    }
                 } else if let Some(&(ctx_label, ctx_domain)) = context_cords.get(&ep) {
+                    let (hub_anchor, neighbor_anchor, corridor_px) =
+                        compute_corridor_anchors(hub_rect, neighbor_rect, sector, hub_t);
                     let (p0, p3) = (neighbor_anchor, hub_anchor);
                     let (ctrl1, ctrl2) = compute_bezier_controls(p0, p3, sector);
                     let midpoint = cubic_midpoint(p0, ctrl1, ctrl2, p3);
@@ -649,7 +718,16 @@ fn compute_corridor_anchors(
 }
 
 fn compute_bezier_controls(p0: [f32; 2], p3: [f32; 2], sector: CompassDir) -> ([f32; 2], [f32; 2]) {
-    match sector {
+    compute_bezier_controls_bowed(p0, p3, sector, 0.0)
+}
+
+fn compute_bezier_controls_bowed(
+    p0: [f32; 2],
+    p3: [f32; 2],
+    sector: CompassDir,
+    bow_px: f32,
+) -> ([f32; 2], [f32; 2]) {
+    let (mut c1, mut c2) = match sector {
         CompassDir::West | CompassDir::East => {
             let mid_x = (p0[0] + p3[0]) * 0.5;
             ([mid_x, p0[1]], [mid_x, p3[1]])
@@ -658,7 +736,21 @@ fn compute_bezier_controls(p0: [f32; 2], p3: [f32; 2], sector: CompassDir) -> ([
             let mid_y = (p0[1] + p3[1]) * 0.5;
             ([p0[0], mid_y], [p3[0], mid_y])
         }
+    };
+    if bow_px.abs() > 1e-3 {
+        let dx = p3[0] - p0[0];
+        let dy = p3[1] - p0[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        if len > 1.0 {
+            let nx = -dy / len;
+            let ny = dx / len;
+            c1[0] += nx * bow_px;
+            c1[1] += ny * bow_px;
+            c2[0] += nx * bow_px;
+            c2[1] += ny * bow_px;
+        }
     }
+    (c1, c2)
 }
 
 fn format_wire_summary(wire: &SmartWire, bundle_len: usize) -> Option<String> {
@@ -706,7 +798,13 @@ fn format_wire_summary(wire: &SmartWire, bundle_len: usize) -> Option<String> {
         WirePayload::Score(edge) => match edge.transition {
             ScoreTransition::Next => "Next".into(),
             ScoreTransition::VoltaPass { pass } => format!("Pass {pass}"),
-            ScoreTransition::LoopBack { repeats } => format!("Loop ×{repeats}"),
+            ScoreTransition::LoopBack { repeats } => {
+                if wire.from.0 == wire.to.0 {
+                    format!("×{}", repeats.saturating_add(1))
+                } else {
+                    format!("Loop ×{repeats}")
+                }
+            }
         },
         WirePayload::Activate => "Activate".into(),
     };
