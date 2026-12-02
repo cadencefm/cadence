@@ -151,8 +151,9 @@ impl HeadlessGpu {
         self.readback_rgba8()
     }
 
-    /// Populate the reusable `DisplayList`, verify balanced `push_clip`/`pop_clip`, non-empty base
-    /// layer, and zero missing embedded-font glyphs, then render into RGBA8 `(width * height * 4)`.
+    /// Populate the reusable `DisplayList`, verify balanced scissor clips (`clip_depth() == 1`),
+    /// non-empty base layer, and zero missing embedded-font glyphs across all three layers, then
+    /// render into RGBA8 `(width * height * 4)`.
     pub fn render_rgba8(&mut self, view: &WorkspaceView, theme: &Theme) -> Result<Vec<u8>> {
         populate_display_list(
             &mut self.display_list,
@@ -163,8 +164,10 @@ impl HeadlessGpu {
             theme,
         );
         anyhow::ensure!(
-            self.display_list.current_clip() == self.display_list.viewport,
-            "unbalanced DisplayList push_clip/pop_clip stack"
+            self.display_list.clip_depth() == 1
+                && self.display_list.current_clip() == self.display_list.viewport,
+            "unbalanced DisplayList clip stack (depth={})",
+            self.display_list.clip_depth()
         );
         anyhow::ensure!(
             !self.display_list.base.quads.is_empty()
@@ -194,6 +197,11 @@ impl HeadlessGpu {
         dl: &DisplayList,
         theme: &Theme,
     ) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            dl.clip_depth() == 1 && dl.current_clip() == dl.viewport,
+            "unbalanced DisplayList clip stack (depth={})",
+            dl.clip_depth()
+        );
         self.renderer
             .render(&self.device, &self.queue, &self.target_view, dl, theme)?;
         self.readback_rgba8()
@@ -331,7 +339,13 @@ fn find_missing_glyph(
     dl: &DisplayList,
     theme: &Theme,
 ) -> Option<(char, String)> {
-    for run in dl.base.texts.iter().chain(dl.overlay.texts.iter()) {
+    for run in dl
+        .base
+        .texts
+        .iter()
+        .chain(dl.base_float.texts.iter())
+        .chain(dl.overlay.texts.iter())
+    {
         if let Some(ch) = renderer.first_missing_glyph(&run.text, run.bold, theme.font.family) {
             return Some((ch, run.text.clone()));
         }

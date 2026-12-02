@@ -235,6 +235,7 @@ struct LayerBuffers {
 #[derive(Clone, Copy)]
 enum TextLayerKind {
     Base,
+    BaseFloat,
     Overlay,
 }
 
@@ -249,6 +250,7 @@ pub struct GpuRenderer {
     main_pipelines: GeometryPipelines,
     emissive_pipelines: GeometryPipelines,
     base_buffers: LayerBuffers,
+    base_float_buffers: LayerBuffers,
     overlay_buffers: LayerBuffers,
     bloom_targets: Option<BloomTargets>,
     font_system: FontSystem,
@@ -256,6 +258,7 @@ pub struct GpuRenderer {
     viewport: Viewport,
     atlas: TextAtlas,
     text_renderer: TextRenderer,
+    base_float_text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
     text_cache: TextBufferCache,
     text_keys_scratch: Vec<TextStyleKey>,
@@ -546,6 +549,7 @@ impl GpuRenderer {
         });
 
         let base_buffers = LayerBuffers::new(device, "cadence.base", 4096, 16384);
+        let base_float_buffers = LayerBuffers::new(device, "cadence.base_float", 512, 2048);
         let overlay_buffers = LayerBuffers::new(device, "cadence.overlay", 512, 2048);
 
         let bloom = BloomLayouts {
@@ -564,6 +568,8 @@ impl GpuRenderer {
         let mut atlas = TextAtlas::new(device, queue, &cache, surface_format);
         let text_renderer =
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        let base_float_text_renderer =
+            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
         let overlay_text_renderer =
             TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
 
@@ -578,6 +584,7 @@ impl GpuRenderer {
             main_pipelines,
             emissive_pipelines,
             base_buffers,
+            base_float_buffers,
             overlay_buffers,
             bloom_targets: None,
             font_system,
@@ -585,6 +592,7 @@ impl GpuRenderer {
             viewport,
             atlas,
             text_renderer,
+            base_float_text_renderer,
             overlay_text_renderer,
             text_cache: TextBufferCache::new(),
             text_keys_scratch: Vec::with_capacity(512),
@@ -628,7 +636,10 @@ impl GpuRenderer {
         if theme.glow.bloom_strength <= 0.0 {
             self.bloom_targets = None;
         }
-        let bloom_active = list.base.emissive_count > 0 && theme.glow.bloom_strength > 0.0;
+        let base_bloom_active = list.base.emissive_count > 0 && theme.glow.bloom_strength > 0.0;
+        let float_bloom_active =
+            list.base_float.emissive_count > 0 && theme.glow.bloom_strength > 0.0;
+        let bloom_active = base_bloom_active || float_bloom_active;
         if bloom_active {
             let bloom_w = (self.width / 2).max(1);
             let bloom_h = (self.height / 2).max(1);
@@ -661,14 +672,19 @@ impl GpuRenderer {
             queue.write_buffer(&self.bloom.composite_buf, 0, bytemuck::bytes_of(&composite));
         }
 
-        // 2. Upload base + overlay geometry buffers (growing dynamically if needed).
+        // 2. Upload base, base_float, and overlay geometry buffers (growing dynamically if needed).
         self.base_buffers.upload(device, queue, &list.base);
+        let has_base_float = !list.base_float.is_empty();
+        if has_base_float {
+            self.base_float_buffers
+                .upload(device, queue, &list.base_float);
+        }
         let has_overlay = !list.overlay.is_empty();
         if has_overlay {
             self.overlay_buffers.upload(device, queue, &list.overlay);
         }
 
-        // 3. Prepare cached glyphon text buffers for both base and overlay layers.
+        // 3. Prepare cached glyphon text buffers for all active layers.
         self.text_cache.begin_frame();
         self.viewport.update(
             queue,
@@ -678,6 +694,9 @@ impl GpuRenderer {
             },
         );
         self.prepare_text_layer(device, queue, list, TextLayerKind::Base, theme)?;
+        if has_base_float {
+            self.prepare_text_layer(device, queue, list, TextLayerKind::BaseFloat, theme)?;
+        }
         if has_overlay {
             self.prepare_text_layer(device, queue, list, TextLayerKind::Overlay, theme)?;
         }
@@ -686,24 +705,26 @@ impl GpuRenderer {
             label: Some("cadence.frame_encoder"),
         });
 
-        // Optional bloom pre-passes (half-res emissive + H/V separable blur) run BEFORE opening
-        // `target_view` so the swapchain surface only ever executes a single LoadOp::Clear pass.
-        let active_bloom = if bloom_active {
-            self.bloom_targets.as_ref()
-        } else {
-            None
-        };
-        if let Some(bloom) = active_bloom {
-            // Pass 1: Half-res selective emissive geometry in exact painter's order (bloom_b).
+        let bloom_targets = self.bloom_targets.as_ref();
+
+        // Optional base bloom pre-passes run BEFORE opening `target_view`.
+        if base_bloom_active {
+            if let Some(bloom) = bloom_targets {
+                self.encode_bloom_passes(&mut encoder, bloom, &self.base_buffers, &list.base);
+            }
+        }
+
+        if float_bloom_active {
+            // Pass A: Base geometry -> base bloom -> base text.
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("cadence.pass_emissive"),
+                    label: Some("cadence.pass_base"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &bloom.bloom_b_view,
+                        view: target_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            load: wgpu::LoadOp::Clear(theme.surface.canvas.to_wgpu_clear()),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -715,23 +736,44 @@ impl GpuRenderer {
                 self.base_buffers.draw(
                     &mut pass,
                     &list.base,
-                    &self.emissive_pipelines,
+                    &self.main_pipelines,
                     &self.globals_bg,
                     (self.width, self.height),
-                    (bloom.width, bloom.height),
+                    (self.width, self.height),
+                );
+                pass.set_scissor_rect(0, 0, self.width, self.height);
+                if base_bloom_active {
+                    if let Some(bloom) = bloom_targets {
+                        pass.set_pipeline(&self.composite_pipeline);
+                        pass.set_bind_group(0, &bloom.composite_bg, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+                self.text_renderer
+                    .render(&self.atlas, &self.viewport, &mut pass)
+                    .context("Rendering base glyphon text")?;
+            }
+
+            // Half-res selective bloom for `base_float` reusing the same ping-pong targets.
+            if let Some(bloom) = bloom_targets {
+                self.encode_bloom_passes(
+                    &mut encoder,
+                    bloom,
+                    &self.base_float_buffers,
+                    &list.base_float,
                 );
             }
 
-            // Pass 2a: Half-res horizontal phosphor blur (bloom_b -> bloom_a).
+            // Pass B: BaseFloat geometry -> base_float bloom -> base_float text -> bloom-free Overlay.
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("cadence.pass_bloom_h"),
+                    label: Some("cadence.pass_float_and_overlay"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &bloom.bloom_a_view,
+                        view: target_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -740,37 +782,41 @@ impl GpuRenderer {
                     timestamp_writes: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &bloom.blur_h_bg, &[]);
-                pass.draw(0..3, 0..1);
-            }
+                self.base_float_buffers.draw(
+                    &mut pass,
+                    &list.base_float,
+                    &self.main_pipelines,
+                    &self.globals_bg,
+                    (self.width, self.height),
+                    (self.width, self.height),
+                );
+                pass.set_scissor_rect(0, 0, self.width, self.height);
+                if let Some(bloom) = bloom_targets {
+                    pass.set_pipeline(&self.composite_pipeline);
+                    pass.set_bind_group(0, &bloom.composite_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                self.base_float_text_renderer
+                    .render(&self.atlas, &self.viewport, &mut pass)
+                    .context("Rendering base_float glyphon text")?;
 
-            // Pass 2b: Half-res vertical phosphor blur (bloom_a -> bloom_b).
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("cadence.pass_bloom_v"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &bloom.bloom_b_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.blur_pipeline);
-                pass.set_bind_group(0, &bloom.blur_v_bg, &[]);
-                pass.draw(0..3, 0..1);
+                if has_overlay {
+                    self.overlay_buffers.draw(
+                        &mut pass,
+                        &list.overlay,
+                        &self.main_pipelines,
+                        &self.globals_bg,
+                        (self.width, self.height),
+                        (self.width, self.height),
+                    );
+                    pass.set_scissor_rect(0, 0, self.width, self.height);
+                    self.overlay_text_renderer
+                        .render(&self.atlas, &self.viewport, &mut pass)
+                        .context("Rendering overlay glyphon text")?;
+                }
             }
-        }
-
-        // Single swapchain pass: base geometry -> additive bloom -> base text -> modal overlay.
-        {
+        } else {
+            // Single swapchain pass: base -> base bloom -> base text -> base_float -> bloom-free overlay.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cadence.pass_frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -797,17 +843,35 @@ impl GpuRenderer {
             );
             pass.set_scissor_rect(0, 0, self.width, self.height);
 
-            if let Some(bloom) = active_bloom {
-                pass.set_pipeline(&self.composite_pipeline);
-                pass.set_bind_group(0, &bloom.composite_bg, &[]);
-                pass.draw(0..3, 0..1);
+            if base_bloom_active {
+                if let Some(bloom) = bloom_targets {
+                    pass.set_pipeline(&self.composite_pipeline);
+                    pass.set_bind_group(0, &bloom.composite_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
 
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .context("Rendering base glyphon text")?;
 
-            // Modal overlays render strictly on top of base decks, bloom, and base text.
+            // Floating workspace pills / flash tags / cable badges render strictly above base text.
+            if has_base_float {
+                self.base_float_buffers.draw(
+                    &mut pass,
+                    &list.base_float,
+                    &self.main_pipelines,
+                    &self.globals_bg,
+                    (self.width, self.height),
+                    (self.width, self.height),
+                );
+                pass.set_scissor_rect(0, 0, self.width, self.height);
+                self.base_float_text_renderer
+                    .render(&self.atlas, &self.viewport, &mut pass)
+                    .context("Rendering base_float glyphon text")?;
+            }
+
+            // Modal overlays render strictly on top of base and base_float, crisp and bloom-free.
             if has_overlay {
                 self.overlay_buffers.draw(
                     &mut pass,
@@ -830,6 +894,88 @@ impl GpuRenderer {
         Ok(())
     }
 
+    fn encode_bloom_passes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        bloom: &BloomTargets,
+        buffers: &LayerBuffers,
+        layer: &crate::display::DisplayLayer,
+    ) {
+        // Pass 1: Half-res selective emissive geometry in exact painter's order (bloom_b).
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadence.pass_emissive"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &bloom.bloom_b_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            buffers.draw(
+                &mut pass,
+                layer,
+                &self.emissive_pipelines,
+                &self.globals_bg,
+                (self.width, self.height),
+                (bloom.width, bloom.height),
+            );
+        }
+
+        // Pass 2a: Half-res horizontal phosphor blur (bloom_b -> bloom_a).
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadence.pass_bloom_h"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &bloom.bloom_a_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.blur_pipeline);
+            pass.set_bind_group(0, &bloom.blur_h_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 2b: Half-res vertical phosphor blur (bloom_a -> bloom_b).
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadence.pass_bloom_v"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &bloom.bloom_b_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.blur_pipeline);
+            pass.set_bind_group(0, &bloom.blur_v_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     fn prepare_text_layer(
         &mut self,
         device: &wgpu::Device,
@@ -840,6 +986,10 @@ impl GpuRenderer {
     ) -> Result<()> {
         let (texts, renderer) = match kind {
             TextLayerKind::Base => (&list.base.texts[..], &mut self.text_renderer),
+            TextLayerKind::BaseFloat => (
+                &list.base_float.texts[..],
+                &mut self.base_float_text_renderer,
+            ),
             TextLayerKind::Overlay => (&list.overlay.texts[..], &mut self.overlay_text_renderer),
         };
         let scale = list.scale;

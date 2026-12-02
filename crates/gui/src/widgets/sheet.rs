@@ -5,9 +5,10 @@ use super::sheet_preview::draw_sheet_preview;
 use crate::display::{centered_window_start, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use crate::widgets::primitives::{
-    draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
-    truncate_mono_path, CardFrameSpec, NormGaugeSpec, PillStyle,
+    draw_card_frame, draw_mono_text, draw_pill, draw_safe_tag, measure_pill_width, CardFrameSpec,
+    PillStyle,
 };
+use crate::widgets::studio::{ControlRow, ControlRowKind};
 use cadence_app::view::{FilterItemView, FormControlView, FormRowView, SheetBodyView, SheetView};
 
 /// Render the centered Dual-Pane `SheetView` modal over a dimmed full-viewport scrim.
@@ -15,101 +16,99 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
     if viewport.is_empty() {
         return;
     }
-    dl.push_clip(viewport);
-    dl.fill(viewport, theme.surface.overlay_scrim);
+    dl.with_clip(viewport, |dl| {
+        dl.fill(viewport, theme.scrim(1.0));
 
-    let max_w = (viewport.w - 32.0).max(320.0);
-    let max_h = (viewport.h - 32.0).max(240.0);
-    let sw = (viewport.w * 0.70).clamp(680.0_f32.min(max_w), 980.0_f32.min(max_w));
-    let sh = (viewport.h * 0.68).clamp(430.0_f32.min(max_h), 620.0_f32.min(max_h));
-    let modal = Rect::new(
-        viewport.x + (viewport.w - sw) * 0.5,
-        viewport.y + (viewport.h - sh) * 0.5,
-        sw,
-        sh,
-    );
+        let max_w = (viewport.w - 32.0).max(320.0);
+        let max_h = (viewport.h - 32.0).max(240.0);
+        let sw = (viewport.w * 0.70).clamp(680.0_f32.min(max_w), 980.0_f32.min(max_w));
+        let sh = (viewport.h * 0.68).clamp(430.0_f32.min(max_h), 620.0_f32.min(max_h));
+        let modal = Rect::new(
+            viewport.x + (viewport.w - sw) * 0.5,
+            viewport.y + (viewport.h - sh) * 0.5,
+            sw,
+            sh,
+        );
 
-    draw_card_frame(
-        dl,
-        modal,
-        CardFrameSpec {
-            fill_top: theme.surface.overlay,
-            fill_bottom: theme.surface.elevated,
-            border: theme.border.focused,
-            border_width: 1.5,
-            radius: theme.radii.panel + 2.0,
-            emissive: theme.glow.focus_border * 0.9,
-            left_rail: None,
-            top_rail: Some(theme.accent.focus),
-        },
-        theme,
-    );
-
-    let (header_rect, content_rect) = modal.split_top(46.0);
-    draw_sheet_header(dl, header_rect, sheet, theme);
-    dl.fill(
-        Rect::new(
-            modal.x + 1.0,
-            header_rect.bottom() - 1.0,
-            modal.w - 2.0,
-            1.0,
-        ),
-        theme.border.hairline,
-    );
-
-    let left_w = (content_rect.w * 0.55).round();
-    let (left_pane, right_pane) = content_rect.split_left(left_w);
-    dl.fill(
-        Rect::new(
-            right_pane.x,
-            right_pane.y + 6.0,
-            1.0,
-            (right_pane.h - 12.0).max(0.0),
-        ),
-        theme.border.hairline,
-    );
-
-    dl.push_clip(left_pane.inset(12.0, 10.0));
-    match &sheet.body {
-        SheetBodyView::TaggedForm {
-            rows,
-            focused_row,
-            inline_edit,
-        } => draw_tagged_form(
+        draw_card_frame(
             dl,
-            left_pane.inset(12.0, 10.0),
-            rows,
-            *focused_row,
-            inline_edit.as_deref(),
+            modal,
+            CardFrameSpec {
+                fill_top: theme.surface.overlay,
+                fill_bottom: theme.surface.elevated,
+                border: theme.focus_ring(theme.border.focused),
+                border_width: 1.5,
+                radius: theme.radii.panel + 2.0,
+                emissive: theme.glow.focus_border * 0.9,
+                left_rail: None,
+                top_rail: Some(theme.accent.focus),
+            },
             theme,
-        ),
-        SheetBodyView::FilterList {
-            query,
-            scope_tabs,
-            active_scope,
-            items,
-            selected,
-            auto_audition,
-        } => draw_filter_list(
-            dl,
-            left_pane.inset(12.0, 10.0),
-            query,
-            scope_tabs,
-            *active_scope,
-            items,
-            *selected,
-            *auto_audition,
-            theme,
-        ),
-    }
-    dl.pop_clip();
+        );
 
-    let preview_inner = right_pane.inset(14.0, 12.0);
-    dl.push_clip(preview_inner);
-    draw_sheet_preview(dl, preview_inner, &sheet.preview, theme);
-    dl.pop_clip();
+        let (header_rect, content_rect) = modal.split_top(46.0);
+        draw_sheet_header(dl, header_rect, sheet, theme);
+        dl.fill(
+            Rect::new(
+                modal.x + 1.0,
+                header_rect.bottom() - 1.0,
+                modal.w - 2.0,
+                1.0,
+            ),
+            theme.border.hairline,
+        );
 
-    dl.pop_clip();
+        let left_w = (content_rect.w * 0.55).round();
+        let (left_pane, right_pane) = content_rect.split_left(left_w);
+        dl.fill(
+            Rect::new(
+                right_pane.x,
+                right_pane.y + 6.0,
+                1.0,
+                (right_pane.h - 12.0).max(0.0),
+            ),
+            theme.border.hairline,
+        );
+
+        let left_inner = left_pane.inset(12.0, 10.0);
+        dl.with_clip(left_inner, |dl| match &sheet.body {
+            SheetBodyView::TaggedForm {
+                rows,
+                focused_row,
+                inline_edit,
+            } => draw_tagged_form(
+                dl,
+                left_inner,
+                rows,
+                *focused_row,
+                inline_edit.as_deref(),
+                theme,
+            ),
+            SheetBodyView::FilterList {
+                query,
+                scope_tabs,
+                active_scope,
+                items,
+                selected,
+                auto_audition,
+            } => draw_filter_list(
+                dl,
+                left_inner,
+                query,
+                scope_tabs,
+                *active_scope,
+                items,
+                *selected,
+                *auto_audition,
+                theme,
+            ),
+        });
+
+        let preview_inner = right_pane.inset(14.0, 12.0);
+        dl.with_clip(preview_inner, |dl| {
+            draw_sheet_preview(dl, preview_inner, &sheet.preview, theme);
+        });
+    });
 }
 
 fn draw_sheet_header(dl: &mut DisplayList, rect: Rect, sheet: &SheetView, theme: &Theme) {
@@ -187,189 +186,52 @@ fn draw_tagged_form(
     for (vis_idx, row) in rows.iter().skip(start).take(visible).enumerate() {
         let ry = rect.y + vis_idx as f32 * (row_h + gap);
         let r_rect = Rect::new(rect.x, ry, rect.w, row_h);
-        if row.focused {
-            dl.panel(
-                r_rect,
-                theme.surface.selection,
-                theme.accent.edit,
-                theme.radii.pill,
-                1.25,
-                theme.glow.edit_border * 0.4,
-            );
-        } else {
-            dl.rounded(
-                r_rect,
-                theme.surface.active_row.with_alpha(0.55),
-                theme.radii.pill,
-            );
-        }
-
         let tag_s = row.tag.as_char().to_string();
-        let tag_w = draw_safe_tag(
-            dl,
-            r_rect.x + 8.0,
-            r_rect.y + 8.0,
-            20.0,
-            &tag_s,
-            row.focused,
-            if row.focused {
-                theme.accent.edit
+        let kind = if row.focused {
+            if let Some(edit_buf) = inline_edit {
+                ControlRowKind::InlineEdit { buffer: edit_buf }
             } else {
-                theme.accent.focus
-            },
-            theme,
-        );
-
-        let lx = r_rect.x + 8.0 + tag_w + 8.0;
-        let label_w = (r_rect.w * 0.26).clamp(84.0, 124.0);
-        draw_mono_text(
-            dl,
-            Rect::new(lx, r_rect.y, label_w, r_rect.h),
-            &row.label,
-            theme.font.body,
-            row.focused,
-            theme.text.primary,
-            TextAlign::Left,
-            theme,
-        );
-
-        let ctrl_x = lx + label_w + 8.0;
-        let ctrl_rect = Rect::new(
-            ctrl_x,
-            r_rect.y + 6.0,
-            (r_rect.right() - 8.0 - ctrl_x).max(24.0),
-            r_rect.h - 12.0,
-        );
-        draw_form_control(dl, ctrl_rect, row, inline_edit, theme);
+                form_control_to_row_kind(&row.control, &row.value_label)
+            }
+        } else {
+            form_control_to_row_kind(&row.control, &row.value_label)
+        };
+        ControlRow {
+            tag: Some(&tag_s),
+            label: &row.label,
+            value_label: &row.value_label,
+            selected: row.focused,
+            focused: row.focused,
+            accent: None,
+            kind,
+        }
+        .draw(dl, r_rect, theme);
     }
 }
 
-fn draw_form_control(
-    dl: &mut DisplayList,
-    rect: Rect,
-    row: &FormRowView,
-    inline_edit: Option<&str>,
-    theme: &Theme,
-) {
-    if row.focused {
-        if let Some(edit_buf) = inline_edit {
-            let txt = format!("= {edit_buf}▌");
-            draw_pill(
-                dl,
-                rect,
-                &txt,
-                PillStyle::badge(theme.accent.edit, theme),
-                theme,
-            );
-            return;
-        }
-    }
-
-    match &row.control {
-        FormControlView::Toggle(on) => {
-            let lbl = if *on { "ON" } else { "OFF" };
-            let st = if *on {
-                PillStyle::solid_accent(theme.accent.playhead, 0.25, theme)
-            } else {
-                PillStyle::subtle(theme)
-            };
-            let w = measure_pill_width(lbl, st, theme).max(52.0);
-            draw_pill(
-                dl,
-                Rect::new(rect.right() - w, rect.y, w, rect.h),
-                lbl,
-                st,
-                theme,
-            );
-        }
-        FormControlView::SegmentedChoice { options, selected } => {
-            if options.is_empty() {
-                return;
-            }
-            let max_vis = options.len().min(3);
-            let win_start = centered_window_start(*selected, options.len(), max_vis);
-            let gap = 4.0;
-            let seg_w =
-                ((rect.w - gap * (max_vis.saturating_sub(1) as f32)) / max_vis as f32).max(24.0);
-            for (i, opt) in options.iter().skip(win_start).take(max_vis).enumerate() {
-                let is_sel = win_start + i == *selected;
-                let st = if is_sel {
-                    PillStyle::badge(theme.accent.focus, theme)
-                } else {
-                    PillStyle::subtle(theme)
-                };
-                draw_pill(
-                    dl,
-                    Rect::new(rect.x + i as f32 * (seg_w + gap), rect.y, seg_w, rect.h),
-                    opt,
-                    st,
-                    theme,
-                );
-            }
-        }
-        FormControlView::ContinuousBar { norm, default_norm } => {
-            let val_w = 72.0_f32.min(rect.w * 0.42);
-            let bar_w = (rect.w - val_w - 8.0).max(24.0);
-            draw_norm_gauge(
-                dl,
-                Rect::new(rect.x, rect.y + (rect.h - 8.0) * 0.5, bar_w, 8.0),
-                NormGaugeSpec {
-                    base_norm: *norm,
-                    effective_norm: *norm,
-                    default_norm: Some(*default_norm),
-                    bipolar: (*default_norm - 0.5).abs() < 0.02,
-                    accent: if row.focused {
-                        theme.accent.edit
-                    } else {
-                        theme.accent.focus
-                    },
-                    emissive: 0.0,
-                },
-                theme,
-            );
-            draw_mono_text(
-                dl,
-                Rect::new(rect.right() - val_w, rect.y, val_w, rect.h),
-                &row.value_label,
-                theme.font.small,
-                true,
-                theme.text.primary,
-                TextAlign::Right,
-                theme,
-            );
-        }
-        FormControlView::PopupList { .. } => {
-            let lbl = format!("◂ {} ▸", row.value_label);
-            let st = if row.focused {
-                PillStyle::badge(theme.accent.edit, theme)
-            } else {
-                PillStyle::subtle(theme)
-            };
-            draw_pill(dl, rect, &lbl, st, theme);
-        }
-        FormControlView::TextPath { text, editing } => {
-            let shown = if *editing {
-                format!("{text}▌")
-            } else if text.is_empty() {
-                "(none)".into()
-            } else {
-                truncate_mono_path(text, rect.w - 14.0, theme.font.small, theme)
-            };
-            let st = if *editing {
-                PillStyle::badge(theme.accent.edit, theme)
-            } else {
-                PillStyle::subtle(theme)
-            };
-            draw_pill(dl, rect, &shown, st, theme);
-        }
-        FormControlView::Trigger { action_label } => {
-            let st = if row.focused {
-                PillStyle::solid_accent(theme.accent.edit, 0.35, theme)
-            } else {
-                PillStyle::badge(theme.accent.focus, theme)
-            };
-            draw_pill(dl, rect, action_label, st, theme);
-        }
+fn form_control_to_row_kind<'a>(
+    control: &'a FormControlView,
+    value_label: &'a str,
+) -> ControlRowKind<'a> {
+    match control {
+        FormControlView::Toggle(on) => ControlRowKind::Toggle { on: *on },
+        FormControlView::SegmentedChoice { options, selected } => ControlRowKind::Choice {
+            options,
+            selected: *selected,
+        },
+        FormControlView::ContinuousBar { norm, default_norm } => ControlRowKind::Bar {
+            base_norm: *norm,
+            effective_norm: *norm,
+            default_norm: Some(*default_norm),
+            bipolar: (*default_norm - 0.5).abs() < 0.02,
+            modulated: false,
+        },
+        FormControlView::PopupList { .. } => ControlRowKind::Popup { value: value_label },
+        FormControlView::TextPath { text, editing } => ControlRowKind::Text {
+            text,
+            editing: *editing,
+        },
+        FormControlView::Trigger { action_label } => ControlRowKind::Trigger { action_label },
     }
 }
 
@@ -504,21 +366,18 @@ fn draw_filter_list(
     for (vi, item) in items.iter().skip(start).take(vis).enumerate() {
         let ry = list_rect.y + vi as f32 * (row_h + gap);
         let r = Rect::new(list_rect.x, ry, list_rect.w, row_h);
+        let (row_bg, row_border, _) = theme.row_colors(item.selected, item.selected);
         if item.selected {
             dl.panel(
                 r,
-                theme.surface.selection,
-                theme.accent.edit,
+                row_bg,
+                row_border,
                 theme.radii.pill,
                 1.25,
                 theme.glow.edit_border * 0.4,
             );
         } else {
-            dl.rounded(
-                r,
-                theme.surface.active_row.with_alpha(0.55),
-                theme.radii.pill,
-            );
+            dl.rounded(r, row_bg, theme.radii.pill);
         }
 
         let mut right_x = r.right() - 8.0;

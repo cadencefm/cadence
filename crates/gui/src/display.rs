@@ -228,16 +228,29 @@ impl DisplayLayer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveLayer {
+    Base,
+    BaseFloat,
+    Overlay,
+}
+
 /// Ordered GPU display list built cleanly each frame in logical coordinates and
-/// scaled seamlessly to physical pixels at upload time. Split into `base` (decks
-/// & chrome) and `overlay` (modal popups rendered strictly on top of base text).
+/// scaled seamlessly to physical pixels at upload time. Split into three strict
+/// painter-ordered layers:
+/// 1. `base`: workspace background, grid, wires, cards, drawers, and base text (selective bloom)
+/// 2. `base_float`: floating workspace pills, flash tags, active cable badges, and port tooltips
+///    rendered strictly above base text (optional selective bloom)
+/// 3. `overlay`: modal scrims, Radial Halos, Sheets, and Confirm dialogs rendered strictly above
+///    `base_float`, crisp and bloom-free
 pub struct DisplayList {
     pub scale: f32,
     pub viewport: Rect,
     clip_stack: Vec<Rect>,
-    in_overlay: bool,
+    active_layer: ActiveLayer,
     polyline_scratch: Vec<(f32, f32)>,
     pub base: DisplayLayer,
+    pub base_float: DisplayLayer,
     pub overlay: DisplayLayer,
 }
 
@@ -248,7 +261,7 @@ impl DisplayList {
             scale: scale.max(1.0),
             viewport,
             clip_stack: vec![viewport],
-            in_overlay: false,
+            active_layer: ActiveLayer::Base,
             polyline_scratch: Vec::with_capacity(256),
             base: DisplayLayer {
                 quads: Vec::with_capacity(2048),
@@ -257,17 +270,19 @@ impl DisplayList {
                 texts: Vec::with_capacity(512),
                 emissive_count: 0,
             },
+            base_float: DisplayLayer::default(),
             overlay: DisplayLayer::default(),
         }
     }
 
     /// Clear all recorded commands, geometry, and text while preserving `Vec` capacities.
     pub fn clear(&mut self) {
-        self.in_overlay = false;
+        self.active_layer = ActiveLayer::Base;
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);
         self.polyline_scratch.clear();
         self.base.clear();
+        self.base_float.clear();
         self.overlay.clear();
     }
 
@@ -278,17 +293,51 @@ impl DisplayList {
         self.clear();
     }
 
+    /// Current scissor clip stack depth (`1` when only the root viewport clip is active).
+    #[inline]
+    pub fn clip_depth(&self) -> usize {
+        self.clip_stack.len()
+    }
+
+    /// Transition recording from `base` into the `base_float` layer (rendered strictly above base
+    /// text and below `overlay`). Panics if the scissor clip stack is unbalanced (`clip_depth() != 1`)
+    /// or if `overlay` has already begun.
+    pub fn begin_base_float(&mut self) {
+        assert_eq!(
+            self.clip_stack.len(),
+            1,
+            "DisplayList::begin_base_float requires clip_depth() == 1, got {}",
+            self.clip_stack.len()
+        );
+        assert_ne!(
+            self.active_layer,
+            ActiveLayer::Overlay,
+            "DisplayList::begin_base_float cannot be called after begin_overlay"
+        );
+        self.active_layer = ActiveLayer::BaseFloat;
+        self.clip_stack.clear();
+        self.clip_stack.push(self.viewport);
+    }
+
+    /// Transition recording into the bloom-free modal `overlay` layer (rendered strictly above
+    /// `base` and `base_float`). Panics if the scissor clip stack is unbalanced (`clip_depth() != 1`).
     pub fn begin_overlay(&mut self) {
-        self.in_overlay = true;
+        assert_eq!(
+            self.clip_stack.len(),
+            1,
+            "DisplayList::begin_overlay requires clip_depth() == 1, got {}",
+            self.clip_stack.len()
+        );
+        self.active_layer = ActiveLayer::Overlay;
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);
     }
 
     fn layer_mut(&mut self) -> &mut DisplayLayer {
-        if self.in_overlay {
-            &mut self.overlay
-        } else {
-            &mut self.base
+        match self.active_layer {
+            ActiveLayer::Base => &mut self.base,
+            ActiveLayer::BaseFloat => &mut self.base_float,
+            ActiveLayer::Overlay => &mut self.overlay,
         }
     }
 
@@ -296,15 +345,24 @@ impl DisplayList {
         *self.clip_stack.last().unwrap_or(&self.viewport)
     }
 
-    pub fn push_clip(&mut self, rect: Rect) {
+    fn push_clip(&mut self, rect: Rect) {
         let clipped = self.current_clip().intersect(rect);
         self.clip_stack.push(clipped);
     }
 
-    pub fn pop_clip(&mut self) {
+    fn pop_clip(&mut self) {
         if self.clip_stack.len() > 1 {
             self.clip_stack.pop();
         }
+    }
+
+    /// Execute `f` with `rect` intersected against the current scissor clip, guaranteeing
+    /// the clip is popped on return so scissor leaks are structurally impossible.
+    pub fn with_clip<R>(&mut self, rect: Rect, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.push_clip(rect);
+        let out = f(self);
+        self.pop_clip();
+        out
     }
 
     /// Draw a solid or gradient rounded rectangle with optional border, hatch pattern, and emissive glow.
@@ -436,7 +494,7 @@ impl DisplayList {
         emissive: f32,
         fill_to_y: Option<(f32, f32)>,
     ) {
-        if points.len() < 2 {
+        if points.len() < 2 || !width.is_finite() || width <= 0.0 {
             return;
         }
         let clip = self.current_clip();
@@ -446,9 +504,12 @@ impl DisplayList {
         let s = self.scale;
         let phys_clip = clip.scale(s);
 
-        // Filter consecutive near-duplicate points into reusable physical-pixel scratch buffer.
+        // Filter non-finite and consecutive near-duplicate points into reusable physical-pixel scratch buffer.
         self.polyline_scratch.clear();
         for &(x, y) in points {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
             let p = (x * s, y * s);
             if let Some(&(lx, ly)) = self.polyline_scratch.last() {
                 let dx = p.0 - lx;
@@ -464,17 +525,24 @@ impl DisplayList {
         }
 
         let pts = self.polyline_scratch.as_slice();
-        let layer = if self.in_overlay {
-            &mut self.overlay
-        } else {
-            &mut self.base
+        let layer = match self.active_layer {
+            ActiveLayer::Base => &mut self.base,
+            ActiveLayer::BaseFloat => &mut self.base_float,
+            ActiveLayer::Overlay => &mut self.overlay,
         };
         let start = layer.curve_vertices.len() as u32;
         let linear = color.to_linear();
+        let safe_emissive = if emissive.is_finite() {
+            emissive.max(0.0)
+        } else {
+            0.0
+        };
 
         // Optional translucent gradient fill under/to the baseline first.
-        if let Some((base_y, fill_alpha)) = fill_to_y {
-            let top_col = color.with_alpha(fill_alpha).to_linear();
+        if let Some((base_y, fill_alpha)) =
+            fill_to_y.filter(|(by, a)| by.is_finite() && a.is_finite())
+        {
+            let top_col = color.with_alpha(fill_alpha.clamp(0.0, 1.0)).to_linear();
             let bot_col = color.with_alpha(0.02).to_linear();
             let by = base_y * s;
             for seg in pts.windows(2) {
@@ -485,7 +553,7 @@ impl DisplayList {
                     edge: 0.0,
                     half_width: 0.0,
                     color: top_col,
-                    emissive: emissive * 0.25,
+                    emissive: safe_emissive * 0.25,
                     _pad: [0.0; 3],
                 };
                 let v1 = CurveVertex {
@@ -493,7 +561,7 @@ impl DisplayList {
                     edge: 0.0,
                     half_width: 0.0,
                     color: top_col,
-                    emissive: emissive * 0.25,
+                    emissive: safe_emissive * 0.25,
                     _pad: [0.0; 3],
                 };
                 let b0 = CurveVertex {
@@ -529,7 +597,7 @@ impl DisplayList {
             edge,
             half_width: half_w,
             color: linear,
-            emissive,
+            emissive: safe_emissive,
             _pad: [0.0; 3],
         };
 
@@ -620,7 +688,7 @@ impl DisplayList {
         if count == 0 {
             return;
         }
-        if emissive > 0.0 {
+        if safe_emissive > 0.0 {
             layer.emissive_count = layer.emissive_count.saturating_add(1);
         }
         layer.push_curve_cmd(phys_clip, start, count);
@@ -643,22 +711,33 @@ impl DisplayList {
         let col_mid = color.with_alpha(0.38).to_linear();
         let mid_y = (rect.y + rect.h * 0.5) * s;
         let half_h = rect.h * 0.46 * s;
-        let n = peaks.len();
-        for i in 0..n.saturating_sub(1) {
-            let x0 = (rect.x + rect.w * (i as f32 / (n - 1).max(1) as f32)) * s;
-            let x1 = (rect.x + rect.w * ((i + 1) as f32 / (n - 1).max(1) as f32)) * s;
-            let (lo0, hi0) = peaks[i];
-            let (lo1, hi1) = peaks[i + 1];
-            let yt0 = mid_y - hi0.clamp(-1.0, 1.0) * half_h;
-            let yb0 = mid_y - lo0.clamp(-1.0, 1.0) * half_h;
-            let yt1 = mid_y - hi1.clamp(-1.0, 1.0) * half_h;
-            let yb1 = mid_y - lo1.clamp(-1.0, 1.0) * half_h;
+        let safe_emissive = if emissive.is_finite() {
+            emissive.max(0.0)
+        } else {
+            0.0
+        };
+        let clamp_amp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let emit_band = |verts: &mut Vec<CurveVertex>,
+                         x0: f32,
+                         x1: f32,
+                         (lo0, hi0): (f32, f32),
+                         (lo1, hi1): (f32, f32)| {
+            let yt0 = mid_y - clamp_amp(hi0) * half_h;
+            let yb0 = mid_y - clamp_amp(lo0) * half_h;
+            let yt1 = mid_y - clamp_amp(hi1) * half_h;
+            let yb1 = mid_y - clamp_amp(lo1) * half_h;
             let v_t0 = CurveVertex {
                 pos: [x0, yt0],
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_top,
-                emissive,
+                emissive: safe_emissive,
                 _pad: [0.0; 3],
             };
             let v_t1 = CurveVertex {
@@ -666,7 +745,7 @@ impl DisplayList {
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_top,
-                emissive,
+                emissive: safe_emissive,
                 _pad: [0.0; 3],
             };
             let v_b0 = CurveVertex {
@@ -674,7 +753,7 @@ impl DisplayList {
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_mid,
-                emissive: emissive * 0.5,
+                emissive: safe_emissive * 0.5,
                 _pad: [0.0; 3],
             };
             let v_b1 = CurveVertex {
@@ -682,18 +761,34 @@ impl DisplayList {
                 edge: 0.0,
                 half_width: 0.0,
                 color: col_mid,
-                emissive: emissive * 0.5,
+                emissive: safe_emissive * 0.5,
                 _pad: [0.0; 3],
             };
-            layer
-                .curve_vertices
-                .extend_from_slice(&[v_t0, v_t1, v_b0, v_t1, v_b1, v_b0]);
+            verts.extend_from_slice(&[v_t0, v_t1, v_b0, v_t1, v_b1, v_b0]);
+        };
+
+        let n = peaks.len();
+        if n == 1 {
+            emit_band(
+                &mut layer.curve_vertices,
+                rect.x * s,
+                rect.right() * s,
+                peaks[0],
+                peaks[0],
+            );
+        } else {
+            let denom = (n - 1) as f32;
+            for i in 0..(n - 1) {
+                let x0 = (rect.x + rect.w * (i as f32 / denom)) * s;
+                let x1 = (rect.x + rect.w * ((i + 1) as f32 / denom)) * s;
+                emit_band(&mut layer.curve_vertices, x0, x1, peaks[i], peaks[i + 1]);
+            }
         }
         let count = layer.curve_vertices.len() as u32 - start;
         if count == 0 {
             return;
         }
-        if emissive > 0.0 {
+        if safe_emissive > 0.0 {
             layer.emissive_count = layer.emissive_count.saturating_add(1);
         }
         layer.push_curve_cmd(phys_clip, start, count);
@@ -743,6 +838,13 @@ fn seg_frame(p0: (f32, f32), p1: (f32, f32)) -> SegFrame {
     let dx = p1.0 - p0.0;
     let dy = p1.1 - p0.1;
     let len = (dx * dx + dy * dy).sqrt();
+    if !len.is_finite() || len <= 1e-8 {
+        return SegFrame {
+            tangent: (1.0, 0.0),
+            normal: (0.0, 1.0),
+            len: 0.0,
+        };
+    }
     let tx = dx / len;
     let ty = dy / len;
     SegFrame {
@@ -750,6 +852,70 @@ fn seg_frame(p0: (f32, f32), p1: (f32, f32)) -> SegFrame {
         normal: (-ty, tx),
         len,
     }
+}
+
+/// Sample normalized Y in `[0.0, 1.0]` along an ordered slice of `[x_norm, y_norm]` curve
+/// samples at `xn`. Guards empty (`len == 0`), single-sample (`len == 1`), and non-finite inputs
+/// so callers never panic or receive `NaN`.
+pub fn sample_curve_y(samples: &[[f32; 2]], xn: f32) -> f32 {
+    let sanitize = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    };
+    if samples.is_empty() {
+        return 0.5;
+    }
+    if samples.len() == 1 {
+        return sanitize(samples[0][1]);
+    }
+    let x = if xn.is_finite() {
+        xn.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let f = x * (samples.len() - 1) as f32;
+    let i0 = (f.floor() as usize).min(samples.len() - 1);
+    let i1 = (i0 + 1).min(samples.len() - 1);
+    let t = (f - i0 as f32).clamp(0.0, 1.0);
+    let y0 = sanitize(samples[i0][1]);
+    let y1 = sanitize(samples[i1][1]);
+    (y0 * (1.0 - t) + y1 * t).clamp(0.0, 1.0)
+}
+
+/// Convert normalized `[x_norm, y_norm]` curve samples into screen-space polyline coordinates
+/// inside `rect`. Guards empty (`len == 0`), single-sample (`len == 1`), and non-finite samples
+/// so zero-length or 1-sample curves never panic or produce `NaN` vertices.
+pub fn build_curve_pts(rect: Rect, samples: &[[f32; 2]]) -> Vec<(f32, f32)> {
+    if rect.is_empty() || samples.is_empty() {
+        return Vec::new();
+    }
+    if samples.len() == 1 {
+        let yn = if samples[0][1].is_finite() {
+            samples[0][1].clamp(0.0, 1.0)
+        } else {
+            return Vec::new();
+        };
+        let y = rect.bottom() - rect.h * yn;
+        return vec![(rect.x, y), (rect.right(), y)];
+    }
+    let mut pts = Vec::with_capacity(samples.len());
+    for &[xn, yn] in samples {
+        if !xn.is_finite() || !yn.is_finite() {
+            continue;
+        }
+        pts.push((
+            rect.x + rect.w * xn.clamp(0.0, 1.0),
+            rect.bottom() - rect.h * yn.clamp(0.0, 1.0),
+        ));
+    }
+    if pts.len() == 1 {
+        let y = pts[0].1;
+        return vec![(rect.x, y), (rect.right(), y)];
+    }
+    pts
 }
 
 #[inline]
@@ -887,9 +1053,11 @@ mod tests {
 
         // Quad under a different clip rect -> MUST split into a separate Quads command.
         let sub = Rect::new(200.0, 200.0, 100.0, 100.0);
-        dl.push_clip(sub);
-        dl.fill(Rect::new(210.0, 210.0, 50.0, 50.0), theme.surface.selection);
-        dl.pop_clip();
+        dl.with_clip(sub, |dl| {
+            assert_eq!(dl.clip_depth(), 2);
+            dl.fill(Rect::new(210.0, 210.0, 50.0, 50.0), theme.surface.selection);
+        });
+        assert_eq!(dl.clip_depth(), 1);
 
         assert_eq!(
             dl.base.commands,
@@ -1048,5 +1216,142 @@ mod tests {
         assert_eq!(centered_window_start(19, 20, 6), 14);
         assert_eq!(centered_window_start(99, 20, 6), 14);
         assert_eq!(centered_window_start(5, 10, 1), 5);
+    }
+
+    #[test]
+    fn three_layer_display_list_routes_geometry_and_text_strictly_by_layer() {
+        let theme = Theme::cadence_dark();
+        let mut dl = DisplayList::new(640.0, 480.0, 1.0);
+
+        dl.fill(Rect::new(0.0, 0.0, 640.0, 480.0), theme.surface.canvas);
+        dl.text(
+            Rect::new(10.0, 10.0, 120.0, 20.0),
+            "Base",
+            12.0,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+        );
+
+        dl.begin_base_float();
+        dl.rounded_glow(
+            Rect::new(20.0, 20.0, 80.0, 22.0),
+            theme.accent.edit,
+            4.0,
+            0.5,
+        );
+        dl.text(
+            Rect::new(22.0, 20.0, 76.0, 22.0),
+            "Float",
+            11.0,
+            true,
+            theme.text.primary,
+            TextAlign::Center,
+        );
+
+        dl.begin_overlay();
+        dl.fill(dl.viewport, theme.scrim(0.5));
+        dl.text(
+            Rect::new(100.0, 100.0, 200.0, 24.0),
+            "Modal",
+            13.0,
+            true,
+            theme.text.primary,
+            TextAlign::Center,
+        );
+
+        assert_eq!(dl.clip_depth(), 1);
+        assert_eq!(dl.base.quads.len(), 1);
+        assert_eq!(dl.base.texts.len(), 1);
+        assert_eq!(dl.base_float.quads.len(), 1);
+        assert_eq!(dl.base_float.emissive_count, 1);
+        assert_eq!(dl.base_float.texts.len(), 1);
+        assert_eq!(dl.overlay.quads.len(), 1);
+        assert_eq!(dl.overlay.texts.len(), 1);
+
+        dl.clear();
+        assert!(dl.base.is_empty());
+        assert!(dl.base_float.is_empty());
+        assert!(dl.overlay.is_empty());
+        assert_eq!(dl.clip_depth(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "begin_base_float requires clip_depth() == 1")]
+    fn begin_base_float_panics_when_called_inside_with_clip() {
+        let mut dl = DisplayList::new(400.0, 300.0, 1.0);
+        dl.with_clip(Rect::new(10.0, 10.0, 100.0, 100.0), |dl| {
+            dl.begin_base_float();
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "begin_overlay requires clip_depth() == 1")]
+    fn begin_overlay_panics_when_called_inside_with_clip() {
+        let mut dl = DisplayList::new(400.0, 300.0, 1.0);
+        dl.with_clip(Rect::new(10.0, 10.0, 100.0, 100.0), |dl| {
+            dl.begin_overlay();
+        });
+    }
+
+    #[test]
+    fn curve_and_polyline_helpers_guard_empty_single_and_non_finite_samples() {
+        let theme = Theme::cadence_dark();
+        let rect = Rect::new(10.0, 20.0, 200.0, 100.0);
+
+        // sample_curve_y: empty, 1-sample, NaN, out-of-range
+        assert_eq!(sample_curve_y(&[], 0.5), 0.5);
+        assert!((sample_curve_y(&[[0.0, 0.75]], 0.25) - 0.75).abs() < 1e-6);
+        assert_eq!(sample_curve_y(&[[0.0, f32::NAN]], 0.5), 0.5);
+        assert_eq!(sample_curve_y(&[[0.0, 0.2], [1.0, 0.8]], f32::NAN), 0.2);
+
+        // build_curve_pts: empty, 1-sample, non-finite filtering
+        assert!(build_curve_pts(rect, &[]).is_empty());
+        let one_pt = build_curve_pts(rect, &[[0.5, 0.5]]);
+        assert_eq!(one_pt.len(), 2);
+        assert!(one_pt.iter().all(|(x, y)| x.is_finite() && y.is_finite()));
+        assert!((one_pt[0].1 - 70.0).abs() < 1e-4);
+        assert!(build_curve_pts(rect, &[[f32::NAN, f32::INFINITY]]).is_empty());
+
+        // polyline & peak_envelope: empty, 1-sample, and NaN/Inf inputs emit zero NaN vertices
+        let mut dl = DisplayList::new(400.0, 300.0, 1.0);
+        dl.polyline(&[], 2.0, theme.accent.focus, 0.2, Some((100.0, 0.2)));
+        dl.polyline(&[(10.0, 20.0)], 2.0, theme.accent.focus, 0.2, None);
+        dl.polyline(
+            &[(f32::NAN, 10.0), (20.0, f32::INFINITY), (50.0, 50.0)],
+            2.0,
+            theme.accent.focus,
+            0.2,
+            Some((f32::NAN, 0.2)),
+        );
+        assert!(dl.base.curve_vertices.is_empty());
+
+        dl.polyline(
+            &[(10.0, 20.0), (f32::NAN, 30.0), (100.0, 80.0)],
+            2.0,
+            theme.accent.focus,
+            0.2,
+            Some((120.0, 0.2)),
+        );
+        assert!(!dl.base.curve_vertices.is_empty());
+        for v in &dl.base.curve_vertices {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+            assert!(v.edge.is_finite() && v.half_width.is_finite() && v.emissive.is_finite());
+        }
+
+        dl.clear();
+        dl.peak_envelope(rect, &[], theme.accent.routing, 0.3);
+        assert!(dl.base.curve_vertices.is_empty());
+        dl.peak_envelope(rect, &[(-0.5, 0.5)], theme.accent.routing, 0.3);
+        assert_eq!(dl.base.curve_vertices.len(), 6);
+        dl.peak_envelope(
+            rect,
+            &[(f32::NAN, f32::INFINITY), (-0.4, 0.8)],
+            theme.accent.routing,
+            f32::NAN,
+        );
+        for v in &dl.base.curve_vertices {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite() && v.emissive.is_finite());
+        }
     }
 }

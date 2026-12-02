@@ -167,9 +167,9 @@ pub fn draw_cluster_wire_strokes(
             0.78
         };
         let col = if v.muted {
-            theme.badges.bypass.with_alpha(alpha)
+            theme.dimmed(theme.badges.bypass, alpha)
         } else {
-            base_col.with_alpha(alpha)
+            theme.dimmed(base_col, alpha)
         };
         let stroke_w = if v.is_focused {
             2.8
@@ -188,7 +188,7 @@ pub fn draw_cluster_wire_strokes(
 
         let pts = sample_bezier_pts(w);
         if is_dashed_wire(v) {
-            dl.polyline(&pts, 1.0, col.with_alpha(alpha * 0.22), 0.0, None);
+            dl.polyline(&pts, 1.0, theme.dimmed(col, 0.22), 0.0, None);
             draw_arc_dashed_polyline(dl, &pts, 8.5, 5.5, stroke_w, col, glow);
         } else {
             dl.polyline(&pts, stroke_w, col, glow, None);
@@ -237,7 +237,7 @@ pub fn draw_cluster_wire_strokes(
             let r = if v.is_focused { 4.5 } else { 3.8 };
             dl.rounded_glow(
                 Rect::new(ox - r, oy - r, r * 2.0, r * 2.0),
-                theme.text.primary.mix(base_col, 0.45),
+                theme.focus_ring(base_col),
                 r,
                 theme.glow.playhead * (0.45 + 0.55 * v.pulse.clamp(0.0, 1.0)),
             );
@@ -287,18 +287,15 @@ pub fn draw_cluster_wire_pills(
         } else {
             theme.domain_color(v.domain)
         };
+        let (fill, border, text_color) = theme.pill_colors(accent, v.is_focused);
         let mut style = if v.is_focused {
             PillStyle::badge(accent, theme)
         } else {
             PillStyle::subtle(theme)
         };
-        style.fill = theme.surface.elevated.with_alpha(0.94);
-        style.border = accent.with_alpha(if v.is_focused { 0.95 } else { 0.55 });
-        style.text_color = if v.is_focused {
-            theme.text.primary
-        } else {
-            accent
-        };
+        style.fill = theme.dimmed(fill, 0.96);
+        style.border = border;
+        style.text_color = text_color;
         if v.is_focused {
             style.emissive = theme.glow.edit_border * 0.45;
         }
