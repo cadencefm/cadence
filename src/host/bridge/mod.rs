@@ -98,7 +98,7 @@ impl EngineRuntimeState {
         let new_sr = engine.sample_rate().max(8_000);
         if new_sr != sr {
             if let Ok(recompiled) =
-                compile_execution_plan_with_live(app.project(), Some(&app.live_values), new_sr)
+                compile_execution_plan_with_live(app.project(), Some(app.live_values()), new_sr)
             {
                 let _ = engine.replace_project(recompiled.score.clone());
                 self.plan = Some(recompiled);
@@ -110,11 +110,11 @@ impl EngineRuntimeState {
     pub fn ensure_plan(&mut self, app: &App, sample_rate: u32) -> Result<&ExecutionPlan> {
         let needs_compile = self.plan.is_none()
             || self.published_revision != Some(app.revision())
-            || self.published_live != app.live_values;
+            || self.published_live != *app.live_values();
         if needs_compile {
             let compiled = compile_execution_plan_with_live(
                 app.project(),
-                Some(&app.live_values),
+                Some(app.live_values()),
                 sample_rate,
             )?;
             self.plan = Some(compiled);
@@ -143,8 +143,8 @@ impl EngineRuntimeState {
                 HostCommand::Transport(TransportIntent::Play { playing: true })
             )
         });
-        if starts_main_play && app.transport.audition_node.is_some() {
-            app.transport.audition_node = None;
+        if starts_main_play && app.transport().audition_node.is_some() {
+            app.set_audition_node_from_host(None);
         }
         let explicit_audition_cmd = outcome
             .commands
@@ -158,11 +158,11 @@ impl EngineRuntimeState {
         let sr = audio.as_deref().map_or(48_000, AudioRuntime::sample_rate);
         let plan_changed = self.plan.is_none()
             || self.published_revision != Some(app.revision())
-            || self.published_live != app.live_values;
+            || self.published_live != *app.live_values();
         let rev_changed = self.published_revision != Some(app.revision());
 
         if plan_changed {
-            match compile_execution_plan_with_live(app.project(), Some(&app.live_values), sr) {
+            match compile_execution_plan_with_live(app.project(), Some(app.live_values()), sr) {
                 Ok(compiled) => self.plan = Some(compiled),
                 Err(err) => record_err(err),
             }
@@ -179,13 +179,15 @@ impl EngineRuntimeState {
                             match engine.reconfigure_device(plan.score.clone(), bank, req.clone()) {
                                 Ok(()) => {
                                     stream_reconfigured = true;
-                                    app.status =
-                                        Some(format!("Audio active · {}", engine.description()));
+                                    app.set_status(format!(
+                                        "Audio active · {}",
+                                        engine.description()
+                                    ));
                                     let new_sr = engine.sample_rate();
                                     if new_sr != sr {
                                         if let Ok(recompiled) = compile_execution_plan_with_live(
                                             app.project(),
-                                            Some(&app.live_values),
+                                            Some(app.live_values()),
                                             new_sr,
                                         ) {
                                             self.plan = Some(recompiled);
@@ -193,7 +195,7 @@ impl EngineRuntimeState {
                                     }
                                 }
                                 Err(err) => {
-                                    app.status = Some(format!("Audio switch failed: {err:#}"));
+                                    app.set_status(format!("Audio switch failed: {err:#}"));
                                     record_err(err);
                                 }
                             }
@@ -201,7 +203,7 @@ impl EngineRuntimeState {
                     }
                     HostCommand::ReconfigureAudioInput { request, .. } => {
                         if let Err(err) = engine.configure_input(request.clone()) {
-                            app.status = Some(format!("Audio input error: {err:#}"));
+                            app.set_status(format!("Audio input error: {err:#}"));
                             record_err(err);
                         }
                     }
@@ -209,14 +211,14 @@ impl EngineRuntimeState {
                 }
             }
 
-            if let Some(nid) = app.transport.audition_node {
-                let aud_key = (nid, app.revision(), app.live_values.clone());
+            if let Some(nid) = app.transport().audition_node {
+                let aud_key = (nid, app.revision(), app.live_values().clone());
                 let prev_aud_nid = self.published_audition.as_ref().map(|(id, _, _)| *id);
                 if explicit_audition_cmd
                     || stream_reconfigured
                     || self.published_audition.as_ref() != Some(&aud_key)
                 {
-                    let aud_src = project_with_live_values(app.project(), &app.live_values);
+                    let aud_src = project_with_live_values(app.project(), app.live_values());
                     match compile_audition_plan(&aud_src, nid) {
                         Ok(aud_plan) => {
                             let aud_bank = build_sample_bank_for_score(
@@ -246,7 +248,7 @@ impl EngineRuntimeState {
                             }
                         }
                         Err(err) => {
-                            app.status = Some(format!("Audition failed: {err:#}"));
+                            app.set_status(format!("Audition failed: {err:#}"));
                             record_err(err);
                         }
                     }
@@ -263,10 +265,10 @@ impl EngineRuntimeState {
                 }
                 if !has_explicit_transport {
                     let _ = engine.transport(TransportIntent::Seek {
-                        step: app.transport.step,
+                        step: app.transport().step,
                     });
                     let _ = engine.transport(TransportIntent::Play {
-                        playing: app.transport.playing,
+                        playing: app.transport().playing,
                     });
                 }
             } else if !stream_reconfigured && plan_changed {
@@ -287,8 +289,8 @@ impl EngineRuntimeState {
             for cmd in &outcome.commands {
                 if let HostCommand::SetCaptureArmed(true) = cmd {
                     if let Err(err) = self.recorder.set_armed(true, app, engine) {
-                        app.transport.record_armed = false;
-                        app.status = Some(format!("Recording arm failed: {err:#}"));
+                        app.set_record_armed_from_host(false);
+                        app.set_status(format!("Recording arm failed: {err:#}"));
                         record_err(err);
                     }
                 }
@@ -367,18 +369,18 @@ impl EngineRuntimeState {
         }
 
         self.published_revision = Some(app.revision());
-        self.published_live = app.live_values.clone();
+        self.published_live = app.live_values().clone();
 
         for cmd in &outcome.commands {
             if let HostCommand::ExportWav { path, bars, stems } = cmd {
                 let export_sr = audio
                     .as_deref()
                     .map(AudioRuntime::sample_rate)
-                    .or(app.config.audio_sample_rate)
+                    .or(app.config().audio_sample_rate)
                     .unwrap_or(48_000);
                 match execute_export_wav(app, path, *bars, *stems, export_sr) {
                     Ok(summary) => {
-                        app.status = Some(format!(
+                        app.set_status(format!(
                             "Exported {} file(s) ({:.1}s @ {} Hz) -> {}",
                             summary.files_written,
                             summary.duration_sec,
@@ -388,7 +390,7 @@ impl EngineRuntimeState {
                         self.last_export = Some(summary);
                     }
                     Err(err) => {
-                        app.status = Some(format!("Export failed: {err:#}"));
+                        app.set_status(format!("Export failed: {err:#}"));
                         record_err(err);
                     }
                 }
@@ -397,7 +399,7 @@ impl EngineRuntimeState {
 
         let cur_step = audio
             .as_deref()
-            .map_or(app.transport.step, |e| e.snapshot().absolute_step);
+            .map_or(app.transport().step, |e| e.snapshot().absolute_step);
         self.take_recorder.observe(app, cur_step);
         hooks.on_midi_feedback(app);
         hooks.on_state_synced(app);
@@ -425,8 +427,7 @@ impl EngineRuntimeState {
             self.last_observed_step = Some(snap.absolute_step);
 
             if snap.playing && !snap.pending {
-                app.transport.step = snap.absolute_step;
-                app.transport.step_fraction = snap.step_fraction;
+                app.sync_transport_clock(snap.absolute_step, snap.step_fraction);
 
                 let sr = engine.sample_rate();
                 if let Ok(plan) = self.ensure_plan(app, sr) {
@@ -438,16 +439,19 @@ impl EngineRuntimeState {
                     let crossed_bar = snap.absolute_step != prev_step && cur_bar != prev_bar;
 
                     if crossed_bar {
-                        if let Some((cued_sid, cued_pass)) = app.transport.cued_section {
+                        if let Some((cued_sid, cued_pass)) = app.transport().cued_section {
                             let matched = plan.timeline.spans.iter().find(|sp| {
                                 sp.section_id == cued_sid
                                     && cued_pass.is_none_or(|p| u16::from(p) == sp.pass_index)
                             });
                             if let Some(sp) = matched {
                                 let target_step = sp.start_step;
-                                app.transport.cued_section = None;
-                                app.nav.active_section = cued_sid;
-                                app.transport.step = target_step;
+                                app.set_cued_section_from_host(None);
+                                app.set_active_section(cued_sid);
+                                app.sync_transport_clock(
+                                    target_step,
+                                    app.transport().step_fraction,
+                                );
                                 let _ =
                                     engine.transport(TransportIntent::Seek { step: target_step });
                                 mutated = true;
@@ -455,8 +459,8 @@ impl EngineRuntimeState {
                         }
                     }
 
-                    if !mutated && app.transport.vamp && snap.absolute_step != prev_step {
-                        let active_sec = app.nav.active_section;
+                    if !mutated && app.transport().vamp && snap.absolute_step != prev_step {
+                        let active_sec = app.nav().active_section;
                         if let Some(sp) = plan.timeline.span_at_step(wrapped_prev).or_else(|| {
                             plan.timeline
                                 .spans
@@ -467,7 +471,10 @@ impl EngineRuntimeState {
                                 wrapped_cur < sp.start_step || wrapped_cur >= sp.end_step;
                             if left_span {
                                 let target_step = sp.start_step;
-                                app.transport.step = target_step;
+                                app.sync_transport_clock(
+                                    target_step,
+                                    app.transport().step_fraction,
+                                );
                                 let _ =
                                     engine.transport(TransportIntent::Seek { step: target_step });
                                 mutated = true;
@@ -475,19 +482,18 @@ impl EngineRuntimeState {
                         }
                     }
 
-                    if !mutated && app.transport.follow {
+                    if !mutated && app.transport().follow {
                         if let Some(sp) = plan.timeline.span_at_step(wrapped_cur) {
-                            if app.nav.active_section != sp.section_id {
-                                app.nav.active_section = sp.section_id;
+                            if app.nav().active_section != sp.section_id {
+                                app.set_active_section(sp.section_id);
                                 mutated = true;
                             }
                         }
                     }
                 }
-            } else if app.transport.playing && !snap.pending {
-                app.transport.playing = false;
-                app.transport.step = snap.absolute_step;
-                app.transport.step_fraction = 0.0;
+            } else if app.transport().playing && !snap.pending {
+                app.set_playing_from_host(false);
+                app.sync_transport_clock(snap.absolute_step, 0.0);
                 mutated = true;
             }
         }
@@ -499,7 +505,7 @@ impl EngineRuntimeState {
             }
         }
 
-        self.take_recorder.observe(app, app.transport.step);
+        self.take_recorder.observe(app, app.transport().step);
         Ok(mutated)
     }
 
@@ -563,14 +569,14 @@ fn resolve_voice_inst_id(
 }
 
 fn resolve_rack_watch_target(plan: &ExecutionPlan, app: &App) -> Option<(u64, u16)> {
-    let probe = app.nav.focus.as_node().unwrap_or(app.nav.center_id);
+    let probe = app.nav().focus.as_node().unwrap_or(app.nav().center_id);
     for vg in &plan.voice_groups {
         if let Some(&(zid, _)) = vg.node_to_module.get(&probe) {
             return Some((vg.inst_id, zid));
         }
     }
     if let Some(gid) = app
-        .nav
+        .nav()
         .focus
         .as_group()
         .or_else(|| app.project().graph.node(probe).and_then(|n| n.group))

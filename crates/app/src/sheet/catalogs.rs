@@ -1,15 +1,28 @@
 //! `FilterList` and Macros `SheetSession` builders (`Browser`, `Macros`, `FileHub`,
-//! `CommandPalette`, and `Help`).
+//! non-Ex Action Palette, and derived categorized `Help`).
 
 use super::{
     FilterItem, FilterItemPayload, FormControl, FormFieldId, FormRow, SheetBody, SheetKind,
     SheetSession,
 };
 use crate::action::Action;
+use crate::commands::{self, CommandCategory};
 use crate::host_io::HostIo;
 use cadence_core::config::UserConfig;
 use cadence_core::graph::{NodeBody, NodeId, Project, SafeTag, SafeTagAllocator, ValueScale};
 use std::path::{Path, PathBuf};
+
+fn is_native_project_path(path: &Path) -> bool {
+    path.is_dir()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("cadence")
+                    || ext.eq_ignore_ascii_case("json")
+                    || ext.eq_ignore_ascii_case(cadence_core::bundle::BUNDLE_EXTENSION)
+            })
+}
 
 /// Build `g -> s` / `e -> b` Sample & Sub-Graph Preset Browser Sheet.
 pub fn build_browser_sheet(
@@ -29,6 +42,7 @@ pub fn build_browser_sheet(
                 subtitle: entry.label.clone(),
                 badge: "WAV".into(),
                 root: Some(entry.root),
+                category: None,
                 payload: FilterItemPayload::SamplePath {
                     label: entry.label,
                     path: entry.path,
@@ -42,6 +56,7 @@ pub fn build_browser_sheet(
                 subtitle: p.path.to_string_lossy().into_owned(),
                 badge: p.category,
                 root: Some(p.root),
+                category: None,
                 payload: FilterItemPayload::SubgraphPreset(p.preset),
             });
         }
@@ -54,6 +69,7 @@ pub fn build_browser_sheet(
         active_tab: tab,
         body: SheetBody::FilterList {
             query: String::new(),
+            query_focused: false,
             scopes: vec![
                 "All".into(),
                 "Project".into(),
@@ -125,6 +141,7 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
             subtitle: save_path.to_string_lossy().into_owned(),
             badge: "SAVE".into(),
             root: None,
+            category: None,
             payload: FilterItemPayload::FileAction(Action::Save {
                 path: Some(save_path),
             }),
@@ -134,6 +151,7 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
             subtitle: format!("project.{}/", cadence_core::bundle::BUNDLE_EXTENSION),
             badge: "BUNDLE".into(),
             root: None,
+            category: None,
             payload: FilterItemPayload::FileAction(Action::SaveBundle {
                 dir: PathBuf::from(format!(
                     "project.{}",
@@ -146,6 +164,7 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
             subtitle: "render.wav".into(),
             badge: "EXPORT".into(),
             root: None,
+            category: None,
             payload: FilterItemPayload::FileAction(Action::Export {
                 path: PathBuf::from("render.wav"),
                 bars: None,
@@ -157,16 +176,14 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
             subtitle: "Untitled".into(),
             badge: "NEW".into(),
             root: None,
+            category: None,
             payload: FilterItemPayload::FileAction(Action::New { title: None }),
         },
     ];
     for recent in &config.recent_projects {
-        let is_rbs = recent
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("rbs"));
-        let action = if is_rbs {
-            Action::ImportRbs {
+        let is_external = !is_native_project_path(recent);
+        let action = if is_external {
+            Action::ImportExternal {
                 path: recent.clone(),
             }
         } else {
@@ -180,12 +197,13 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Project".into()),
             subtitle: recent.to_string_lossy().into_owned(),
-            badge: if is_rbs {
-                "RBS".into()
+            badge: if is_external {
+                "IMPORT".into()
             } else {
                 "RECENT".into()
             },
             root: None,
+            category: None,
             payload: FilterItemPayload::FileAction(action),
         });
     }
@@ -196,6 +214,7 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
         active_tab: 0,
         body: SheetBody::FilterList {
             query: String::new(),
+            query_focused: false,
             scopes: vec!["All".into()],
             active_scope: 0,
             all_items,
@@ -205,60 +224,34 @@ pub fn build_file_hub_sheet(project_path: Option<&Path>, config: &UserConfig) ->
     }
 }
 
-/// Build `:` Fuzzy Command & Exact-Action Palette Sheet.
+/// Build `:` / `Ctrl+Shift+p` Non-Ex Action Palette Sheet derived from `commands::COMMANDS`.
 pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
-    let all_items = vec![
-        FilterItem {
-            title: "Settings".into(),
-            subtitle: "Open App Settings Sheet (g,)".into(),
-            badge: ":settings".into(),
+    let mut scopes = vec!["All".to_string()];
+    scopes.extend(
+        CommandCategory::ALL
+            .into_iter()
+            .map(|c| c.label().to_string()),
+    );
+    let all_items = commands::palette_entries(project)
+        .into_iter()
+        .map(|entry| FilterItem {
+            title: entry.title,
+            subtitle: entry.subtitle,
+            badge: entry.badge,
             root: None,
-            payload: FilterItemPayload::OpenSheet(SheetKind::Settings),
-        },
-        FilterItem {
-            title: "Devices".into(),
-            subtitle: "Open Audio & MIDI Devices Sheet (gd)".into(),
-            badge: ":devices".into(),
-            root: None,
-            payload: FilterItemPayload::OpenSheet(SheetKind::Devices),
-        },
-        FilterItem {
-            title: "Undo".into(),
-            subtitle: "Undo last edit (u)".into(),
-            badge: ":undo".into(),
-            root: None,
-            payload: FilterItemPayload::CommandAction(Action::Undo),
-        },
-        FilterItem {
-            title: "Redo".into(),
-            subtitle: "Redo undone edit (U)".into(),
-            badge: ":redo".into(),
-            root: None,
-            payload: FilterItemPayload::CommandAction(Action::Redo),
-        },
-        FilterItem {
-            title: "Save Project".into(),
-            subtitle: "Write project atomically to disk".into(),
-            badge: ":w".into(),
-            root: None,
-            payload: FilterItemPayload::CommandAction(Action::Save { path: None }),
-        },
-        FilterItem {
-            title: "New Macro".into(),
-            subtitle: format!("Add Macro controller to '{}'", project.meta.title),
-            badge: ":macro".into(),
-            root: None,
-            payload: FilterItemPayload::CreateMacro,
-        },
-    ];
+            category: Some(entry.category.label()),
+            payload: FilterItemPayload::Command(entry.intent),
+        })
+        .collect();
     SheetSession {
         kind: SheetKind::CommandPalette,
-        title: "COMMAND PALETTE (:)".into(),
-        tabs: vec!["Commands".into()],
+        title: "ACTION PALETTE (:)".into(),
+        tabs: vec!["Actions".into()],
         active_tab: 0,
         body: SheetBody::FilterList {
             query: String::new(),
-            scopes: vec!["All".into()],
+            query_focused: true,
+            scopes,
             active_scope: 0,
             all_items,
             selected: 0,
@@ -267,37 +260,27 @@ pub fn build_command_palette_sheet(project: &Project) -> SheetSession {
     }
 }
 
-/// Build `?` Searchable Keymap & Radial-Chord Reference Sheet.
+/// Build `?` Categorized Help & Keymap Reference Sheet derived from `commands::COMMANDS`.
 pub fn build_help_sheet() -> SheetSession {
-    let entries = [
-        ("h j k l", "Cluster / Drawer", "Roam cluster sectors (frozen topology) or move drawer cursor"),
-        ("H J K L", "Cluster / Drawer", "Step into sector and immediately commit recenter"),
-        ("Enter", "Cluster / Drawer", "Commit recenter on neighbor; toggle Hub Leaf Drawer; toggle note"),
-        ("Backspace", "Cluster / Radial", "Pop navigation history (Cluster); reset active petal to default (Radial)"),
-        ("Tab", "Workspace / Jam", "Switch focus Cluster <-> Drawer; cycle synth target in Jam HUD"),
-        ("Space", "Global", "Play / Pause transport across all radials, drawers, and sheets"),
-        ("; / g->p", "Global", "Toggle Jam Performance HUD (z..m, chromatic, 1..8 scale degrees)"),
-        ("f / ff", "Cluster", "Flash Jump 1-hop / 2-hop outer neighborhood via SafeTag"),
-        ("e / W", "Node / Note / Slice", "Sculpt Radial Halo; Shift+W opens Parameter Bind (Macro/Curve/Cord/MIDI Learn)"),
-        ("w", "Neighbor / Hub", "Wire Sculptor at Bezier midpoint (Amount/Mode/Curve/Range/Unplug)"),
-        ("i / X", "Wire / Node", "Splice Inline onto wire (i); Dissolve node & heal wires (X)"),
-        ("a + hjkl", "Cluster", "Attach domain-valid generator, modulator, or processor in sector"),
-        ("z", "Cluster", "Group Chord: [z] Fold, [p] Poly(8), [t/k] Kit, [g] Visual, [a] Member, [n] Pin, [u] Unwrap"),
-        ("g", "Global", "Go Radial: Sections, [m] Macros, [b] Console, [s] Browser, [d] Devices, [o] File, [,] Settings"),
-        ("c / t", "Global", "Cue Section pass (c); Transport [p] Play [v] Vamp [f] Follow [u] Audition [r] Rec [b] BPM [s] Swing"),
-        ("y/p · Y/P", "Global Register", "Share Cord yank/plug (y/p); Clone & Attach subgraph blueprint (Y/P)"),
-    ];
-    let all_items = entries
+    let mut scopes = vec!["All".to_string()];
+    scopes.extend(
+        CommandCategory::ALL
+            .into_iter()
+            .filter(|c| *c != CommandCategory::Session)
+            .map(|c| c.label().to_string()),
+    );
+    let all_items = commands::help_entries()
         .into_iter()
-        .map(|(chord, scope, summary)| FilterItem {
-            title: format!("{chord}  —  {summary}"),
-            subtitle: scope.into(),
-            badge: chord.into(),
+        .map(|entry| FilterItem {
+            title: format!("{}  —  {}", entry.chord, entry.summary),
+            subtitle: format!("{} · {}", entry.category.label(), entry.scope),
+            badge: entry.chord.into(),
             root: None,
+            category: Some(entry.category.label()),
             payload: FilterItemPayload::HelpEntry {
-                chord: chord.into(),
-                scope: scope.into(),
-                summary: summary.into(),
+                chord: entry.chord.into(),
+                scope: entry.scope.into(),
+                summary: entry.summary.into(),
             },
         })
         .collect();
@@ -308,7 +291,8 @@ pub fn build_help_sheet() -> SheetSession {
         active_tab: 0,
         body: SheetBody::FilterList {
             query: String::new(),
-            scopes: vec!["All".into()],
+            query_focused: false,
+            scopes,
             active_scope: 0,
             all_items,
             selected: 0,

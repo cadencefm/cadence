@@ -35,7 +35,6 @@ pub struct TelemetrySnapshot {
 impl TelemetrySnapshot {
     pub fn from_app(app: &App) -> Self {
         let sampler_meta = app
-            .doc
             .sample_buffers()
             .iter()
             .map(|(&nid, s)| (nid, (s.frames, s.sample_rate)))
@@ -43,37 +42,35 @@ impl TelemetrySnapshot {
         Self {
             revision: app.revision(),
             project: app.project().clone(),
-            live_values: app.live_values.clone(),
-            active_section: app.nav.active_section,
-            transport_playing: app.transport.playing,
-            transport_step: app.transport.step,
-            step_fraction: app.transport.step_fraction,
-            audition_node: app.transport.audition_node,
+            live_values: app.live_values().clone(),
+            active_section: app.nav().active_section,
+            transport_playing: app.transport().playing,
+            transport_step: app.transport().step,
+            step_fraction: app.transport().step_fraction,
+            audition_node: app.transport().audition_node,
             sampler_meta,
         }
     }
 
     pub fn sync_from_app(&mut self, app: &App) {
-        if self.revision != app.revision()
-            || self.sampler_meta.len() != app.doc.sample_buffers().len()
+        if self.revision != app.revision() || self.sampler_meta.len() != app.sample_buffers().len()
         {
             self.revision = app.revision();
             self.project = app.project().clone();
             self.sampler_meta = app
-                .doc
                 .sample_buffers()
                 .iter()
                 .map(|(&nid, s)| (nid, (s.frames, s.sample_rate)))
                 .collect();
         }
-        if self.live_values != app.live_values {
-            self.live_values = app.live_values.clone();
+        if self.live_values != *app.live_values() {
+            self.live_values = app.live_values().clone();
         }
-        self.active_section = app.nav.active_section;
-        self.transport_playing = app.transport.playing;
-        self.transport_step = app.transport.step;
-        self.step_fraction = app.transport.step_fraction;
-        self.audition_node = app.transport.audition_node;
+        self.active_section = app.nav().active_section;
+        self.transport_playing = app.transport().playing;
+        self.transport_step = app.transport().step;
+        self.step_fraction = app.transport().step_fraction;
+        self.audition_node = app.transport().audition_node;
     }
 }
 

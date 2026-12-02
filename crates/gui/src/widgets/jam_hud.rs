@@ -7,10 +7,9 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
     CardFrameSpec, NormGaugeSpec, PillStyle,
 };
+use cadence_app::view::prelude::ChordVoicing;
 use cadence_app::view::JamHudView;
 use cadence_app::CHROMATIC_JAM_KEYS;
-use cadence_core::graph::ChordVoicing;
-use cadence_core::music::note_name;
 
 pub const JAM_HUD_H: f32 = 136.0;
 
@@ -120,7 +119,7 @@ fn draw_chromatic_piano(dl: &mut DisplayList, rect: Rect, jam: &JamHudView, them
         draw_mono_text(
             dl,
             Rect::new(kr.x, kr.bottom() - 18.0, kr.w, 15.0),
-            &note_name(midi),
+            &jam.white_key_labels[wi],
             10.0,
             is_root,
             if held {

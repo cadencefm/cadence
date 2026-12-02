@@ -7,8 +7,8 @@ use crate::theme::Theme;
 use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_pill, measure_pill_width, CardFrameSpec, PillStyle,
 };
+use cadence_app::view::prelude::SignalKind;
 use cadence_app::view::ScoreRibbonView;
-use cadence_core::graph::SignalKind;
 
 pub const SCORE_RIBBON_H: f32 = 46.0;
 

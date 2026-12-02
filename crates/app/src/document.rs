@@ -164,7 +164,7 @@ impl Document {
         tok
     }
 
-    /// Replace the entire document cleanly (for `:new`, `:load`, or `.rbs` import), clearing history.
+    /// Replace the entire document cleanly (for New, Load, or external import), clearing history.
     pub fn replace_clean(
         &mut self,
         mut project: Project,

@@ -1,18 +1,19 @@
-//! Modal keyboard priority router (`Space` -> `Sheet` -> `Radial` -> `Attach` ->
-//! `Jam HUD` -> `Leaf Drawer` -> `Cluster`) decomposed across `radial_exec`,
-//! `sheet_exec`, and `leaf_jam_exec`.
+//! Modal keyboard priority router (`Confirm` -> `Sheet` -> `Radial` -> `Attach` ->
+//! `Jam HUD` -> `Leaf Drawer` -> `Cluster`) backed by the single declarative
+//! [`crate::commands`] registry.
 
 pub mod leaf_jam_exec;
 pub mod radial_exec;
 pub mod sheet_exec;
 
 use crate::action::{Action, AppOutcome};
-use crate::authoring::{infer_best_connection, plan_cord_plug};
 use crate::cluster::{ClusterSolver, FocusPane};
+use crate::commands;
 use crate::keys::{normalize_shifted_key, DecodedKey, KeyCode, KeyEventKind};
-use crate::radial::{global_menus, menus, topology_menus, SheetRequest};
+use crate::modal::ActiveOverlay;
+use crate::radial::{topology_menus, SheetRequest};
 use crate::App;
-use cadence_core::graph::{ClusterEndpoint, GroupId, NodeId};
+use cadence_core::graph::{ClusterEndpoint, GroupId};
 
 pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
     let raw = decoded.event;
@@ -31,24 +32,21 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
         return app.outcome_with_commands(cmds);
     }
 
-    if key.is_space() {
-        let text_blocked = app.radial.as_ref().is_some_and(|r| r.is_value_entry_open())
-            || app
-                .sheet
-                .as_ref()
-                .is_some_and(|s| s.blocks_space_transport());
-        if !text_blocked {
-            let next = !app.transport.playing;
-            return app.run_or_banner(Action::SetPlay { playing: next });
-        }
+    if key.is_ctrl_shift_p() {
+        app.open_sheet_request(SheetRequest::CommandPalette);
+        return app.empty_outcome();
     }
 
-    if app.sheet.is_some() {
-        return sheet_exec::route_sheet(app, key);
+    if key.is_space() && !app.modals.blocks_space_transport() {
+        let next = !app.transport.playing;
+        return app.run_or_banner(Action::SetPlay { playing: next });
     }
 
-    if app.radial.is_some() {
-        return radial_exec::route_radial(app, key);
+    match app.modals.active() {
+        Some(ActiveOverlay::Confirm(_)) => return route_confirm(app, key),
+        Some(ActiveOverlay::Sheet(_)) => return sheet_exec::route_sheet(app, key),
+        Some(ActiveOverlay::Radial(_)) => return radial_exec::route_radial(app, key),
+        None => {}
     }
 
     if app.nav.pending_attach {
@@ -56,12 +54,14 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
         if let Some(dir) = key.compass_roam() {
             let solved =
                 ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
-            app.radial = topology_menus::build_attach_sector_radial(
+            if let Some(rad) = topology_menus::build_attach_sector_radial(
                 app.doc.project(),
                 app.nav.center_id,
                 dir,
                 crate::view::RadialAnchor::Cluster(solved.hub.rect.port_anchor(dir)),
-            );
+            ) {
+                app.modals.open_radial(rad);
+            }
         }
         return app.empty_outcome();
     }
@@ -82,231 +82,23 @@ pub fn dispatch_decoded_key(app: &mut App, decoded: DecodedKey) -> AppOutcome {
         }
     }
 
-    route_cluster(app, key)
+    if let Some(intent) = commands::lookup_cluster_command(key) {
+        return commands::execute_command_intent(app, intent);
+    }
+    app.empty_outcome()
 }
 
-fn route_cluster(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
-    let solved = ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
-
-    if let Some(dir) = key.compass_roam() {
-        app.nav.roam(dir, &solved);
-        return app.empty_outcome();
-    }
-
-    if let Some(dir) = key.compass_commit() {
-        let target_ep = match solved.locate(app.nav.focus) {
-            Some((Some(cur_dir), _)) if cur_dir == dir => Some(app.nav.focus),
-            _ => solved.sector_cards(dir).first().map(|c| c.endpoint),
-        };
-        return match target_ep {
-            Some(ep) => commit_cluster_endpoint(app, ep),
-            None => app.empty_outcome(),
-        };
-    }
-
-    match key.code {
-        KeyCode::Enter => {
-            if app.nav.focus != solved.hub.endpoint {
-                return commit_cluster_endpoint(app, app.nav.focus);
-            }
-            toggle_hub_drawer(app);
-            return app.empty_outcome();
-        }
-        KeyCode::Backspace => {
-            app.nav.pop_history(app.doc.project());
-            return app.empty_outcome();
-        }
-        KeyCode::Tab => {
-            if app.leaf.is_open() {
-                app.nav.focus_pane = FocusPane::Drawer;
-            }
-            return app.empty_outcome();
-        }
-        _ => {}
-    }
-
-    let Some(ch) = key.plain_char() else {
+fn route_confirm(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
+    let Some(dialog) = app.modals.take_confirm() else {
         return app.empty_outcome();
     };
-    let anchor = crate::view::RadialAnchor::Cluster(
-        solved
-            .all_cards()
-            .into_iter()
-            .find(|c| c.endpoint == app.nav.focus)
-            .map_or_else(|| solved.hub.rect.center(), |c| c.rect.center()),
-    );
-
-    match ch {
-        ';' => {
-            let cmds = app.jam.toggle();
-            app.outcome_with_commands(cmds)
-        }
-        'o' => {
-            toggle_hub_drawer(app);
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => app.execute_confirm_action(dialog.action),
+        KeyCode::Esc | KeyCode::Char('n' | 'N') => app.empty_outcome(),
+        _ => {
+            app.modals.open_confirm(dialog);
             app.empty_outcome()
         }
-        'f' => {
-            app.radial = Some(menus::build_flash_radial(app.doc.project(), &solved, false));
-            app.empty_outcome()
-        }
-        'e' => {
-            app.radial = match app.nav.focus {
-                ClusterEndpoint::Node(nid) => menus::build_node_sculpt_radial(
-                    app.doc.project(),
-                    nid,
-                    anchor,
-                    app.nav.last_sculpted_param,
-                ),
-                ClusterEndpoint::FoldedGroup(gid) => {
-                    menus::build_folded_group_sculpt_radial(app.doc.project(), gid, anchor)
-                }
-            };
-            app.empty_outcome()
-        }
-        'w' => {
-            if app.nav.focus != solved.hub.endpoint {
-                if let Some(sw) = solved.wire_for_neighbor(app.nav.focus) {
-                    app.radial = topology_menus::build_wire_sculpt_radial(
-                        app.doc.project(),
-                        sw.primary_wire,
-                        sw.midpoint,
-                    );
-                }
-            } else {
-                app.radial = Some(topology_menus::build_hub_wire_picker_radial(
-                    app.doc.project(),
-                    app.nav.center_id,
-                    anchor,
-                ));
-            }
-            app.empty_outcome()
-        }
-        'i' => {
-            let target_wire = if app.nav.focus != solved.hub.endpoint {
-                solved.wire_for_neighbor(app.nav.focus)
-            } else {
-                solved.wires.first()
-            };
-            if let Some(sw) = target_wire {
-                app.radial = topology_menus::build_splice_radial(
-                    app.doc.project(),
-                    sw.primary_wire,
-                    sw.midpoint,
-                );
-            }
-            app.empty_outcome()
-        }
-        'a' => {
-            app.nav.pending_attach = true;
-            app.empty_outcome()
-        }
-        'z' => {
-            app.radial = Some(global_menus::build_group_radial(
-                app.doc.project(),
-                app.nav.center_id,
-                app.nav.focus,
-                app.nav.last_sculpted_param,
-                anchor,
-            ));
-            app.empty_outcome()
-        }
-        'g' => {
-            app.radial = Some(global_menus::build_go_radial(
-                app.doc.project(),
-                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
-            ));
-            app.empty_outcome()
-        }
-        'c' => {
-            app.radial = Some(global_menus::build_cue_radial(
-                app.doc.project(),
-                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
-            ));
-            app.empty_outcome()
-        }
-        't' => {
-            app.radial = Some(global_menus::build_transport_radial(
-                crate::view::RadialAnchor::Cluster(solved.hub.rect.center()),
-            ));
-            app.empty_outcome()
-        }
-        'm' => toggle_endpoint_flag(app, app.nav.focus, true),
-        's' => toggle_endpoint_flag(app, app.nav.focus, false),
-        'y' => {
-            if let Err(e) = app.authoring.yank_cord(app.doc.project(), app.nav.focus) {
-                app.status = Some(format!("{e:#}"));
-            }
-            app.empty_outcome()
-        }
-        'p' => {
-            let Some(src) = app.authoring.cord_source else {
-                return app.empty_outcome();
-            };
-            match plan_cord_plug(
-                app.doc.project(),
-                src,
-                app.nav.focus,
-                app.nav.last_sculpted_param,
-            ) {
-                Ok(actions) => app.run_or_banner(Action::Transaction { actions }),
-                Err(e) => {
-                    app.status = Some(format!("{e:#}"));
-                    app.empty_outcome()
-                }
-            }
-        }
-        'Y' => {
-            if let Err(e) = app
-                .authoring
-                .yank_blueprint(app.doc.project(), app.nav.focus)
-            {
-                app.status = Some(format!("{e:#}"));
-            }
-            app.empty_outcome()
-        }
-        'P' => paste_yanked_blueprint(app),
-        'x' => match solved.wire_for_neighbor(app.nav.focus) {
-            Some(sw) => app.run_or_banner(Action::DisconnectWire {
-                wire: sw.primary_wire,
-            }),
-            None => app.empty_outcome(),
-        },
-        'X' => {
-            let ClusterEndpoint::Node(nid) = app.nav.focus else {
-                return app.empty_outcome();
-            };
-            let fallback = solved
-                .west
-                .first()
-                .or_else(|| solved.east.first())
-                .and_then(|c| c.endpoint.as_node());
-            let out = app.run_or_banner(Action::DissolveNode { node: nid });
-            if let Some(next_center) = fallback.filter(|_| nid == app.nav.center_id) {
-                app.nav.commit_node(next_center, app.doc.project());
-            }
-            out
-        }
-        'u' => app.run_or_banner(Action::Undo),
-        'U' => app.run_or_banner(Action::Redo),
-        ':' => {
-            app.open_sheet_request(SheetRequest::CommandPalette);
-            app.empty_outcome()
-        }
-        '?' => {
-            app.open_sheet_request(SheetRequest::Help);
-            app.empty_outcome()
-        }
-        _ => app.empty_outcome(),
-    }
-}
-
-fn toggle_hub_drawer(app: &mut App) {
-    if app.leaf.is_open() {
-        app.leaf.close();
-        app.nav.focus_pane = FocusPane::Cluster;
-    } else {
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
     }
 }
 
@@ -358,77 +150,4 @@ pub(crate) fn step_outside_folded_group(app: &mut App, gid: GroupId) {
         app.nav.commit_node(outside, app.doc.project());
         app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
     }
-}
-
-fn toggle_endpoint_flag(app: &mut App, endpoint: ClusterEndpoint, is_mute: bool) -> AppOutcome {
-    match endpoint {
-        ClusterEndpoint::Node(nid) => {
-            let Some(node) = app.doc.project().graph.node(nid) else {
-                return app.empty_outcome();
-            };
-            if is_mute {
-                app.run_or_banner(Action::SetNodeMute {
-                    node: nid,
-                    muted: !node.muted,
-                })
-            } else {
-                app.run_or_banner(Action::SetNodeSolo {
-                    node: nid,
-                    solo: !node.solo,
-                })
-            }
-        }
-        ClusterEndpoint::FoldedGroup(gid) => {
-            let Some(group) = app.doc.project().graph.group(gid) else {
-                return app.empty_outcome();
-            };
-            let members: Vec<NodeId> = group.members.iter().copied().collect();
-            let next_val = !members.iter().all(|&m| {
-                app.doc
-                    .project()
-                    .graph
-                    .node(m)
-                    .is_some_and(|n| if is_mute { n.muted } else { n.solo })
-            });
-            let actions = members
-                .into_iter()
-                .map(|m| {
-                    if is_mute {
-                        Action::SetNodeMute {
-                            node: m,
-                            muted: next_val,
-                        }
-                    } else {
-                        Action::SetNodeSolo {
-                            node: m,
-                            solo: next_val,
-                        }
-                    }
-                })
-                .collect();
-            app.run_or_banner(Action::Transaction { actions })
-        }
-    }
-}
-
-fn paste_yanked_blueprint(app: &mut App) -> AppOutcome {
-    let Some(preset) = app.authoring.blueprint.clone() else {
-        return app.empty_outcome();
-    };
-    let attach_to = app.nav.focus.as_node().zip(preset.exit_port).and_then(
-        |(dst_id, (exit_nid, exit_port))| {
-            let exit_body = &preset.graph.node(exit_nid)?.body;
-            let dst_body = &app.doc.project().graph.node(dst_id)?.body;
-            let (_, in_port, _) = infer_best_connection(
-                exit_body,
-                (exit_nid, exit_port),
-                dst_body,
-                dst_id,
-                app.nav.last_sculpted_param,
-            )
-            .ok()?;
-            Some((dst_id, in_port))
-        },
-    );
-    app.run_or_banner(Action::InsertPreset { preset, attach_to })
 }

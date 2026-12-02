@@ -5,8 +5,8 @@
 use crate::display::{DisplayList, Rect};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_pill, measure_pill_width, PillStyle};
+use cadence_app::view::prelude::{PortCoercion, SignalKind};
 use cadence_app::view::SmartWireView;
-use cadence_core::graph::{PortCoercion, SignalKind};
 
 const BEZIER_STEPS: usize = 28;
 

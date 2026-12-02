@@ -160,7 +160,7 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
                 }
             }
         }
-        let _ = runtime_state.take_recorder.seal_all(app.transport.step);
+        let _ = runtime_state.take_recorder.seal_all(app.transport().step);
         if failed {
             bail!("one or more JSONL requests failed; successful requests remain applied");
         }
@@ -212,7 +212,7 @@ pub fn process_requests_with_take<R: BufRead + Send + 'static, W: Write>(
             break;
         }
     }
-    let _ = runtime_state.take_recorder.seal_all(app.transport.step);
+    let _ = runtime_state.take_recorder.seal_all(app.transport().step);
     if failed {
         bail!("one or more JSONL requests failed; successful requests remain applied");
     }

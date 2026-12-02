@@ -34,16 +34,18 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenNodeSculpt(nid) => {
-            app.radial = menus::build_node_sculpt_radial(
+            if let Some(rad) = menus::build_node_sculpt_radial(
                 app.doc.project(),
                 nid,
                 crate::view::RadialAnchor::Drawer,
                 None,
-            );
+            ) {
+                app.modals.open_radial(rad);
+            }
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenNoteSculpt { node, step, pitch } => {
-            app.radial = Some(leaf_menus::build_note_sculpt_radial(
+            app.modals.open_radial(leaf_menus::build_note_sculpt_radial(
                 node,
                 step,
                 pitch,
@@ -52,12 +54,14 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenCurvePointSculpt { node, index } => {
-            app.radial = leaf_menus::build_curve_point_radial(
+            if let Some(rad) = leaf_menus::build_curve_point_radial(
                 app.doc.project(),
                 node,
                 index,
                 crate::view::RadialAnchor::Drawer,
-            );
+            ) {
+                app.modals.open_radial(rad);
+            }
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::OpenSliceSculpt {
@@ -65,13 +69,15 @@ pub fn route_leaf(app: &mut App, key: KeyEvent) -> Option<AppOutcome> {
             slice_index,
             total_frames,
         } => {
-            app.radial = leaf_menus::build_slice_radial(
+            if let Some(rad) = leaf_menus::build_slice_radial(
                 app.doc.project(),
                 node,
                 slice_index,
                 total_frames,
                 crate::view::RadialAnchor::Drawer,
-            );
+            ) {
+                app.modals.open_radial(rad);
+            }
             Some(app.empty_outcome())
         }
         LeafKeyOutcome::DispatchAction(action) => Some(app.run_or_banner(action)),

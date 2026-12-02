@@ -107,7 +107,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
 
         let p = app.project();
-        let resolved = p.resolve_section(app.nav.active_section).ok();
+        let resolved = p.resolve_section(app.nav().active_section).ok();
         let active_bpm = resolved.as_ref().map_or(p.meta.bpm, |r| r.bpm);
         let active_ts = resolved
             .as_ref()
@@ -121,21 +121,21 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "active_bpm": active_bpm,
             "time_signature": p.meta.time_signature,
             "active_time_signature": active_ts,
-            "playing": app.transport.playing,
-            "step": app.transport.step,
-            "vamp": app.transport.vamp,
-            "follow": app.transport.follow,
-            "record_armed": app.transport.record_armed,
-            "audition_node": app.transport.audition_node,
-            "center_node": app.nav.center_id,
-            "active_section": app.nav.active_section,
+            "playing": app.transport().playing,
+            "step": app.transport().step,
+            "vamp": app.transport().vamp,
+            "follow": app.transport().follow,
+            "record_armed": app.transport().record_armed,
+            "audition_node": app.transport().audition_node,
+            "center_node": app.nav().center_id,
+            "active_section": app.nav().active_section,
             "nodes": p.graph.nodes().len(),
             "wires": p.graph.wires().len(),
             "groups": p.graph.groups().len(),
-            "sheet_open": app.sheet.is_some(),
-            "radial_open": app.radial.is_some(),
-            "drawer_open": app.leaf.is_open(),
-            "jam_open": app.jam.is_open(),
+            "sheet_open": app.sheet().is_some(),
+            "radial_open": app.radial().is_some(),
+            "drawer_open": app.leaf().is_open(),
+            "jam_open": app.jam().is_open(),
             "quit": quit,
         });
         let project = serde_json::to_value(p)?;

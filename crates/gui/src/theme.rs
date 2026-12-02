@@ -342,11 +342,12 @@ impl Theme {
         }
     }
 
-    pub fn from_id(id: cadence_core::config::ThemeId) -> Self {
+    pub fn from_id(id: cadence_app::view::prelude::ThemeId) -> Self {
+        use cadence_app::view::prelude::ThemeId;
         match id {
-            cadence_core::config::ThemeId::CadenceDark => Self::cadence_dark(),
-            cadence_core::config::ThemeId::MidnightNeon => Self::midnight_neon(),
-            cadence_core::config::ThemeId::StudioLight => Self::studio_light(),
+            ThemeId::CadenceDark => Self::cadence_dark(),
+            ThemeId::MidnightNeon => Self::midnight_neon(),
+            ThemeId::StudioLight => Self::studio_light(),
         }
     }
 
@@ -535,9 +536,9 @@ impl Theme {
         self.tracks[index % self.tracks.len()]
     }
 
-    /// Semantic accent color for each [`cadence_core::graph::SignalKind`] domain (SPOT).
-    pub fn domain_color(&self, domain: cadence_core::graph::SignalKind) -> Color {
-        use cadence_core::graph::SignalKind;
+    /// Semantic accent color for each [`cadence_app::view::prelude::SignalKind`] domain (SPOT).
+    pub fn domain_color(&self, domain: cadence_app::view::prelude::SignalKind) -> Color {
+        use cadence_app::view::prelude::SignalKind;
         match domain {
             SignalKind::Score => self.badges.target_section,
             SignalKind::Events => self.accent.focus,
@@ -760,7 +761,7 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::graph::SignalKind;
+    use cadence_app::view::prelude::SignalKind;
 
     fn relative_luminance(c: Color) -> f32 {
         let [r, g, b, _] = c.to_linear();

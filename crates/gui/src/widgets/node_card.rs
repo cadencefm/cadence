@@ -6,8 +6,8 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_norm_gauge, draw_pill, draw_safe_tag, measure_pill_width,
     CardFrameSpec, NormGaugeSpec, PillStyle,
 };
+use cadence_app::view::prelude::SignalKind;
 use cadence_app::view::{ClusterCardView, GhostSlotView};
-use cadence_core::graph::SignalKind;
 
 fn domain_badge_text(domain: SignalKind) -> &'static str {
     match domain {

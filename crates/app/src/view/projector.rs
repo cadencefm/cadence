@@ -71,13 +71,21 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
     let drawer = build_drawer(app, project, &eval_ctx, cur_step, step_frac, telemetry);
     let jam_hud = build_jam_hud(app, project, resolved_sec.as_ref());
     let radial = build_radial(app, project, &eval_ctx);
-    let sheet = app.sheet.as_ref().map(|s| build_sheet(app, s, telemetry));
+    let sheet = app.modals.sheet().map(|s| build_sheet(app, s, telemetry));
+    let confirm = app.modals.confirm().map(|c| ConfirmView {
+        title: c.title.clone(),
+        message: c.message.clone(),
+        confirm_label: c.confirm_label.clone(),
+        cancel_label: c.cancel_label.clone(),
+    });
+    let footer_hints = crate::commands::footer_hints_for(crate::commands::active_surface(app));
 
     WorkspaceView {
         theme: app.config.theme,
         mode_badge: app.mode_name(),
         status_banner: app.status.clone(),
         show_key_hints: app.config.show_key_hints,
+        footer_hints,
         chrome,
         ribbon,
         cluster,
@@ -85,6 +93,7 @@ pub fn project_workspace(app: &App, telemetry: &AudioTelemetry) -> WorkspaceView
         jam_hud,
         radial,
         sheet,
+        confirm,
     }
 }
 
@@ -116,6 +125,20 @@ fn build_chrome(
     let any_solo = project.graph.nodes().values().any(|n| n.solo);
     let show_meter = !matches!(app.config.top_bar_meter, TopBarMeterMode::Off);
 
+    let max_master_pk = telemetry.master_peak[0].max(telemetry.master_peak[1]);
+    let master_peak = show_meter.then_some(telemetry.master_peak);
+    let master_peak_norm = show_meter.then_some([
+        meter_level_to_norm(telemetry.master_peak[0]),
+        meter_level_to_norm(telemetry.master_peak[1]),
+    ]);
+    let master_peak_db_label = show_meter.then(|| {
+        if telemetry.master_clipped {
+            "CLIP".to_string()
+        } else {
+            cadence_core::dsp::format_gain_db(max_master_pk)
+        }
+    });
+
     ChromeBarView {
         title: project.meta.title.clone(),
         revision: app.doc.revision(),
@@ -140,7 +163,10 @@ fn build_chrome(
             .config
             .show_top_bar_cpu
             .then_some(telemetry.health.cpu_load),
-        master_peak: show_meter.then_some(telemetry.master_peak),
+        master_peak,
+        master_peak_norm,
+        master_peak_db_label,
+        master_hot: max_master_pk > 1.0,
         master_clipped: telemetry.master_clipped,
         master_waveform: if show_meter {
             telemetry.master_waveform.clone()
@@ -202,7 +228,7 @@ fn build_ribbon(
 
 fn extract_flash_tags(app: &App) -> BTreeMap<ClusterEndpoint, SafeTag> {
     let mut map = BTreeMap::new();
-    let Some(rad) = &app.radial else {
+    let Some(rad) = app.modals.radial() else {
         return map;
     };
     if !matches!(rad.kind, RadialKind::Flash { .. }) {

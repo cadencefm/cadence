@@ -9,7 +9,9 @@ use crate::widgets::primitives::{
     PillStyle,
 };
 use crate::widgets::studio::{ControlRow, ControlRowKind};
-use cadence_app::view::{FilterItemView, FormControlView, FormRowView, SheetBodyView, SheetView};
+use cadence_app::view::{
+    ConfirmView, FilterItemView, FormControlView, FormRowView, SheetBodyView, SheetView,
+};
 
 /// Render the centered Dual-Pane `SheetView` modal over a dimmed full-viewport scrim.
 pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView, theme: &Theme) {
@@ -86,6 +88,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
             ),
             SheetBodyView::FilterList {
                 query,
+                query_focused,
                 scope_tabs,
                 active_scope,
                 items,
@@ -95,6 +98,7 @@ pub fn draw_sheet_modal(dl: &mut DisplayList, viewport: Rect, sheet: &SheetView,
                 dl,
                 left_inner,
                 query,
+                *query_focused,
                 scope_tabs,
                 *active_scope,
                 items,
@@ -240,6 +244,7 @@ fn draw_filter_list(
     dl: &mut DisplayList,
     rect: Rect,
     query: &str,
+    query_focused: bool,
     scope_tabs: &[String],
     active_scope: usize,
     items: &[FilterItemView],
@@ -256,17 +261,31 @@ fn draw_filter_list(
     dl.panel(
         search_rect,
         theme.surface.recessed,
-        theme.accent.focus,
+        if query_focused {
+            theme.accent.focus
+        } else {
+            theme.border.hairline
+        },
         theme.radii.pill,
-        1.25,
-        theme.glow.focus_border * 0.4,
+        if query_focused { 1.25 } else { 1.0 },
+        if query_focused {
+            theme.glow.focus_border * 0.4
+        } else {
+            0.0
+        },
     );
     let count_str = format!("{} items", items.len());
     let count_w = 78.0;
-    let prompt = if query.is_empty() {
-        "/ Type to filter…▌".to_string()
+    let prompt = if query_focused {
+        if query.is_empty() {
+            "/ Type to filter…▌".to_string()
+        } else {
+            format!("/ {query}▌")
+        }
+    } else if query.is_empty() {
+        "/ Press / to filter…".to_string()
     } else {
-        format!("/ {query}▌")
+        format!("/ {query}")
     };
     draw_mono_text(
         dl,
@@ -421,4 +440,86 @@ fn draw_filter_list(
             theme,
         );
     }
+}
+
+/// Render the compact centered dirty-state [`ConfirmView`] modal over a dimmed scrim.
+pub fn draw_confirm_modal(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    confirm: &ConfirmView,
+    theme: &Theme,
+) {
+    if viewport.is_empty() {
+        return;
+    }
+    dl.with_clip(viewport, |dl| {
+        dl.fill(viewport, theme.scrim(1.0));
+
+        let mw = (viewport.w * 0.42).clamp(360.0_f32.min(viewport.w - 24.0), 500.0);
+        let mh = 156.0_f32.min((viewport.h - 24.0).max(110.0));
+        let modal = Rect::new(
+            viewport.x + (viewport.w - mw) * 0.5,
+            viewport.y + (viewport.h - mh) * 0.5,
+            mw,
+            mh,
+        );
+        draw_card_frame(
+            dl,
+            modal,
+            CardFrameSpec {
+                fill_top: theme.surface.overlay,
+                fill_bottom: theme.surface.elevated,
+                border: theme.focus_ring(theme.accent.warning_key),
+                border_width: 1.6,
+                radius: theme.radii.panel + 2.0,
+                emissive: 0.0,
+                left_rail: None,
+                top_rail: Some(theme.accent.warning_key),
+            },
+            theme,
+        );
+
+        let inner = modal.inset(18.0, 14.0);
+        draw_mono_text(
+            dl,
+            Rect::new(inner.x, inner.y, inner.w, 24.0),
+            &confirm.title,
+            theme.font.title,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Left,
+            theme,
+        );
+        draw_mono_text(
+            dl,
+            Rect::new(inner.x, inner.y + 34.0, inner.w, 42.0),
+            &confirm.message,
+            theme.font.body,
+            false,
+            theme.text.primary,
+            TextAlign::Left,
+            theme,
+        );
+
+        let btn_h = 28.0;
+        let btn_y = inner.bottom() - btn_h;
+        let confirm_st = PillStyle::solid_accent(theme.accent.warning_key, 0.0, theme);
+        let cancel_st = PillStyle::subtle(theme);
+        let cw = measure_pill_width(&confirm.confirm_label, confirm_st, theme);
+        let nw = measure_pill_width(&confirm.cancel_label, cancel_st, theme);
+        draw_pill(
+            dl,
+            Rect::new(inner.right() - cw, btn_y, cw, btn_h),
+            &confirm.confirm_label,
+            confirm_st,
+            theme,
+        );
+        draw_pill(
+            dl,
+            Rect::new(inner.right() - cw - nw - 10.0, btn_y, nw, btn_h),
+            &confirm.cancel_label,
+            cancel_st,
+            theme,
+        );
+    });
 }

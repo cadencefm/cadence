@@ -37,13 +37,13 @@ impl MeterOrientation {
     }
 }
 
-/// Vertical or horizontal stereo level meter composing [`draw_meter_bar`] so every surface
-/// shares ONE authoritative threshold scale, peak-hold tick, hot `> 0 dBFS` amber state,
-/// and red digital clip latch.
+/// Vertical or horizontal stereo level meter composing [`draw_meter_bar`] over pre-normalized
+/// `[0.0, 1.0]` levels so every surface shares ONE authoritative threshold scale, peak-hold tick,
+/// hot `> 0 dBFS` amber state, and red digital clip latch.
 #[derive(Clone, Copy, Debug)]
 pub struct StereoMeter {
-    pub peak: [f32; 2],
-    pub peak_hold: [f32; 2],
+    pub level_norm: [f32; 2],
+    pub hold_norm: [f32; 2],
     pub hot: bool,
     pub clipped: bool,
     pub orientation: MeterOrientation,
@@ -51,10 +51,10 @@ pub struct StereoMeter {
 }
 
 impl StereoMeter {
-    pub const fn new(peak: [f32; 2], peak_hold: [f32; 2]) -> Self {
+    pub const fn new(level_norm: [f32; 2], hold_norm: [f32; 2]) -> Self {
         Self {
-            peak,
-            peak_hold,
+            level_norm,
+            hold_norm,
             hot: false,
             clipped: false,
             orientation: MeterOrientation::Auto,
@@ -105,9 +105,9 @@ impl StereoMeter {
             dl,
             left_rect,
             MeterBarSpec {
-                peak: self.peak[0],
-                peak_hold: self.peak_hold[0],
-                hot: self.hot || self.peak[0] > 1.0,
+                level_norm: self.level_norm[0],
+                hold_norm: self.hold_norm[0],
+                hot: self.hot,
                 clipped: self.clipped,
             },
             theme,
@@ -116,9 +116,9 @@ impl StereoMeter {
             dl,
             right_rect,
             MeterBarSpec {
-                peak: self.peak[1],
-                peak_hold: self.peak_hold[1],
-                hot: self.hot || self.peak[1] > 1.0,
+                level_norm: self.level_norm[1],
+                hold_norm: self.hold_norm[1],
+                hot: self.hot,
                 clipped: self.clipped,
             },
             theme,

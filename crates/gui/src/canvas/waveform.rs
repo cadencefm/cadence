@@ -9,9 +9,8 @@ use crate::widgets::primitives::{
     draw_mono_text, draw_pill, measure_pill_width, truncate_mono_path, PillStyle,
 };
 use crate::widgets::studio::Oscilloscope;
+use cadence_app::view::prelude::SampleLoopMode;
 use cadence_app::view::WaveformDrawerView;
-use cadence_core::music::note_name;
-use cadence_core::sampler::SampleLoopMode;
 
 /// Shared oscilloscope/sample peak plot box composed by `WaveformDrawerView` and `SheetPreviewView::Waveform`.
 pub fn draw_waveform_peaks_box(
@@ -120,7 +119,7 @@ pub fn draw_waveform_drawer(
         let meta = format!(
             "{} · Root {} · {:?} · {} slices",
             sample_lbl,
-            note_name(wv.root_midi),
+            wv.root_note_name,
             wv.loop_mode,
             wv.slices.len()
         );

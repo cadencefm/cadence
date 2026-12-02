@@ -1,6 +1,6 @@
 //! Narrow host I/O contract (`HostIo`) and default OS adapter (`CoreHostIo`)
-//! delegating bundle, project, preset, filter-groove, and `.rbs` operations to
-//! `cadence_core` and `cadence_formats` single points of truth.
+//! delegating bundle, project, preset, filter-groove, and external import operations
+//! to `cadence_core` and optional host importers.
 
 pub mod memory;
 
@@ -136,16 +136,16 @@ pub trait HostIo: Send + Sync {
         target_dir: &Path,
     ) -> Result<GraphBundleReport>;
 
-    fn import_rbs(&self, path: &Path) -> Result<Project>;
+    fn import_external(&self, path: &Path) -> Result<Project>;
 
-    fn import_rbs_with_context(
+    fn import_external_with_context(
         &self,
         path: &Path,
         extra_dirs: &[PathBuf],
         config: &UserConfig,
     ) -> Result<(Project, Option<String>)> {
         let _ = (extra_dirs, config);
-        self.import_rbs(path).map(|proj| (proj, None))
+        self.import_external(path).map(|proj| (proj, None))
     }
 }
 
@@ -407,11 +407,11 @@ impl HostIo for CoreHostIo {
             .unwrap_or_else(|| PathBuf::from("."));
         export_bundle(project, &asset_base, library, target_dir)
     }
-    fn import_rbs(&self, path: &Path) -> Result<Project> {
-        self.import_rbs_with_context(path, &[], &UserConfig::load_default())
+    fn import_external(&self, path: &Path) -> Result<Project> {
+        self.import_external_with_context(path, &[], &UserConfig::load_default())
             .map(|(proj, _)| proj)
     }
-    fn import_rbs_with_context(
+    fn import_external_with_context(
         &self,
         path: &Path,
         extra_dirs: &[PathBuf],

@@ -87,7 +87,7 @@ fn attach_sector_splice_inline_and_dissolve_heal_roundtrip() {
 
     // Center VCO, focus Master in East sector, press `i -> f` to Splice a Filter inline!
     app.commit_center(vco_id);
-    app.nav.focus = ClusterEndpoint::Node(master);
+    app.set_focus(ClusterEndpoint::Node(master));
     press_steps(&mut app, &["i", "f"]);
 
     let filter_id = app
@@ -98,11 +98,12 @@ fn attach_sector_splice_inline_and_dissolve_heal_roundtrip() {
         .find_map(|(&id, n)| matches!(n.body, NodeBody::Filter(_)).then_some(id))
         .expect("Filter spliced inline");
     assert_eq!(
-        app.nav.center_id, filter_id,
+        app.nav().center_id,
+        filter_id,
         "Splicing inline centers the newly spliced node"
     );
     assert!(
-        app.radial.is_some(),
+        app.radial().is_some(),
         "Splicing inline immediately opens the new node's 'e' Sculpt Radial"
     );
     press_steps(&mut app, &["Esc"]);
@@ -237,7 +238,7 @@ fn share_cord_yank_plug_versus_clone_blueprint_attach() {
 
     // 1. `y` on LFO -> `p` on Filter B shares the SAME LFO node (zero node duplication!).
     app.commit_center(f1);
-    app.nav.focus = ClusterEndpoint::Node(lfo);
+    app.set_focus(ClusterEndpoint::Node(lfo));
     press_steps(&mut app, &["y"]);
     app.commit_center(f2);
     press_steps(&mut app, &["e", "c", "Esc", "p"]);
@@ -256,7 +257,7 @@ fn share_cord_yank_plug_versus_clone_blueprint_attach() {
     );
 
     // 2. `Y` on Filter A -> `P` on Master clones an independent Filter with fresh NodeId and wires into Master!
-    app.nav.focus = ClusterEndpoint::Node(f1);
+    app.set_focus(ClusterEndpoint::Node(f1));
     press_steps(&mut app, &["Y"]);
     app.commit_center(master);
     press_steps(&mut app, &["P"]);
@@ -450,13 +451,13 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
     })
     .unwrap();
 
-    let orig_peak = peak_abs(app.doc.sample_buffer(sampler_id).unwrap());
-    let orig_frames = app.doc.sample_buffer(sampler_id).unwrap().frames;
+    let orig_peak = peak_abs(app.sample_buffer(sampler_id).unwrap());
+    let orig_frames = app.sample_buffer(sampler_id).unwrap().frames;
 
     app.commit_center(sampler_id);
     press_steps(&mut app, &["o"]);
     assert_eq!(
-        app.leaf.active_mode(app.project(), app.nav.center_id),
+        app.leaf().active_mode(app.project(), app.nav().center_id),
         Some(LeafMode::Waveform(sampler_id))
     );
 
@@ -473,14 +474,14 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
 
     press_steps(&mut app, &["e", "n", "J", "J", "Esc"]);
     press_steps(&mut app, &["N"]);
-    let norm_peak = peak_abs(app.doc.sample_buffer(sampler_id).unwrap());
+    let norm_peak = peak_abs(app.sample_buffer(sampler_id).unwrap());
     assert!(
         norm_peak > orig_peak + 0.3,
         "Normalize destructive op boosted sample buffer peak ({orig_peak} -> {norm_peak})"
     );
 
     press_steps(&mut app, &["T"]);
-    let trimmed_frames = app.doc.sample_buffer(sampler_id).unwrap().frames;
+    let trimmed_frames = app.sample_buffer(sampler_id).unwrap().frames;
     assert!(
         trimmed_frames < orig_frames,
         "Trim Silence reduced frame count"
@@ -488,12 +489,9 @@ fn waveform_drawer_slicing_and_undoable_destructive_buffer_ops() {
 
     // Undo (`u` twice) restores exact pre-normalize sample peak and frame count!
     app.apply(Action::Undo).unwrap();
-    assert_eq!(
-        app.doc.sample_buffer(sampler_id).unwrap().frames,
-        orig_frames
-    );
+    assert_eq!(app.sample_buffer(sampler_id).unwrap().frames, orig_frames);
     app.apply(Action::Undo).unwrap();
-    assert!((peak_abs(app.doc.sample_buffer(sampler_id).unwrap()) - orig_peak).abs() < 1e-5);
+    assert!((peak_abs(app.sample_buffer(sampler_id).unwrap()) - orig_peak).abs() < 1e-5);
 }
 
 #[test]
@@ -617,8 +615,7 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
 
     // 1. Polyphonic step 0: focus Midi(60), nudge Octave (`o`) UP twice (`k`, `k`) in ONE radial session!
     app.commit_center(notes_id);
-    app.leaf.cursor_step = 0;
-    app.leaf.cursor_midi = 60;
+    app.set_leaf_cursor(0, 60);
     press_steps(&mut app, &["o", "e", "o", "k", "k", "Esc"]);
     let NodeBody::Notes(after_ns) = &app.project().graph.node(notes_id).unwrap().body else {
         unreachable!()
@@ -631,10 +628,11 @@ fn leaf_radials_track_polyphonic_note_pitch_and_sorted_curve_points_and_live_cur
 
     // 2. Curve point #0 (`step_pos = 1.0`, `value = 0.2`) nudged past `3.0` (`p -> K -> K`) then `v -> k`!
     app.commit_center(curve_id);
-    app.leaf.selected_point = 0;
+    app.set_leaf_selected_point(0);
     press_steps(&mut app, &["e", "p", "K", "K", "v", "k", "Esc"]);
     assert_eq!(
-        app.leaf.selected_point, 1,
+        app.leaf().selected_point,
+        1,
         "Selected curve point index followed breakpoint across sort"
     );
     let NodeBody::Curve(after_c) = &app.project().graph.node(curve_id).unwrap().body else {

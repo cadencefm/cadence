@@ -146,7 +146,7 @@ pub enum Action {
         #[serde(default)]
         stems: bool,
     },
-    ImportRbs {
+    ImportExternal {
         path: PathBuf,
     },
 

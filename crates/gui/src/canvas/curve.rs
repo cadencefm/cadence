@@ -1,12 +1,12 @@
-//! `CurveDrawerView` canvas: analytical `cadence_core::dsp::*` transfer fill & stroke
+//! `CurveDrawerView` canvas: analytical DSP transfer fill & stroke
 //! (`Filter`, `Eq`, `Drive`, `Env`, `Curve`) plus interactive `CurvePointView` breakpoints.
 
 use crate::canvas::piano_roll::draw_drawer_shell;
 use crate::display::{sample_curve_y, DisplayList, Rect};
 use crate::theme::Theme;
 use crate::widgets::studio::{Oscilloscope, PlotHandle, ResponsePlot};
+use cadence_app::view::prelude::SegmentShape;
 use cadence_app::view::CurveDrawerView;
-use cadence_core::graph::SegmentShape;
 
 fn shape_badge(shape: SegmentShape) -> &'static str {
     match shape {

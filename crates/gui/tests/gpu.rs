@@ -690,9 +690,9 @@ fn build_rich_rig() -> RichRig {
 
     let mut app = App::from_project(project, io);
     app.commit_center(modal_pluck);
-    app.transport.playing = true;
-    app.transport.step = 6;
-    app.transport.follow = true;
+    app.set_playing_from_host(true);
+    app.sync_transport_clock(6, 0.0);
+    app.set_follow_from_host(true);
     let _ = app.apply(Action::CueSection {
         section: Some(verse_sec),
         pass: Some(1),
@@ -875,7 +875,7 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
     // (a) 01_cluster_cross_port.png: Cluster centered on Cross-Port Modal Pluck with Bezier wires & Score Ribbon
     {
         let mut rig = build_rich_rig();
-        assert_eq!(rig.app.nav.center_id, rig.modal_pluck);
+        assert_eq!(rig.app.nav().center_id, rig.modal_pluck);
         save_scene_png(
             &mut gpu,
             &rig.app,
@@ -887,7 +887,7 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
             gpu.bloom_targets_allocated(),
             "emissive wires and playhead must exercise half-res phosphor bloom"
         );
-        rig.app.config.theme = ThemeId::StudioLight;
+        rig.app.config_mut().theme = ThemeId::StudioLight;
         save_scene_png(
             &mut gpu,
             &rig.app,
@@ -917,8 +917,7 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
     {
         let mut rig = build_rich_rig();
         rig.app.commit_center(rig.pluck_notes);
-        rig.app.leaf.cursor_step = 4;
-        rig.app.leaf.cursor_midi = 72;
+        rig.app.set_leaf_cursor(4, 72);
         rig.app
             .handle_key_sequence(&KeySequence::from_steps(["o", "e"]).unwrap());
         assert_eq!(rig.app.mode_name(), "RADIAL");
@@ -987,7 +986,7 @@ fn headless_metal_gpu_renders_all_six_canonical_1440x900_scenes_and_themes() {
 
         // Verify `MidnightNeon` and `StudioLight` themes produce distinct, valid, zero-missing-glyph frames!
         for theme_id in [ThemeId::MidnightNeon, ThemeId::StudioLight] {
-            rig.app.config.theme = theme_id;
+            rig.app.config_mut().theme = theme_id;
             let view = rig.app.workspace_view(&rig.telemetry);
             let theme = Theme::from_id(theme_id);
             let themed_rgba = gpu.render_rgba8(&view, &theme).unwrap();

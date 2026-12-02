@@ -92,7 +92,7 @@ fn jam_hud_live_notes_chord_latch_and_quantized_note_capture() {
     // 1. `;` opens Jam HUD (`mode == "JAM"`).
     let open_seq = KeySequence::from_steps([";"]).unwrap();
     app.handle_key_sequence(&open_seq);
-    assert!(app.jam.is_open());
+    assert!(app.jam().is_open());
     assert_eq!(app.mode_name(), "JAM");
 
     // 2. Sustained chromatic key press + release emits `LiveNoteOn` + `LiveNoteOff`!
@@ -125,9 +125,9 @@ fn jam_hud_live_notes_chord_latch_and_quantized_note_capture() {
     );
 
     // 3. Octave shift (`>`) and Chord Latch (`/`) with scale degree `1` emit multi-note chord `LiveNoteOn`s!
-    let oct_before = app.jam.octave;
+    let oct_before = app.jam().octave;
     app.handle_key_sequence(&KeySequence::from_steps([">", "/"]).unwrap());
-    assert_eq!(app.jam.octave, oct_before + 1);
+    assert_eq!(app.jam().octave, oct_before + 1);
     let chord_press = KeySequence::from_steps(vec![
         KeyStep::Event {
             key: "1".into(),
@@ -155,7 +155,7 @@ fn jam_hud_live_notes_chord_latch_and_quantized_note_capture() {
     //    -> auto-spawns and wires a `Notes` node into `Jam Synth` with gate ~2.0!
     app.commit_center(vco);
     app.apply(Action::SetPlay { playing: true }).unwrap();
-    app.transport.record_armed = true;
+    app.set_record_armed_from_host(true);
 
     app.handle_key_sequence(&press_z);
     app.advance("2 steps").unwrap();
@@ -183,7 +183,7 @@ fn jam_hud_live_notes_chord_latch_and_quantized_note_capture() {
 #[test]
 fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
     let (mut app, _vco, flt) = build_playable_synth_app();
-    app.config.midi_pickup = true;
+    app.config_mut().midi_pickup = true;
 
     let cutoff_target = ParamTarget::node(flt, ParamId(1));
     app.apply(Action::SetParam {
@@ -196,7 +196,7 @@ fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
     app.commit_center(flt);
     app.handle_key_sequence(&KeySequence::from_steps(["e", "c", "W", "i"]).unwrap());
     assert_eq!(
-        app.midi.learning,
+        app.midi().learning,
         Some(MidiTarget::Param {
             target: cutoff_target
         }),
@@ -210,10 +210,11 @@ fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
         value: 64,
     });
     assert_eq!(
-        app.midi.learning, None,
+        app.midi().learning,
+        None,
         "CC message must complete MIDI Learn"
     );
-    assert_eq!(app.midi.bindings.len(), 1);
+    assert_eq!(app.midi().bindings.len(), 1);
 
     // Soft-pickup takeover: bind CC 75 (`Action::BindMidi`, unlatched) to Resonance (`ParamId(2)` at `0.50`)!
     let res_target = ParamTarget::node(flt, ParamId(2));
@@ -279,24 +280,24 @@ fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
         value: 127,
     });
     assert!(
-        app.transport.playing,
+        app.transport().playing,
         "mapped CC 115 must toggle transport Play"
     );
 
     app.handle_midi(MidiMessage::Mmc { command: 0x01 }); // Stop
-    assert!(!app.transport.playing, "MMC Stop must stop transport");
+    assert!(!app.transport().playing, "MMC Stop must stop transport");
     app.handle_midi(MidiMessage::Mmc { command: 0x02 }); // Play
-    assert!(app.transport.playing, "MMC Play must start transport");
+    assert!(app.transport().playing, "MMC Play must start transport");
 
     // Pad mode `Sections` cues section 0 on pad MIDI 36 (`channel 9` drum pads).
-    app.config.midi_pad_mode = MidiPadMode::Sections;
+    app.config_mut().midi_pad_mode = MidiPadMode::Sections;
     app.handle_midi(MidiMessage::NoteOn {
         channel: 9,
         note: 36,
         velocity: 100,
     });
     assert_eq!(
-        app.transport.cued_section.map(|(s, _)| s),
+        app.transport().cued_section.map(|(s, _)| s),
         Some(app.project().start_section)
     );
 
@@ -326,11 +327,11 @@ fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
         norm: 0.85,
     })
     .unwrap();
-    assert_eq!(app.live_values.get(&mac_target).copied(), Some(0.85));
+    assert_eq!(app.live_values().get(&mac_target).copied(), Some(0.85));
     assert!((app.read_param_norm(mac_target).unwrap() - 0.25).abs() < 1e-5);
 
     app.apply(Action::ReleaseLiveValues).unwrap();
-    assert!(app.live_values.is_empty());
+    assert!(app.live_values().is_empty());
     assert!((app.read_param_norm(mac_target).unwrap() - 0.25).abs() < 1e-5);
 
     app.apply(Action::LiveValue {
@@ -339,7 +340,7 @@ fn midi_learn_soft_pickup_pad_modes_transport_and_live_value_lifecycle() {
     })
     .unwrap();
     app.apply(Action::KeepLiveValues).unwrap();
-    assert!(app.live_values.is_empty());
+    assert!(app.live_values().is_empty());
     assert!(
         (app.read_param_norm(mac_target).unwrap() - 0.90).abs() < 1e-4,
         "KeepLiveValues must commit live performance overrides into base graph parameters"

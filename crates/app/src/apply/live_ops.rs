@@ -256,7 +256,7 @@ pub fn write_sculpt_norm(
                 },
             )?;
             if new_pitch != pitch {
-                if let Some(rad) = app.radial.as_mut() {
+                if let Some(rad) = app.modals.radial_mut() {
                     rad.update_note_pitch(node, step, new_pitch);
                 }
                 if let PitchSpec::Midi(m) = new_pitch {
@@ -311,7 +311,7 @@ pub fn write_sculpt_norm(
             )?;
             if new_idx != index {
                 app.leaf.selected_point = new_idx;
-                if let Some(rad) = app.radial.as_mut() {
+                if let Some(rad) = app.modals.radial_mut() {
                     rad.update_curve_point_index(node, new_idx);
                 }
             }

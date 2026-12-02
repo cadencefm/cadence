@@ -9,9 +9,8 @@ use crate::widgets::primitives::{
     NormGaugeSpec, PillStyle,
 };
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
+use cadence_app::view::prelude::{BusRole, CHANNEL_GAIN_UNITY_NORM};
 use cadence_app::view::{BusStripView, ConsoleStripView};
-use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
-use cadence_core::graph::BusRole;
 
 fn role_badge(role: BusRole) -> &'static str {
     match role {
@@ -201,7 +200,7 @@ fn draw_bus_strip_card(dl: &mut DisplayList, rect: Rect, strip: &BusStripView, t
     let cols_total = meter_w * 2.0 + fader_w + gr_w + 14.0;
     let cx = inner.x + ((inner.w - cols_total) * 0.5).max(0.0);
 
-    StereoMeter::new(strip.output_peak, strip.peak_hold)
+    StereoMeter::new(strip.output_peak_norm, strip.peak_hold_norm)
         .hot(strip.hot)
         .clipped(strip.clipped)
         .orientation(MeterOrientation::Vertical)

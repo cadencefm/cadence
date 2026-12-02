@@ -26,7 +26,7 @@ struct MemoryFs {
     files: BTreeMap<PathBuf, Vec<u8>>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
     presets: Vec<SubgraphPresetEntry>,
-    rbs_fixtures: HashMap<PathBuf, Project>,
+    external_fixtures: HashMap<PathBuf, Project>,
     saved_config: Option<UserConfig>,
     inventory: AudioInventory,
 }
@@ -92,14 +92,14 @@ impl MemoryHostIo {
             .push(entry);
     }
 
-    pub fn insert_rbs_fixture(&self, path: impl AsRef<Path>, project: Project) {
+    pub fn insert_external_fixture(&self, path: impl AsRef<Path>, project: Project) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path.as_ref());
         if let Some(parent) = norm.parent() {
             insert_ancestors(&mut fs.dirs, parent);
         }
         fs.files.entry(norm.clone()).or_default();
-        fs.rbs_fixtures.insert(norm, project);
+        fs.external_fixtures.insert(norm, project);
     }
 
     pub fn set_audio_inventory(&self, inventory: AudioInventory) {
@@ -461,11 +461,11 @@ impl HostIo for MemoryHostIo {
         self.bundle_project(project, &asset_base, library, &BTreeMap::new(), target_dir)
             .map(|(_, report)| report)
     }
-    fn import_rbs(&self, path: &Path) -> Result<Project> {
-        self.import_rbs_with_context(path, &[], &UserConfig::default())
+    fn import_external(&self, path: &Path) -> Result<Project> {
+        self.import_external_with_context(path, &[], &UserConfig::default())
             .map(|(proj, _)| proj)
     }
-    fn import_rbs_with_context(
+    fn import_external_with_context(
         &self,
         path: &Path,
         extra_dirs: &[PathBuf],
@@ -476,7 +476,7 @@ impl HostIo for MemoryHostIo {
             .state
             .read()
             .expect("MemoryHostIo lock")
-            .rbs_fixtures
+            .external_fixtures
             .get(&norm)
             .cloned()
         {
@@ -489,7 +489,7 @@ impl HostIo for MemoryHostIo {
                 path.display()
             );
         }
-        bail!("Virtual .rbs fixture not found: {}", path.display())
+        bail!("Virtual external fixture not found: {}", path.display())
     }
 }
 

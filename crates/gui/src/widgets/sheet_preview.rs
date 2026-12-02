@@ -8,14 +8,11 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_meter_bar, draw_mono_text, draw_pill, draw_safe_tag, measure_pill_width,
     CardFrameSpec, MeterBarSpec, PillStyle,
 };
+use cadence_app::view::prelude::{SignalKind, ThemeId};
 use cadence_app::view::{
     AudioDiagCard, HelpDocCard, MidiMonitorCard, SamplePreviewCard, SheetPreviewView,
     SubgraphPreviewCard, ThemePreviewCard,
 };
-use cadence_core::config::ThemeId;
-use cadence_core::dsp::format_gain_db;
-use cadence_core::graph::SignalKind;
-use cadence_core::music::note_name;
 
 /// Render the active [`SheetPreviewView`] card inside `rect`.
 pub fn draw_sheet_preview(
@@ -65,7 +62,7 @@ fn draw_sample_preview(dl: &mut DisplayList, rect: Rect, card: &SamplePreviewCar
         ("Duration", format!("{} fr ({dur_s:.2} s)", card.frames)),
         (
             "Root Note",
-            format!("{} (MIDI {})", note_name(card.root_midi), card.root_midi),
+            format!("{} (MIDI {})", card.root_note_name, card.root_midi),
         ),
         (
             "Loop / Slices",
@@ -191,12 +188,32 @@ fn draw_audio_diag_preview(dl: &mut DisplayList, rect: Rect, card: &AudioDiagCar
     let inner = meter_card.inset(12.0, 10.0);
 
     let rows = [
-        ("Out L", card.out_peak[0]),
-        ("Out R", card.out_peak[1]),
-        ("In  L", card.in_peak[0]),
-        ("In  R", card.in_peak[1]),
+        (
+            "Out L",
+            card.out_peak_norm[0],
+            card.out_hot[0],
+            card.out_peak_db[0].as_str(),
+        ),
+        (
+            "Out R",
+            card.out_peak_norm[1],
+            card.out_hot[1],
+            card.out_peak_db[1].as_str(),
+        ),
+        (
+            "In  L",
+            card.in_peak_norm[0],
+            card.in_hot[0],
+            card.in_peak_db[0].as_str(),
+        ),
+        (
+            "In  R",
+            card.in_peak_norm[1],
+            card.in_hot[1],
+            card.in_peak_db[1].as_str(),
+        ),
     ];
-    for (i, (lbl, pk)) in rows.iter().enumerate() {
+    for (i, (lbl, norm, hot, db_lbl)) in rows.iter().enumerate() {
         let ry = inner.y + i as f32 * 27.0;
         draw_mono_text(
             dl,
@@ -214,17 +231,17 @@ fn draw_audio_diag_preview(dl: &mut DisplayList, rect: Rect, card: &AudioDiagCar
             dl,
             Rect::new(inner.x + 50.0, ry + 5.0, bar_w, 10.0),
             MeterBarSpec {
-                peak: *pk,
-                peak_hold: *pk,
-                hot: *pk > 1.0,
-                clipped: *pk > 1.0 && i < 2,
+                level_norm: *norm,
+                hold_norm: *norm,
+                hot: *hot,
+                clipped: *hot && i < 2,
             },
             theme,
         );
         draw_mono_text(
             dl,
             Rect::new(inner.right() - db_w, ry, db_w, 20.0),
-            &format_gain_db(*pk),
+            db_lbl,
             theme.font.small,
             false,
             theme.text.primary,
@@ -457,7 +474,7 @@ fn draw_theme_preview(dl: &mut DisplayList, rect: Rect, card: &ThemePreviewCard,
     draw_card_frame(dl, meta_card, CardFrameSpec::elevated(theme), theme);
     let specs = [
         ("Active Theme", theme.name.to_string()),
-        ("Top Bar Meter", card.top_bar_meter.label().to_string()),
+        ("Top Bar Meter", card.top_bar_meter_label.clone()),
         (
             "Top Bar CPU",
             if card.show_cpu {

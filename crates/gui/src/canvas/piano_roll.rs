@@ -8,7 +8,6 @@ use crate::widgets::primitives::{
     draw_card_frame, draw_mono_text, draw_pill, measure_pill_width, CardFrameSpec, PillStyle,
 };
 use cadence_app::view::{EnsembleStaveView, PianoRollView};
-use cadence_core::music::note_name;
 
 const HEADER_H: f32 = 32.0;
 const GUTTER_W: f32 = 58.0;
@@ -142,7 +141,7 @@ pub fn draw_piano_roll_drawer(
             pr.length_steps,
             pr.step_div.max(1) as u16 * 4,
             pr.cursor_step + 1,
-            note_name(pr.cursor_midi),
+            pr.cursor_note_name,
             pr.cursor_midi
         );
         let inner = draw_drawer_shell(dl, rect, "PIANO ROLL", &pr.title, &meta, has_focus, theme);
@@ -240,7 +239,7 @@ pub fn draw_piano_roll_drawer(
                 draw_mono_text(
                     dl,
                     Rect::new(roll_band.x + 4.0, ry, GUTTER_W - 10.0, row_h),
-                    &note_name(midi),
+                    pr.pitch_label(midi),
                     10.0,
                     is_c || is_cur_row,
                     if is_cur_row {

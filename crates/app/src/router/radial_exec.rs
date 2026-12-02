@@ -16,7 +16,7 @@ use cadence_core::graph::{
 use std::collections::BTreeSet;
 
 pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
-    let Some(mut rad) = app.radial.take() else {
+    let Some(mut rad) = app.modals.take_radial() else {
         return app.empty_outcome();
     };
     let anchor = rad.anchor;
@@ -24,7 +24,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
     sync_last_sculpted_param(app, &rad);
     match outcome {
         RadialStepOutcome::Consumed => {
-            app.radial = Some(rad);
+            app.modals.open_radial(rad);
             app.empty_outcome()
         }
         RadialStepOutcome::Close => {
@@ -34,12 +34,13 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
         RadialStepOutcome::ExpandFlashTwoHop => {
             let solved =
                 ClusterSolver::solve(app.doc.project(), app.nav.center_id, app.nav.active_section);
-            app.radial = Some(menus::build_flash_radial(app.doc.project(), &solved, true));
+            app.modals
+                .open_radial(menus::build_flash_radial(app.doc.project(), &solved, true));
             app.empty_outcome()
         }
         RadialStepOutcome::OpenParamBind(target) => {
             app.doc.break_coalesce();
-            app.radial = Some(menus::build_param_bind_radial(
+            app.modals.open_radial(menus::build_param_bind_radial(
                 app.doc.project(),
                 target,
                 app.authoring.cord_source,
@@ -53,7 +54,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             steps,
             coarse,
         } => {
-            app.radial = Some(rad);
+            app.modals.open_radial(rad);
             let cur = read_sculpt_norm(app.doc.project(), target, scale).unwrap_or(0.0);
             let next = scale.nudge(cur, steps, coarse);
             match live_ops::write_sculpt_norm(app, target, scale, next) {
@@ -75,7 +76,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                     _ => None,
                 })
                 .unwrap_or(ValueScale::Bool);
-            app.radial = Some(rad);
+            app.modals.open_radial(rad);
             app.doc.break_coalesce();
             match live_ops::write_sculpt_norm(app, target, scale, default_norm) {
                 Ok(out) => out,
@@ -90,7 +91,7 @@ pub fn route_radial(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             scale,
             text,
         } => {
-            app.radial = Some(rad);
+            app.modals.open_radial(rad);
             app.doc.break_coalesce();
             match scale
                 .parse(&text)
@@ -206,8 +207,11 @@ fn execute_radial_effect(
             });
             if let Some(new_id) = out.created_node {
                 app.nav.commit_node(new_id, app.doc.project());
-                app.radial =
-                    menus::build_node_sculpt_radial(app.doc.project(), new_id, anchor, None);
+                if let Some(rad) =
+                    menus::build_node_sculpt_radial(app.doc.project(), new_id, anchor, None)
+                {
+                    app.modals.open_radial(rad);
+                }
             }
             out
         }

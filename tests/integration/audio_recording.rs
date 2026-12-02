@@ -25,7 +25,7 @@ fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() 
     let proj_path = dir.path().join("live_capture.json");
 
     let mut app = App::from_project(Project::new("Audio Capture"), Arc::new(CoreHostIo));
-    app.doc.set_project_path(Some(proj_path));
+    app.set_project_path(Some(proj_path));
 
     let mut audio = AudioRuntime::start_graph(app.project(), true).expect("start silent runtime");
     let sr = audio.sample_rate();
@@ -66,7 +66,6 @@ fn host_recorder_captures_24bit_wav_attaches_sampler_slices_and_exports_audio() 
 
     let smp_nid = outcome.created_node.expect("created Sampler node id");
     let buf = app
-        .doc
         .sample_buffer(smp_nid)
         .expect("recorded sample buffer hydrated in Document");
     assert_eq!(buf.frames, total_frames);
@@ -250,12 +249,12 @@ fn host_take_recorder_streams_take_jsonl_replays_into_app_and_renders_wav() {
             .expect("replay_take_into_app");
     assert_eq!(
         replayed_app
-            .live_values
+            .live_values()
             .get(&ParamTarget::node(macro_id, ParamId(0)))
             .copied(),
         Some(0.82)
     );
-    assert!(!replayed_app.transport.vamp);
+    assert!(!replayed_app.transport().vamp);
     assert!(!replayed_app.project().graph.node(vco_id).unwrap().muted);
 
     // 3. Render the dynamic multi-segment `.take.jsonl` to stereo WAV via `render_take_wav`!

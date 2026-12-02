@@ -102,6 +102,8 @@ pub(super) fn build_drawer(
                 step_div: div,
                 cursor_step: app.leaf.cursor_step.min(len.saturating_sub(1)),
                 cursor_midi: app.leaf.cursor_midi,
+                cursor_note_name: cadence_core::music::note_name(app.leaf.cursor_midi),
+                pitch_labels: shared_midi_note_labels(),
                 notes,
                 ghost_steps,
                 playhead_step,
@@ -236,6 +238,7 @@ pub(super) fn build_drawer(
                 loop_start: sm.loop_start,
                 loop_end: sm.loop_end,
                 root_midi: sm.root_midi,
+                root_note_name: cadence_core::music::note_name(sm.root_midi),
                 slices,
                 playheads: telemetry
                     .sampler_playheads
@@ -290,9 +293,25 @@ pub(super) fn build_drawer(
                         solo: n.solo,
                         selected: idx == sel,
                         input_peak: meter.input_peak,
+                        input_peak_norm: [
+                            meter_level_to_norm(meter.input_peak[0]),
+                            meter_level_to_norm(meter.input_peak[1]),
+                        ],
                         output_peak: meter.output_peak,
+                        output_peak_norm: [
+                            meter_level_to_norm(meter.output_peak[0]),
+                            meter_level_to_norm(meter.output_peak[1]),
+                        ],
                         peak_hold: meter.output_peak_hold,
-                        hot: meter.hot,
+                        peak_hold_norm: [
+                            meter_level_to_norm(meter.output_peak_hold[0]),
+                            meter_level_to_norm(meter.output_peak_hold[1]),
+                        ],
+                        hot: meter.hot
+                            || meter.output_peak[0] > 1.0
+                            || meter.output_peak[1] > 1.0
+                            || meter.output_peak_hold[0] > 1.0
+                            || meter.output_peak_hold[1] > 1.0,
                         clipped: meter.clipped,
                         gr_db,
                         gr_hold_db,
@@ -331,6 +350,12 @@ pub(super) fn build_jam_hud(
     held_midi_notes.sort_unstable();
     held_midi_notes.dedup();
 
+    let base_midi = ((i16::from(app.jam.octave) + 1) * 12).clamp(0, 115) as u8;
+    const WHITE_SEMITONES: [u8; 8] = [0, 2, 4, 5, 7, 9, 11, 12];
+    let white_key_labels = std::array::from_fn(|i| {
+        cadence_core::music::note_name(base_midi.saturating_add(WHITE_SEMITONES[i]).min(127))
+    });
+
     Some(JamHudView {
         target_node: target,
         target_name,
@@ -343,6 +368,7 @@ pub(super) fn build_jam_hud(
             cadence_core::music::note_name(scale.root_midi),
             scale.label()
         ),
+        white_key_labels,
         held_midi_notes,
         record_armed: app.transport.record_armed,
     })
@@ -353,7 +379,7 @@ pub(super) fn build_radial(
     project: &Project,
     eval_ctx: &ControlEvalCtx<'_>,
 ) -> Option<RadialHaloView> {
-    let rad = app.radial.as_ref()?;
+    let rad = app.modals.radial()?;
     let petals = rad
         .petals
         .iter()
@@ -472,6 +498,7 @@ pub(super) fn build_sheet(
         }
         SheetBody::FilterList {
             query,
+            query_focused,
             scopes,
             active_scope,
             selected,
@@ -491,6 +518,7 @@ pub(super) fn build_sheet(
                 .collect();
             SheetBodyView::FilterList {
                 query: query.clone(),
+                query_focused: *query_focused,
                 scope_tabs: scopes.clone(),
                 active_scope: *active_scope,
                 items,
@@ -523,7 +551,28 @@ fn build_sheet_preview(
             };
             SheetPreviewView::AudioDiag(AudioDiagCard {
                 out_peak: telemetry.master_peak,
+                out_peak_norm: [
+                    meter_level_to_norm(telemetry.master_peak[0]),
+                    meter_level_to_norm(telemetry.master_peak[1]),
+                ],
+                out_peak_db: [
+                    cadence_core::dsp::format_gain_db(telemetry.master_peak[0]),
+                    cadence_core::dsp::format_gain_db(telemetry.master_peak[1]),
+                ],
+                out_hot: [
+                    telemetry.master_peak[0] > 1.0,
+                    telemetry.master_peak[1] > 1.0,
+                ],
                 in_peak: telemetry.input.peak,
+                in_peak_norm: [
+                    meter_level_to_norm(telemetry.input.peak[0]),
+                    meter_level_to_norm(telemetry.input.peak[1]),
+                ],
+                in_peak_db: [
+                    cadence_core::dsp::format_gain_db(telemetry.input.peak[0]),
+                    cadence_core::dsp::format_gain_db(telemetry.input.peak[1]),
+                ],
+                in_hot: [telemetry.input.peak[0] > 1.0, telemetry.input.peak[1] > 1.0],
                 out_waveform: telemetry.master_waveform.clone(),
                 in_waveform: telemetry.input_waveform.clone(),
                 callback_ms: telemetry.health.buffer_latency_ms(sr),
@@ -554,6 +603,7 @@ fn build_sheet_preview(
                 theme: app.config.theme,
                 show_cpu: app.config.show_top_bar_cpu,
                 top_bar_meter: app.config.top_bar_meter,
+                top_bar_meter_label: app.config.top_bar_meter.label().to_string(),
                 default_bpm: app.config.default_bpm,
                 default_scale: app.config.default_scale.clone(),
             })
@@ -568,6 +618,7 @@ fn build_sheet_preview(
                         channels: sample.channels,
                         frames: sample.frames,
                         root_midi: sample.meta.root_midi,
+                        root_note_name: cadence_core::music::note_name(sample.meta.root_midi),
                         loop_mode: sample.meta.loop_mode,
                         slice_count: sample.meta.slices.len(),
                         auto_audition: sheet.auto_audition,
@@ -580,6 +631,7 @@ fn build_sheet_preview(
                         channels: 2,
                         frames: 0,
                         root_midi: 60,
+                        root_note_name: cadence_core::music::note_name(60),
                         loop_mode: SampleLoopMode::Off,
                         slice_count: 0,
                         auto_audition: sheet.auto_audition,

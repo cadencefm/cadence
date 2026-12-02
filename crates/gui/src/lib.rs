@@ -14,9 +14,12 @@ pub mod theme;
 pub mod widgets;
 
 use anyhow::{Context, Result};
+use cadence_app::view::prelude::{
+    AudioInputStatus, CapturePhase, MidiMessage, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 use cadence_app::view::{AudioTelemetry, WorkspaceView};
 use cadence_app::{App, AppOutcome, HostCommand};
-use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
 use canvas::cluster::{draw_cluster_canvas, draw_cluster_float_layer, ClusterTransform};
 use canvas::ribbon::{draw_score_ribbon, SCORE_RIBBON_H};
 use canvas::{draw_leaf_drawer, preferred_drawer_height};
@@ -30,7 +33,7 @@ use widgets::chrome_bar::{
 };
 use widgets::jam_hud::{draw_jam_hud, JAM_HUD_H};
 use widgets::radial_halo::draw_radial_halo;
-use widgets::sheet::draw_sheet_modal;
+use widgets::sheet::{draw_confirm_modal, draw_sheet_modal};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent as WinitKeyEvent, WindowEvent};
@@ -121,7 +124,7 @@ pub fn populate_display_list(
     draw_cluster_float_layer(dl, cluster_rect, &view.cluster, cluster_xform, theme);
 
     // 3. Modal / Halo overlays rendered strictly on top of base & base_float, crisp and bloom-free.
-    if view.radial.is_some() || view.sheet.is_some() {
+    if view.radial.is_some() || view.sheet.is_some() || view.confirm.is_some() {
         dl.begin_overlay();
         if let Some(halo) = &view.radial {
             let screen_anchor = match halo.anchor {
@@ -134,6 +137,9 @@ pub fn populate_display_list(
         }
         if let Some(sheet) = &view.sheet {
             draw_sheet_modal(dl, viewport, sheet, theme);
+        }
+        if let Some(confirm) = &view.confirm {
+            draw_confirm_modal(dl, viewport, confirm, theme);
         }
     }
 }
@@ -213,7 +219,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
     host.set_wake_callback(Arc::new(move || {
         let _ = proxy.send_event(GuiWake);
     }));
-    let initial_normal_size = app.config.window_dimensions();
+    let initial_normal_size = app.config().window_dimensions();
     let mut runner = GuiApp {
         app,
         host,
@@ -456,7 +462,7 @@ impl GuiApp<'_> {
         for msg in self.host.poll_midi() {
             let out = self.app.handle_midi(msg);
             if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                self.app.status = Some(format!("Audio: {err:#}"));
+                self.app.set_status(format!("Audio: {err:#}"));
             }
             result.quit |= out.quit;
             self.redraw_needed = true;
@@ -504,18 +510,10 @@ impl GuiApp<'_> {
         {
             return;
         }
-        if lw >= f32::from(cadence_core::config::MIN_WINDOW_WIDTH as u16)
-            && lh >= f32::from(cadence_core::config::MIN_WINDOW_HEIGHT as u16)
-        {
+        if lw >= f32::from(MIN_WINDOW_WIDTH as u16) && lh >= f32::from(MIN_WINDOW_HEIGHT as u16) {
             self.last_normal_size = (
-                (lw.round() as u32).clamp(
-                    cadence_core::config::MIN_WINDOW_WIDTH,
-                    cadence_core::config::MAX_WINDOW_WIDTH,
-                ),
-                (lh.round() as u32).clamp(
-                    cadence_core::config::MIN_WINDOW_HEIGHT,
-                    cadence_core::config::MAX_WINDOW_HEIGHT,
-                ),
+                (lw.round() as u32).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+                (lh.round() as u32).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
             );
         }
     }
@@ -557,7 +555,7 @@ impl GuiApp<'_> {
     }
 
     fn release_jam_notes(&mut self) {
-        let mut cmds = self.app.jam.release_all();
+        let mut cmds = self.app.release_all_jam_notes();
         if !cmds.is_empty() {
             cmds.push(HostCommand::AllNotesOff);
             let out = AppOutcome {
@@ -588,13 +586,9 @@ impl GuiApp<'_> {
                 self.record_normal_window_size(lw, lh);
             }
             let (w, h) = self.last_normal_size;
-            self.app.config.window_width = Some(w);
-            self.app.config.window_height = Some(h);
-            self.app.config.window_maximized = maximized;
-            self.app.config.window_fullscreen = fullscreen;
-            let _ = self.app.host_io.save_user_config(&self.app.config);
+            self.app.save_window_geometry(w, h, maximized, fullscreen);
         }
-        let mut cmds = self.app.jam.release_all();
+        let mut cmds = self.app.release_all_jam_notes();
         cmds.push(HostCommand::AllNotesOff);
         cmds.push(HostCommand::Quit);
         let out = AppOutcome {
@@ -625,8 +619,7 @@ impl GuiApp<'_> {
             || t.master_peak[1] > 1e-4
             || active_input
             || t.audition_active
-            || self.app.transport.audition_node.is_some()
-            || !self.app.jam.held.is_empty()
+            || self.app.has_live_activity()
             || !t.sampler_playheads.is_empty()
             || active_buses
     }
@@ -692,20 +685,20 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         if self.gpu.is_some() {
             return;
         }
-        let (init_w, init_h) = self.app.config.window_dimensions();
+        let (init_w, init_h) = self.app.config().window_dimensions();
         self.last_normal_size = (init_w, init_h);
         let mut attrs = icon::apply_window_icon(
             WindowAttributes::default()
                 .with_title(self.options.title.clone())
                 .with_inner_size(LogicalSize::new(f64::from(init_w), f64::from(init_h)))
                 .with_min_inner_size(LogicalSize::new(
-                    f64::from(cadence_core::config::MIN_WINDOW_WIDTH),
-                    f64::from(cadence_core::config::MIN_WINDOW_HEIGHT),
+                    f64::from(MIN_WINDOW_WIDTH),
+                    f64::from(MIN_WINDOW_HEIGHT),
                 )),
         );
-        if self.app.config.window_fullscreen {
+        if self.app.config().window_fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        } else if self.app.config.window_maximized {
+        } else if self.app.config().window_maximized {
             attrs = attrs.with_maximized(true);
         }
 
@@ -826,7 +819,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
                 let out = self.app.handle_key(key);
                 if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                    self.app.status = Some(format!("Audio: {err:#}"));
+                    self.app.set_status(format!("Audio: {err:#}"));
                 }
                 if out.quit {
                     self.shutdown();
@@ -885,7 +878,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                 &gpu.display_list,
                                 &active_theme,
                             ) {
-                                self.app.status = Some(format!("GPU: {err:#}"));
+                                self.app.set_status(format!("GPU: {err:#}"));
                             }
                             gpu.queue.present(surface_tex);
                         }
@@ -900,7 +893,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             self.next_surface_probe = Some(Instant::now() + ACTIVE_FRAME_INTERVAL);
                         }
                         wgpu::CurrentSurfaceTexture::Validation => {
-                            self.app.status = Some("GPU surface validation error".into());
+                            self.app.set_status("GPU surface validation error");
                         }
                     }
                 }
@@ -979,7 +972,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
 mod tests {
     use super::*;
     use cadence_app::MemoryHostIo;
-    use cadence_core::graph::Project;
     use std::cell::Cell;
 
     struct CountingBridge {
@@ -1009,7 +1001,7 @@ mod tests {
     #[test]
     fn redraw_and_wait_cache_telemetry_without_duplicate_host_queries() {
         let host_io = Arc::new(MemoryHostIo::default());
-        let mut app = App::from_project(Project::default(), host_io);
+        let mut app = App::with_host_io(host_io);
         let mut bridge = CountingBridge {
             queries: Cell::new(0),
             playing: true,
@@ -1054,17 +1046,21 @@ mod tests {
     fn active_to_idle_transition_triggers_settling_redraw_and_checks_all_live_sources() {
         use cadence_app::view::BusMeterTelemetry;
         use cadence_app::{KeyEventKind, KeySequence, KeyStep};
-        use cadence_core::graph::NodeBody;
-        use cadence_core::rack::VcoModule;
 
         let host_io = Arc::new(MemoryHostIo::default());
-        let mut project = Project::default();
-        let vco_id = project
-            .graph
-            .insert_node("Lead VCO", NodeBody::Vco(VcoModule::default()))
-            .unwrap();
-        let master_id = project.graph.master_bus_id().unwrap();
-        let mut app = App::from_project(project, host_io);
+        let mut app = App::with_host_io(host_io);
+        // Attach a playable VCO to the default Master bus strictly via `cadence_app` key routing.
+        let master_id = app.project().graph.master_bus_id().unwrap();
+        app.commit_center(master_id);
+        let attach_out = app.handle_key_sequence(
+            &KeySequence::from_steps([
+                KeyStep::stroke("a"),
+                KeyStep::stroke("h"),
+                KeyStep::stroke("v"),
+            ])
+            .unwrap(),
+        );
+        let vco_id = attach_out.created_node.expect("VCO attached");
         let mut bridge = CountingBridge {
             queries: Cell::new(0),
             playing: false,
@@ -1094,9 +1090,9 @@ mod tests {
         assert!(!runner.is_audio_active(&silent));
 
         // 1. Pre-RT-mailbox `audition_node` keeps pacing active.
-        runner.app.transport.audition_node = Some(vco_id);
+        runner.app.set_audition_node_from_host(Some(vco_id));
         assert!(runner.is_audio_active(&silent));
-        runner.app.transport.audition_node = None;
+        runner.app.set_audition_node_from_host(None);
 
         // 2. Sustained Jam notes keep pacing active even before RT peak telemetry arrives.
         runner.app.handle_key_sequence(
@@ -1106,9 +1102,9 @@ mod tests {
             ])
             .unwrap(),
         );
-        assert!(!runner.app.jam.held.is_empty());
+        assert!(runner.app.has_live_activity());
         assert!(runner.is_audio_active(&silent));
-        runner.app.jam.release_all();
+        runner.app.release_all_jam_notes();
 
         // 3. Sampler playheads and non-master bus meters keep pacing active.
         let mut playhead_tel = AudioTelemetry::default();

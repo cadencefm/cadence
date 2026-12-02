@@ -275,7 +275,7 @@ pub(super) fn active_tempo_and_meter(
         let total = pl.timeline.total_steps.max(1);
         pl.timeline.span_at_step(step % total)
     });
-    let resolved = p.resolve_section(app.nav.active_section).ok();
+    let resolved = p.resolve_section(app.nav().active_section).ok();
     let model_bpm = span.map_or_else(
         || resolved.as_ref().map_or(p.meta.bpm, |r| r.bpm),
         |s| s.bpm,
@@ -399,7 +399,7 @@ pub(super) fn execute_listen_bars(
 
     let solo_project = apply_temporary_solo(app.project(), solo)?;
     let plan =
-        compile_execution_plan_with_live(&solo_project, Some(&app.live_values), sample_rate)?;
+        compile_execution_plan_with_live(&solo_project, Some(app.live_values()), sample_rate)?;
     let start_step = plan.timeline.bar_map.bar_start((start_bar - 1) as usize);
     let end_step = plan.timeline.bar_map.bar_start((end_bar - 1) as usize);
     let steps = end_step.saturating_sub(start_step).max(1);
@@ -487,7 +487,7 @@ pub(super) fn execute_listen_bars(
 
 fn build_state_report(app: &App, compact: bool) -> StateReport {
     let p = app.project();
-    let resolved = p.resolve_section(app.nav.active_section).ok();
+    let resolved = p.resolve_section(app.nav().active_section).ok();
     StateReport {
         revision: app.revision(),
         dirty: app.dirty(),
@@ -499,10 +499,10 @@ fn build_state_report(app: &App, compact: bool) -> StateReport {
         active_time_signature: resolved
             .as_ref()
             .map_or(p.meta.time_signature, |r| r.time_signature),
-        playing: app.transport.playing,
-        step: app.transport.step,
-        center_node: app.nav.center_id,
-        active_section: app.nav.active_section,
+        playing: app.transport().playing,
+        step: app.transport().step,
+        center_node: app.nav().center_id,
+        active_section: app.nav().active_section,
         nodes: p.graph.nodes().len(),
         wires: p.graph.wires().len(),
         groups: p.graph.groups().len(),
@@ -545,24 +545,24 @@ pub(super) fn finish_state_response(
     if let Some(obj) = response.as_object_mut() {
         obj.insert("id".into(), opts.id.unwrap_or(serde_json::Value::Null));
         obj.insert("ok".into(), serde_json::Value::Bool(true));
-        obj.insert("status".into(), serde_json::json!(app.status));
-        obj.insert("vamp".into(), serde_json::Value::Bool(app.transport.vamp));
+        obj.insert("status".into(), serde_json::json!(app.status()));
+        obj.insert("vamp".into(), serde_json::Value::Bool(app.transport().vamp));
         obj.insert(
             "follow".into(),
-            serde_json::Value::Bool(app.transport.follow),
+            serde_json::Value::Bool(app.transport().follow),
         );
         obj.insert(
             "record_armed".into(),
-            serde_json::Value::Bool(app.transport.record_armed),
+            serde_json::Value::Bool(app.transport().record_armed),
         );
         obj.insert(
             "audition_node".into(),
-            serde_json::json!(app.transport.audition_node),
+            serde_json::json!(app.transport().audition_node),
         );
         obj.insert(
             "cued_section".into(),
             serde_json::json!(app
-                .transport
+                .transport()
                 .cued_section
                 .map(|(section, pass)| serde_json::json!({ "section": section, "pass": pass }))),
         );
@@ -621,7 +621,7 @@ pub(super) fn finish_state_response(
         let (active_bpm, active_ts) = active_tempo_and_meter(
             app,
             ctx.runtime_state.cached_plan(),
-            app.transport.step,
+            app.transport().step,
             None,
             None,
             true,

@@ -139,7 +139,7 @@ pub fn build_sample_bank_for_score(
     plan: Option<&ExecutionPlan>,
 ) -> SampleLoadReport {
     let mut by_path: BTreeMap<String, Arc<SampleData>> = BTreeMap::new();
-    for (&nid, sample) in app.doc.sample_buffers() {
+    for (&nid, sample) in app.sample_buffers() {
         if let Some(NodeBody::Sampler(sm)) = app.project().graph.node(nid).map(|n| &n.body) {
             if let Some(p) = &sm.path {
                 by_path.insert(p.clone(), Arc::clone(sample));
@@ -148,20 +148,20 @@ pub fn build_sample_bank_for_score(
     }
 
     let mut lib = app
-        .host_io
-        .discover_samples(&[], app.doc.project_path(), &app.config);
+        .host_io()
+        .discover_samples(&[], app.project_path(), app.config());
     let mut base = load_graph_samples_with(
         app.project(),
         &mut lib,
-        |p| app.host_io.is_file(p),
-        |p| app.host_io.canonicalize(p),
-        |p, lbl| app.host_io.load_sample_file(p, lbl),
+        |p| app.host_io().is_file(p),
+        |p| app.host_io().canonicalize(p),
+        |p, lbl| app.host_io().load_sample_file(p, lbl),
     );
 
     if let Some(exec) = plan {
         for vg in &exec.voice_groups {
             for (&nid, &(zid, mid)) in &vg.node_to_module {
-                if let Some(buf) = app.doc.sample_buffer(nid) {
+                if let Some(buf) = app.sample_buffer(nid) {
                     let key = module_sample_key(vg.inst_id, zid, mid);
                     base.bank.retain(|(k, _)| *k != key);
                     base.bank.push((key, Arc::clone(buf)));
@@ -185,9 +185,9 @@ pub fn build_sample_bank_for_score(
                 }
                 match lib.load_with(
                     path,
-                    |p| app.host_io.is_file(p),
-                    |p| app.host_io.canonicalize(p),
-                    |p, lbl| app.host_io.load_sample_file(p, lbl),
+                    |p| app.host_io().is_file(p),
+                    |p| app.host_io().canonicalize(p),
+                    |p, lbl| app.host_io().load_sample_file(p, lbl),
                 ) {
                     Ok(loaded) => {
                         base.bank.push((key, loaded));
@@ -221,7 +221,7 @@ pub fn build_sample_bank_for_score(
         }
     }
 
-    for (&nid, buf) in app.doc.sample_buffers() {
+    for (&nid, buf) in app.sample_buffers() {
         let standalone_key = module_sample_key(nid.get() & 0x3FFF_FFFF, 1, 1);
         base.bank.retain(|(k, _)| *k != standalone_key);
         base.bank.push((standalone_key, Arc::clone(buf)));
@@ -236,7 +236,7 @@ pub fn build_sample_bank_for_score(
 
 /// Inspect sample readiness across the current `App` project without starting audio.
 pub fn inspect_app_samples(app: &App) -> Result<(ExecutionPlan, SampleLoadReport)> {
-    let plan = compile_execution_plan_with_live(app.project(), Some(&app.live_values), 48_000)?;
+    let plan = compile_execution_plan_with_live(app.project(), Some(app.live_values()), 48_000)?;
     let report = build_sample_bank_for_plan(app, &plan);
     Ok((plan, report))
 }
@@ -254,7 +254,7 @@ pub fn start_audio_with_config(
     request: AudioStreamRequest,
 ) -> Result<(AudioRuntime, Option<String>)> {
     let target_sr = request.sample_rate.unwrap_or(48_000);
-    let plan = compile_execution_plan_with_live(app.project(), Some(&app.live_values), target_sr)?;
+    let plan = compile_execution_plan_with_live(app.project(), Some(app.live_values()), target_sr)?;
     let bank = build_sample_bank_for_plan(app, &plan).bank;
 
     match AudioRuntime::start_with_config(plan.score.clone(), bank.clone(), silent, request.clone())
@@ -263,14 +263,14 @@ pub fn start_audio_with_config(
             if engine.sample_rate() != target_sr {
                 if let Ok(recompiled) = compile_execution_plan_with_live(
                     app.project(),
-                    Some(&app.live_values),
+                    Some(app.live_values()),
                     engine.sample_rate(),
                 ) {
                     let _ = engine.replace_project(recompiled.score);
                 }
             }
-            if !silent && app.config.audio_input_device.is_some() {
-                let _ = engine.configure_input(app.config.audio_input_request());
+            if !silent && app.config().audio_input_device.is_some() {
+                let _ = engine.configure_input(app.config().audio_input_request());
             }
             let warning = (!silent).then(|| engine.last_error()).flatten();
             Ok((engine, warning))
@@ -384,7 +384,7 @@ mod tests {
         let proj_path = dir.path().join("song.json");
         cadence_core::graph::save_project(&proj_path, &proj).unwrap();
         let mut app = App::from_project(proj, Arc::new(CoreHostIo));
-        app.doc.set_project_path(Some(proj_path));
+        app.set_project_path(Some(proj_path));
         app.apply(Action::LoadSample {
             node: smp,
             path: "./samples/hit.wav".into(),

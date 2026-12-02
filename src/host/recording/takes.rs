@@ -24,9 +24,9 @@ impl ObservedAppSnapshot {
         Self {
             revision: app.revision(),
             project: app.project().clone(),
-            cued_section: app.transport.cued_section,
-            vamp: app.transport.vamp,
-            live_values: app.live_values.clone(),
+            cued_section: app.transport().cued_section,
+            vamp: app.transport().vamp,
+            live_values: app.live_values().clone(),
         }
     }
 }
@@ -92,7 +92,7 @@ impl HostTakeRecorder {
 
         let mut changes: Vec<(&'static str, TakeChange)> = Vec::new();
 
-        for (&target, &val) in &app.live_values {
+        for (&target, &val) in app.live_values() {
             if prev.live_values.get(&target).copied() != Some(val) {
                 changes.push((
                     "live_value",
@@ -104,7 +104,7 @@ impl HostTakeRecorder {
             }
         }
         for &target in prev.live_values.keys() {
-            if !app.live_values.contains_key(&target) {
+            if !app.live_values().contains_key(&target) {
                 changes.push((
                     "release_live",
                     TakeChange::LiveValue {
@@ -115,18 +115,18 @@ impl HostTakeRecorder {
             }
         }
 
-        if app.transport.cued_section != prev.cued_section {
-            let (section, pass) = match app.transport.cued_section {
+        if app.transport().cued_section != prev.cued_section {
+            let (section, pass) = match app.transport().cued_section {
                 Some((s, p)) => (Some(s), p),
                 None => (None, None),
             };
             changes.push(("cue_section", TakeChange::CueSection { section, pass }));
         }
-        if app.transport.vamp != prev.vamp {
+        if app.transport().vamp != prev.vamp {
             changes.push((
                 "set_vamp",
                 TakeChange::SetVamp {
-                    vamp: app.transport.vamp,
+                    vamp: app.transport().vamp,
                 },
             ));
         }
@@ -151,7 +151,7 @@ impl HostTakeRecorder {
 
         if any_capped && !self.warned_capped {
             self.warned_capped = true;
-            app.status = Some("Take journal reached 32 MiB cap; further events skipped".into());
+            app.set_status("Take journal reached 32 MiB cap; further events skipped");
         }
         if !changes.is_empty() || app.revision() != prev.revision {
             self.baseline = Some(ObservedAppSnapshot::capture(app));
@@ -159,7 +159,7 @@ impl HostTakeRecorder {
     }
 
     fn sync_auto_session_journal(&mut self, app: &App, current_step: u64) {
-        let should_run = app.config.auto_record_takes && app.transport.playing;
+        let should_run = app.config().auto_record_takes && app.transport().playing;
         if should_run && self.session_journal.is_none() {
             if let Some(dir) = &self.session_dir {
                 if let Ok(path) = dir.next_take_path() {
@@ -174,7 +174,7 @@ impl HostTakeRecorder {
                     }
                 }
             }
-        } else if !app.transport.playing {
+        } else if !app.transport().playing {
             if let Some(journal) = self.session_journal.take() {
                 let _ = journal.seal(current_step);
                 if let Some(dir) = &self.session_dir {
@@ -201,10 +201,10 @@ impl HostTakeRecorder {
 }
 
 fn build_take_header(app: &App) -> TakeHeader {
-    let mut header = TakeHeader::new(app.project(), app.transport.step);
-    header.active_section = Some(app.nav.active_section);
-    header.vamp = app.transport.vamp;
-    header.live_values = app.live_values.clone();
+    let mut header = TakeHeader::new(app.project(), app.transport().step);
+    header.active_section = Some(app.nav().active_section);
+    header.vamp = app.transport().vamp;
+    header.live_values = app.live_values().clone();
     header
 }
 
@@ -284,20 +284,21 @@ pub fn replay_take_into_app(
 ) -> Result<App> {
     let states = take.replay_states()?;
     let (_, final_state) = states.last().context("Take produced no replay states")?;
-    let mut app = App::from_project((*final_state.project).clone(), host_io);
-    app.config = config;
+    let mut app = App::from_project_with_config((*final_state.project).clone(), config, host_io);
     if let Some(sec) = final_state.active_section {
         if app.project().graph.node(sec).is_some() {
-            app.nav.active_section = sec;
             app.commit_center(sec);
         }
     }
-    if let Some(cued) = final_state.cued_section {
-        app.transport.cued_section = Some((cued, final_state.cued_pass));
-    }
-    app.transport.vamp = final_state.vamp;
-    app.transport.step = take.end_step;
-    app.live_values = final_state.live_values.clone();
+    app.restore_replay_state(
+        final_state.active_section,
+        final_state
+            .cued_section
+            .map(|cued| (cued, final_state.cued_pass)),
+        final_state.vamp,
+        take.end_step,
+        final_state.live_values.clone(),
+    );
     Ok(app)
 }
 
@@ -397,9 +398,12 @@ mod tests {
         let parsed = Take::from_jsonl_bytes(&raw, false).unwrap();
         let replayed =
             replay_take_into_app(&parsed, UserConfig::default(), Arc::new(CoreHostIo)).unwrap();
-        assert!(replayed.transport.vamp);
-        assert_eq!(replayed.transport.cued_section, Some((start_sec, Some(2))));
-        assert_eq!(replayed.live_values.get(&target), Some(&0.75));
+        assert!(replayed.transport().vamp);
+        assert_eq!(
+            replayed.transport().cued_section,
+            Some((start_sec, Some(2)))
+        );
+        assert_eq!(replayed.live_values().get(&target), Some(&0.75));
         assert!(replayed.project().graph.node(mac).unwrap().muted);
     }
 }

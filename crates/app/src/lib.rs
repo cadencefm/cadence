@@ -5,12 +5,14 @@ pub mod action;
 pub mod apply;
 pub mod authoring;
 pub mod cluster;
+pub mod commands;
 pub mod document;
 pub mod host_io;
 pub mod jam;
 pub mod keys;
 pub mod leaf;
 pub mod midi;
+pub mod modal;
 pub mod radial;
 pub mod router;
 pub mod score_walk;
@@ -26,6 +28,7 @@ pub use cluster::{
     ClusterSolver, FocusPane, LayoutRect, NavState, SolvedCard, SolvedCluster, SolvedGhostSlot,
     SolvedWire,
 };
+pub use commands::{ActiveSurface, CommandCategory, CommandIntent, UiCommand};
 pub use document::{CoalesceKey, Document, MAX_UNDO_HISTORY};
 pub use host_io::{
     is_subgraph_preset_file, AssetRootKind, BundleReport, CoreHostIo, GraphBundleReport, HostIo,
@@ -42,6 +45,7 @@ pub use midi::{
     MidiSource, MidiState, MidiTarget, MidiTransportAction, MidiValueMode, TransportLedKind,
     MAX_MIDI_PROFILE_BYTES,
 };
+pub use modal::{ActiveOverlay, ConfirmAction, ConfirmDialog, ModalStack};
 pub use radial::{
     PetalRole, PetalTag, RadialEffect, RadialKind, RadialPetal, RadialSession, SheetRequest,
 };
@@ -51,18 +55,19 @@ pub use score_walk::{
 };
 pub use sheet::{SheetBody, SheetKind, SheetSession};
 pub use view::{
-    AudioTelemetry, BusMeterTelemetry, DynamicsMeterTelemetry, LeafDrawerView, WorkspaceView,
+    AudioTelemetry, BusMeterTelemetry, ConfirmView, DynamicsMeterTelemetry, KeyHint,
+    LeafDrawerView, WorkspaceView,
 };
 
 use anyhow::{bail, ensure, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::eval::{compile_audition_plan, compile_graph_project_with_live, AuditionPlan};
-use cadence_core::graph::{NodeBody, NodeId, ParamTarget, Project};
+use cadence_core::graph::{ClusterEndpoint, NodeBody, NodeId, ParamTarget, Project};
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::SampleData;
 use cadence_core::score::ScoreWindow;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Live transport & audition controller state owned by [`App`].
@@ -81,23 +86,23 @@ pub struct TransportState {
 /// Top-level headless Cadence session controller.
 ///
 /// Composes focused single-responsibility controllers (`Document`, `NavState`,
-/// `RadialSession`, `LeafController`, `JamController`, `SheetSession`,
-/// `AuthoringRegisters`, `TransportState`, and `MidiState`) with zero shadow
-/// fields duplicating [`cadence_core::graph::ProjectGraph`] state.
+/// `ModalStack`, `LeafController`, `JamController`, `AuthoringRegisters`,
+/// `TransportState`, and `MidiState`) with zero shadow fields duplicating
+/// [`cadence_core::graph::ProjectGraph`] state. All internal fields are
+/// `pub(crate)` behind invariant-preserving host getters and setters.
 pub struct App {
-    pub doc: Document,
-    pub nav: NavState,
-    pub radial: Option<RadialSession>,
-    pub leaf: LeafController,
-    pub jam: JamController,
-    pub sheet: Option<SheetSession>,
-    pub authoring: AuthoringRegisters,
-    pub transport: TransportState,
-    pub midi: MidiState,
-    pub live_values: BTreeMap<ParamTarget, f32>,
-    pub config: UserConfig,
-    pub host_io: Arc<dyn HostIo>,
-    pub status: Option<String>,
+    pub(crate) doc: Document,
+    pub(crate) nav: NavState,
+    pub(crate) modals: ModalStack,
+    pub(crate) leaf: LeafController,
+    pub(crate) jam: JamController,
+    pub(crate) authoring: AuthoringRegisters,
+    pub(crate) transport: TransportState,
+    pub(crate) midi: MidiState,
+    pub(crate) live_values: BTreeMap<ParamTarget, f32>,
+    pub(crate) config: UserConfig,
+    pub(crate) host_io: Arc<dyn HostIo>,
+    pub(crate) status: Option<String>,
 }
 
 impl Default for App {
@@ -129,10 +134,9 @@ impl App {
         let mut app = Self {
             doc: Document::new(project),
             nav: NavState::new(start),
-            radial: None,
+            modals: ModalStack::new(),
             leaf: LeafController::new(),
             jam: JamController::new(),
-            sheet: None,
             authoring: AuthoringRegisters::default(),
             transport: TransportState::default(),
             midi,
@@ -144,6 +148,10 @@ impl App {
         app.hydrate_project_samples();
         app
     }
+
+    // -------------------------------------------------------------------------
+    // Read-only host & view accessors
+    // -------------------------------------------------------------------------
 
     #[inline]
     pub const fn project(&self) -> &Project {
@@ -158,6 +166,314 @@ impl App {
     #[inline]
     pub fn dirty(&self) -> bool {
         self.doc.dirty()
+    }
+
+    #[inline]
+    pub fn project_path(&self) -> Option<&Path> {
+        self.doc.project_path()
+    }
+
+    #[inline]
+    pub const fn sample_buffers(&self) -> &BTreeMap<NodeId, Arc<SampleData>> {
+        self.doc.sample_buffers()
+    }
+
+    #[inline]
+    pub fn sample_buffer(&self, node_id: NodeId) -> Option<&Arc<SampleData>> {
+        self.doc.sample_buffer(node_id)
+    }
+
+    #[inline]
+    pub const fn nav(&self) -> &NavState {
+        &self.nav
+    }
+
+    #[inline]
+    pub const fn modals(&self) -> &ModalStack {
+        &self.modals
+    }
+
+    #[inline]
+    pub fn radial(&self) -> Option<&RadialSession> {
+        self.modals.radial()
+    }
+
+    #[inline]
+    pub fn sheet(&self) -> Option<&SheetSession> {
+        self.modals.sheet()
+    }
+
+    #[inline]
+    pub fn confirm(&self) -> Option<&ConfirmDialog> {
+        self.modals.confirm()
+    }
+
+    #[inline]
+    pub const fn leaf(&self) -> &LeafController {
+        &self.leaf
+    }
+
+    #[inline]
+    pub const fn jam(&self) -> &JamController {
+        &self.jam
+    }
+
+    #[inline]
+    pub const fn transport(&self) -> &TransportState {
+        &self.transport
+    }
+
+    #[inline]
+    pub const fn midi(&self) -> &MidiState {
+        &self.midi
+    }
+
+    #[inline]
+    pub const fn live_values(&self) -> &BTreeMap<ParamTarget, f32> {
+        &self.live_values
+    }
+
+    #[inline]
+    pub const fn config(&self) -> &UserConfig {
+        &self.config
+    }
+
+    #[inline]
+    pub fn host_io(&self) -> &dyn HostIo {
+        self.host_io.as_ref()
+    }
+
+    #[inline]
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// True when pre-RT audition or held Jam notes require active frame pacing.
+    #[inline]
+    pub fn has_live_activity(&self) -> bool {
+        self.transport.audition_node.is_some() || !self.jam.held.is_empty()
+    }
+
+    // -------------------------------------------------------------------------
+    // Controlled host-facing mutators & lifecycle setters
+    // -------------------------------------------------------------------------
+
+    #[inline]
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = Some(msg.into());
+    }
+
+    #[inline]
+    pub fn clear_status(&mut self) {
+        self.status = None;
+    }
+
+    #[inline]
+    pub fn take_status(&mut self) -> Option<String> {
+        self.status.take()
+    }
+
+    #[inline]
+    pub fn prepend_status(&mut self, prefix: impl Into<String>) {
+        let prefix = prefix.into();
+        self.status = Some(match self.status.take() {
+            Some(existing) => format!("{prefix} · {existing}"),
+            None => prefix,
+        });
+    }
+
+    #[inline]
+    pub fn config_mut(&mut self) -> &mut UserConfig {
+        &mut self.config
+    }
+
+    #[inline]
+    pub fn set_config(&mut self, config: UserConfig) {
+        self.config = config;
+    }
+
+    #[inline]
+    pub fn save_config(&self) -> Result<PathBuf> {
+        self.host_io.save_user_config(&self.config)
+    }
+
+    /// Persist updated GUI window geometry into `UserConfig` via `HostIo`.
+    pub fn save_window_geometry(
+        &mut self,
+        width: u32,
+        height: u32,
+        maximized: bool,
+        fullscreen: bool,
+    ) {
+        self.config.window_width = Some(width);
+        self.config.window_height = Some(height);
+        self.config.window_maximized = maximized;
+        self.config.window_fullscreen = fullscreen;
+        let _ = self.host_io.save_user_config(&self.config);
+    }
+
+    /// Release all sustained Jam voices (e.g. on focus loss or window close).
+    #[inline]
+    pub fn release_all_jam_notes(&mut self) -> Vec<HostCommand> {
+        self.jam.release_all()
+    }
+
+    #[inline]
+    pub fn set_project_path(&mut self, path: Option<PathBuf>) {
+        self.doc.set_project_path(path);
+    }
+
+    #[inline]
+    pub fn mark_saved(&mut self, path: Option<PathBuf>) {
+        self.doc.mark_saved(path);
+    }
+
+    #[inline]
+    pub fn install_sample_buffer(&mut self, node_id: NodeId, sample: Arc<SampleData>) {
+        self.doc.install_sample_non_undoable(node_id, sample);
+    }
+
+    /// Replace the active project cleanly (e.g., startup load or crash recovery).
+    pub fn replace_project_clean(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        mark_clean: bool,
+    ) -> Result<u64> {
+        let start = project.start_section;
+        let rev = self.doc.replace_clean(project, path, mark_clean)?;
+        self.reset_transient_for_new_project(start);
+        Ok(rev)
+    }
+
+    #[inline]
+    pub fn set_active_section(&mut self, section: NodeId) {
+        self.nav.active_section = section;
+    }
+
+    #[inline]
+    pub fn set_focus(&mut self, endpoint: ClusterEndpoint) {
+        self.nav.focus = endpoint;
+    }
+
+    #[inline]
+    pub fn sanitize_nav(&mut self) {
+        self.nav.sanitize(self.doc.project());
+    }
+
+    #[inline]
+    pub fn close_modal(&mut self) {
+        self.modals.close();
+    }
+
+    #[inline]
+    pub fn open_hub_drawer(&mut self) {
+        self.leaf.open_for_hub();
+        self.nav.focus_pane = FocusPane::Drawer;
+    }
+
+    #[inline]
+    pub fn set_leaf_cursor(&mut self, step: u16, midi: u8) {
+        self.leaf.cursor_step = step;
+        self.leaf.cursor_midi = midi;
+    }
+
+    #[inline]
+    pub fn set_leaf_selected_point(&mut self, index: usize) {
+        self.leaf.selected_point = index;
+    }
+
+    #[inline]
+    pub fn set_midi_profile(&mut self, profile: MidiProfile) {
+        self.config.midi_profile = profile.id.clone();
+        self.midi.set_profile(profile);
+    }
+
+    // Host audio-bridge & replay transport sync setters:
+
+    #[inline]
+    pub fn sync_transport_clock(&mut self, step: u64, step_fraction: f32) {
+        self.transport.step = step;
+        self.transport.step_fraction = step_fraction;
+    }
+
+    #[inline]
+    pub fn set_playing_from_host(&mut self, playing: bool) {
+        self.transport.playing = playing;
+    }
+
+    #[inline]
+    pub fn set_follow_from_host(&mut self, follow: bool) {
+        self.transport.follow = follow;
+    }
+
+    #[inline]
+    pub fn set_vamp_from_host(&mut self, vamp: bool) {
+        self.transport.vamp = vamp;
+    }
+
+    #[inline]
+    pub fn set_record_armed_from_host(&mut self, armed: bool) {
+        self.transport.record_armed = armed;
+    }
+
+    #[inline]
+    pub fn set_audition_node_from_host(&mut self, node: Option<NodeId>) {
+        self.transport.audition_node = node;
+    }
+
+    #[inline]
+    pub fn set_cued_section_from_host(&mut self, cued: Option<(NodeId, Option<u8>)>) {
+        self.transport.cued_section = cued;
+    }
+
+    /// Restore replayed take session state atomically.
+    pub fn restore_replay_state(
+        &mut self,
+        active_section: Option<NodeId>,
+        cued_section: Option<(NodeId, Option<u8>)>,
+        vamp: bool,
+        step: u64,
+        live_values: BTreeMap<ParamTarget, f32>,
+    ) {
+        if let Some(sec) = active_section {
+            if self.doc.project().graph.node(sec).is_some() {
+                self.nav.active_section = sec;
+            }
+        }
+        self.transport.cued_section =
+            cued_section.filter(|(s, _)| self.doc.project().graph.node(*s).is_some());
+        self.transport.vamp = vamp;
+        self.transport.step = step;
+        self.live_values = live_values;
+    }
+
+    /// Guard a destructive session operation with [`ConfirmDialog`] whenever `self.dirty()` is true.
+    pub fn request_destructive(&mut self, action: ConfirmAction) -> AppOutcome {
+        if self.dirty() {
+            self.modals
+                .open_confirm(ConfirmDialog::for_dirty_action(action));
+            self.empty_outcome()
+        } else {
+            self.execute_confirm_action(action)
+        }
+    }
+
+    /// Execute a confirmed destructive [`ConfirmAction`] immediately.
+    pub(crate) fn execute_confirm_action(&mut self, action: ConfirmAction) -> AppOutcome {
+        match action {
+            ConfirmAction::Quit => {
+                let mut out = self.empty_outcome();
+                out.quit = true;
+                out.commands.push(HostCommand::Quit);
+                out
+            }
+            ConfirmAction::NewProject { title } => self.run_or_banner(Action::New { title }),
+            ConfirmAction::LoadProject { path } => self.run_or_banner(Action::Load { path }),
+            ConfirmAction::ImportExternal { path } => {
+                self.run_or_banner(Action::ImportExternal { path })
+            }
+        }
     }
 
     /// Compile the current [`Project`] (including live performance overrides) into an executable [`ScoreWindow`].
@@ -191,18 +507,15 @@ impl App {
         .ok()
     }
 
-    /// Canonical mode badge string (`SHEET`, `RADIAL`, `JAM`, `DRAWER`, or `CLUSTER`).
+    /// Canonical mode badge string (`CONFIRM`, `SHEET`, `RADIAL`, `JAM`, `DRAWER`, or `CLUSTER`).
     pub fn mode_name(&self) -> &'static str {
-        if self.sheet.is_some() {
-            "SHEET"
-        } else if self.radial.is_some() {
-            "RADIAL"
-        } else if self.jam.is_open() {
-            "JAM"
-        } else if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer {
-            "DRAWER"
-        } else {
-            "CLUSTER"
+        match self.modals.active() {
+            Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
+            Some(ActiveOverlay::Sheet(_)) => "SHEET",
+            Some(ActiveOverlay::Radial(_)) => "RADIAL",
+            None if self.jam.is_open() => "JAM",
+            None if self.leaf.is_open() && self.nav.focus_pane == FocusPane::Drawer => "DRAWER",
+            None => "CLUSTER",
         }
     }
 
@@ -477,7 +790,7 @@ impl App {
 
     pub(crate) fn open_sheet_request(&mut self, req: SheetRequest) {
         use sheet::{builders, catalogs};
-        self.sheet = Some(match req {
+        let sheet = match req {
             SheetRequest::Settings => {
                 builders::build_settings_sheet(0, &self.config, &self.midi, self.host_io.as_ref())
             }
@@ -506,7 +819,8 @@ impl App {
                 catalogs::build_command_palette_sheet(self.doc.project())
             }
             SheetRequest::Help => catalogs::build_help_sheet(),
-        });
+        };
+        self.modals.open_sheet(sheet);
     }
 
     pub(crate) fn load_sample_via_host(&self, path_or_label: &str) -> Result<Arc<SampleData>> {
@@ -556,11 +870,10 @@ impl App {
 
     pub(crate) fn reset_transient_for_new_project(&mut self, start_section: NodeId) {
         self.nav = NavState::new(start_section);
-        self.radial = None;
+        self.modals.close();
         self.leaf.close();
         self.jam.open = false;
         self.jam.held.clear();
-        self.sheet = None;
         self.live_values.clear();
         self.transport = TransportState::default();
     }

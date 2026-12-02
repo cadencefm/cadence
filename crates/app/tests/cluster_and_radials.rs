@@ -140,8 +140,8 @@ fn press_steps(app: &mut App, strokes: &[&str]) {
 fn cluster_roam_freezes_topology_until_explicit_commit() {
     let (mut app, ids) = build_synth_rig_app();
     app.commit_center(ids.notes);
-    assert_eq!(app.nav.center_id, ids.notes);
-    assert_eq!(app.nav.active_section, ids.sec_a);
+    assert_eq!(app.nav().center_id, ids.notes);
+    assert_eq!(app.nav().active_section, ids.sec_a);
 
     let baseline = app.workspace_view(&AudioTelemetry::default()).cluster;
     let baseline_cards: Vec<_> = baseline
@@ -157,11 +157,13 @@ fn cluster_roam_freezes_topology_until_explicit_commit() {
     for stroke in ["k", "l", "h", "j", "l", "h", "k"] {
         press_steps(&mut app, &[stroke]);
         assert_eq!(
-            app.nav.center_id, ids.notes,
+            app.nav().center_id,
+            ids.notes,
             "Unshifted '{stroke}' roam must NEVER mutate center_id"
         );
         assert_eq!(
-            app.nav.active_section, ids.sec_a,
+            app.nav().active_section,
+            ids.sec_a,
             "Unshifted '{stroke}' roam must NEVER mutate active_section"
         );
         let snap = app.workspace_view(&AudioTelemetry::default()).cluster;
@@ -180,26 +182,27 @@ fn cluster_roam_freezes_topology_until_explicit_commit() {
     }
 
     // Focus `sec_b` and press Enter to commit!
-    app.nav.focus = ClusterEndpoint::Node(ids.sec_b);
+    app.set_focus(ClusterEndpoint::Node(ids.sec_b));
     press_steps(&mut app, &["Enter"]);
-    assert_eq!(app.nav.center_id, ids.sec_b);
+    assert_eq!(app.nav().center_id, ids.sec_b);
     assert_eq!(
-        app.nav.active_section, ids.sec_b,
+        app.nav().active_section,
+        ids.sec_b,
         "Committing onto a Section updates active_section"
     );
 
     // Backspace pops navigation history back to `notes`, while `active_section` remains `sec_b`.
     press_steps(&mut app, &["Backspace"]);
-    assert_eq!(app.nav.center_id, ids.notes);
-    assert_eq!(app.nav.active_section, ids.sec_b);
+    assert_eq!(app.nav().center_id, ids.notes);
+    assert_eq!(app.nav().active_section, ids.sec_b);
 
     // Shifted `L` commits directly into East neighbor (`vco`).
     press_steps(&mut app, &["L"]);
-    assert_eq!(app.nav.center_id, ids.vco);
+    assert_eq!(app.nav().center_id, ids.vco);
 
     // `f -> f` expands Flash Jump to 2-hop outer neighborhood (reaching `vca` from `vco`)!
     press_steps(&mut app, &["f", "f"]);
-    let rad = app.radial.as_ref().expect("2-hop flash radial open");
+    let rad = app.radial().expect("2-hop flash radial open");
     let vca_tag = rad
         .petals
         .iter()
@@ -211,8 +214,8 @@ fn cluster_roam_freezes_topology_until_explicit_commit() {
         })
         .expect("2-hop flash includes VCA");
     press_steps(&mut app, &[vca_tag.as_str()]);
-    assert_eq!(app.nav.center_id, ids.vca);
-    assert!(app.radial.is_none());
+    assert_eq!(app.nav().center_id, ids.vca);
+    assert!(app.radial().is_none());
 }
 
 #[test]
@@ -256,7 +259,7 @@ fn canonical_sector_ordering_ctx_badge_and_smart_wire_corridors() {
     assert!(view_sec_b.north[1].is_active_context);
 
     // Every SmartWire maintains >= 100 px Bezier corridor clearance.
-    let filter_solved = ClusterSolver::solve(app.project(), ids.filter, app.nav.active_section);
+    let filter_solved = ClusterSolver::solve(app.project(), ids.filter, app.nav().active_section);
     assert!(!filter_solved.wires.is_empty());
     for sw in &filter_solved.wires {
         assert!(
@@ -290,11 +293,11 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
     // Fold group (`z -> z`): router steps `center_id` outside the group and focuses `FoldedGroup(gid)`!
     press_steps(&mut app, &["z", "z"]);
     assert!(app.project().graph.group(gid).unwrap().folded);
-    assert_eq!(app.nav.focus, ClusterEndpoint::FoldedGroup(gid));
+    assert_eq!(app.nav().focus, ClusterEndpoint::FoldedGroup(gid));
 
     // From `master`, West sector proxies internal group members to `ClusterEndpoint::FoldedGroup(gid)`!
     app.commit_center(ids.master);
-    let master_cluster = ClusterSolver::solve(app.project(), ids.master, app.nav.active_section);
+    let master_cluster = ClusterSolver::solve(app.project(), ids.master, app.nav().active_section);
     assert!(
         master_cluster
             .west
@@ -313,7 +316,7 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
     // From `notes`, `f -> f` (2-hop Flash Jump) traverses across `FoldedGroup(gid)` to reach `master`!
     app.commit_center(ids.notes);
     press_steps(&mut app, &["f", "f"]);
-    let has_master_two_hop = app.radial.as_ref().unwrap().petals.iter().any(|p| {
+    let has_master_two_hop = app.radial().unwrap().petals.iter().any(|p| {
         matches!(
             p.role,
             PetalRole::Action(cadence_app::RadialEffect::CommitEndpoint(
@@ -329,7 +332,7 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
 
     // Focus the FoldedGroup card on `master` and press `e` -> `k` to sculpt its pinned Cutoff macro directly!
     app.commit_center(ids.master);
-    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+    app.set_focus(ClusterEndpoint::FoldedGroup(gid));
     press_steps(&mut app, &["e", "k", "k", "Esc"]);
     let cutoff_after = app.read_param_norm(cutoff_t).unwrap();
     assert!(
@@ -347,11 +350,11 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
         .group(gid)
         .unwrap()
         .members
-        .contains(&app.nav.center_id));
-    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
-    app.nav.sanitize(app.doc.project());
+        .contains(&app.nav().center_id));
+    app.set_focus(ClusterEndpoint::FoldedGroup(gid));
+    app.sanitize_nav();
     assert_eq!(
-        app.nav.focus,
+        app.nav().focus,
         ClusterEndpoint::FoldedGroup(gid),
         "North parent group card must remain focusable while inside unfolded group"
     );
@@ -366,7 +369,7 @@ fn folded_group_proxying_and_macro_pin_sculpting() {
         .group(gid)
         .unwrap()
         .members
-        .contains(&app.nav.center_id));
+        .contains(&app.nav().center_id));
 
     // Unfold (`Enter`) and unwrap (`z -> u`).
     press_steps(&mut app, &["Enter"]);
@@ -380,8 +383,7 @@ fn all_radial_menus_enforce_hjkl_free_petal_tags() {
     let (mut app, ids) = build_synth_rig_app();
     let check_radial = |app: &App, context: &str| {
         let rad = app
-            .radial
-            .as_ref()
+            .radial()
             .unwrap_or_else(|| panic!("expected radial for {context}"));
         for p in &rad.petals {
             if let PetalTag::Safe(st) = p.tag {
@@ -412,15 +414,15 @@ fn all_radial_menus_enforce_hjkl_free_petal_tags() {
         ("cue menu", &["c"][..]),
         ("transport menu", &["t"][..]),
     ] {
-        app.radial = None;
+        app.close_modal();
         app.commit_center(ids.filter);
         press_steps(&mut app, keys);
         check_radial(&app, ctx);
     }
 
     // Also check neighbor wire sculptor (`w` while focused on West neighbor `vco`).
-    app.radial = None;
-    app.nav.focus = ClusterEndpoint::Node(ids.vco);
+    app.close_modal();
+    app.set_focus(ClusterEndpoint::Node(ids.vco));
     press_steps(&mut app, &["w"]);
     check_radial(&app, "neighbor wire sculpt");
 }
@@ -438,16 +440,16 @@ fn zero_exit_sculpt_chain_inline_unit_parse_coarse_and_reset() {
     // Single zero-exit radial session: `e -> c -> kkk -> r -> kk -> Esc`!
     press_steps(&mut app, &["e", "c", "k", "k", "k"]);
     assert!(
-        app.radial.is_some(),
+        app.radial().is_some(),
         "Sculpt petal nudging must NEVER exit radial"
     );
     press_steps(&mut app, &["r", "k", "k"]);
     assert!(
-        app.radial.is_some(),
+        app.radial().is_some(),
         "Switching Sculpt petals via SafeTag has zero exit"
     );
     press_steps(&mut app, &["Esc"]);
-    assert!(app.radial.is_none());
+    assert!(app.radial().is_none());
 
     let c1 = app.read_param_norm(cutoff_t).unwrap();
     let r1 = app.read_param_norm(res_t).unwrap();
@@ -463,7 +465,7 @@ fn zero_exit_sculpt_chain_inline_unit_parse_coarse_and_reset() {
     .unwrap();
     app.handle_key_sequence(&entry_seq);
     assert!(
-        app.radial.is_some(),
+        app.radial().is_some(),
         "Committing inline '=' value returns to radial"
     );
     let spec = app
@@ -553,7 +555,7 @@ fn param_bind_radial_macro_fanout_curve_cord_midi_learn_and_sampler_browser() {
     assert_eq!(curves_after, curves_before + 1);
 
     // 3. Yank cord (`y` on LFO), focus VCO, `e -> W -> p` plugs held cord into VCO first param!
-    app.nav.focus = ClusterEndpoint::Node(ids.lfo);
+    app.set_focus(ClusterEndpoint::Node(ids.lfo));
     press_steps(&mut app, &["y"]);
     app.commit_center(ids.vco);
     let wires_before = app.project().graph.wires().len();
@@ -562,17 +564,17 @@ fn param_bind_radial_macro_fanout_curve_cord_midi_learn_and_sampler_browser() {
 
     // 4. `e -> W -> i`: Arm MIDI Learn on VCO param, then send hardware CC 74!
     press_steps(&mut app, &["e", "W", "i"]);
-    assert!(app.midi.learning.is_some(), "W -> i arms MIDI Learn");
+    assert!(app.midi().learning.is_some(), "W -> i arms MIDI Learn");
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 127,
     });
     assert!(
-        app.midi.learning.is_none(),
+        app.midi().learning.is_none(),
         "First CC message binds and clears learn state"
     );
-    assert_eq!(app.midi.bindings.len(), 1);
+    assert_eq!(app.midi().bindings.len(), 1);
     let vco_p0 = ParamTarget::node(ids.vco, ParamId(0));
     app.handle_midi(MidiMessage::Control {
         channel: 0,
@@ -600,7 +602,7 @@ fn param_bind_radial_macro_fanout_curve_cord_midi_learn_and_sampler_browser() {
     app.commit_center(created);
     press_steps(&mut app, &["e", "b"]);
     assert_eq!(
-        app.sheet.as_ref().map(|s| s.kind),
+        app.sheet().map(|s| s.kind),
         Some(SheetKind::Browser {
             target_sampler: Some(created)
         })
@@ -758,7 +760,7 @@ fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_auditi
 
     // Live Curve modulation advances dynamically with transport step across ClusterCardView & RadialHaloView!
     app.commit_center(filter);
-    app.transport.step = 0;
+    app.sync_transport_clock(0, 0.0);
     let eff_at_0 = app
         .workspace_view(&AudioTelemetry::default())
         .cluster
@@ -768,7 +770,7 @@ fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_auditi
         .find(|p| p.param_id == ParamId(1))
         .unwrap()
         .effective_norm;
-    app.transport.step = 12;
+    app.sync_transport_clock(12, 0.0);
     let eff_at_12 = app
         .workspace_view(&AudioTelemetry::default())
         .cluster
@@ -787,7 +789,7 @@ fn score_walk_volta_loopback_pickup_mixed_meter_live_modulation_and_group_auditi
     press_steps(&mut app, &["z", "p", "z", "z"]);
     let gid = *app.project().graph.groups().keys().next().unwrap();
     app.commit_center(master);
-    app.nav.focus = ClusterEndpoint::FoldedGroup(gid);
+    app.set_focus(ClusterEndpoint::FoldedGroup(gid));
     press_steps(&mut app, &["t", "u"]);
     let aud_plan = app
         .compile_active_audition()

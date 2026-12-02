@@ -1,11 +1,12 @@
 //! Floating Dual-Pane `Sheet` router, live `TaggedForm` hot-apply, `FilterList`
-//! activation, and `:` command palette dispatch.
+//! activation, and non-Ex Action Palette dispatch.
 
 use crate::action::{
     Action, AppOutcome, AudioInputConfig, AudioStreamConfig, HostCommand, ParamValueInput,
 };
 use crate::authoring::infer_best_connection;
-use crate::radial::SheetRequest;
+use crate::commands;
+use crate::modal::ConfirmAction;
 use crate::sheet::{
     builders, catalogs, FilterItemPayload, FormControl, FormFieldId, SheetKind, SheetStepOutcome,
 };
@@ -22,18 +23,18 @@ use cadence_core::runtime::{
 use cadence_core::sampler::SamplePreview;
 
 pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
-    let Some(mut sheet) = app.sheet.take() else {
+    let Some(mut sheet) = app.modals.take_sheet() else {
         return app.empty_outcome();
     };
     let kind = sheet.kind;
     match sheet.handle_key(key) {
         SheetStepOutcome::Consumed => {
-            app.sheet = Some(sheet);
+            app.modals.open_sheet(sheet);
             app.empty_outcome()
         }
         SheetStepOutcome::Close => app.empty_outcome(),
         SheetStepOutcome::SwitchTab(tab) => {
-            app.sheet = Some(match kind {
+            let next = match kind {
                 SheetKind::Settings => builders::build_settings_sheet(
                     tab,
                     &app.config,
@@ -54,15 +55,16 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
                     sheet.active_tab = tab;
                     sheet
                 }
-            });
+            };
+            app.modals.open_sheet(next);
             app.empty_outcome()
         }
         SheetStepOutcome::HotApplyForm { field, control } => {
-            app.sheet = Some(sheet);
+            app.modals.open_sheet(sheet);
             apply_sheet_form_change(app, field, control)
         }
         SheetStepOutcome::AuditionSample(path) => {
-            app.sheet = Some(sheet);
+            app.modals.open_sheet(sheet);
             if let Ok(sample) = app.host_io.load_sample_file(&path, None) {
                 app.outcome_with_commands(vec![HostCommand::AuditionSample(SamplePreview::full(
                     sample,
@@ -72,7 +74,6 @@ pub fn route_sheet(app: &mut App, key: crate::keys::KeyEvent) -> AppOutcome {
             }
         }
         SheetStepOutcome::ActivateItem(payload) => activate_sheet_payload(app, kind, payload),
-        SheetStepOutcome::SubmitCommandText(cmd) => execute_colon_command(app, &cmd),
     }
 }
 
@@ -300,7 +301,8 @@ fn apply_midi_or_macro_field(
                 body: NodeBody::Macro(MacroSpec::default()),
                 group: None,
             });
-            app.sheet = Some(catalogs::build_macros_sheet(app.doc.project()));
+            app.modals
+                .open_sheet(catalogs::build_macros_sheet(app.doc.project()));
             out
         }
         _ => app.empty_outcome(),
@@ -372,22 +374,15 @@ fn activate_sheet_payload(
             }
             out
         }
-        FilterItemPayload::FileAction(act) | FilterItemPayload::CommandAction(act) => {
-            app.run_or_banner(act)
-        }
-        FilterItemPayload::OpenSheet(sk) => {
-            match sk {
-                SheetKind::Settings => app.open_sheet_request(SheetRequest::Settings),
-                SheetKind::Devices => app.open_sheet_request(SheetRequest::Devices),
-                _ => {}
+        FilterItemPayload::FileAction(act) => match act {
+            Action::New { title } => app.request_destructive(ConfirmAction::NewProject { title }),
+            Action::Load { path } => app.request_destructive(ConfirmAction::LoadProject { path }),
+            Action::ImportExternal { path } => {
+                app.request_destructive(ConfirmAction::ImportExternal { path })
             }
-            app.empty_outcome()
-        }
-        FilterItemPayload::CreateMacro => app.run_or_banner(Action::CreateNode {
-            name: "Macro".into(),
-            body: NodeBody::Macro(MacroSpec::default()),
-            group: None,
-        }),
+            other => app.run_or_banner(other),
+        },
+        FilterItemPayload::Command(intent) => commands::execute_command_intent(app, intent),
         FilterItemPayload::HelpEntry { .. } => app.empty_outcome(),
     }
 }
@@ -427,48 +422,4 @@ fn infer_sheet_preset_attach_target(
             .ok()?;
             Some((dst_id, in_port))
         })
-}
-
-fn execute_colon_command(app: &mut App, raw: &str) -> AppOutcome {
-    let trimmed = raw.trim().strip_prefix(':').unwrap_or(raw.trim());
-    if let Ok(action) = serde_json::from_str::<Action>(trimmed) {
-        return app.run_or_banner(action);
-    }
-    let mut parts = trimmed.split_whitespace();
-    match parts.next().unwrap_or("") {
-        "q" | "quit" => {
-            let mut out = app.empty_outcome();
-            out.quit = true;
-            out.commands.push(HostCommand::Quit);
-            out
-        }
-        "w" | "save" => app.run_or_banner(Action::Save {
-            path: parts.next().map(std::path::PathBuf::from),
-        }),
-        "e" | "load" | "open" => match parts.next() {
-            Some(p) => app.run_or_banner(Action::Load { path: p.into() }),
-            None => app.empty_outcome(),
-        },
-        "export" => app.run_or_banner(Action::Export {
-            path: parts.next().unwrap_or("render.wav").into(),
-            bars: None,
-            stems: false,
-        }),
-        "settings" => {
-            app.open_sheet_request(SheetRequest::Settings);
-            app.empty_outcome()
-        }
-        "devices" => {
-            app.open_sheet_request(SheetRequest::Devices);
-            app.empty_outcome()
-        }
-        "bpm" | "tempo" => match parts.next().and_then(|s| s.parse::<f64>().ok()) {
-            Some(bpm) => app.run_or_banner(Action::SetTempo { bpm }),
-            None => app.empty_outcome(),
-        },
-        _ => {
-            app.status = Some(format!("Unknown command: {trimmed}"));
-            app.empty_outcome()
-        }
-    }
 }

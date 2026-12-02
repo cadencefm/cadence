@@ -39,49 +39,49 @@ struct GuiOutcomeHooks {
 impl GuiOutcomeHooks {
     #[cfg(feature = "midi")]
     fn active_protocol(app: &App) -> FeedbackProtocol {
-        MidiProfile::by_id(&app.config.midi_profile).feedback
+        MidiProfile::by_id(&app.config().midi_profile).feedback
     }
 
     #[cfg(feature = "midi")]
     fn sync_midi_ports(&mut self, app: &mut App) {
-        if self.midi_in_filter != app.config.midi_in_port {
+        if self.midi_in_filter != app.config().midi_in_port {
             self.midi_in = None;
-            self.midi_in_filter = app.config.midi_in_port.clone();
+            self.midi_in_filter = app.config().midi_in_port.clone();
             if let Some(filter) = &self.midi_in_filter {
                 match cadence_engine::midi::connect(filter) {
                     Ok(conn) => {
-                        app.status = Some(format!("MIDI IN connected: {}", conn.port));
+                        app.set_status(format!("MIDI IN connected: {}", conn.port));
                         self.midi_in = Some(conn);
                     }
                     Err(err) => {
-                        app.status = Some(format!("MIDI IN error: {err:#}"));
+                        app.set_status(format!("MIDI IN error: {err:#}"));
                     }
                 }
             } else {
-                app.status = Some("MIDI IN disconnected".into());
+                app.set_status("MIDI IN disconnected");
             }
         }
 
-        if self.midi_out_filter != app.config.midi_out_port {
+        if self.midi_out_filter != app.config().midi_out_port {
             let proto = Self::active_protocol(app);
             if let Some(old_out) = &mut self.midi_out {
                 old_out.send_feedback(proto, &[MidiFeedback::InitDawMode(false)]);
             }
             self.midi_out = None;
-            self.midi_out_filter = app.config.midi_out_port.clone();
+            self.midi_out_filter = app.config().midi_out_port.clone();
             if let Some(filter) = &self.midi_out_filter {
                 match cadence_engine::midi::connect_output(filter) {
                     Ok(mut conn) => {
                         conn.send_feedback(proto, &[MidiFeedback::InitDawMode(true)]);
-                        app.status = Some(format!("MIDI OUT connected: {}", conn.port));
+                        app.set_status(format!("MIDI OUT connected: {}", conn.port));
                         self.midi_out = Some(conn);
                     }
                     Err(err) => {
-                        app.status = Some(format!("MIDI OUT error: {err:#}"));
+                        app.set_status(format!("MIDI OUT error: {err:#}"));
                     }
                 }
             } else {
-                app.status = Some("MIDI OUT disconnected".into());
+                app.set_status("MIDI OUT disconnected");
             }
         }
     }
@@ -100,11 +100,11 @@ impl OutcomeHooks for GuiOutcomeHooks {
                 &[
                     MidiFeedback::TransportLed {
                         kind: TransportLedKind::Play,
-                        active: app.transport.playing,
+                        active: app.transport().playing,
                     },
                     MidiFeedback::TransportLed {
                         kind: TransportLedKind::Record,
-                        active: app.transport.record_armed,
+                        active: app.transport().record_armed,
                     },
                 ],
             );
@@ -131,7 +131,7 @@ struct GuiHostBridge<'a> {
 
 impl GuiHostBridge<'_> {
     fn handle_device_change(&mut self, app: &mut App, change: AudioDeviceChange) -> bool {
-        let was_playing = app.transport.playing;
+        let was_playing = app.transport().playing;
         let active_req = self.engine.active_request().clone();
         let primary_req = match &change {
             AudioDeviceChange::DeviceLost { .. } if active_req.output_device.is_some() => {
@@ -159,7 +159,7 @@ impl GuiHostBridge<'_> {
             Ok(()) => {
                 self.device_poll_interval = AUDIO_HOTPLUG_POLL_INTERVAL;
                 self.last_device_change_notice = None;
-                app.status = Some(if was_playing {
+                app.set_status(if was_playing {
                     format!("{} · paused safely", change.summary())
                 } else {
                     change.summary()
@@ -171,7 +171,7 @@ impl GuiHostBridge<'_> {
                     (self.device_poll_interval.saturating_mul(2)).min(MAX_HOTPLUG_BACKOFF);
                 let notice = format!("{} ({err:#})", change.summary());
                 if self.last_device_change_notice.as_deref() != Some(notice.as_str()) {
-                    app.status = Some(notice.clone());
+                    app.set_status(notice.clone());
                     self.last_device_change_notice = Some(notice);
                     true
                 } else {
@@ -221,7 +221,7 @@ impl HostBridge for GuiHostBridge<'_> {
                 self.telemetry_ctx.sync_from_app(app);
                 return res;
             }
-            app.status = Some("Save cancelled".into());
+            app.set_status("Save cancelled");
         }
 
         if outcome
@@ -296,7 +296,7 @@ impl HostBridge for GuiHostBridge<'_> {
         {
             Ok(changed) => redraw |= changed,
             Err(err) => {
-                app.status = Some(format!("Audio: {err:#}"));
+                app.set_status(format!("Audio: {err:#}"));
                 redraw = true;
             }
         }
@@ -346,9 +346,9 @@ pub fn run_gui(
     let (midi_in_conn, midi_in_filter, midi_out_conn, midi_out_filter) = {
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
-            app.status = Some(format!("MIDI IN: {}", input.port));
+            app.set_status(format!("MIDI IN: {}", input.port));
             Some((input, filter.to_owned()))
-        } else if let Some(saved) = app.config.midi_in_port.clone() {
+        } else if let Some(saved) = app.config().midi_in_port.clone() {
             cadence_engine::midi::connect(&saved)
                 .ok()
                 .map(|input| (input, saved))
@@ -361,7 +361,7 @@ pub fn run_gui(
             let mut output = cadence_engine::midi::connect_output(filter)?;
             output.send_feedback(proto, &[MidiFeedback::InitDawMode(true)]);
             Some((output, filter.to_owned()))
-        } else if let Some(saved) = app.config.midi_out_port.clone() {
+        } else if let Some(saved) = app.config().midi_out_port.clone() {
             cadence_engine::midi::connect_output(&saved)
                 .ok()
                 .map(|mut output| {
@@ -383,11 +383,11 @@ pub fn run_gui(
 
         let (mi, mf) = match in_conn {
             Some((c, f)) => (Some(c), Some(f)),
-            None => (None, app.config.midi_in_port.clone()),
+            None => (None, app.config().midi_in_port.clone()),
         };
         let (mo, mof) = match out_conn {
             Some((c, f)) => (Some(c), Some(f)),
-            None => (None, app.config.midi_out_port.clone()),
+            None => (None, app.config().midi_out_port.clone()),
         };
         (mi, mf, mo, mof)
     };
@@ -434,7 +434,7 @@ pub fn run_gui(
     let _ = bridge
         .runtime_state
         .take_recorder
-        .seal_all(app.transport.step);
+        .seal_all(app.transport().step);
     #[cfg(feature = "midi")]
     if let Some(out) = &mut bridge.hooks.midi_out {
         out.send_feedback(

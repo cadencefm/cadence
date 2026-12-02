@@ -267,10 +267,10 @@ fn run() -> Result<()> {
     );
     cadence_core::filter_patterns::set_filter_grooves(grooves);
 
-    let mut app = App::from_project(project.clone(), Arc::new(CoreHostIo));
-    app.config = user_config.clone();
+    let mut app =
+        App::from_project_with_config(project.clone(), user_config.clone(), Arc::new(CoreHostIo));
     if let Some(saved_path) = doc_path {
-        let _ = app.doc.replace_clean(project, Some(saved_path), true);
+        let _ = app.replace_project_clean(project, Some(saved_path), true);
     }
     // Re-hydrate samples now that `app.config` and `project_path` are installed.
     for (&nid, node) in app.project().graph.nodes().clone().iter() {
@@ -283,19 +283,19 @@ fn run() -> Result<()> {
             }
         }
     }
-    app.doc
-        .mark_saved(app.doc.project_path().map(Path::to_path_buf));
-    app.transport.follow = !args.no_follow && user_config.default_follow;
+    let saved_path = app.project_path().map(Path::to_path_buf);
+    app.mark_saved(saved_path);
+    app.set_follow_from_host(!args.no_follow && user_config.default_follow);
 
     if let Some(status) = import_status {
-        app.status = Some(status);
+        app.set_status(status);
     }
 
     let take_for_render = args.take.as_ref().or(args.replay_take.as_ref());
     if args.render.is_none() {
         if let Some(replay_path) = &args.replay_take {
             let take = Take::load(replay_path)?;
-            app = host::replay_take_into_app(&take, app.config.clone(), Arc::new(CoreHostIo))?;
+            app = host::replay_take_into_app(&take, app.config().clone(), Arc::new(CoreHostIo))?;
         }
     }
 
@@ -306,7 +306,7 @@ fn run() -> Result<()> {
         || args.check
         || args.output.is_some();
 
-    let mut stream_request = app.config.audio_stream_request();
+    let mut stream_request = app.config().audio_stream_request();
     if let Some(dev) = &args.audio_device {
         let trimmed = dev.trim();
         if !trimmed.is_empty() {
@@ -316,7 +316,7 @@ fn run() -> Result<()> {
     if let Some(in_dev) = &args.input_device {
         let trimmed = in_dev.trim();
         if !trimmed.is_empty() {
-            app.config.audio_input_device = Some(trimmed.to_owned());
+            app.config_mut().audio_input_device = Some(trimmed.to_owned());
         }
     }
     if let Some(frames) = args.buffer_size {
@@ -328,7 +328,7 @@ fn run() -> Result<()> {
         if let Some(opened) = chosen_project_path.as_ref().or(args.import_rbs.as_ref()) {
             let mut persisted = config_load.config;
             persisted.record_recent_project(opened);
-            app.config.recent_projects = persisted.recent_projects.clone();
+            app.config_mut().recent_projects = persisted.recent_projects.clone();
             if !config_corrupt_on_disk {
                 if let Err(err) = persisted.save_default() {
                     let msg = format!("Could not save recent project to config: {err:#}");
@@ -352,23 +352,17 @@ fn run() -> Result<()> {
         if args.recover {
             let rec_project = host::load_session_recovery_project(&dir)?
                 .context("No crash-recovery snapshot found for this project")?;
-            let start = rec_project.start_section;
-            let cur_path = app.doc.project_path().map(Path::to_path_buf);
-            app.doc.replace_clean(rec_project, cur_path, false)?;
-            app.nav = cadence_app::NavState::new(start);
-            app.status = Some("Restored unsaved changes from crash-recovery snapshot".into());
+            let cur_path = app.project_path().map(Path::to_path_buf);
+            app.replace_project_clean(rec_project, cur_path, false)?;
+            app.set_status("Restored unsaved changes from crash-recovery snapshot");
         } else if dir.has_recovery() {
-            app.status =
-                Some("Crash-recovery snapshot found · restart with --recover to restore".into());
+            app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
         }
         session_dir = Some(dir);
     }
 
     if let Some(warning) = startup_warning.take() {
-        app.status = Some(match app.status.take() {
-            Some(existing) => format!("{warning} · {existing}"),
-            None => warning,
-        });
+        app.prepend_status(warning);
     }
     let _session_lock = session_lock;
 
@@ -447,7 +441,7 @@ fn run() -> Result<()> {
         let report = if let Some(bars) = args.bars {
             let render_plan = cadence_core::eval::compile_execution_plan_with_live(
                 app.project(),
-                Some(&app.live_values),
+                Some(app.live_values()),
                 args.sample_rate,
             )?;
             let bank = host::build_sample_bank_for_plan(&app, &render_plan).bank;
@@ -531,10 +525,7 @@ fn run() -> Result<()> {
     }
 
     if let Some(warning) = warning {
-        app.status = Some(match app.status.take() {
-            Some(existing) => format!("{warning} · {existing}"),
-            None => warning,
-        });
+        app.prepend_status(warning);
     }
 
     #[cfg(feature = "gui")]

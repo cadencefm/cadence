@@ -320,6 +320,17 @@ impl RadialSession {
         self.value_input.is_some()
     }
 
+    /// True when the radial is operating in parameter-sculpting mode rather than pure action selection.
+    #[inline]
+    pub fn is_sculpt_mode(&self) -> bool {
+        self.active_petal()
+            .is_some_and(|p| matches!(p.role, PetalRole::Sculpt { .. }))
+            || matches!(
+                self.kind,
+                RadialKind::Sculpt(_) | RadialKind::WireSculpt { .. }
+            )
+    }
+
     /// Synchronize pitch across all note-sculpt petals when `Octave` or `ChordVoicing` mutates `span.pitch`.
     pub fn update_note_pitch(&mut self, node: NodeId, step: u16, new_pitch: PitchSpec) {
         if let RadialKind::Sculpt(SculptSubject::Note {

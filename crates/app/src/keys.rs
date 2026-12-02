@@ -161,6 +161,13 @@ impl KeyEvent {
             && matches!(self.code, KeyCode::Char('j' | 'J'))
     }
 
+    #[inline]
+    pub fn is_ctrl_shift_p(self) -> bool {
+        self.modifiers
+            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            && matches!(self.code, KeyCode::Char('p' | 'P'))
+    }
+
     /// Map unshifted `h/j/k/l` or arrow keys onto [`CompassDir`].
     pub fn compass_roam(self) -> Option<CompassDir> {
         if self

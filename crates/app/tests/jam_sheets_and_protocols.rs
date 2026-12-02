@@ -67,7 +67,7 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
 
     // Open Curve Drawer (`o`) first and verify `;` toggles Jam HUD even when `FocusPane::Drawer` is active!
     press_steps(&mut app, &["o", ";"]);
-    assert!(app.jam.is_open());
+    assert!(app.jam().is_open());
     assert_eq!(app.mode_name(), "JAM");
 
     // 1. Press `'z'` (C4 = MIDI 60) interactively -> emits LiveNoteOn and holds voice until Release!
@@ -84,7 +84,7 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
             velocity,
         } if *target == vco_a && *velocity < 1.0
     )));
-    assert_eq!(app.jam.held.len(), 1);
+    assert_eq!(app.jam().held.len(), 1);
 
     // OS Repeat on held key must NOT retrigger envelope!
     let rep_out = app.handle_key(KeyEvent::new_with_kind(
@@ -107,7 +107,7 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
             midi_note: 60,
         } if *target == vco_a
     )));
-    assert!(app.jam.held.is_empty());
+    assert!(app.jam().held.is_empty());
 
     // 2. Shift+z triggers full-velocity Accent (`velocity == 1.0`), and `>` shifts octave up (`C5 = 72`)!
     press_steps(&mut app, &[">"]);
@@ -132,7 +132,7 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
 
     // 3. Chord latch (`/`) -> `Triad` + scale degree `'1'` emits 3 triad voices simultaneously!
     press_steps(&mut app, &["/"]);
-    assert_eq!(app.jam.chord_latch, ChordVoicing::Triad);
+    assert_eq!(app.jam().chord_latch, ChordVoicing::Triad);
     let chord_out = app.handle_key(KeyEvent::new_with_kind(
         KeyCode::Char('1'),
         KeyModifiers::NONE,
@@ -170,7 +170,7 @@ fn jam_chromatic_gate_release_scale_chords_accent_and_target_cycler() {
         KeyCode::Char('j'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     ));
-    assert!(!app.jam.is_open());
+    assert!(!app.jam().is_open());
     assert!(close_out
         .commands
         .iter()
@@ -209,16 +209,16 @@ fn jam_live_capture_into_notes_and_auto_spawn_on_bare_synth() {
     // Arm Record (`t -> r`), open Jam via `g -> p`, set micro-timing fraction `0.25`, press `'z'`,
     // advance `"3 steps"`, and release `'z'`!
     press_steps(&mut app, &["t", "r", "g", "p"]);
-    assert!(app.transport.record_armed);
-    assert!(app.jam.is_open());
+    assert!(app.transport().record_armed);
+    assert!(app.jam().is_open());
 
-    app.transport.step = 2;
-    app.transport.step_fraction = 0.25;
+    app.sync_transport_clock(2, 0.25);
     let seq_on = KeySequence::from_steps([KeyStep::event("Shift+z", KeyEventKind::Press)]).unwrap();
     app.handle_key_sequence(&seq_on);
 
     app.advance("3 steps").unwrap();
-    app.transport.step_fraction = 0.0;
+    let cur_step = app.transport().step;
+    app.sync_transport_clock(cur_step, 0.0);
     let seq_off = KeySequence::from_steps([KeyStep::event("z", KeyEventKind::Release)]).unwrap();
     app.handle_key_sequence(&seq_off);
 
@@ -249,8 +249,7 @@ fn jam_live_capture_into_notes_and_auto_spawn_on_bare_synth() {
     assert!((ev.gate - 3.0).abs() < 1e-4);
 
     // Bar 2+ (`step = 18 -> 21`, wrapping to `step = 2` on 16-step `Notes`) preserves exact `3.0` gate!
-    app.transport.step = 18;
-    app.transport.step_fraction = 0.0;
+    app.sync_transport_clock(18, 0.0);
     let bar2_on = KeySequence::from_steps([KeyStep::event("c", KeyEventKind::Press)]).unwrap();
     app.handle_key_sequence(&bar2_on);
     app.advance("3 steps").unwrap();
@@ -311,8 +310,7 @@ fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
         .unwrap();
 
     // Send hardware MIDI NoteOn on bar 2 (`step = 20`, `step_fraction = 0.20`), advance 3 steps, then NoteOff!
-    app.transport.step = 20;
-    app.transport.step_fraction = 0.20;
+    app.sync_transport_clock(20, 0.20);
     let on_out = app.handle_midi(MidiMessage::NoteOn {
         channel: 0,
         note: 67,
@@ -328,7 +326,8 @@ fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
     )));
 
     app.advance("3 steps").unwrap();
-    app.transport.step_fraction = 0.0;
+    let cur_step = app.transport().step;
+    app.sync_transport_clock(cur_step, 0.0);
     let off_out = app.handle_midi(MidiMessage::NoteOff {
         channel: 0,
         note: 67,
@@ -359,8 +358,8 @@ fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
 
     // Enable Vamp (`t -> v`) and Follow (`t -> f`) at step 60 (inside 4-bar = 64-step `sec_a`):
     // advancing `"8 steps"` wraps back to step 4 inside `sec_a` instead of crossing into `sec_b`!
-    app.transport.step = 60;
-    app.nav.active_section = sec_a;
+    app.sync_transport_clock(60, 0.0);
+    app.set_active_section(sec_a);
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     app.apply(Action::SetVamp { enabled: true }).unwrap();
     let wrapped_step = app.advance("8 steps").unwrap();
@@ -368,7 +367,7 @@ fn hardware_midi_live_capture_on_bare_synth_and_vamp_transport_wrap() {
         wrapped_step, 4,
         "Vamp wraps transport step inside active section span"
     );
-    assert_eq!(app.nav.active_section, sec_a);
+    assert_eq!(app.nav().active_section, sec_a);
 }
 
 #[test]
@@ -411,14 +410,11 @@ fn settings_tagged_form_one_key_safetag_focus_hot_apply_and_test_tone() {
     // Open App Settings Sheet (`g -> ,`), verify Dual-Pane `TaggedForm` view!
     press_steps(&mut app, &["g", ","]);
     assert_eq!(app.mode_name(), "SHEET");
-    assert_eq!(
-        app.sheet.as_ref().map(|s| s.kind),
-        Some(SheetKind::Settings)
-    );
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::Settings));
 
     // Switch to Tab `[2]` Audio I/O, press `'b'` (`SafeTag::B`) to jump straight to Buffer Size in 1 keystroke!
     press_steps(&mut app, &["2", "b"]);
-    let focused_tag = match &app.sheet.as_ref().unwrap().body {
+    let focused_tag = match &app.sheet().unwrap().body {
         SheetBody::TaggedForm { rows, focused, .. } => rows[*focused].tag,
         _ => panic!("expected TaggedForm"),
     };
@@ -428,10 +424,11 @@ fn settings_tagged_form_one_key_safetag_focus_hot_apply_and_test_tone() {
         "1-key SafeTag 'b' jumped straight to Buffer Size row"
     );
 
-    let buf_before = app.config.audio_buffer_size;
+    let buf_before = app.config().audio_buffer_size;
     let apply_out = app.handle_key_sequence(&KeySequence::from_steps(["l"]).unwrap());
     assert_ne!(
-        app.config.audio_buffer_size, buf_before,
+        app.config().audio_buffer_size,
+        buf_before,
         "h/l on TaggedForm EnumChoice hot-applies immediately"
     );
     assert!(
@@ -443,7 +440,7 @@ fn settings_tagged_form_one_key_safetag_focus_hot_apply_and_test_tone() {
     );
     assert_eq!(
         io.saved_config().unwrap().audio_buffer_size,
-        app.config.audio_buffer_size,
+        app.config().audio_buffer_size,
         "Hot-applied setting persisted immediately via HostIo::save_user_config"
     );
 
@@ -460,7 +457,7 @@ fn settings_tagged_form_one_key_safetag_focus_hot_apply_and_test_tone() {
         .expect("SheetView projected");
     assert_eq!(sheet_vw.tabs.len(), 4);
     press_steps(&mut app, &["Esc"]);
-    assert!(app.sheet.is_none());
+    assert!(app.sheet().is_none());
 }
 
 #[test]
@@ -477,11 +474,10 @@ fn browser_filter_list_fuzzy_search_auto_audition_and_help_sheet() {
         .insert_node("Kit Sampler", NodeBody::Sampler(SamplerModule::default()))
         .unwrap();
     let mut app = App::from_project(proj, io);
-    app.doc
-        .set_project_path(Some("/virtual/song_dir/song.cadence".into()));
+    app.set_project_path(Some("/virtual/song_dir/song.cadence".into()));
     app.commit_center(sampler);
 
-    // Open Sample Browser (`g -> s`): `Down` moves selection and auto-auditions; `Ctrl+a` toggles auto-audition!
+    // Open Sample Browser (`g -> s`): starts List-Focused; `Down` moves selection and auto-auditions; `Ctrl+a` toggles auto-audition!
     press_steps(&mut app, &["g", "s"]);
     let aud_out = app.handle_key_sequence(&KeySequence::from_steps(["Down"]).unwrap());
     assert!(aud_out
@@ -489,18 +485,22 @@ fn browser_filter_list_fuzzy_search_auto_audition_and_help_sheet() {
         .iter()
         .any(|c| matches!(c, HostCommand::AuditionSample(_))));
     press_steps(&mut app, &["Ctrl+a"]);
-    assert!(!app.sheet.as_ref().unwrap().auto_audition);
+    assert!(!app.sheet().unwrap().auto_audition);
     let reenable_out = app.handle_key_sequence(&KeySequence::from_steps(["Ctrl+a"]).unwrap());
     assert!(reenable_out
         .commands
         .iter()
         .any(|c| matches!(c, HostCommand::AuditionSample(_))));
 
-    let filter_seq =
-        KeySequence::from_steps([KeyStep::text("snare"), KeyStep::stroke("Enter")]).unwrap();
+    let filter_seq = KeySequence::from_steps([
+        KeyStep::stroke("/"),
+        KeyStep::text("snare"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
     app.handle_key_sequence(&filter_seq);
     assert!(
-        app.sheet.is_none(),
+        app.sheet().is_none(),
         "Enter loaded selected sample and closed browser"
     );
     let NodeBody::Sampler(sm) = &app.project().graph.node(sampler).unwrap().body else {
@@ -514,7 +514,7 @@ fn browser_filter_list_fuzzy_search_auto_audition_and_help_sheet() {
 
     // `?` opens Searchable Keymap Reference Sheet.
     press_steps(&mut app, &["?"]);
-    assert_eq!(app.sheet.as_ref().map(|s| s.kind), Some(SheetKind::Help));
+    assert_eq!(app.sheet().map(|s| s.kind), Some(SheetKind::Help));
     press_steps(&mut app, &["Esc"]);
 }
 
@@ -537,27 +537,30 @@ fn command_palette_key_sequence_serde_save_load_bundle_and_rbs_import() {
         "Raw control characters must be rejected in favor of named keys"
     );
 
-    // 2. Colon command palette (`:bpm 138`) & `.rbs` import via `HostIo`.
+    // 2. Non-Ex Action Palette (`:` -> fuzzy filter) & external song import via `HostIo`.
     let mem_io = Arc::new(MemoryHostIo::new("/virtual"));
-    let mut rbs_proj = Project::new("Imported RBS");
-    rbs_proj.meta.bpm = 142.0;
-    mem_io.insert_rbs_fixture("/virtual/classic.rbs", rbs_proj);
+    let mut ext_proj = Project::new("Imported External");
+    ext_proj.meta.bpm = 142.0;
+    mem_io.insert_external_fixture("/virtual/classic.rbs", ext_proj);
 
     let mut app = App::with_host_io(mem_io);
-    let bpm_seq = KeySequence::from_steps([
+    let macro_seq = KeySequence::from_steps([
         KeyStep::stroke(":"),
-        KeyStep::text(":bpm 138"),
+        KeyStep::text("New Macro"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    app.handle_key_sequence(&bpm_seq);
-    assert!((app.project().meta.bpm - 138.0).abs() < 1e-6);
+    let macro_out = app.handle_key_sequence(&macro_seq);
+    assert!(
+        macro_out.created_node.is_some(),
+        "Action Palette 'New Macro' must create a Macro node via typed Action"
+    );
 
-    app.apply(Action::ImportRbs {
+    app.apply(Action::ImportExternal {
         path: "/virtual/classic.rbs".into(),
     })
     .unwrap();
-    assert_eq!(app.project().meta.title, "Imported RBS");
+    assert_eq!(app.project().meta.title, "Imported External");
     assert!((app.project().meta.bpm - 142.0).abs() < 1e-6);
 
     // 3. Real filesystem `CoreHostIo` Save / Load / SaveBundle in `tempfile::tempdir()`.
@@ -626,7 +629,7 @@ fn command_palette_key_sequence_serde_save_load_bundle_and_rbs_import() {
     let mut reloaded = App::from_project(Project::default(), Arc::new(CoreHostIo));
     reloaded.apply(Action::Load { path: bundle_dir }).unwrap();
     assert_eq!(reloaded.project().meta.title, "Disk Song");
-    assert!(reloaded.doc.sample_buffer(sm_id).is_some());
+    assert!(reloaded.sample_buffer(sm_id).is_some());
 }
 
 #[test]
@@ -704,7 +707,7 @@ fn preset_discovery_supports_cadpreset_skips_filter_grooves_and_wires_rbs_import
 
     let rbs_path = dir.path().join("synthetic.rbs");
     std::fs::write(&rbs_path, build_minimal_rbs_42()).unwrap();
-    let err = io.import_rbs(&rbs_path).unwrap_err().to_string();
+    let err = io.import_external(&rbs_path).unwrap_err().to_string();
     assert!(
         err.contains("not enabled"),
         "Expected actionable standalone-build diagnostic, got: {err}"
@@ -773,8 +776,8 @@ fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
         .unwrap();
 
     let mut app = App::from_project(proj, io.clone());
-    app.midi.set_profile(MidiProfile::minilab3_daw());
-    assert_eq!(app.midi.profile.feedback, FeedbackProtocol::ArturiaDaw);
+    app.set_midi_profile(MidiProfile::minilab3_daw());
+    assert_eq!(app.midi().profile.feedback, FeedbackProtocol::ArturiaDaw);
 
     // 1. Initial `poll_midi_feedback` emits `InitDawMode(true)`, `TransportLed`, `PadRgb`, and `Display`;
     // second poll with unchanged state emits empty delta!
@@ -834,15 +837,15 @@ fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
     );
 
     // 3. `MidiPadMode::Sections` & `MidiPadMode::Mutes` on pads (channel 9, note 36/37):
-    app.config.midi_pad_mode = MidiPadMode::Sections;
+    app.config_mut().midi_pad_mode = MidiPadMode::Sections;
     app.handle_midi(MidiMessage::NoteOn {
         channel: 9,
         note: 37,
         velocity: 100,
     });
-    assert_eq!(app.transport.cued_section, Some((sec_2, Some(1))));
+    assert_eq!(app.transport().cued_section, Some((sec_2, Some(1))));
 
-    app.config.midi_pad_mode = MidiPadMode::Mutes;
+    app.config_mut().midi_pad_mode = MidiPadMode::Mutes;
     app.handle_midi(MidiMessage::NoteOn {
         channel: 9,
         note: 36,
@@ -856,7 +859,7 @@ fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
         controller: 107,
         value: 127,
     });
-    assert!(app.transport.playing);
+    assert!(app.transport().playing);
     let play_fb = app.poll_midi_feedback();
     assert!(play_fb.contains(&MidiFeedback::TransportLed {
         kind: TransportLedKind::Play,
@@ -874,17 +877,20 @@ fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
         target: MidiTarget::param(ParamTarget::wire(mod_wire, ParamId(0))),
     })
     .unwrap();
-    assert_eq!(app.midi.bindings.len(), 1);
+    assert_eq!(app.midi().bindings.len(), 1);
 
     let profile_path = std::path::Path::new("/virtual/studio.midi.json");
     app.save_midi_profile(profile_path).unwrap();
     app.load_midi_profile(profile_path).unwrap();
-    assert_eq!(app.config.midi_profile_path.as_deref(), Some(profile_path));
+    assert_eq!(
+        app.config().midi_profile_path.as_deref(),
+        Some(profile_path)
+    );
 
     app.apply(Action::DisconnectWire { wire: mod_wire })
         .unwrap();
     assert!(
-        app.midi.bindings.is_empty(),
+        app.midi().bindings.is_empty(),
         "Disconnecting wire must prune stale ParamTarget::Wire MIDI mappings"
     );
 
@@ -900,13 +906,13 @@ fn midi_profiles_pickup_pad_modes_feedback_profile_io_and_wire_prune() {
         },
     })
     .unwrap();
-    app.transport.playing = false;
+    app.set_playing_from_host(false);
     app.handle_midi(MidiMessage::Control {
         channel: 0,
         controller: 52,
         value: 127,
     });
-    assert_eq!(app.transport.cued_section, Some((sec_1, Some(1))));
+    assert_eq!(app.transport().cued_section, Some((sec_1, Some(1))));
 }
 
 fn build_minimal_rbs_42() -> Vec<u8> {
@@ -1245,10 +1251,10 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
     );
     press_steps(&mut app, &["Esc"]);
 
-    // 5. Interactive `:w` on an unsaved project emits `HostCommand::PromptSaveProject`.
+    // 5. Interactive Action Palette `Save Project` on an unsaved project emits `HostCommand::PromptSaveProject`.
     let save_seq = KeySequence::from_steps([
         KeyStep::stroke(":"),
-        KeyStep::text(":w"),
+        KeyStep::text("Save Project"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -1258,7 +1264,7 @@ fn kit_preset_insertion_serde_roundtrip_drawer_anchor_and_save_prompt() {
             .commands
             .iter()
             .any(|c| matches!(c, HostCommand::PromptSaveProject)),
-        "interactive :w on unsaved project must emit HostCommand::PromptSaveProject"
+        "Action Palette Save Project on unsaved project must emit HostCommand::PromptSaveProject"
     );
 }
 
@@ -1404,7 +1410,10 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
 
     // Case A: Focused on Section (non-Bus) -> `g -> s -> 2 -> Enter` wires `Acid Lead` straight to `Master`!
     assert!(!matches!(
-        app.project().graph.node(app.nav.center_id).map(|n| &n.body),
+        app.project()
+            .graph
+            .node(app.nav().center_id)
+            .map(|n| &n.body),
         Some(NodeBody::Bus(_))
     ));
     let out_lead =
@@ -1426,7 +1435,7 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
         "Instrument preset inserted from non-Bus focus must wire straight to Master AudioIn"
     );
     assert_eq!(
-        app.nav.focus,
+        app.nav().focus,
         ClusterEndpoint::FoldedGroup(inserted_lead_gid)
     );
 
@@ -1461,7 +1470,7 @@ fn browser_sheet_subgraph_preset_insertion_wires_to_master_or_focused_bus() {
         })
         .expect("inserted Kit Sampler node");
     assert!(
-        app.doc.sample_buffer(bd_nid).is_some(),
+        app.sample_buffer(bd_nid).is_some(),
         "Inserted preset Sampler buffer must be hydrated immediately"
     );
 }

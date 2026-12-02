@@ -4,6 +4,18 @@
 pub mod projector;
 pub mod surfaces;
 
+/// Pure display-only enums and UI constants re-exported for `cadence-gui` so
+/// the GPU presentation crate never depends on `cadence-core` directly.
+pub mod prelude {
+    pub use cadence_core::config::{
+        ThemeId, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    };
+    pub use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
+    pub use cadence_core::graph::{BusRole, ChordVoicing, PortCoercion, SegmentShape, SignalKind};
+    pub use cadence_core::runtime::{AudioInputStatus, CapturePhase, MidiMessage};
+    pub use cadence_core::sampler::SampleLoopMode;
+}
+
 use crate::cluster::LayoutRect;
 use crate::keys::CompassDir;
 use cadence_core::config::{ThemeId, TopBarMeterMode};
@@ -15,6 +27,45 @@ use cadence_core::music::TimeSignature;
 use cadence_core::runtime::{AudioHealth, AudioInputTelemetry};
 use cadence_core::sampler::SampleLoopMode;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+/// Shared immutable table of MIDI `0..=127` note labels computed once via `cadence_core::music::note_name`.
+pub(crate) fn shared_midi_note_labels() -> Arc<Vec<String>> {
+    static LABELS: OnceLock<Arc<Vec<String>>> = OnceLock::new();
+    Arc::clone(LABELS.get_or_init(|| {
+        Arc::new(
+            (0..=127_u8)
+                .map(cadence_core::music::note_name)
+                .collect::<Vec<_>>(),
+        )
+    }))
+}
+
+/// Normalize a linear peak level into the studio meter `[0.0, 1.0]` scale using `cadence_core::dsp`.
+#[inline]
+pub(crate) fn meter_level_to_norm(peak: f32) -> f32 {
+    if peak.is_finite() {
+        cadence_core::dsp::channel_gain_to_norm(peak.max(0.0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Context-sensitive footer keybind hint derived from the single declarative binding catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyHint {
+    pub keys: &'static str,
+    pub label: &'static str,
+}
+
+/// Compact dirty-state confirmation modal projection (`WorkspaceView.confirm`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
 
 /// Live per-bus audio meter snapshot supplied inside [`AudioTelemetry`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,6 +114,7 @@ pub struct WorkspaceView {
     pub mode_badge: &'static str,
     pub status_banner: Option<String>,
     pub show_key_hints: bool,
+    pub footer_hints: Vec<KeyHint>,
     pub chrome: ChromeBarView,
     pub ribbon: ScoreRibbonView,
     pub cluster: ClusterGraphView,
@@ -70,6 +122,7 @@ pub struct WorkspaceView {
     pub jam_hud: Option<JamHudView>,
     pub radial: Option<RadialHaloView>,
     pub sheet: Option<SheetView>,
+    pub confirm: Option<ConfirmView>,
 }
 
 /// Top status & transport chrome bar (`ChromeBarView`).
@@ -93,6 +146,9 @@ pub struct ChromeBarView {
     pub midi_learn_badge: Option<String>,
     pub cpu_load: Option<f32>,
     pub master_peak: Option<[f32; 2]>,
+    pub master_peak_norm: Option<[f32; 2]>,
+    pub master_peak_db_label: Option<String>,
+    pub master_hot: bool,
     pub master_clipped: bool,
     pub master_waveform: Vec<f32>,
 }
@@ -222,9 +278,21 @@ pub struct PianoRollView {
     pub step_div: u8,
     pub cursor_step: u16,
     pub cursor_midi: u8,
+    pub cursor_note_name: String,
+    pub pitch_labels: Arc<Vec<String>>,
     pub notes: Vec<NoteCellView>,
     pub ghost_steps: Vec<(u16, NodeId)>,
     pub playhead_step: Option<f32>,
+}
+
+impl PianoRollView {
+    /// Pre-formatted note name for any MIDI pitch `0..=127`.
+    #[inline]
+    pub fn pitch_label(&self, midi: u8) -> &str {
+        self.pitch_labels
+            .get(usize::from(midi))
+            .map_or("", String::as_str)
+    }
 }
 
 /// One generator row in `EnsembleStaveView`.
@@ -294,6 +362,7 @@ pub struct WaveformDrawerView {
     pub loop_start: usize,
     pub loop_end: usize,
     pub root_midi: u8,
+    pub root_note_name: String,
     pub slices: Vec<SliceMarkerView>,
     pub playheads: Vec<usize>,
 }
@@ -312,8 +381,11 @@ pub struct BusStripView {
     pub solo: bool,
     pub selected: bool,
     pub input_peak: [f32; 2],
+    pub input_peak_norm: [f32; 2],
     pub output_peak: [f32; 2],
+    pub output_peak_norm: [f32; 2],
     pub peak_hold: [f32; 2],
+    pub peak_hold_norm: [f32; 2],
     pub hot: bool,
     pub clipped: bool,
     pub gr_db: f32,
@@ -347,6 +419,7 @@ pub struct JamHudView {
     pub accent_latch: bool,
     pub chord_latch: ChordVoicing,
     pub scale_label: String,
+    pub white_key_labels: [String; 8],
     pub held_midi_notes: Vec<u8>,
     pub record_armed: bool,
 }
@@ -433,6 +506,7 @@ pub enum SheetBodyView {
     },
     FilterList {
         query: String,
+        query_focused: bool,
         scope_tabs: Vec<String>,
         active_scope: usize,
         items: Vec<FilterItemView>,
@@ -449,6 +523,7 @@ pub struct SamplePreviewCard {
     pub channels: u8,
     pub frames: usize,
     pub root_midi: u8,
+    pub root_note_name: String,
     pub loop_mode: SampleLoopMode,
     pub slice_count: usize,
     pub auto_audition: bool,
@@ -467,7 +542,13 @@ pub struct SubgraphPreviewCard {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioDiagCard {
     pub out_peak: [f32; 2],
+    pub out_peak_norm: [f32; 2],
+    pub out_peak_db: [String; 2],
+    pub out_hot: [bool; 2],
     pub in_peak: [f32; 2],
+    pub in_peak_norm: [f32; 2],
+    pub in_peak_db: [String; 2],
+    pub in_hot: [bool; 2],
     pub out_waveform: Vec<f32>,
     pub in_waveform: Vec<f32>,
     pub callback_ms: Option<f32>,
@@ -494,6 +575,7 @@ pub struct ThemePreviewCard {
     pub theme: ThemeId,
     pub show_cpu: bool,
     pub top_bar_meter: TopBarMeterMode,
+    pub top_bar_meter_label: String,
     pub default_bpm: f64,
     pub default_scale: String,
 }

@@ -5,6 +5,7 @@ pub mod builders;
 pub mod catalogs;
 
 use crate::action::Action;
+use crate::commands::CommandIntent;
 use crate::host_io::AssetRootKind;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::graph::{NodeId, SafeTag, SubgraphPreset, ValueScale};
@@ -110,9 +111,7 @@ pub enum FilterItemPayload {
     },
     SubgraphPreset(SubgraphPreset),
     FileAction(Action),
-    CommandAction(Action),
-    OpenSheet(SheetKind),
-    CreateMacro,
+    Command(CommandIntent),
     HelpEntry {
         chord: String,
         scope: String,
@@ -127,6 +126,7 @@ pub struct FilterItem {
     pub subtitle: String,
     pub badge: String,
     pub root: Option<AssetRootKind>,
+    pub category: Option<&'static str>,
     pub payload: FilterItemPayload,
 }
 
@@ -140,6 +140,7 @@ pub enum SheetBody {
     },
     FilterList {
         query: String,
+        query_focused: bool,
         scopes: Vec<String>,
         active_scope: usize,
         all_items: Vec<FilterItem>,
@@ -159,7 +160,6 @@ pub enum SheetStepOutcome {
     },
     ActivateItem(FilterItemPayload),
     AuditionSample(PathBuf),
-    SubmitCommandText(String),
 }
 
 /// Active floating Dual-Pane `Sheet` modal session.
@@ -196,6 +196,10 @@ impl SheetSession {
                     if sf != "All" && sf != item_root.label() {
                         return None;
                     }
+                } else if let (Some(sf), Some(cat)) = (scope_filter, item.category) {
+                    if sf != "All" && sf != cat {
+                        return None;
+                    }
                 }
                 if q.is_empty() {
                     return Some((0, idx, item));
@@ -225,7 +229,7 @@ impl SheetSession {
     pub fn blocks_space_transport(&self) -> bool {
         match &self.body {
             SheetBody::TaggedForm { text_edit, .. } => text_edit.is_some(),
-            SheetBody::FilterList { query, .. } => !query.is_empty(),
+            SheetBody::FilterList { query_focused, .. } => *query_focused,
         }
     }
 
@@ -272,28 +276,49 @@ impl SheetSession {
         }
 
         if key.code == KeyCode::Esc {
+            if let SheetBody::FilterList {
+                query,
+                query_focused,
+                selected,
+                ..
+            } = &mut self.body
+            {
+                if *query_focused {
+                    if self.kind == SheetKind::CommandPalette && query.is_empty() {
+                        return SheetStepOutcome::Close;
+                    }
+                    *query_focused = false;
+                    return SheetStepOutcome::Consumed;
+                }
+                if !query.is_empty() {
+                    query.clear();
+                    *selected = 0;
+                    return SheetStepOutcome::Consumed;
+                }
+            }
             return SheetStepOutcome::Close;
         }
 
-        // Category tab switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` in `TaggedForm` / `Alt+1..9`.
+        // Category tab switching: `H / L` (`Shift+Left / Shift+Right`), or `1..9` when not typing in query.
         if !self.tabs.is_empty() {
             let len = self.tabs.len();
             let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+            let typing_query = matches!(
+                &self.body,
+                SheetBody::FilterList {
+                    query_focused: true,
+                    ..
+                }
+            );
             match (key.code, shift) {
-                (KeyCode::Char('H'), _) | (KeyCode::Left, true) => {
+                (KeyCode::Char('H'), _) | (KeyCode::Left, true) if !typing_query => {
                     return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
                 }
-                (KeyCode::Char('L'), _) | (KeyCode::Right, true) => {
+                (KeyCode::Char('L'), _) | (KeyCode::Right, true) if !typing_query => {
                     return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
                 }
                 (KeyCode::Char(d @ '1'..='9'), _)
-                    if len > 1
-                        && (matches!(self.body, SheetBody::TaggedForm { .. })
-                            || matches!(
-                                &self.body,
-                                SheetBody::FilterList { query, .. } if query.is_empty()
-                            )
-                            || key.modifiers.contains(KeyModifiers::ALT)) =>
+                    if len > 1 && (!typing_query || key.modifiers.contains(KeyModifiers::ALT)) =>
                 {
                     let idx = (d as usize) - ('1' as usize);
                     if idx < len {
@@ -361,12 +386,27 @@ impl SheetSession {
     }
 
     fn handle_filter_list_key(&mut self, key: KeyEvent) -> SheetStepOutcome {
-        // Auto-audition toggle (`Ctrl+a`) and manual replay (`Ctrl+Space`).
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('a' | 'A') => {
-                    self.auto_audition = !self.auto_audition;
-                    if self.auto_audition {
+        // Centralized `Ctrl`/`Alt` modifier gate: never leak control/alt chords into the query box.
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            if key.modifiers.contains(KeyModifiers::CONTROL) {
+                match key.code {
+                    KeyCode::Char('a' | 'A') => {
+                        self.auto_audition = !self.auto_audition;
+                        if self.auto_audition {
+                            if let Some(FilterItem {
+                                payload: FilterItemPayload::SamplePath { path, .. },
+                                ..
+                            }) = self.selected_filter_item()
+                            {
+                                return SheetStepOutcome::AuditionSample(path.clone());
+                            }
+                        }
+                        return SheetStepOutcome::Consumed;
+                    }
+                    KeyCode::Char(' ') => {
                         if let Some(FilterItem {
                             payload: FilterItemPayload::SamplePath { path, .. },
                             ..
@@ -374,39 +414,45 @@ impl SheetSession {
                         {
                             return SheetStepOutcome::AuditionSample(path.clone());
                         }
+                        return SheetStepOutcome::Consumed;
                     }
-                    return SheetStepOutcome::Consumed;
-                }
-                KeyCode::Char(' ') => {
-                    if let Some(FilterItem {
-                        payload: FilterItemPayload::SamplePath { path, .. },
-                        ..
-                    }) = self.selected_filter_item()
-                    {
-                        return SheetStepOutcome::AuditionSample(path.clone());
+                    KeyCode::Char('u' | 'U') => {
+                        if let SheetBody::FilterList {
+                            query, selected, ..
+                        } = &mut self.body
+                        {
+                            query.clear();
+                            *selected = 0;
+                        }
+                        return SheetStepOutcome::Consumed;
                     }
-                    return SheetStepOutcome::Consumed;
+                    KeyCode::Char('j' | 'n') => return self.move_filter_selection(1),
+                    KeyCode::Char('k' | 'p') => return self.move_filter_selection(-1),
+                    _ => {}
                 }
-                KeyCode::Char('u' | 'U') => {
-                    if let SheetBody::FilterList {
-                        query, selected, ..
-                    } = &mut self.body
-                    {
-                        query.clear();
-                        *selected = 0;
-                    }
-                    return SheetStepOutcome::Consumed;
-                }
-                KeyCode::Char('j') => return self.move_filter_selection(1),
-                KeyCode::Char('k') => return self.move_filter_selection(-1),
-                _ => {}
             }
+            return SheetStepOutcome::Consumed;
         }
+
+        let query_focused = matches!(
+            &self.body,
+            SheetBody::FilterList {
+                query_focused: true,
+                ..
+            }
+        );
 
         match key.code {
             KeyCode::Down => self.move_filter_selection(1),
             KeyCode::Up => self.move_filter_selection(-1),
             KeyCode::Tab => {
+                let single_scope = matches!(
+                    &self.body,
+                    SheetBody::FilterList { scopes, .. } if scopes.len() <= 1
+                );
+                if single_scope && query_focused {
+                    return self.move_filter_selection(1);
+                }
                 if let SheetBody::FilterList {
                     scopes,
                     active_scope,
@@ -422,6 +468,13 @@ impl SheetSession {
                 SheetStepOutcome::Consumed
             }
             KeyCode::BackTab => {
+                let single_scope = matches!(
+                    &self.body,
+                    SheetBody::FilterList { scopes, .. } if scopes.len() <= 1
+                );
+                if single_scope && query_focused {
+                    return self.move_filter_selection(-1);
+                }
                 if let SheetBody::FilterList {
                     scopes,
                     active_scope,
@@ -450,29 +503,36 @@ impl SheetSession {
                 if let Some(item) = self.selected_filter_item() {
                     return SheetStepOutcome::ActivateItem(item.payload.clone());
                 }
-                if self.kind == SheetKind::CommandPalette {
-                    if let SheetBody::FilterList { query, .. } = &self.body {
-                        if !query.trim().is_empty() {
-                            return SheetStepOutcome::SubmitCommandText(query.trim().to_string());
-                        }
-                    }
-                }
                 SheetStepOutcome::Consumed
             }
-            KeyCode::Char(c)
-                if !c.is_control()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if !c.is_control() => {
+                if !query_focused {
+                    match c {
+                        'j' => return self.move_filter_selection(1),
+                        'k' => return self.move_filter_selection(-1),
+                        'h' if self.tabs.len() > 1 => {
+                            let len = self.tabs.len();
+                            return SheetStepOutcome::SwitchTab((self.active_tab + len - 1) % len);
+                        }
+                        'l' if self.tabs.len() > 1 => {
+                            let len = self.tabs.len();
+                            return SheetStepOutcome::SwitchTab((self.active_tab + 1) % len);
+                        }
+                        '/' => {
+                            if let SheetBody::FilterList { query_focused, .. } = &mut self.body {
+                                *query_focused = true;
+                            }
+                            return SheetStepOutcome::Consumed;
+                        }
+                        _ => return SheetStepOutcome::Consumed,
+                    }
+                }
                 if let SheetBody::FilterList {
                     query, selected, ..
                 } = &mut self.body
                 {
-                    if !(c == '/' && query.is_empty() && self.kind != SheetKind::CommandPalette) {
-                        query.push(c);
-                        *selected = 0;
-                    }
+                    query.push(c);
+                    *selected = 0;
                 }
                 SheetStepOutcome::Consumed
             }

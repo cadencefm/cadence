@@ -4,7 +4,7 @@
 
 use crate::display::{trim_label, trim_path_tail, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
-use cadence_core::dsp::{channel_gain_to_norm, CHANNEL_GAIN_UNITY_NORM};
+use cadence_app::view::prelude::CHANNEL_GAIN_UNITY_NORM;
 
 /// Safety factor over nominal `0.60` monospace advance so `glyphon` never wraps single-line labels.
 const MONO_WIDTH_SLACK: f32 = 1.03;
@@ -240,21 +240,23 @@ pub fn draw_safe_tag(
     w
 }
 
-/// Authoritative normalized level-meter zone boundaries (`cadence_core::dsp::channel_gain_to_norm` scale).
+/// Authoritative normalized level-meter zone boundaries (matching studio dB taper scale).
 pub const METER_LOW_MAX_NORM: f32 = 0.28;
 pub const METER_MID_MAX_NORM: f32 = 0.56;
 pub const METER_UNITY_NORM: f32 = CHANNEL_GAIN_UNITY_NORM;
 
 /// Parameters for [`draw_meter_bar`] (horizontal when `rect.w >= rect.h`, vertical otherwise).
+///
+/// Levels are pre-normalized `[0.0, 1.0]` values projected by `cadence-app::view`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeterBarSpec {
-    pub peak: f32,
-    pub peak_hold: f32,
+    pub level_norm: f32,
+    pub hold_norm: f32,
     pub hot: bool,
     pub clipped: bool,
 }
 
-/// Render a studio dB-tapered level meter bar (`cadence_core::dsp::channel_gain_to_norm`)
+/// Render a studio dB-tapered level meter bar from pre-normalized `[0.0, 1.0]` levels
 /// with ONE authoritative threshold scale, `0 dBFS` unity reference tick, `peak_hold` marker,
 /// and `hot` (`> 0 dBFS` amber) / `clip` (red latch) states.
 pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, theme: &Theme) {
@@ -277,20 +279,18 @@ pub fn draw_meter_bar(dl: &mut DisplayList, rect: Rect, spec: MeterBarSpec, them
         return;
     }
 
-    let safe_peak = if spec.peak.is_finite() {
-        spec.peak.max(0.0)
+    let level = if spec.level_norm.is_finite() {
+        spec.level_norm.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let safe_hold = if spec.peak_hold.is_finite() {
-        spec.peak_hold.max(0.0)
+    let hold = if spec.hold_norm.is_finite() {
+        spec.hold_norm.clamp(0.0, 1.0).max(level)
     } else {
-        0.0
+        level
     };
-    let level = channel_gain_to_norm(safe_peak).clamp(0.0, 1.0);
-    let hold = channel_gain_to_norm(safe_hold).max(level).clamp(0.0, 1.0);
     let unity = METER_UNITY_NORM;
-    let is_hot = spec.hot || safe_peak > 1.0 || safe_hold > 1.0;
+    let is_hot = spec.hot || level > unity || hold > unity;
 
     // Authoritative 4-band studio scale:
     // [0..0.28] low, [0.28..0.56] mid, [0.56..0.75] high (pre-unity), [0.75..1.0] hot/clip (> 0 dBFS).
@@ -617,8 +617,8 @@ mod tests {
             &mut dl,
             Rect::new(18.0, 48.0, 140.0, 8.0),
             MeterBarSpec {
-                peak: 0.92,
-                peak_hold: 1.15,
+                level_norm: 0.72,
+                hold_norm: 0.85,
                 hot: true,
                 clipped: false,
             },

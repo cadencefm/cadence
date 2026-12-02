@@ -396,7 +396,7 @@ pub fn render_graph_stems(
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("Creating stems directory {}", out_dir.display()))?;
     let plan =
-        compile_execution_plan_with_live(app.project(), Some(&app.live_values), sample_rate)?;
+        compile_execution_plan_with_live(app.project(), Some(app.live_values()), sample_rate)?;
     let samples = build_sample_bank_for_plan(app, &plan);
     samples.ensure_ready()?;
 
@@ -436,7 +436,7 @@ pub fn render_graph_stems(
             n.muted = false;
         }
         let stem_plan =
-            compile_execution_plan_with_live(&solo_proj, Some(&app.live_values), sample_rate)?;
+            compile_execution_plan_with_live(&solo_proj, Some(app.live_values()), sample_rate)?;
         let stem_bank = build_sample_bank_for_score(app, &stem_plan.score, Some(&stem_plan)).bank;
         let inst_name = plan
             .score
@@ -475,7 +475,7 @@ pub fn execute_export_wav(
     sample_rate: u32,
 ) -> Result<ExportWavSummary> {
     let plan =
-        compile_execution_plan_with_live(app.project(), Some(&app.live_values), sample_rate)?;
+        compile_execution_plan_with_live(app.project(), Some(app.live_values()), sample_rate)?;
     let (start_step, steps) = if let Some((start_bar, end_bar)) = bars {
         ensure!(
             start_bar >= 1 && end_bar > start_bar,
@@ -491,7 +491,7 @@ pub fn execute_export_wav(
     let (report, files_written) = if stems {
         let out = render_graph_stems(app, path, start_step, steps, sample_rate)?;
         (out.master_report, 1 + out.stem_paths.len())
-    } else if bars.is_none() && app.live_values.is_empty() {
+    } else if bars.is_none() && app.live_values().is_empty() {
         let samples = build_sample_bank_for_plan(app, &plan);
         samples.ensure_ready()?;
         let rep = render_graph_project(app.project(), samples.bank, path, sample_rate)?;
@@ -541,10 +541,10 @@ pub fn render_take_wav(
     if states.is_empty() {
         bail!("Take contains no replay states");
     }
-    let mut lib = app_context.host_io.discover_samples(
+    let mut lib = app_context.host_io().discover_samples(
         &[],
-        app_context.doc.project_path(),
-        &app_context.config,
+        app_context.project_path(),
+        app_context.config(),
     );
     let mut merged_bank: SampleBank = Vec::new();
     let mut merged_issues: Vec<SampleIssue> = Vec::new();
@@ -584,9 +584,9 @@ pub fn render_take_wav(
         let seg_samples = load_graph_samples_with(
             &seg_proj,
             &mut lib,
-            |p| app_context.host_io.is_file(p),
-            |p| app_context.host_io.canonicalize(p),
-            |p, lbl| app_context.host_io.load_sample_file(p, lbl),
+            |p| app_context.host_io().is_file(p),
+            |p| app_context.host_io().canonicalize(p),
+            |p, lbl| app_context.host_io().load_sample_file(p, lbl),
         );
         merged_bank.extend(seg_samples.bank);
         for issue in seg_samples.issues {

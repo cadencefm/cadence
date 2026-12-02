@@ -34,7 +34,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     let mut app = App::new();
     let sec1 = app.project().start_section;
     let master = app.project().graph.master_bus_id().unwrap();
-    assert_eq!(app.nav.center_id, sec1);
+    assert_eq!(app.nav().center_id, sec1);
 
     // 1. Sector Attach (`a -> l -> n` attaches `Notes` East of `Section 1`;
     //    `L` commits East onto `Notes`; `a -> l -> v` attaches `VCO` East of `Notes`;
@@ -45,14 +45,15 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     // Frozen Topology Invariant: roaming East with `l` moves `focus` to `Notes` WITHOUT changing `center_id`!
     send_strokes(&mut app, &["l"]);
     assert_eq!(
-        app.nav.center_id, sec1,
+        app.nav().center_id,
+        sec1,
         "`l` roam must never mutate center_id"
     );
-    assert_eq!(app.nav.focus, ClusterEndpoint::Node(notes_id));
+    assert_eq!(app.nav().focus, ClusterEndpoint::Node(notes_id));
 
     // `Enter` commits `notes_id` as the new Hub.
     send_strokes(&mut app, &["Enter"]);
-    assert_eq!(app.nav.center_id, notes_id);
+    assert_eq!(app.nav().center_id, notes_id);
 
     send_strokes(&mut app, &["a", "l", "v"]);
     let vco_id = find_node_by_kind(&app, |b| matches!(b, NodeBody::Vco(_)));
@@ -93,7 +94,8 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
     send_strokes(&mut app, &["i", "f"]);
     let filter_id = find_node_by_kind(&app, |b| matches!(b, NodeBody::Filter(_)));
     assert_eq!(
-        app.nav.center_id, filter_id,
+        app.nav().center_id,
+        filter_id,
         "splice must center new Filter"
     );
     assert_eq!(
@@ -141,11 +143,11 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
 
     // 5. Flash Jump (`f` 1-hop and `f -> f` 2-hop outer ring!).
     send_strokes(&mut app, &["f"]);
-    let flash_1 = app.radial.as_ref().expect("1-hop flash radial");
+    let flash_1 = app.radial().expect("1-hop flash radial");
     let one_hop_count = flash_1.petals.len();
     assert!(one_hop_count >= 2);
     send_strokes(&mut app, &["f"]);
-    let flash_2 = app.radial.as_ref().expect("2-hop flash radial");
+    let flash_2 = app.radial().expect("2-hop flash radial");
     assert!(
         flash_2.petals.len() >= one_hop_count,
         "2-hop `ff` flash must include outer-ring cards"
@@ -172,7 +174,7 @@ fn attach_flash_jump_splice_wire_sculpt_and_dissolve_chords() {
 
     // `x` on focused neighbor unplugs wire cleanly.
     app.commit_center(vco_id);
-    let solved = ClusterSolver::solve(app.project(), app.nav.center_id, app.nav.active_section);
+    let solved = ClusterSolver::solve(app.project(), app.nav().center_id, app.nav().active_section);
     if !solved.east.is_empty() {
         send_strokes(&mut app, &["l", "x"]);
         assert!(
@@ -321,7 +323,7 @@ fn group_wrap_fold_pin_unwrap_share_cord_clone_cue_and_audition_chords() {
 
     // 3. `c` Section Cue radial: select second section petal -> sets `transport.cued_section`, then `c -> x` clears cue!
     send_strokes(&mut app, &["c"]);
-    let cue_radial = app.radial.as_ref().expect("Cue radial open");
+    let cue_radial = app.radial().expect("Cue radial open");
     let sec2_tag = cue_radial
         .petals
         .iter()
@@ -337,14 +339,14 @@ fn group_wrap_fold_pin_unwrap_share_cord_clone_cue_and_audition_chords() {
         })
         .expect("Section 2 petal in Cue radial");
     send_strokes(&mut app, &[&sec2_tag]);
-    assert_eq!(app.transport.cued_section.map(|(s, _)| s), Some(sec2));
+    assert_eq!(app.transport().cued_section.map(|(s, _)| s), Some(sec2));
     send_strokes(&mut app, &["c", "x"]);
-    assert_eq!(app.transport.cued_section, None);
+    assert_eq!(app.transport().cued_section, None);
 
     // 4. `t -> u` Audition chord on `VCO A`: arms `transport.audition_node` and compiles `AuditionPlan`!
     app.commit_center(vco_a);
     send_strokes(&mut app, &["t", "u"]);
-    assert_eq!(app.transport.audition_node, Some(vco_a));
+    assert_eq!(app.transport().audition_node, Some(vco_a));
     let aud_plan = app
         .compile_active_audition()
         .expect("compile active audition")
@@ -354,5 +356,5 @@ fn group_wrap_fold_pin_unwrap_share_cord_clone_cue_and_audition_chords() {
 
     // Pressing `t -> u` again toggles audition off cleanly.
     send_strokes(&mut app, &["t", "u"]);
-    assert_eq!(app.transport.audition_node, None);
+    assert_eq!(app.transport().audition_node, None);
 }

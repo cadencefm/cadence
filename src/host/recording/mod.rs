@@ -76,7 +76,6 @@ impl HostRecorder {
         let filename = format!("rec-{ms}-{seq:04}.wav");
 
         if let Some(proj_dir) = app
-            .doc
             .project_path()
             .and_then(Path::parent)
             .filter(|p| !p.as_os_str().is_empty())
@@ -108,7 +107,7 @@ impl HostRecorder {
                 .round_trip_latency_frames(
                     snap.health,
                     snap.sample_rate,
-                    app.config.audio_input_latency_ms,
+                    app.config().audio_input_latency_ms,
                 )
                 .max(0) as u32;
             let quantized = snap.playing;
@@ -228,11 +227,10 @@ impl HostRecorder {
         let final_inp = final_snap.input;
 
         if finished.frames.is_empty() {
-            app.transport.record_armed = false;
+            app.set_record_armed_from_host(false);
             if final_inp.status == AudioInputStatus::Running {
-                app.status = Some(
-                    "Recording stopped with zero audio frames (check Audio Input in Settings)"
-                        .into(),
+                app.set_status(
+                    "Recording stopped with zero audio frames (check Audio Input in Settings)",
                 );
             }
             return Ok(None);
@@ -243,7 +241,7 @@ impl HostRecorder {
             final_inp.round_trip_latency_frames(
                 final_snap.health,
                 final_snap.sample_rate,
-                app.config.audio_input_latency_ms,
+                app.config().audio_input_latency_ms,
             )
         } else {
             0
@@ -257,10 +255,10 @@ impl HostRecorder {
         )
         .with_context(|| format!("Finalizing recorded WAV {}", finished.output_path.display()))?;
 
-        app.transport.record_armed = false;
+        app.set_record_armed_from_host(false);
         let outcome = attach_recorded_sample_to_app(app, &finished.locator)?;
         let peak_db = stats.peak_left_db.max(stats.peak_right_db);
-        app.status = Some(format!(
+        app.set_status(format!(
             "Recorded {:.2}s ({peak_db:.1} dBFS) -> {}",
             stats.duration_sec,
             finished.output_path.display()
@@ -271,7 +269,7 @@ impl HostRecorder {
 
 fn attach_recorded_sample_to_app(app: &mut App, locator: &str) -> Result<AppOutcome> {
     let existing_sampler = app
-        .nav
+        .nav()
         .focus
         .as_node()
         .filter(|&nid| {
@@ -281,7 +279,7 @@ fn attach_recorded_sample_to_app(app: &mut App, locator: &str) -> Result<AppOutc
             )
         })
         .or_else(|| {
-            let cid = app.nav.center_id;
+            let cid = app.nav().center_id;
             matches!(
                 app.project().graph.node(cid).map(|n| &n.body),
                 Some(NodeBody::Sampler(_))
@@ -335,7 +333,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let proj_path = dir.path().join("session.json");
         let mut app = App::from_project(Project::new("Rec Test"), Arc::new(CoreHostIo));
-        app.doc.set_project_path(Some(proj_path));
+        app.set_project_path(Some(proj_path));
         let mut audio = AudioRuntime::start_graph(app.project(), true).unwrap();
         let mut recorder = HostRecorder::default();
 
@@ -357,7 +355,7 @@ mod tests {
             .unwrap()
             .expect("recording must finalize and attach Sampler");
         let smp_nid = out.created_node.expect("created Sampler node");
-        assert!(app.doc.sample_buffer(smp_nid).is_some());
-        assert!(!app.transport.record_armed);
+        assert!(app.sample_buffer(smp_nid).is_some());
+        assert!(!app.transport().record_armed);
     }
 }

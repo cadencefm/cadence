@@ -507,8 +507,7 @@ fn script_key_script_and_portable_cadpkg_bundle_roundtrip() {
 
     // Verify `Action::SaveBundle` on `App` as well, and verify CLI opens `.cadpkg` directly.
     let mut app = App::from_project(loaded_bundle_proj, Arc::new(CoreHostIo));
-    app.doc
-        .set_project_path(Some(bundle_path.join("project.json")));
+    app.set_project_path(Some(bundle_path.join("project.json")));
     let second_bundle = dir.path().join("second.cadpkg");
     app.apply(Action::SaveBundle {
         dir: second_bundle.clone(),

@@ -8,7 +8,6 @@ use crate::widgets::primitives::{
 };
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::view::{ChromeBarView, WorkspaceView};
-use cadence_core::dsp::format_gain_db;
 
 pub const TOP_CHROME_H: f32 = 36.0;
 pub const BOTTOM_CHROME_H: f32 = 28.0;
@@ -32,18 +31,13 @@ pub fn draw_top_chrome_bar(dl: &mut DisplayList, rect: Rect, view: &WorkspaceVie
         // 1. Right-aligned telemetry & registers laid out right-to-left so left items never collide.
         let mut rx = rect.right() - 10.0;
 
-        if let Some([peak_l, peak_r]) = chrome.master_peak {
-            let max_pk = peak_l.max(peak_r);
-            let db_str = if chrome.master_clipped {
-                "CLIP".to_string()
-            } else {
-                format_gain_db(max_pk)
-            };
-            let db_w = mono_text_width(&db_str, theme.font.small, theme).max(52.0);
+        if let Some([norm_l, norm_r]) = chrome.master_peak_norm {
+            let db_str = chrome.master_peak_db_label.as_deref().unwrap_or("-inf dB");
+            let db_w = mono_text_width(db_str, theme.font.small, theme).max(52.0);
             rx -= db_w;
             let db_col = if chrome.master_clipped {
                 theme.meter.clip
-            } else if max_pk > 1.0 {
+            } else if chrome.master_hot {
                 theme.meter.hot
             } else {
                 theme.text.secondary
@@ -51,7 +45,7 @@ pub fn draw_top_chrome_bar(dl: &mut DisplayList, rect: Rect, view: &WorkspaceVie
             draw_mono_text(
                 dl,
                 Rect::new(rx, pill_y, db_w, pill_h),
-                &db_str,
+                db_str,
                 theme.font.small,
                 chrome.master_clipped,
                 db_col,
@@ -63,8 +57,8 @@ pub fn draw_top_chrome_bar(dl: &mut DisplayList, rect: Rect, view: &WorkspaceVie
             rx -= meter_w + 6.0;
             let meter_h = 15.0;
             let top_y = rect.y + (rect.h - meter_h) * 0.5;
-            StereoMeter::new([peak_l, peak_r], [peak_l, peak_r])
-                .hot(max_pk > 1.0)
+            StereoMeter::new([norm_l, norm_r], [norm_l, norm_r])
+                .hot(chrome.master_hot)
                 .clipped(chrome.master_clipped)
                 .orientation(MeterOrientation::Horizontal)
                 .channel_gap(3.0)
@@ -141,11 +135,13 @@ pub fn draw_top_chrome_bar(dl: &mut DisplayList, rect: Rect, view: &WorkspaceVie
         // 2. Left-aligned mode, project title, transport, tempo/meter, and active section/pass.
         let mut lx = rect.x + 10.0;
         let mode_accent = match view.mode_badge {
+            "CONFIRM" => theme.accent.warning_key,
             "RADIAL" | "SHEET" => theme.accent.edit,
             "JAM" => theme.accent.jam,
             _ => theme.accent.focus,
         };
         let mode_glow = match view.mode_badge {
+            "CONFIRM" => theme.glow.edit_border,
             "RADIAL" | "SHEET" => theme.glow.edit_border,
             "JAM" => theme.glow.jam_border,
             _ => theme.glow.focus_border,
@@ -294,62 +290,16 @@ pub fn draw_bottom_hints_bar(
         }
 
         if view.show_key_hints {
-            let hints: &[(&str, &str)] = match view.mode_badge {
-                "SHEET" => &[
-                    ("1..9", "Tabs"),
-                    ("j/k", "Row"),
-                    ("h/l", "Adjust"),
-                    ("Tag", "Jump"),
-                    ("Tab", "Scope"),
-                    ("Esc", "Close"),
-                ],
-                "RADIAL" => &[
-                    ("Tag", "Select"),
-                    ("h/l", "Ring"),
-                    ("k/j", "Sculpt"),
-                    ("=", "Exact"),
-                    ("W", "Bind"),
-                    ("Bksp", "Reset"),
-                    ("Esc", "Done"),
-                ],
-                "JAM" => &[
-                    ("z..m,", "Chromatic"),
-                    ("1..8", "Degrees"),
-                    ("</>", "Octave"),
-                    ("-/=", "Vel"),
-                    ("'", "Accent"),
-                    ("Tab", "Rig"),
-                    (";", "Exit"),
-                ],
-                "DRAWER" => &[
-                    ("hjkl", "Cursor"),
-                    ("Enter", "Toggle"),
-                    ("e", "Sculpt"),
-                    ("Tab", "Cluster"),
-                    ("o", "Close"),
-                    ("Space", "Play"),
-                ],
-                _ => &[
-                    ("hjkl", "Roam"),
-                    ("Enter", "Commit/Open"),
-                    ("f", "Flash"),
-                    ("e", "Sculpt"),
-                    ("w", "Wire"),
-                    ("a", "Attach"),
-                    ("z", "Group"),
-                    ("g", "Go"),
-                    (";", "Jam"),
-                    ("?", "Help"),
-                ],
-            };
-
             let accent = match view.mode_badge {
+                "CONFIRM" => theme.accent.warning_key,
                 "RADIAL" | "SHEET" => theme.accent.edit,
                 "JAM" => theme.accent.jam,
                 _ => theme.accent.focus,
             };
             let limit_x = rect.right() - 10.0;
-            for &(key, desc) in hints {
+            for hint in &view.footer_hints {
+                let key = hint.keys;
+                let desc = hint.label;
                 let desc_w = mono_text_width(desc, theme.font.small, theme);
                 let est_tag_w =
                     (mono_text_width(key, theme.font.small, theme) + 10.0).max(tag_h + 2.0);

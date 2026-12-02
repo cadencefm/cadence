@@ -25,7 +25,7 @@ pub fn execute_action(app: &mut App, action: Action) -> Result<AppOutcome> {
         | Action::SaveBundle { .. }
         | Action::Load { .. }
         | Action::Export { .. }
-        | Action::ImportRbs { .. } => apply_session(app, action)?,
+        | Action::ImportExternal { .. } => apply_session(app, action)?,
 
         Action::SetTitle { .. }
         | Action::SetTempo { .. }
@@ -191,10 +191,10 @@ fn apply_session(app: &mut App, action: Action) -> Result<AppOutcome> {
             out.commands
                 .push(HostCommand::ExportWav { path, bars, stems });
         }
-        Action::ImportRbs { path } => {
+        Action::ImportExternal { path } => {
             let (proj, import_status) =
                 app.host_io
-                    .import_rbs_with_context(&path, &[], &app.config)?;
+                    .import_external_with_context(&path, &[], &app.config)?;
             let start = proj.start_section;
             app.doc.replace_clean(proj, None, false)?;
             app.reset_transient_for_new_project(start);

@@ -14,7 +14,7 @@
 
 use cadence::host::{default_demo_project, project_snapshot_telemetry};
 use cadence_app::view::WorkspaceView;
-use cadence_app::{Action, App, CoreHostIo, FocusPane, KeySequence, KeyStep};
+use cadence_app::{Action, App, CoreHostIo, KeySequence, KeyStep};
 use cadence_core::config::{ThemeId, UserConfig};
 use cadence_core::eval::compile_execution_plan;
 use cadence_core::graph::{
@@ -250,13 +250,12 @@ fn find_node_by_name(app: &App, name: &str) -> NodeId {
 fn new_showcase_app(pad_sample: &Arc<SampleData>) -> (App, NodeId) {
     let (project, sampler_id) = build_showcase_project();
     let mut app = App::from_project(project, Arc::new(CoreHostIo));
-    app.doc
-        .install_sample_non_undoable(sampler_id, Arc::clone(pad_sample));
-    app.transport.playing = true;
-    app.transport.step = 36;
-    app.transport.follow = true;
+    app.install_sample_buffer(sampler_id, Arc::clone(pad_sample));
+    app.set_playing_from_host(true);
+    app.sync_transport_clock(36, 0.0);
+    app.set_follow_from_host(true);
     let drop_id = find_node_by_name(&app, "Drop");
-    app.nav.active_section = drop_id;
+    app.set_active_section(drop_id);
     app.commit_center(drop_id);
     (app, sampler_id)
 }
@@ -390,8 +389,7 @@ fn main() {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let notes = find_node_by_name(&app, "Lead Motif");
         app.commit_center(notes);
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -411,8 +409,7 @@ fn main() {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let drop_id = find_node_by_name(&app, "Drop");
         app.commit_center(drop_id);
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -432,8 +429,7 @@ fn main() {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let curve = find_node_by_name(&app, "Rise Curve");
         app.commit_center(curve);
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -452,8 +448,7 @@ fn main() {
     {
         let (mut app, sampler_id) = new_showcase_app(&pad_sample);
         app.commit_center(sampler_id);
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let mut tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         tel.sampler_playheads.insert(sampler_id, vec![18_400]);
@@ -477,8 +472,7 @@ fn main() {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let comp = find_node_by_name(&app, "Glue Comp");
         app.commit_center(comp);
-        app.leaf.open_for_hub();
-        app.nav.focus_pane = FocusPane::Drawer;
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -542,10 +536,10 @@ fn main() {
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
         let flt = find_node_by_name(&app, "Acid Filter");
-        app.config.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
-        app.config.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config.midi_pad_mode = MidiPadMode::Sections;
-        app.config.midi_mappings.push(MidiMapping::new(
+        app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
+        app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
+        app.config_mut().midi_pad_mode = MidiPadMode::Sections;
+        app.config_mut().midi_mappings.push(MidiMapping::new(
             1,
             MidiSource::Cc {
                 channel: Some(0),
@@ -610,10 +604,10 @@ fn main() {
     // 13. Studio Light Theme (`StudioLight` Cluster + Console Drawer).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        app.config.theme = ThemeId::StudioLight;
+        app.config_mut().theme = ThemeId::StudioLight;
         let master = app.project().graph.master_bus_id().unwrap();
         app.commit_center(master);
-        app.leaf.open_for_hub();
+        app.open_hub_drawer();
         let plan = compile_execution_plan(app.project(), TELEMETRY_SR).unwrap();
         let tel = project_snapshot_telemetry(&app, &base_snap, Some(&plan), None);
         let view = app.workspace_view(&tel);
@@ -630,7 +624,7 @@ fn main() {
     // 14. Midnight Neon Theme (`MidnightNeon` Cluster + Settings Sheet).
     {
         let (mut app, _) = new_showcase_app(&pad_sample);
-        app.config.theme = ThemeId::MidnightNeon;
+        app.config_mut().theme = ThemeId::MidnightNeon;
         let seq = KeySequence::from_steps(vec![
             KeyStep::stroke(":"),
             KeyStep::text("settings"),

@@ -485,7 +485,6 @@ dependencies = [
  "cadence-gui",
  "clap",
  "hound",
- "midir",
  "rfd",
  "serde",
  "serde_json",
